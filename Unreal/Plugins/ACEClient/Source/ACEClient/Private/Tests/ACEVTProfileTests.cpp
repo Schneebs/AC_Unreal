@@ -22,6 +22,14 @@ bool FACEVTProfileTest::RunTest(const FString&)
     TestFalse(TEXT("Incorrect block length rejected"),D.IsValid());
     D=ACEVTProfile::Read(TEXT("UTL\r\n1\r\n1\r\nCopper\r\n\r\n0;1;12\r\n8\r\n6\r\n131\r\n"),TEXT("utl"),Error);
     TestTrue(TEXT("Length-prefixed CRLF UTL parses"),D.IsValid());if(!D){AddError(Error);return false;}
+    {
+        // The same profile after its line endings were converted to LF in transit:
+        // the lengths still count CRLF, so the reader restores CRLF and retries.
+        const auto Lf=ACEVTProfile::Read(TEXT("UTL\n1\n1\nCopper\n\n0;1;12\n8\n6\n131\n"),TEXT("utl"),Error);
+        TestTrue(TEXT("LF-converted Classic UTL parses"),Lf.IsValid()&&Error.IsEmpty());
+        if(Lf)TestEqual(TEXT("LF-converted UTL keeps its Classic CRLF body"),Lf->GetArrayField(TEXT("rules"))[0]->AsObject()->GetArrayField(TEXT("requirements"))[0]->AsObject()->GetStringField(TEXT("body")),FString(TEXT("6\r\n131\r\n")));
+        TestFalse(TEXT("LF UTL with lengths wrong for both LF and CRLF is still rejected"),ACEVTProfile::Read(TEXT("UTL\n1\n1\nCopper\n\n0;1;12\n9\n6\n131\n"),TEXT("utl"),Error).IsValid());
+    }
     const FString Encoded=ACEVTProfile::WriteLoot(D,Error);TestTrue(TEXT("UTL writer succeeds"),!Encoded.IsEmpty()&&Error.IsEmpty());
     const auto RoundTrip=ACEVTProfile::Read(Encoded,TEXT("utl"),Error);TestEqual(TEXT("UTL requirement body round trips"),RoundTrip->GetArrayField(TEXT("rules"))[0]->AsObject()->GetArrayField(TEXT("requirements"))[0]->AsObject()->GetStringField(TEXT("body")),FString(TEXT("6\r\n131\r\n")));
     auto Converted=ACEVTProfile::Convert(D,Issues);TestEqual(TEXT("Material condition supported"),Issues.Num(),0);

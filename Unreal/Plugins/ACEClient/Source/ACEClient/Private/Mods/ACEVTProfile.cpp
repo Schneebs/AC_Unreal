@@ -69,7 +69,7 @@ struct Reader
 double N(const J& O,const TCHAR* Key,double Default=0){double V;return O->TryGetNumberField(Key,V)?V:Default;}
 FString S(const J& O,const TCHAR* Key){FString V;O->TryGetStringField(Key,V);return V;}
 }
-J Read(const FString& Text,const FString& Extension,FString& Error)
+static J ReadAsWritten(const FString& Text,const FString& Extension,FString& Error)
 {
     Error.Empty();if(Text.Len()>4*1024*1024){Error=TEXT("Profile exceeds 4 MiB");return nullptr;}
     Reader R{Text};auto D=MakeShared<FJsonObject>();const FString Ext=Extension.ToLower();D->SetStringField(TEXT("format"),Ext);
@@ -134,6 +134,21 @@ J Read(const FString& Text,const FString& Extension,FString& Error)
     else R.Error=TEXT("Supported files: .utl, .nav, .met, .usd");
     if(R.Error.IsEmpty()&&!Text.Mid(R.At).TrimStartAndEnd().IsEmpty())R.Error=TEXT("Unexpected trailing data");
     if(!R.Error.IsEmpty()){Error=FString::Printf(TEXT("%s at character %d"),*R.Error,R.At);return nullptr;}return D;
+}
+J Read(const FString& Text,const FString& Extension,FString& Error)
+{
+    J D=ReadAsWritten(Text,Extension,Error);
+    // Classic UTL block lengths count CRLF. A profile whose line endings were
+    // converted to LF in transit no longer matches them, so retry once with CRLF
+    // restored. Text that already parses as written (including LF documents whose
+    // lengths count LF) is unaffected, and a CRLF file with bad lengths still fails.
+    if(!D&&Extension.ToLower()==TEXT("utl")&&Text.Contains(TEXT("\n"))&&!Text.Contains(TEXT("\r")))
+    {
+        FString RetryError;
+        if(J Restored=ReadAsWritten(Text.Replace(TEXT("\n"),TEXT("\r\n")),Extension,RetryError))
+        {Error.Empty();return Restored;}
+    }
+    return D;
 }
 
 FString WriteLoot(const J& D,FString& Error)
