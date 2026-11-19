@@ -64,7 +64,9 @@ The tables given to Lua are copies. To change native state, return an intent or 
 service request; mutating a snapshot does nothing to the game.
 
 Automation uses UCM's completion/vitals/target-death wakes and action gates, not a
-second timer that slows it down. Companion callbacks are limited to 2 Hz. There
+second timer that slows it down. Corpse opens and item pickups are re-checked about
+every 50 ms while pending, and an awaited appraisal wakes the plugin when it
+arrives, so looting is not held to the half-second idle poll. Companion callbacks are limited to 2 Hz. There
 is no permission to override casting delays, teleport, bypass collision or send
 raw packets. Each VM has a 32 MiB heap (including host-provided snapshots and profiles) and
 250,000 instructions per callback. Use

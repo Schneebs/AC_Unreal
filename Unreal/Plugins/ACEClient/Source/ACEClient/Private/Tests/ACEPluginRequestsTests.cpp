@@ -1178,9 +1178,29 @@ bool FACEPluginRequestsTest::RunTest(const FString&)
             TestEqual(TEXT("Unconfirmed pickup retains throttle"),P->NextAction,Deadline);
             FACEAppraisalInfo OtherID;OtherID.ObjectGuid=123456;H->ObserveAppraisal(OtherID);
             TestEqual(TEXT("Unrelated appraisal cannot release a pickup"),P->NextAction,Deadline);
+            const bool WasRunning=P->Running;
+            auto ClearWake=[&](){FTSTicker::GetCoreTicker().RemoveTicker(H->DecisionWakeTicker);H->DecisionWakeTicker.Reset();H->DecisionWakeAt=0;};
+            {
+                // Pickups have no dedicated server wake; they must not wait for the .5s idle poll.
+                ON_SCOPE_EXIT {ClearWake();P->Running=WasRunning;};
+                P->Running=true;ClearWake();H->RefreshActionWait(*P);
+                TestTrue(TEXT("Pending pickup schedules an active-cadence recheck"),H->DecisionWakeTicker.IsValid()&&H->DecisionWakeAt<=FPlatformTime::Seconds()+.06);
+                TestEqual(TEXT("Active recheck keeps the pickup throttle until confirmation"),P->NextAction,Deadline);
+                ClearWake();ConfirmPut(871,Session.PlayerGuid);H->RefreshActionWait(*P);
+                TestTrue(TEXT("Confirmed pickup schedules the next decision at the released gate"),H->DecisionWakeTicker.IsValid()&&H->DecisionWakeAt<=P->ActionSentAt+.26);
+            }
             ConfirmPut(871,Session.PlayerGuid);H->RefreshActionWait(*P);
             TestTrue(TEXT("Ownership confirmation removes fixed one-second pickup delay"),P->NextAction<=P->ActionSentAt+.25);
             TestEqual(TEXT("Confirmation wakes next policy decision"),P->NextDecision,0.);
+            {
+                // An awaited loot appraisal resumes the policy without the idle poll.
+                const double SavedNext=P->NextAction;
+                ON_SCOPE_EXIT {ClearWake();P->Running=WasRunning;P->WaitAction.Empty();P->NextAction=SavedNext;};
+                P->Running=true;H->TrackActionWait(*P,TEXT("identify"),871);P->NextAction=P->ActionSentAt+.5;ClearWake();
+                FACEAppraisalInfo ItemID;ItemID.ObjectGuid=871;H->ObserveAppraisal(ItemID);
+                TestTrue(TEXT("Awaited appraisal releases its wait"),P->WaitAction.IsEmpty());
+                TestTrue(TEXT("Awaited loot appraisal wakes the policy at the released gate"),H->DecisionWakeTicker.IsValid()&&H->DecisionWakeAt<=P->ActionSentAt+.26);
+            }
             Session.WorldObjects[871].ContainerId=870;
             H->ExecuteInventory(*P,Intent,TEXT("close_corpse"));
             TestEqual(TEXT("Closing corpse preserves mode"),Session.PlayerVitals.CombatMode,Mode);

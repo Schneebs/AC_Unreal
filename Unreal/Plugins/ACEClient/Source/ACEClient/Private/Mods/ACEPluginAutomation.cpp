@@ -113,6 +113,9 @@ void UACEPluginSubsystem::ObserveAppraisal(const FACEAppraisalInfo& Info)
         P->NextDecision=0;P->WaitAction.Empty();
         if(P->IsPolicy()&&P->Running&&Info.ObjectGuid==CombatTarget)
         {P->NextAction=0;ScheduleDecisionWake(FPlatformTime::Seconds());}
+        // Loot and inventory appraisals resume at the released gate too, rather
+        // than waiting for the .5s idle poll. Deferred; no reentrant decision.
+        else if(P->Running)ScheduleDecisionWake(P->NextAction);
     }
     // A slow reply can arrive after RefreshActionWait expired the ID wait.
     // It still makes the current opponent ready; do not wait for the idle poll.
@@ -1371,6 +1374,9 @@ void UACEPluginSubsystem::RefreshActionWait(FACEClientPlugin& P)
             C->IsOwnedInventoryItem(*Item)&&!Item->CurrentWieldedLocation);
     else if(P.WaitAction==TEXT("open_corpse"))Complete=C->GetOpenExternalContainerGuid()==P.WaitItem;
     else if(P.WaitAction==TEXT("use"))Complete=ActionSerial!=P.WaitSerial;
+    // Pickups and corpse opens complete through containment/stack/view updates
+    // that have no dedicated wake, unlike casts (UseDone) and salvage (deletes).
+    const bool Transfer=P.WaitAction==TEXT("loot")||P.WaitAction==TEXT("open_corpse");
     if(Complete)
     {
         // Resume on the relevant server update, not the worst-case timeout.
@@ -1379,7 +1385,7 @@ void UACEPluginSubsystem::RefreshActionWait(FACEClientPlugin& P)
         P.NextDecision=0;P.WaitAction.Empty();P.WaitConsumedItems.Reset();
         // Defer policy execution until after network dispatch; never issue a
         // new destructive action from inside an inventory-removal callback.
-        if(Consuming&&P.Running)ScheduleDecisionWake(P.NextAction);
+        if((Consuming||Transfer)&&P.Running)ScheduleDecisionWake(P.NextAction);
     }
     else if(FPlatformTime::Seconds()>=P.NextAction)
     {
@@ -1388,6 +1394,10 @@ void UACEPluginSubsystem::RefreshActionWait(FACEClientPlugin& P)
         auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
         if(P.WaitAction!=TEXT("open_corpse")||UseApproachOwner!=P.Id||!PC||!PC->IsUseApproachActive())P.WaitAction.Empty();
     }
+    // A still-pending pickup/open is re-checked at the active cadence instead
+    // of the .5s idle poll, so each corpse item costs a round trip rather than
+    // up to half a second extra. Bounded by the wait's own deadline; deferred.
+    if(Transfer&&P.Running&&!P.WaitAction.IsEmpty())ScheduleDecisionWake(FPlatformTime::Seconds()+.05);
 }
 bool UACEPluginSubsystem::ExecuteInventory(FACEClientPlugin& P,const TSharedPtr<FJsonObject>& I,const FString& Action)
 {
