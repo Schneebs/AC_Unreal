@@ -94,7 +94,8 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 		return Block.GetActorLocation() + FACEPosition::AceVectorToUnreal(Location, 100.f);
 	};
 
-	const bool bMeadowSoil = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowSoil"));
+	const bool bMeadowSubstrate = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowSubstrate"));
+	const bool bMeadowSoil = bMeadowSubstrate || FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowSoil"));
 	const bool bLeafLitter = bMeadowSoil || FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorLeafLitter"));
 	if (bLeafLitter || FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowVista")))
 	{
@@ -243,6 +244,29 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 					}
 				if (!TestTrue(TEXT("Stock terrain has soil detail controls and decorative scatter"),
 					!Ground.IsEmpty() && !SoilScatter.IsEmpty() && !AntMounds.IsEmpty())) return false;
+				if (bMeadowSubstrate)
+				{
+					for (auto* MID : Ground)
+					{
+						float Enabled = 0.f;
+						if (!TestTrue(TEXT("Meadow materials expose the near-field dirt control"),
+							MID->GetScalarParameterValue(TEXT("OutdoorMeadowSubstrate"), Enabled) && Enabled > 0.f))
+							return false;
+						MID->SetScalarParameterValue(TEXT("OutdoorMeadowSubstrate"), 0.f);
+					}
+					TArray<FColor> Before, After;
+					TestTrue(TEXT("Captures the prior soil with existing debris"),
+						Save(TEXT("Substrate-Before"), LitterEye, LitterFocus, &Before));
+					for (auto* MID : Ground) MID->SetScalarParameterValue(TEXT("OutdoorMeadowSubstrate"), 1.f);
+					TestTrue(TEXT("Captures the new dirt with the same debris"),
+						Save(TEXT("Substrate-After"), LitterEye, LitterFocus, &After));
+					int32 Changed = 0;
+					for (int32 Index = 0; Index < FMath::Min(Before.Num(), After.Num()); ++Index)
+						if (FMath::Abs(int32(Before[Index].G) - After[Index].G) > 8) ++Changed;
+					AddInfo(FString::Printf(TEXT("A1A3 near-field dirt changed %d pixels"), Changed));
+					TestTrue(TEXT("The same A1A3 view visibly changes between blades"), Changed > 12000);
+					return !HasAnyErrors();
+				}
 				TArray<FColor> Before, SoilOnly, After;
 				for (auto* Mesh : SoilScatter) Mesh->SetVisibility(false);
 				for (auto* Mesh : AntMounds) Mesh->SetVisibility(false);

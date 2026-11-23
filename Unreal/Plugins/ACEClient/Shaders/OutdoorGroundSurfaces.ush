@@ -236,8 +236,26 @@ float4 ACEOutdoorMeadowSoil(float2 P, float Footprint)
 	return float4(.70 * Clods + .17 * Grains + .58 * Grit, Grit.x);
 }
 
+// Broken dry soil at three physical scales. The same relief drives color and
+// the lighting gradient, so the fine texture has depth under changing light.
+float4 ACEOutdoorMeadowSubstrate(float2 P, float Footprint)
+{
+	float3 Crumbs = ACEOutdoorGroundNoiseAtScale(P + float2(311.0, 119.0), 3.9);
+	float3 Grit = ACEOutdoorGroundCaps(P + float2(148.0, 37.0), 5.4, float2(.18, .42), 1.48);
+	float FineFade = ACEOutdoorGroundVisibility(Footprint, .37, 1.5);
+	float3 Sand = 0.0;
+	[branch] if (FineFade > 0.0)
+	{
+		Sand = ACEOutdoorGroundNoiseAtScale(P + float2(71.0, 193.0), .88) * FineFade;
+	}
+	float CrumbWeight = ACEOutdoorGroundVisibility(Footprint, 1.4, 4.5);
+	float GritWeight = ACEOutdoorGroundVisibility(Footprint, 1.25, 4.4);
+	float3 Shape = Crumbs * (.52 * CrumbWeight) + Grit * (.58 * GritWeight) + Sand * .13;
+	return float4(Shape, Grit.x * GritWeight);
+}
+
 float3 ACEOutdoorGroundColor(float3 Stock, float3 Position, float3 Normal, float3 View, float4 Weights,
-	float4 Types, float Amount, float SoilAmount)
+	float4 Types, float Amount, float SoilAmount, float SubstrateAmount)
 {
 	float Footprint = max(length(ddx(Position)), length(ddy(Position)));
 	[branch] if (Amount <= 0.0 || Footprint >= 105.0) return Stock;
@@ -259,17 +277,32 @@ float3 ACEOutdoorGroundColor(float3 Stock, float3 Position, float3 Normal, float
 			ACEOutdoorGroundVisibility(Footprint, 1.4, 4.1) * saturate(Amount);
 		Stock *= 1.0 - Roots * float3(.035, .18, .06);
 	}
-	[branch] if (SoilAmount > 0.0 && Blend.SoilCover > 0.0 && Footprint < 11.0)
+	const float SoilMask = saturate(SoilAmount * Amount * Blend.SoilCover);
+	const float CloseMask = saturate(SubstrateAmount) * SoilMask *
+		ACEOutdoorGroundVisibility(Footprint, 3.0, 8.5);
+	[branch] if (SoilMask > 0.0 && Footprint < 11.0 && CloseMask < .999)
 	{
 		const float4 Soil = ACEOutdoorMeadowSoil(Position.xy, Footprint);
-		const float Mask = saturate(SoilAmount * Amount * Blend.SoilCover) *
-			ACEOutdoorGroundVisibility(Footprint, 4.0, 11.0);
+		const float Mask = SoilMask * ACEOutdoorGroundVisibility(Footprint, 4.0, 11.0);
 		const float Luma = dot(Stock, float3(.22, .72, .06));
 		const float3 Earth = lerp(Stock, (.028 + .47 * Luma) * float3(1.06, .78, .52), .71);
 		const float3 Mineral = float3(.19, .151, .111) * (1.0 + 1.05 * Soil.x);
 		float3 Close = Earth * clamp(1.14 + 3.48 * Soil.x, .40, 1.75);
 		Close = lerp(Close, Mineral, saturate(Soil.w * 1.12));
 		Stock = lerp(Stock, Close, Mask);
+	}
+	[branch] if (CloseMask > 0.0)
+	{
+		const float4 Soil = ACEOutdoorMeadowSubstrate(Position.xy, Footprint);
+		// Compress the high contrast of individual baked texels. Keep a small
+		// amount of luminance and hue from the DAT to connect to the distance.
+		const float StockTone = dot(Stock, float3(.24, .68, .08));
+		float3 Earth = float3(.101, .064, .036) * (.84 + .30 * smoothstep(.025, .19, StockTone));
+		Earth += .13 * min(Stock, float3(.16, .15, .095));
+		const float CrumbShade = clamp(1.02 + 2.85 * Soil.x, .40, 1.74);
+		const float3 Quartz = float3(.213, .171, .123) * (1.0 + .82 * Soil.x);
+		const float3 Surface = lerp(Earth * CrumbShade, Quartz, smoothstep(.13, .66, Soil.w) * .74);
+		Stock = lerp(Stock, Surface, CloseMask);
 	}
 
 	// Lift the near-black crust slightly so relief still reads in shadow.
@@ -282,7 +315,7 @@ float3 ACEOutdoorGroundColor(float3 Stock, float3 Position, float3 Normal, float
 }
 
 float3 ACEOutdoorGroundNormal(float3 Position, float3 Normal, float3 View, float4 Weights, float4 Types,
-	float Amount, float SoilAmount)
+	float Amount, float SoilAmount, float SubstrateAmount)
 {
 	float Footprint = max(length(ddx(Position)), length(ddy(Position)));
 	[branch] if (Amount <= 0.0 || Footprint >= 105.0) return Normal;
@@ -292,20 +325,27 @@ float3 ACEOutdoorGroundNormal(float3 Position, float3 Normal, float3 View, float
 	float4 Detail = ACEOutdoorGroundParallax(Position.xy, N, View, Blend, Footprint, saturate(Amount));
 	float3 Gradient = float3(Detail.yz, 0.0);
 	[branch] if (SoilAmount > 0.0 && Blend.SoilCover > 0.0 && Footprint < 7.5)
-		Gradient.xy += ACEOutdoorMeadowSoil(Position.xy, Footprint).yz *
-			(1.85 * saturate(SoilAmount * Blend.SoilCover));
+	{
+		float Close = saturate(SubstrateAmount) * ACEOutdoorGroundVisibility(Footprint, 3.0, 6.5);
+		float2 Relief = 0.0;
+		[branch] if (Close < .999)
+			Relief += ACEOutdoorMeadowSoil(Position.xy, Footprint).yz * (1.85 * (1.0 - Close));
+		[branch] if (Close > 0.0)
+			Relief += ACEOutdoorMeadowSubstrate(Position.xy, Footprint).yz * (2.1 * Close);
+		Gradient.xy += Relief * saturate(SoilAmount * Blend.SoilCover);
+	}
 	Gradient -= N * dot(Gradient, N);
 	return normalize(N - Gradient * saturate(Amount) / max(1.0, length(Gradient) / .95));
 }
 
 float3 ACEOutdoorGroundColor(float3 Stock, float3 Position, float3 Normal, float4 Weights, float4 Types, float Amount)
 {
-	return ACEOutdoorGroundColor(Stock, Position, Normal, float3(0, 0, 0), Weights, Types, Amount, 1.0);
+	return ACEOutdoorGroundColor(Stock, Position, Normal, float3(0, 0, 0), Weights, Types, Amount, 1.0, 1.0);
 }
 
 float3 ACEOutdoorGroundNormal(float3 Position, float3 Normal, float4 Weights, float4 Types, float Amount)
 {
-	return ACEOutdoorGroundNormal(Position, Normal, float3(0, 0, 0), Weights, Types, Amount, 1.0);
+	return ACEOutdoorGroundNormal(Position, Normal, float3(0, 0, 0), Weights, Types, Amount, 1.0, 1.0);
 }
 
 float2 ACEOutdoorGroundSurface(float2 StockSurface, float4 Weights, float4 Types, float Amount)
