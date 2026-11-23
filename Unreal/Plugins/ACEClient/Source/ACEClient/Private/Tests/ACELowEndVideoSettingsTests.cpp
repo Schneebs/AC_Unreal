@@ -210,6 +210,11 @@ bool FACELowEndVideoSettingsTest::RunTest(const FString&)
     TestEqual(TEXT("Zero limit disables effect lights"),Lights->GetVisibleLightCount(),0);
     LightLimit->SetValue(8);Apply();
     auto* Uniform=Cast<UCheckBox>(Options->WidgetTree->FindWidget(TEXT("UniformDungeonLighting")));
+    auto* Hub=Cast<UCheckBox>(Options->WidgetTree->FindWidget(TEXT("EnhancedFacilityHub")));
+    if (!TestNotNull(TEXT("Video settings exposes Enhanced Facility Hub"), Hub)) return false;
+    TestFalse(TEXT("The Hub enhancement defaults off"), Hub->IsChecked());
+    Hub->SetIsChecked(true); Hub->OnCheckStateChanged.Broadcast(true);
+    TestTrue(TEXT("The Hub checkbox applies immediately"), ACERuntimeOptions::EnhancedFacilityHub());
     if (!TestNotNull(TEXT("Config exposes uniform dungeon lighting"),Uniform)) return false;
     TestFalse(TEXT("Torchlight is the default"),Uniform->IsChecked());
     Uniform->SetIsChecked(true); Uniform->OnCheckStateChanged.Broadcast(true);
@@ -238,6 +243,7 @@ bool FACELowEndVideoSettingsTest::RunTest(const FString&)
     TestEqual(TEXT("Lighting Off persisted to disk"),SavedLights,0.f);
     TestEqual(TEXT("Shadows Off persisted to disk"),SavedShadows,0);
     auto* Reopened=CreateWidget<UACEVideoSettingsWidget>(GI); Reopened->TakeWidget();
+    TestTrue(TEXT("Reopened settings retain Hub enhancement"),CastChecked<UCheckBox>(Reopened->WidgetTree->FindWidget(TEXT("EnhancedFacilityHub")))->IsChecked());
     TestTrue(TEXT("Reopened config restores uniform preference"),CastChecked<UCheckBox>(Reopened->WidgetTree->FindWidget(TEXT("UniformDungeonLighting")))->IsChecked());
     TestEqual(TEXT("Reopened lighting dropdown restores Off"),Cast<UComboBoxString>(Reopened->WidgetTree->FindWidget(TEXT("DynamicLightingQuality")))->GetSelectedIndex(),0);
     TestEqual(TEXT("Reopened shadow dropdown restores Off"),Cast<UComboBoxString>(Reopened->WidgetTree->FindWidget(TEXT("ShadowQuality")))->GetSelectedIndex(),0);
@@ -246,6 +252,7 @@ bool FACELowEndVideoSettingsTest::RunTest(const FString&)
     Room->SetSunCastShadow(true);
     TestTrue(TEXT("Suppressing doorway shadows preserves requested outdoor casting"),Room->CellMesh->CastShadow);
     Options->DefaultsVideo(); Apply();
+    TestFalse(TEXT("Video defaults restore original Facility Hub"),ACERuntimeOptions::EnhancedFacilityHub());
     TestFalse(TEXT("Defaults restores torchlit dungeons"),ACERuntimeOptions::UniformDungeonLighting());
     TestTrue(TEXT("Already loaded wall receives torch lighting again"),Wall->K2_GetScalarParameterValue(TEXT("EmissiveStrength"))<1.f);
     TestTrue(TEXT("Already present character receives torch lighting again"),Occupant->K2_GetScalarParameterValue(TEXT("EmissiveStrength"))<1.f);

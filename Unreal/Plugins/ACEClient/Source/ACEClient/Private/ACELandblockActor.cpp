@@ -1,4 +1,6 @@
 #include "ACELandblockActor.h"
+#include "ACEOutdoorStudy.h"
+#include "ACEOutdoorVegetation.h"
 #include "ACEDatSubsystem.h"
 #include "ACEClientSubsystem.h"
 #include "ACERegionSceneryActor.h"
@@ -18,6 +20,14 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/App.h"
+#include "Misc/CommandLine.h"
+#if WITH_EDITOR
+#include "Dat/ACELandblockMeshBuilder.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialExpressionConstant.h"
+#include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionVertexColor.h"
+#endif
 
 namespace
 {
@@ -25,6 +35,193 @@ namespace
 	uint64 GSceneryBudgetFrame = MAX_uint64;
 	double GSceneryBudgetUsedSec = 0.0;
 	constexpr double GSceneryGlobalBudgetSec = 0.004; // 4ms total per frame
+
+#if WITH_EDITOR
+	enum class EStudyGrass { Original, Fuller, Layered };
+
+	void AddOutdoorStudyGrass(AACELandblockActor& Block, UACEDatSubsystem& Dat, EStudyGrass Style)
+	{
+		if (uint32(Block.LandblockId) != ACEOutdoorStudy::DefaultBlock ||
+			!FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorStudy"))) return;
+		const auto* Land = Dat.GetOrBuildLandblockMesh(Block.LandblockId, Block.WorldScale);
+		if (!Land) return;
+		const bool bLayered = Style == EStudyGrass::Layered;
+		const bool bFuller = Style != EStudyGrass::Original;
+		const FName Tag(bLayered ? TEXT("ACEOutdoorStudyLayeredGrass") :
+			(bFuller ? TEXT("ACEOutdoorStudyFullGrass") : TEXT("ACEOutdoorStudyGrass")));
+		TInlineComponentArray<UProceduralMeshComponent*> Components(&Block);
+		for (const auto* Component : Components)
+			if (Component->ComponentHasTag(Tag)) return;
+
+		const float Scale = Block.WorldScale;
+		const FVector Center(-138.184 * Scale, 88.552 * Scale, 0.);
+		const double Radius = 36. * Scale;
+		FRandomStream Random(0x4BE3A);
+		TArray<FVector> Positions, Normals;
+		TArray<int32> Indices;
+		TArray<FLinearColor> Colors;
+		constexpr int32 MaskSize = 32;
+		FACELandblockMeshBuilder MaskBuilder(Dat.GetPortalDat(), nullptr, Dat.GetTextureResolver());
+		for (const auto& Tile : Land->Sections)
+		{
+			FBox Bounds(ForceInit);
+			for (const FVector& V : Tile.Vertices) Bounds += V;
+			if (!Bounds.IsValid || Bounds.Min.X > Center.X + Radius || Bounds.Max.X < Center.X - Radius ||
+				Bounds.Min.Y > Center.Y + Radius || Bounds.Max.Y < Center.Y - Radius || !Tile.HasBakedTexture() ||
+				Tile.UVs.Num() != Tile.Vertices.Num()) continue;
+			const auto Pixels = Tile.GetBakedPixels();
+			if (Pixels.Num() != Tile.BakeWidth * Tile.BakeHeight) continue;
+			TArray<FColor> CoverageMask;
+			if (bLayered && !MaskBuilder.BakeGrassCoverage(Tile.PCode, CoverageMask, MaskSize)) continue;
+			for (int32 I = 0; I + 2 < Tile.Triangles.Num(); I += 3)
+			{
+				const int32 A = Tile.Triangles[I], B = Tile.Triangles[I + 1], C = Tile.Triangles[I + 2];
+				const FVector X = Tile.Vertices[B] - Tile.Vertices[A], Y = Tile.Vertices[C] - Tile.Vertices[A];
+				const FVector Cross = FVector::CrossProduct(X, Y);
+				if (FMath::Abs(Cross.GetSafeNormal().Z) < .69) continue;
+				const double Density = bLayered ? 7.4 : (bFuller ? 1.85 : 1.);
+				const int32 Samples = FMath::Clamp(FMath::RoundToInt(FMath::Abs(Cross.Z) / (Scale * Scale) * Density),
+					1, bLayered ? 4600 : 1500);
+				for (int32 Sample = 0; Sample < Samples; ++Sample)
+				{
+					float U = Random.FRand(), V = Random.FRand();
+					if (U + V > 1.f) { U = 1.f - U; V = 1.f - V; }
+					const FVector P = Tile.Vertices[A] + U * X + V * Y;
+					const float Distance = FVector::Dist2D(P, Center);
+					if (Distance < 1.25 * Scale || Distance >= Radius ||
+						Random.FRand() < FMath::SmoothStep(.72 * Radius, Radius, double(Distance))) continue;
+					const FVector Patch = (P - Center) / Scale;
+					const float UpperSlope = bLayered ? float(FMath::SmoothStep(1.3, 7.5, Patch.Z - 64.969)) : 0.f;
+					const double Growth = .52 + .22 * FMath::Sin(Patch.X * .52 + FMath::Sin(Patch.Y * .61)) +
+						.20 * FMath::Cos(Patch.Y * .68 - FMath::Sin(Patch.X * .35));
+					if (Style == EStudyGrass::Fuller && Random.FRand() > FMath::SmoothStep(.20, .74, Growth)) continue;
+					const FVector2D UV = Tile.UVs[A] + U * (Tile.UVs[B] - Tile.UVs[A]) + V * (Tile.UVs[C] - Tile.UVs[A]);
+					const int32 TX = FMath::Clamp(FMath::FloorToInt(UV.X * Tile.BakeWidth), 0, Tile.BakeWidth - 1);
+					const int32 TY = FMath::Clamp(FMath::FloorToInt(UV.Y * Tile.BakeHeight), 0, Tile.BakeHeight - 1);
+					const FColor Color = Pixels[TY * Tile.BakeWidth + TX];
+					if (!bLayered && (Color.G < 27 || Color.G < Color.R * .93f || Color.G < Color.B * 1.13f)) continue;
+					float Suitability = 1.f;
+					if (bLayered)
+					{
+						const double XMask = FMath::Clamp(UV.X * MaskSize - .5, 0., MaskSize - 1.);
+						const double YMask = FMath::Clamp(UV.Y * MaskSize - .5, 0., MaskSize - 1.);
+						const int32 X0 = FMath::FloorToInt(XMask), Y0 = FMath::FloorToInt(YMask);
+						const int32 X1 = FMath::Min(X0 + 1, MaskSize - 1), Y1 = FMath::Min(Y0 + 1, MaskSize - 1);
+						auto Row = [&](int32 Y)
+						{
+							return FMath::Lerp(double(CoverageMask[Y * MaskSize + X0].R),
+								double(CoverageMask[Y * MaskSize + X1].R), XMask - X0);
+						};
+						Suitability = float(FMath::Lerp(Row(Y0), Row(Y1), YMask - Y0) / 255.);
+						const float CrestPockets = float(FMath::SmoothStep(.10, .72, Growth +
+							.20 * FMath::Sin(Patch.X * .33 - Patch.Y * .25)));
+						const float Coverage = Suitability * FMath::Lerp(.43f, .85f, float(Growth))
+							* FMath::Lerp(1.f, .18f + .53f * CrestPockets, UpperSlope);
+						if (Random.FRand() > Coverage) continue;
+					}
+					const auto Local = FLinearColor::FromSRGBColor(Color);
+					const auto Grass = bLayered
+						? FMath::Lerp(FMath::Lerp(Local, FLinearColor(.127f, .142f, .034f), .58f),
+							FLinearColor(.119f, .112f, .041f), .75f * UpperSlope)
+						: bFuller
+						? FMath::Lerp(Local, FLinearColor(.094f, .158f, .029f), .86f)
+						: FMath::Lerp(Local, FLinearColor(.092f, .17f, .032f), .69f);
+					const float Lean = Random.FRandRange(0.f, UE_TWO_PI);
+					const int32 BladeCount = bFuller && Growth > .64 ? (bLayered ? 4 : 5) : 3;
+					for (int32 Blade = 0; Blade < BladeCount; ++Blade)
+					{
+						const double Angle = Lean + Random.FRandRange(-1.25f, 1.25f);
+						const FVector Bend(FMath::Cos(Angle), FMath::Sin(Angle), 0.);
+						const FVector Side(-Bend.Y, Bend.X, 0.);
+						FVector Foot = bFuller ? (Bend * Random.FRandRange(.012f, bLayered ? .115f : .068f)) * Scale : FVector::ZeroVector;
+						Foot.Z = -(Cross.X * Foot.X + Cross.Y * Foot.Y) / Cross.Z;
+						const FVector Root = P + Foot - FVector(0, 0, .013 * Scale);
+						const double Height = Scale * (bLayered ? Random.FRandRange(.13f, .30f) *
+							(1.f - .48f * UpperSlope) * FMath::Lerp(.66f, 1.10f, Suitability) :
+							(bFuller ? Random.FRandRange(.14f, .26f) : Random.FRandRange(.095f, .20f)));
+						const double Width = Scale * (bLayered ? Random.FRandRange(.007f, .016f) :
+							(bFuller ? Random.FRandRange(.015f, .028f) : Random.FRandRange(.011f, .023f)));
+						const FVector Mid = Root + Bend * Height * .14 + FVector(0, 0, Height * .58);
+						const FVector Tip = Root + Bend * Height * .51 + FVector(0, 0, Height);
+						const int32 Start = Positions.Num();
+						if (bLayered)
+						{
+							const FVector Upper = Root + Bend * Height * .31 + FVector(0, 0, Height * .83);
+							Positions.Append({Root - Side * Width, Root + Side * Width,
+								Mid - Side * Width * .74, Mid + Side * Width * .74,
+								Upper - Side * Width * .35, Upper + Side * Width * .35, Tip});
+							Indices.Append({Start, Start + 2, Start + 1, Start + 1, Start + 2, Start + 3,
+								Start + 2, Start + 4, Start + 3, Start + 3, Start + 4, Start + 5, Start + 4, Start + 6, Start + 5});
+							const FVector N = (FVector::UpVector + Bend * .25).GetSafeNormal();
+							for (int32 Vertex = 0; Vertex < 7; ++Vertex) Normals.Add(N);
+							const auto M = Grass * Random.FRandRange(.73f, 1.30f);
+							const auto TipColor = FMath::Lerp(M * 1.12f, FLinearColor(.18f, .177f, .053f), .32f * UpperSlope);
+							Colors.Append({M * .34f, M * .34f, M * .67f, M * .73f, M * .91f, M * .96f, TipColor});
+							continue;
+						}
+						Positions.Append({Root - Side * Width, Root + Side * Width,
+							Mid - Side * Width * .60, Mid + Side * Width * .60, Tip});
+						Indices.Append({Start, Start + 2, Start + 1, Start + 1, Start + 2, Start + 3, Start + 2, Start + 4, Start + 3});
+						const FVector LightNormal = (FVector::UpVector + Bend * .27).GetSafeNormal();
+						for (int32 Vertex = 0; Vertex < 5; ++Vertex) Normals.Add(LightNormal);
+						const auto M = Grass * Random.FRandRange(.68f, 1.30f);
+						if (bFuller) Colors.Append({M * .35f, M * .35f, M * .82f, M * .86f, M});
+						else Colors.Append({M * .30f, M * .30f, M * .78f, M * .80f, M});
+					}
+				}
+			}
+		}
+		if (Indices.IsEmpty()) return;
+
+		UMaterialInterface* Material = Dat.GetVertexColorMaterial();
+		if (!bFuller)
+		{
+			// Keep the previous preview material for the matched comparison.
+			auto* Previous = NewObject<UMaterial>(GetTransientPackage());
+			Previous->SetShadingModel(MSM_DefaultLit);
+			Previous->TwoSided = true;
+			auto* Editor = Previous->GetEditorOnlyData();
+			auto* Color = NewObject<UMaterialExpressionVertexColor>(Previous);
+			auto* Rough = NewObject<UMaterialExpressionConstant>(Previous);
+			Rough->R = .93f;
+			auto* Fill = NewObject<UMaterialExpressionMultiply>(Previous);
+			Fill->A.Expression = Color;
+			Fill->ConstB = .32f;
+			Editor->ExpressionCollection.AddExpression(Color);
+			Editor->ExpressionCollection.AddExpression(Rough);
+			Editor->ExpressionCollection.AddExpression(Fill);
+			Editor->BaseColor.Connect(0, Color);
+			Editor->Roughness.Connect(0, Rough);
+			Editor->EmissiveColor.Connect(0, Fill);
+			Previous->PostEditChange();
+			Material = Previous;
+		}
+
+		auto* GrassMesh = NewObject<UProceduralMeshComponent>(&Block, Tag);
+		GrassMesh->ComponentTags.Add(Tag);
+		GrassMesh->SetupAttachment(Block.GetRootComponent());
+		GrassMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		GrassMesh->SetGenerateOverlapEvents(false);
+		GrassMesh->SetCanEverAffectNavigation(false);
+		GrassMesh->SetCastShadow(false);
+		GrassMesh->SetCullDistance(6500.f);
+		GrassMesh->SetMaterial(0, Material);
+		GrassMesh->CreateMeshSection_LinearColor(0, Positions, Indices, Normals, {}, Colors, {}, false);
+		GrassMesh->RegisterComponent();
+	}
+
+	void AddOutdoorStudyGroundCover(AACELandblockActor& Block, UACEDatSubsystem& Dat)
+	{
+		if (ACEOutdoorStudy::IsGroundStudy()) return;
+		AddOutdoorStudyGrass(Block, Dat, EStudyGrass::Layered);
+		FString Capture;
+		if (FParse::Value(FCommandLine::Get(), TEXT("ACEOutdoorCaptureDir="), Capture))
+		{
+			AddOutdoorStudyGrass(Block, Dat, EStudyGrass::Fuller);
+			AddOutdoorStudyGrass(Block, Dat, EStudyGrass::Original);
+		}
+	}
+#endif
 }
 
 bool AACELandblockActor::RefineBuildingSelectionHit(const UPrimitiveComponent* HitComponent,
@@ -207,6 +404,7 @@ void AACELandblockActor::SetIndoorScenerySuppressed(bool bSuppress, const TArray
 		&& AppliedIndoorBuildingShellCount == BuildingShells.Num()) return;
 	bIndoorSceneryStateApplied = true;
 	bIndoorScenerySuppressed = bSuppress;
+	ACEOutdoorVegetation::SetEnabled(*this, bFullResDetail && !bSuppress);
 	IndoorHideBuildingInfoIndices = HideBuildingInfoIndices;
 	AppliedIndoorSceneryMeshCount = SceneryMeshes.Num();
 	AppliedIndoorBuildingShellCount = BuildingShells.Num();
@@ -533,6 +731,7 @@ void AACELandblockActor::Destroyed()
 
 void AACELandblockActor::ClearScenery()
 {
+	ACEOutdoorVegetation::Clear(*this);
 	SuspendedSceneryCollision.Reset();
 	bSceneryQueued = false;
 	bIndoorSceneryStateApplied = false;
@@ -948,6 +1147,29 @@ UInstancedStaticMeshComponent* AACELandblockActor::GetOrCreateSceneryHism(
 	Hism->SetMobility(EComponentMobility::Movable);
 	Dat->BindSetupStaticMeshMaterials(
 		Hism, SetupId, WorldScale, bEnableCollision, PlacementId, /*bParticleGfx*/ false, /*bStencilHoleClip*/ false, /*bOutdoorLit*/ true);
+#if WITH_EDITOR
+	const uint32 StudyBlock = ACEOutdoorStudy::Block();
+	const int32 BlockX = (LandblockId >> 24) & 0xFF, BlockY = (LandblockId >> 16) & 0xFF;
+	FString CaptureDirectory;
+	const bool bInStudyRegion = FMath::Abs(BlockX - int32(StudyBlock >> 24)) <= 1
+		&& FMath::Abs(BlockY - int32((StudyBlock >> 16) & 0xFF)) <= 1;
+	if (SetupId == ACEOutdoorStudy::TreeSetup && FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorStudy"))
+		&& (bInStudyRegion || FParse::Value(FCommandLine::Get(), TEXT("ACEOutdoorCaptureDir="), CaptureDirectory)))
+	{
+		// Override the display materials of these instances only. Their static mesh
+		// and its authored body setup remain shared with the stock path.
+		for (int32 Slot = 0; Slot < Hism->GetNumMaterials(); ++Slot)
+		{
+			auto* Source = Hism->GetMaterial(Slot);
+			float Enabled = 0.f;
+			if (!Source || !Source->GetScalarParameterValue(TEXT("OutdoorStudy"), Enabled)) continue;
+			auto* Study = UMaterialInstanceDynamic::Create(Source->GetMaterial(), Hism);
+			Study->CopyMaterialUniformParameters(Source);
+			Study->SetScalarParameterValue(TEXT("OutdoorStudy"), 2.f);
+			Hism->SetMaterial(Slot, Study);
+		}
+	}
+#endif
 	// HISM cluster culling hid every copy except the one live animated actor. ISM +
 	// never-distance-cull keeps trees/cacti visible at town range.
 	Hism->bNeverDistanceCull = AppliedDegradeEndCullCm <= 1.f;
@@ -1359,6 +1581,7 @@ void AACELandblockActor::QueueScenery(UACEDatSubsystem* Dat)
 	}
 
 	bSceneryQueued = true;
+	ACEOutdoorVegetation::Attach(*this, *Dat);
 	if (const auto Snapshot = Dat->GetLandblockInfo(static_cast<uint32>(LandblockId)))
 	{
 		const auto& Info = *Snapshot;
@@ -1447,6 +1670,10 @@ bool AACELandblockActor::TryQueueRegionDesc(UACEDatSubsystem* Dat)
 
 bool AACELandblockActor::LoadLandblockSceneryOnly(int32 InLandblockId, float InWorldScale, bool bInFullResDetail)
 {
+	if (!bInFullResDetail || LandblockId != (InLandblockId & 0xFFFF0000) || WorldScale != InWorldScale)
+	{
+		ACEOutdoorVegetation::Clear(*this);
+	}
 	LandblockId = InLandblockId & 0xFFFF0000;
 	WorldScale = InWorldScale;
 
@@ -1479,6 +1706,9 @@ bool AACELandblockActor::LoadLandblockSceneryOnly(int32 InLandblockId, float InW
 	const FVector Origin = FACEPosition::AceVectorToUnreal(FVector(Lbx * 192.f, Lby * 192.f, 0.f), WorldScale);
 	SetActorLocation(Origin);
 
+#if WITH_EDITOR
+	AddOutdoorStudyGroundCover(*this, *Dat);
+#endif
 	bFullResDetail = bInFullResDetail;
 	if (bFullResDetail)
 	{
@@ -1489,6 +1719,10 @@ bool AACELandblockActor::LoadLandblockSceneryOnly(int32 InLandblockId, float InW
 
 bool AACELandblockActor::LoadLandblock(int32 InLandblockId, float InWorldScale, bool bInFullResDetail, int32 PolySize, int32 TransDir)
 {
+	if (!bInFullResDetail || LandblockId != (InLandblockId & 0xFFFF0000) || WorldScale != InWorldScale)
+	{
+		ACEOutdoorVegetation::Clear(*this);
+	}
 	LandblockId = InLandblockId & 0xFFFF0000;
 	WorldScale = InWorldScale;
 
@@ -1525,6 +1759,9 @@ bool AACELandblockActor::LoadLandblock(int32 InLandblockId, float InWorldScale, 
 	const FVector Origin = FACEPosition::AceVectorToUnreal(FVector(Lbx * 192.f, Lby * 192.f, 0.f), WorldScale);
 	SetActorLocation(Origin);
 
+#if WITH_EDITOR
+	AddOutdoorStudyGroundCover(*this, *Dat);
+#endif
 	bFullResDetail = bInFullResDetail;
 	if (bFullResDetail)
 	{

@@ -1,4 +1,5 @@
 #include "ACEEnvCellActor.h"
+#include "ACEFacilityTorch.h"
 #include "ACEEffectLightSubsystem.h"
 #include "ACERuntimeOptions.h"
 #include "Components/PointLightComponent.h"
@@ -21,6 +22,7 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/App.h"
+#include "Misc/CommandLine.h"
 
 namespace
 {
@@ -278,7 +280,12 @@ void AACEEnvCellActor::RefreshStaticVisibility(TFunctionRef<bool(const FBox&)> I
 		Part->SetVisibility(Visible); Any|=Visible;
 	};
 	for (const auto& Pair:StaticObjectHisms) Show(Pair.Value);
+	if (FacilityTableVisuals) Show(FacilityTableVisuals);
 	for (UProceduralMeshComponent* Part:StaticObjectMeshes) Show(Part);
+	for (UProceduralMeshComponent* Part:FacilityChairVisuals) Show(Part);
+	for (UProceduralMeshComponent* Part:FacilityPortalBaseVisuals) Show(Part);
+	for (UProceduralMeshComponent* Part:FacilityBarrelVisuals) Show(Part);
+	for (const auto& Pair : FacilityFurnitureVisuals) Show(Pair.Value);
 	if (StaticSceneryActor) StaticSceneryActor->SetActorHiddenInGame(!Any);
 	for (AACERegionSceneryActor* Scenery:AnimatedStabs)
 	{
@@ -613,6 +620,8 @@ void AACEEnvCellActor::ClearDoorwayLights()
 
 void AACEEnvCellActor::ClearStaticObjects()
 {
+	EndFacilityLight();
+	HubSlots.RemoveAll([this](const FACEFacilityLightBinding& Binding){ return Binding.Mesh != CellMesh; });
 	PendingStaticObjects.Reset();
 	DeferredStaticObjects.Reset();
 	bStaticsQueued = false;
@@ -624,6 +633,14 @@ void AACEEnvCellActor::ClearStaticObjects()
 		}
 	}
 	StaticObjectMeshes.Reset();
+	for (UProceduralMeshComponent* Chair : FacilityChairVisuals) if (Chair) Chair->DestroyComponent();
+	FacilityChairVisuals.Reset();
+	for (UProceduralMeshComponent* Base : FacilityPortalBaseVisuals) if (Base) Base->DestroyComponent();
+	FacilityPortalBaseVisuals.Reset();
+	for (UProceduralMeshComponent* Barrel : FacilityBarrelVisuals) if (Barrel) Barrel->DestroyComponent();
+	FacilityBarrelVisuals.Reset();
+	for (const auto& Pair : FacilityFurnitureVisuals) if (Pair.Value) Pair.Value->DestroyComponent();
+	FacilityFurnitureVisuals.Reset();
 	for (auto& Pair : StaticObjectHisms)
 	{
 		if (Pair.Value)
@@ -633,6 +650,7 @@ void AACEEnvCellActor::ClearStaticObjects()
 		}
 	}
 	StaticObjectHisms.Reset();
+	FacilityTableVisuals = nullptr; // Owned by StaticSceneryActor.
 	if (StaticSceneryActor) { StaticSceneryActor->Destroy(); StaticSceneryActor=nullptr; }
 	for (AACERegionSceneryActor* Scenery : AnimatedStabs)
 	{
@@ -642,7 +660,19 @@ void AACEEnvCellActor::ClearStaticObjects()
 		}
 	}
 	AnimatedStabs.Reset();
+	FacilityLanternBowls.Reset();
 	SetActorTickEnabled(false);
+}
+
+void AACEEnvCellActor::SetSconceHolderProfile(bool bEnabled)
+{
+	if (bSconceHolderProfile == bEnabled) return;
+	bSconceHolderProfile = bEnabled;
+	// The light profile accounts for the holder below the wick. Its visible
+	// model and scripted particles still render; furniture retains its own caster.
+	for (AACERegionSceneryActor* Mount : AnimatedStabs)
+		if (IsValid(Mount) && Mount->Appearance && Mount->ActorHasTag(ACEFacilityTorch::MountTag))
+			Mount->Appearance->SetPartsCastShadow(!bEnabled && !bSeenOutside);
 }
 
 void AACEEnvCellActor::ConfigureSceneryLighting(UMeshComponent* Part,UACEDatSubsystem* Dat) const
@@ -706,8 +736,30 @@ UInstancedStaticMeshComponent* AACEEnvCellActor::GetOrCreateStaticHism(
 	Hism->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
 	Hism->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
 	Hism->CanCharacterStepUpOn = ECB_No;
+	if (uint32(EnvCellId) == 0x8A020212u && SetupId == 0x0200011Fu &&
+		FParse::Param(FCommandLine::Get(), TEXT("ACEFacilityTable")))
+	{
+		auto* Oak = LoadObject<UStaticMesh>(nullptr,
+			TEXT("/Game/ACE/FacilityTest/SM_FacilityTable.SM_FacilityTable"));
+		if (Oak)
+		{
+			// The original DAT instance still owns the PhysicsBSP and pawn responses.
+			FacilityTableVisuals = NewObject<UInstancedStaticMeshComponent>(StaticSceneryActor, TEXT("FacilityOak"));
+			FacilityTableVisuals->SetupAttachment(SceneryRoot);
+			FacilityTableVisuals->SetMobility(EComponentMobility::Movable);
+			FacilityTableVisuals->SetStaticMesh(Oak);
+			FacilityTableVisuals->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			FacilityTableVisuals->SetCanEverAffectNavigation(false);
+			FacilityTableVisuals->SetLightingChannels(false, true, false);
+			FacilityTableVisuals->RegisterComponent();
+			Hism->SetCastShadow(false);
+			Hism->SetHiddenInGame(true);
+			UE_LOG(LogTemp, Log, TEXT("Facility Hub enhanced oak loaded for cell %08X setup %08X"), EnvCellId, SetupId);
+		}
+	}
 	Hism->RegisterComponent();
 	StaticObjectHisms.Add(SetupId, Hism);
+	TrackHubFurniture(Hism, SetupId);
 	return Hism;
 }
 
@@ -761,6 +813,11 @@ bool AACEEnvCellActor::TrySpawnOneStaticObject(UACEDatSubsystem* Dat, const FACE
 			return true;
 		}
 		Scenery->AttachToActor(this, FAttachmentTransformRules::KeepRelativeTransform);
+		if (IsFacilityHub(EnvCellId) && Stab.Id == ACEFacilityTorch::Setup)
+		{
+			Scenery->Tags.Add(ACEFacilityTorch::MountTag);
+			if (bHubEnhanced) Scenery->Tags.Add(ACEFacilityTorch::SoftGlowTag);
+		}
 		// Residency can create scripted stabs before their room becomes occupied.
 		// Retain the authored PhysicsBSP at creation, just as for static ISMs:
 		// ConfigurePartCollision can toggle existing sections, but cannot restore
@@ -784,7 +841,13 @@ bool AACEEnvCellActor::TrySpawnOneStaticObject(UACEDatSubsystem* Dat, const FACE
 		Scenery->SetActorEnableCollision(bAppliedCollisionActive);
 		TArray<UProceduralMeshComponent*> Parts;
 		Scenery->GetComponents(Parts);
-		for (auto* Part : Parts) ConfigureSceneryLighting(Part,Dat);
+		for (auto* Part : Parts)
+		{
+			ConfigureSceneryLighting(Part,Dat);
+			if (Stab.Id == ACEFacilityLantern::BowlSetup && Part->bRenderInMainPass) TrackHubFurniture(Part, Stab.Id);
+		}
+		if (bSconceHolderProfile && Scenery->Appearance && Scenery->ActorHasTag(ACEFacilityTorch::MountTag))
+			Scenery->Appearance->SetPartsCastShadow(false);
 		AnimatedStabs.Add(Scenery);
 		return true;
 	}
@@ -795,6 +858,16 @@ bool AACEEnvCellActor::TrySpawnOneStaticObject(UACEDatSubsystem* Dat, const FACE
 		// AddInstance updates rendering and creates just the new body. Collision
 		// mode was set before registration; rebuilding every body here is quadratic.
 		Hism->AddInstance(RelXform, /*bWorldSpace*/ false);
+		if (IsFacilityHub(EnvCellId) && (Stab.Id == FacilityChairSetup || Stab.Id == FacilityPortalBaseSetup || Stab.Id == FacilityBarrelSetup))
+			AddFacilityPropVisual(*Dat, Stab.Id, RelXform);
+		if (IsFacilityHub(EnvCellId) && IsFacilityFurniture(Stab.Id) &&
+			(bHubEnhanced || FacilityFurnitureVisuals.Contains(Stab.Id))) RefreshFacilityFurniture();
+		if (FacilityTableVisuals && Stab.Id == 0x0200011Fu)
+		{
+			FTransform VisualTransform = RelXform;
+			VisualTransform.SetScale3D(FVector(WorldScale / 100.f));
+			FacilityTableVisuals->AddInstance(VisualTransform, false);
+		}
 		return true;
 	}
 
@@ -838,6 +911,7 @@ bool AACEEnvCellActor::TrySpawnOneStaticObject(UACEDatSubsystem* Dat, const FACE
 	Proc->LDMaxDrawDistance = 0.f;
 	Proc->SetCachedMaxDrawDistance(0.f);
 	StaticObjectMeshes.Add(Proc);
+	TrackHubFurniture(Proc, Stab.Id);
 	UE_LOG(LogTemp, Verbose, TEXT("ACEEnvStab: cell=0x%08X setup=0x%08X collide=0 sections=%d"),
 		EnvCellId, Stab.Id, Proc->GetNumSections());
 	return true;
@@ -868,8 +942,16 @@ void AACEEnvCellActor::QueueStaticObjects(const TArray<FACEDatStab>& StaticObjec
 
 bool AACEEnvCellActor::LoadEnvCell(int32 InEnvCellId, const FVector& LandblockOrigin, float InWorldScale)
 {
+	if (IsFacilityHub(EnvCellId)) ClearStaticObjects();
+	EndFacilityLight();
+	HubSlots.Reset();
+	bHubEnhanced = false;
+	bSconceHolderProfile = false;
+	FacilityWallSlots.Reset();
 	UnregisterCollisionCell(this);
 	EnvCellId = InEnvCellId;
+	const bool bTorchStudy = uint32(EnvCellId) == FacilityLightCell && FParse::Param(FCommandLine::Get(), TEXT("ACEFacilityTorches"));
+	bFacilityTorchSpill = bTorchStudy;
 	if (!GEnvCollisionCells.Contains(GetWorld()))
 	{
 		// Editor/test worlds can be collected without ever entering BeginPlay.
@@ -932,6 +1014,8 @@ bool AACEEnvCellActor::LoadEnvCell(int32 InEnvCellId, const FVector& LandblockOr
 	int32 VcCount = 0;
 	uint32 SampleSurf = 0;
 	TArray<UMaterialInterface*> SectionMaterials;
+	TArray<EACEHubFinish> HubFinishes;
+	const bool bHub = IsFacilityHub(EnvCellId);
 
 	auto EmitDrawSection = [&](const FACEBuiltMeshSection& Sec, bool bCeilingBucket)
 	{
@@ -960,6 +1044,10 @@ bool AACEEnvCellActor::LoadEnvCell(int32 InEnvCellId, const FVector& LandblockOr
 			TArray<FProcMeshTangent>(),
 			/*bCreateCollision*/ false);
 		SectionIsCeiling.Add(bCeilingBucket);
+		if (bHub) HubFinishes.Add(ClassifyHubSurface(Sec.SurfaceId, bCeilingBucket));
+		if (uint32(EnvCellId) == FacilityLightCell && !bCeilingBucket &&
+			(Sec.SurfaceId == 0x0800037Du || Sec.SurfaceId == 0x080070A0u))
+			FacilityWallSlots.Add(SectionIndex);
 		++SectionIndex;
 		UMaterialInterface* SecMat = Dat->GetOrCreateEnvCellMaterial(Sec.SurfaceId, Sec.bWrapTexture, !Mesh.CanSeeOutside());
 		if (SecMat)
@@ -1067,6 +1155,8 @@ bool AACEEnvCellActor::LoadEnvCell(int32 InEnvCellId, const FVector& LandblockOr
 		if (auto* Pool=GetWorld()->GetSubsystem<UACEEffectLightSubsystem>())
 		{
 			TArray<FACEEffectLightRequest> Fixtures;
+			const auto FlamePositions = bHub ? ACEFacilityTorch::GetFlamePositions(*Dat, Mesh, WorldScale) : TArray<FVector>();
+			const auto LanternPositions = bHub ? ACEFacilityLantern::GetLightPositions(*Dat, Mesh, WorldScale) : TArray<FVector>();
 			Fixtures.Reserve(Mesh.PointLights.Num());
 			for (const auto& Point : Mesh.PointLights)
 			{
@@ -1075,6 +1165,8 @@ bool AACEEnvCellActor::LoadEnvCell(int32 InEnvCellId, const FVector& LandblockOr
 				Light.Color = Point.Color;
 				Light.Intensity = Point.Intensity;
 				Light.Radius = Point.Radius;
+				Light.bFacilitySconce = FlamePositions.ContainsByPredicate([&](const FVector& P){ return P.Equals(Point.BlockPosition, .1); });
+				Light.bFacilityLantern = LanternPositions.ContainsByPredicate([&](const FVector& P){ return P.Equals(Point.BlockPosition, .1); });
 			}
 			Pool->SetCellLights(GetRootComponent(),MoveTemp(Fixtures));
 		}
@@ -1178,6 +1270,8 @@ bool AACEEnvCellActor::LoadEnvCell(int32 InEnvCellId, const FVector& LandblockOr
 	// Retail CEnvCell::init_static_objects runs when the cell is in the visible table,
 	// not when it is merely streamed. Queueing 20+ shops on outdoor load was the indoor
 	// hitch (HISMs + Setup cooks) and left furniture in rooms you had not entered.
+	for (int32 Slot = 0; Slot < HubFinishes.Num(); ++Slot) TrackHubSlot(CellMesh, Slot, HubFinishes[Slot]);
+	if (bHub && ACERuntimeOptions::EnhancedFacilityHub()) RefreshFacilityHub(true);
 	DeferredStaticObjects = Mesh.StaticObjects;
 	bStaticsQueued = false;
 	SetEnvCellHiddenInGame(true);

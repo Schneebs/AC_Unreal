@@ -6,6 +6,8 @@
 
 class UActorComponent;
 class UPointLightComponent;
+class UTextureLightProfile;
+class AACEEnvCellActor;
 struct FACEBuiltEnvCellMesh;
 
 /** A scene-light hint. Particle materials and simulation remain owned by their source. */
@@ -17,6 +19,8 @@ struct FACEEffectLightRequest
 	float Intensity = 10.f;
 	float Radius = 720.f;
 	bool bPortal = false;
+	bool bFacilitySconce = false;
+	bool bFacilityLantern = false;
 };
 
 /** One bounded scene-light pool per world, shared by particle and authored script lights. */
@@ -44,6 +48,7 @@ public:
 	int32 GetAllocatedLightCount() const { return LightPool.Num(); }
 	/** Public for deterministic fixtures; gameplay refreshes after actor/component ticks. */
 	void RefreshLights(float DeltaSeconds);
+	void InvalidateSelection() { bSelectionDirty = true; }
 
 private:
 	struct FSourceState
@@ -85,10 +90,14 @@ private:
 	void SelectLights(int32 Budget, const FVector* ViewPosition, float MaxDistance, const FACEBuiltEnvCellMesh* PlayerCell);
 	void UpdateSelectedLights(const FVector* ViewPosition, float MaxDistance, const FACEBuiltEnvCellMesh* PlayerCell);
 	UPointLightComponent* CreatePoolLight();
+	UTextureLightProfile* GetSconceProfile();
+	void UpdateProfiledRooms(TSet<TWeakObjectPtr<AACEEnvCellActor>> Active);
 	void OnWorldPostActorTick(UWorld* World, ELevelTick TickType, float DeltaSeconds);
 
 	TMap<TWeakObjectPtr<UActorComponent>, FSourceState> Sources;
 	UPROPERTY(Transient) TArray<TObjectPtr<UPointLightComponent>> LightPool;
+	UPROPERTY(Transient) TObjectPtr<UTextureLightProfile> SconceProfile;
+	TSet<TWeakObjectPtr<AACEEnvCellActor>> ProfiledRooms;
 	TArray<FLightKey> Assignments;
 	FDelegateHandle WorldPostActorTickHandle;
 	double ClockSeconds = 0;

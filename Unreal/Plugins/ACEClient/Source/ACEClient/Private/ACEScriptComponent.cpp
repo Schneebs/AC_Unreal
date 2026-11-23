@@ -9,6 +9,7 @@
 #include "ACEWorldEntityActor.h"
 #include "ACERegionSceneryActor.h"
 #include "ACEEnvCellActor.h"
+#include "ACEFacilityTorch.h"
 #include "ACEEffectLightSubsystem.h"
 #include "ACEPlayerController.h"
 #include "ACELandblockActor.h"
@@ -2408,6 +2409,7 @@ UProceduralMeshComponent* UACEScriptComponent::AcquireParticleMesh(uint32 GfxObj
 			}
 			if (UMaterialInstanceDynamic* Mid = EnsurePrivateMaterialInstance(Mesh, MaterialIndex))
 			{
+				if (Owner->ActorHasTag(ACEFacilityTorch::SoftGlowTag)) ACEFacilityTorch::FeatherGlow(*Dat, *Mid);
 				Mid->SetScalarParameterValue(TEXT("OpacityMul"), 1.f);
 				// Keep particle-mat EmissiveStrength (luminosity) — do not crush to 1.
 			}
@@ -2470,6 +2472,7 @@ bool UACEScriptComponent::EnsureParticleBatch(FActiveEmitter& Emitter)
 		auto* Mid = UMaterialInstanceDynamic::Create(Base, Batch);
 		Mid->CopyMaterialUniformParameters(Source);
 		Mid->SetScalarParameterValue(TEXT("OpacityMul"), 1.f);
+		if (Owner->ActorHasTag(ACEFacilityTorch::SoftGlowTag)) ACEFacilityTorch::FeatherGlow(*Dat, *Mid);
 		Mid->SetScalarParameterValue(TEXT("ParticleBrightness"), 1.f);
 		Batch->SetMaterial(I, Mid);
 	}
@@ -3078,9 +3081,13 @@ void UACEScriptComponent::TickParticleLights(bool bPresentationOnly)
 	}
 
 	TArray<FACEEffectLightRequest, TInlineAllocator<8>> Requests;
-	const bool bPortal = IsRetailPortalFxSetup(SetupId);
-	const bool bWielded = IsWieldedItemFx();
 	const auto* Entity = Cast<AACEWorldEntityActor>(GetOwner());
+	// The Dark has a distinct particle setup. Apply the Hub light profile
+	// without changing any of its particle facing, color, or opacity rules.
+	const bool bDarkHubPortal = SetupId == 0x02001A7Cu && Entity &&
+		ACERuntimeOptions::EnhancedFacilityHub() && AACEEnvCellActor::IsFacilityHub(Entity->GetLastAceCellId());
+	const bool bPortal = IsRetailPortalFxSetup(SetupId) || bDarkHubPortal;
+	const bool bWielded = IsWieldedItemFx();
 	const bool bMissile = Entity && (Entity->PhysicsState & ACEPhysicsState::Missile) != 0;
 	for (const FActiveEmitter& Emitter : ActiveEmitters)
 	{
@@ -3148,7 +3155,39 @@ void UACEScriptComponent::TickParticleLights(bool bPresentationOnly)
 		Request.Intensity = FMath::Min(12.f, 10.f + FMath::Sqrt(Strength) * 1.4f)
 			* FMath::Clamp(Strength / .2f, 0.f, 1.f);
 	}
-	if (!bPresentationOnly) Lights->SubmitParticles(this, Requests);
+	if (bPresentationOnly) return;
+	if (bPortal && Entity && ACERuntimeOptions::EnhancedFacilityHub() &&
+		AACEEnvCellActor::IsFacilityHub(Entity->GetLastAceCellId()) && Requests.IsEmpty())
+	{
+		// Several portal cards are additive without authored particle luminosity.
+		// Use a modest setup-colored light while their original animation is visible.
+		const auto* Visible = ActiveEmitters.FindByPredicate([](const FActiveEmitter& Emitter)
+		{
+			return !Emitter.bDegraded && !Emitter.Particles.IsEmpty();
+		});
+		if (Visible)
+		{
+			auto& Request = Requests.AddDefaulted_GetRef();
+			Request.EmitterId = Visible->InstanceId;
+			Request.bPortal = true;
+			Request.Position = Entity->GetActorLocation() + FVector::UpVector * 108.f;
+			Request.Intensity = 10.f;
+			Request.Radius = 505.f;
+			switch (SetupId)
+			{
+			case 0x020005D2u: Request.Color = FLinearColor(.16f, .35f, 1.f); break;
+			case 0x020005D3u: Request.Color = FLinearColor(.18f, 1.f, .34f); break;
+			case 0x020005D4u: Request.Color = FLinearColor(1.f, .38f, .08f); break;
+			case 0x020005D5u: Request.Color = FLinearColor(1.f, .14f, .17f); break;
+			case 0x020005D6u: Request.Color = FLinearColor(1.f, .79f, .27f); break;
+			case 0x020006F4u: Request.Color = FLinearColor(.81f, .90f, 1.f); break;
+			case 0x020008FDu: Request.Color = FLinearColor(.26f, .11f, .50f); break;
+			case 0x02001A7Cu: Request.Color = FLinearColor(.18f, .29f, .76f); break;
+			default: Request.Color = FLinearColor(.66f, .17f, 1.f); break;
+			}
+		}
+	}
+	Lights->SubmitParticles(this, Requests);
 }
 
 uint32 UACEScriptComponent::ResolveEmitterSlot(uint32 SlotId, uint32 SourcePlayScript) const

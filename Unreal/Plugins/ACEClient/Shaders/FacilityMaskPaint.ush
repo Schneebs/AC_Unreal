@@ -1,0 +1,54 @@
+#pragma once
+
+// Reconstruct a magnified paint edge from the colors on either side. Work in
+// display-like color space so the dark lid is weighted alongside the yellow eye.
+float3 ACEFacilityReadPaint(Texture2D Paint, SamplerState PaintSampler, float2 UV, float2 DX, float2 DY)
+{
+    return sqrt(max(Texture2DSampleGrad(Paint, PaintSampler, UV, DX, DY).rgb, 0.0));
+}
+
+float3 ACEFacilityRestorePaint(Texture2D Paint, SamplerState PaintSampler, float2 UV,
+    float3 Fine, float3 Previous, float Amount)
+{
+    uint W, H;
+    Paint.GetDimensions(W, H);
+    float2 Size = float2(W, H);
+    float2 DX = ddx(UV), DY = ddy(UV);
+    float Footprint = max(length(DX * Size), length(DY * Size));
+    float Close = Amount * (1.0 - smoothstep(.40, 1.05, Footprint));
+    if (Close <= 0.0) return Previous;
+
+    float2 Texel = rcp(Size);
+    float3 Left = ACEFacilityReadPaint(Paint, PaintSampler, UV - float2(Texel.x, 0), DX, DY);
+    float3 Right = ACEFacilityReadPaint(Paint, PaintSampler, UV + float2(Texel.x, 0), DX, DY);
+    float3 Up = ACEFacilityReadPaint(Paint, PaintSampler, UV - float2(0, Texel.y), DX, DY);
+    float3 Down = ACEFacilityReadPaint(Paint, PaintSampler, UV + float2(0, Texel.y), DX, DY);
+    const float3 Weights = float3(.2126, .7152, .0722);
+    float2 Gradient = float2(dot(Right - Left, Weights), dot(Down - Up, Weights));
+    float Magnitude = length(Gradient);
+    float2 Direction = Gradient / max(Magnitude, .001);
+    float2 Across = 1.55 * Texel * Direction;
+    float3 A = ACEFacilityReadPaint(Paint, PaintSampler, UV - Across, DX, DY);
+    float3 B = ACEFacilityReadPaint(Paint, PaintSampler, UV + Across, DX, DY);
+    float3 Center = sqrt(max(Fine, 0.0));
+    // Average along the contour to avoid tracing a staircase around each
+    // original texel. Across the edge, retain the pupil and eyelid separation.
+    float2 Along = .65 * Texel * float2(-Direction.y, Direction.x);
+    float3 AlongA = ACEFacilityReadPaint(Paint, PaintSampler, UV - Along, DX, DY);
+    float3 AlongB = ACEFacilityReadPaint(Paint, PaintSampler, UV + Along, DX, DY);
+    Center = .5 * Center + .25 * (AlongA + AlongB);
+    float3 Span = B - A;
+    float T = saturate(dot(Center - A, Span) / max(dot(Span, Span), .0001));
+    float SharpT = smoothstep(.17, .83, T);
+    float3 Restored = Center + Span * (SharpT - T) * smoothstep(.045, .20, Magnitude);
+    // Bound each channel to the sampled paint. High-contrast seams should
+    // narrow without growing a white or black halo.
+    Restored = clamp(Restored, min(Center, min(A, B)), max(Center, max(A, B)));
+    // Keep the surrounding mottled green paint softer than the facial outlines.
+    float X = abs(UV.x - .5) * 256.0, Y = UV.y * 64.0;
+    float Orbit = 1.0 - smoothstep(.78, 1.20, length(float2((X-18.0)/18.0, (Y-36.0)/11.0)));
+    float Brow = (1.0-smoothstep(3.0, 7.0, abs(Y-(28.5-.73*X+.012*X*X)))) * (1.0-smoothstep(20.0, 31.0, X));
+    float Mouth = (1.0-smoothstep(3.5, 8.0, abs(Y-50.0))) * (1.0-smoothstep(22.0, 36.0, X));
+    float Weight = lerp(.27, 1.0, max(Orbit, max(Brow, Mouth)));
+    return lerp(Previous, Restored * Restored, Close * Weight);
+}

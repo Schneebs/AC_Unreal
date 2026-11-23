@@ -64,6 +64,13 @@ bool FACEDatIntegrityTest::RunTest(const FString&)
     TestEqual(TEXT("Resource length"), Content.Num(), 4);
     if (Content.Num() == 4) TestEqual(TEXT("Resource contents"), Content[0], uint8(0x78));
 
+    FMemory::Memset(Bytes.GetData() + SectorSize + 4, 0xCD, 62 * sizeof(uint32));
+    TestTrue(TEXT("Rewritten leaf with filled child slots opens"), Open(Bytes));
+    TestTrue(TEXT("Resource in rewritten leaf reads"), Database.ReadFile(0x01000001, Content));
+    if (Content.Num() == 4) TestEqual(TEXT("Rewritten leaf resource contents"), Content[0], uint8(0x78));
+    WriteU32(Bytes, SectorSize + 8, SectorSize * 2);
+    Reject(TEXT("Mixed marker and child offset is not a leaf"), Bytes, false);
+
     Bytes = MakeDat();
     WriteU32(Bytes, SectorSize + 4, SectorSize);
     Reject(TEXT("Self-referencing root fails without recursion"), Bytes, true);

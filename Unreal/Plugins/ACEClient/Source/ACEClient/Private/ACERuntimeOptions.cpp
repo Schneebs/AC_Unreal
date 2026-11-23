@@ -5,6 +5,7 @@
 #include "Engine/UserInterfaceSettings.h"
 #include "Engine/World.h"
 #include "ACEEnvCellActor.h"
+#include "ACECharacterAppearanceComponent.h"
 #include "ACEDatSubsystem.h"
 #include "ACETerrainPresenterComponent.h"
 #include "Dat/ACEWorldTextureMipProvider.h"
@@ -19,10 +20,12 @@ namespace
  float AmbientGain=1.f,EffectsGain=1.f;
  int32 AppliedDynamicLightingQuality=2;
  bool bUniformDungeonLighting=false;
+ bool bEnhancedFacilityHub=false;
  bool bLegionsSky=false;
 }
 int32 DynamicLightingQuality() { return AppliedDynamicLightingQuality; }
 bool UniformDungeonLighting() { return bUniformDungeonLighting; }
+bool EnhancedFacilityHub() { return bEnhancedFacilityHub; }
 bool LegionsSky() { return bLegionsSky; }
 float Get(const TCHAR* Key)
 {
@@ -80,13 +83,23 @@ void Apply()
   for(TObjectIterator<UACEDatSubsystem> It;It;++It)
    if(IsValid(*It) && !It->IsTemplate()) It->RefreshDungeonLighting();
  }
- if(AppliedDynamicLightingQuality!=LightingQuality || bUniformChanged)
+ const bool bHub=Get(TEXT("EnhancedFacilityHub"))>.5f;
+ const bool bHubChanged=bHub!=bEnhancedFacilityHub;
+ bEnhancedFacilityHub=bHub;
+ if(bHubChanged || (bUniformChanged && bHub))
+  for(TObjectIterator<UACECharacterAppearanceComponent> It;It;++It)
+   if(IsValid(*It) && It->GetWorld() && It->GetWorld()->IsGameWorld()) It->RefreshFacilityDoorFinish(bHub);
+ if(AppliedDynamicLightingQuality!=LightingQuality || bUniformChanged || bHubChanged)
  {
   AppliedDynamicLightingQuality=LightingQuality;
   // Loaded rooms do not tick. Refresh only on preference changes; newly
   // loaded rooms apply the same preference when creating their lights.
   for(TObjectIterator<AACEEnvCellActor> It;It;++It)
-   if(IsValid(*It) && It->GetWorld() && It->GetWorld()->IsGameWorld()) It->RefreshLightingOptions();
+   if(IsValid(*It) && It->GetWorld() && It->GetWorld()->IsGameWorld())
+   {
+    It->RefreshLightingOptions();
+    if (bHubChanged || (bUniformChanged && bHub)) It->RefreshFacilityHub(bHub);
+   }
  }
  // Keep the existing neutral transfer function; brightness now adjusts the
  // final world image rather than bending gamma while leaving whites at full intensity.

@@ -27,6 +27,7 @@ Saved/
 !/Content/ACE/
 /Content/ACE/*
 !/Content/ACE/RuntimeMaterials/
+!/Content/ACE/FacilityTest/
 /diag/*
 !/diag/UIInventory/
 /PackagedVR/

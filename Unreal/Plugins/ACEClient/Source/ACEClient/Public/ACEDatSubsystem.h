@@ -19,6 +19,7 @@
 class UProceduralMeshComponent;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
+enum class EACEHubFinish : uint8;
 class UMaterialInstanceConstant;
 class UStaticMesh;
 class UStaticMeshComponent;
@@ -164,6 +165,7 @@ public:
 	 * Requires FindSetupMesh Ready. Used by HISM scenery / EnvCell statics.
 	 */
 	UStaticMesh* GetOrCreateSetupStaticMesh(uint32 SetupId, float WorldScale = 1.f, bool bEnableCollision = true, int32 PlacementId = 0, bool bParticleGfx = false, bool bStencilHoleClip = false, bool bOutdoorLit = false, bool bPhysicsCollisionOnly = false);
+	UStaticMesh* GetOrCreateFacilityFurnitureMesh(UStaticMesh& Stock, float WorldScale, uint32 SetupId);
 	/** Particle GfxObj → shared UStaticMesh (HW cube shrink + particle materials, no collision). */
 	UStaticMesh* GetOrCreateParticleStaticMesh(uint32 GfxObjId, float WorldScale);
 	/**
@@ -511,6 +513,9 @@ public:
 	TArray<UMaterialInterface*> GetRuntimeMaterialParents();
 	/** Shared world fog; per-material FogAmount still opts interiors/previews out. */
 	UMaterialParameterCollection* GetRuntimeFogCollection() const;
+#if WITH_EDITOR
+	void SampleFauxWaterFootsteps(const FVector& Feet, bool bGrounded, const AActor* Walker = nullptr);
+#endif
 	UMaterialParameterCollection* GetRuntimePortalCollection() const;
 	UMaterialParameterCollection* GetRuntimeFarSceneryCollection() const;
 	/** Dedicated far-object coverage; near scenery retains its original opaque/cutout material. */
@@ -545,6 +550,9 @@ public:
 	UMaterialInterface* CreateExaminationMaterial(UMaterialInterface* Source, UObject* Outer);
 	UMaterialInterface* GetUniformInteriorMaterial(UMaterialInterface* Source);
 	UMaterialInterface* GetDungeonObjectMaterial(UMaterialInterface* Source);
+	enum class EFacilitySurface { Stone, Wood, Armor };
+	UMaterialInstanceDynamic* CreateFacilityLightMaterial(UMaterialInterface* Source, EFacilitySurface Surface, UObject* Outer);
+	UMaterialInstanceDynamic* GetFacilityHubMaterial(UMaterialInterface* Source, EACEHubFinish Finish);
 	UMaterialInterface* GetWorldObjectMaterial(UMaterialInterface* Source);
 	void UpdateWorldObjectLighting(UMaterialInstanceDynamic* Material, bool bInterior, bool bEnclosed = false);
 	/** Land cell TexMerge bake → MID (cached by PCode). */
@@ -1031,6 +1039,18 @@ private:
 	// Visible components own these resources. Cache lookup must not retain every
 	// terrain blend or appearance encountered during a long portal/travel session.
 	TMap<uint32, TWeakObjectPtr<UMaterialInstanceDynamic>> LandMaterialCache;
+#if WITH_EDITORONLY_DATA
+	TArray<uint8> FauxWaterMask;
+#endif
+#if WITH_EDITOR
+	FVector LastWaterSample = FVector::ZeroVector;
+	FVector LastWaterStep = FVector::ZeroVector;
+	double LastWaterStepTime = -1.;
+	TWeakObjectPtr<const AActor> WaterWalker;
+	bool bHasWaterSample = false;
+	int32 NextWaterStep = 0;
+	TArray<FLinearColor> WaterSteps;
+#endif
 	float WorldEmissiveScale = 0.14f;
 	FLinearColor WorldAmbientTint = FLinearColor::White;
 	float SceneryEmissiveScale = 0.65f;
@@ -1059,6 +1079,8 @@ private:
 	UMaterialInterface* EnsureFarSceneryMaterialBase(uint8 Kind);
 	enum class EObjectLightEnvironment : uint8 { Outdoors, Interior, Dungeon };
 	TMap<TWeakObjectPtr<UMaterialInstanceDynamic>, EObjectLightEnvironment> WorldLightingInstances;
+	TMap<TPair<TWeakObjectPtr<UMaterialInterface>, EACEHubFinish>, TWeakObjectPtr<UMaterialInstanceDynamic>> HubMaterials;
+	UPROPERTY(Transient) TMap<TObjectPtr<UStaticMesh>, TObjectPtr<UStaticMesh>> FacilityFurnitureMeshes;
 
 	UPROPERTY(Transient)
 	TMap<uint64, TObjectPtr<UTexture2D>> ResolvedTextureCache;

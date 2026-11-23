@@ -1,0 +1,412 @@
+#if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
+#include "ACEOutdoorBushStudy.h"
+#include "ACEOutdoorStudy.h"
+#include "ACEOutdoorVegetation.h"
+#include "ACEDatSubsystem.h"
+#include "ACELandblockActor.h"
+#include "AssetCompilingManager.h"
+#include "Async/TaskGraphInterfaces.h"
+#include "Components/DirectionalLightComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Components/SceneCaptureComponent2D.h"
+#include "Components/SkyAtmosphereComponent.h"
+#include "Dat/ACELandblockMeshBuilder.h"
+#include "Engine/DirectionalLight.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "Engine/World.h"
+#include "ImageUtils.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/CommandLine.h"
+#include "Misc/FileHelper.h"
+#include "Misc/ScopeExit.h"
+#include "ProceduralMeshComponent.h"
+#include "RenderingThread.h"
+#include "ShaderCompiler.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEOutdoorCatalogTest, "ACE.Rendering.OutdoorCatalog",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FACEOutdoorCatalogTest::RunTest(const FString&)
+{
+	FString Directory, Output;
+	if (!FParse::Value(FCommandLine::Get(), TEXT("RetailDatDir="), Directory) ||
+		!FParse::Value(FCommandLine::Get(), TEXT("ACEOutdoorCaptureDir="), Output)) return true;
+	IFileManager::Get().MakeDirectory(*Output, true);
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(true)
+		.CreateNavigation(false).CreateAISystem(false);
+	auto* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	auto& Context = GEngine->CreateNewWorldContext(EWorldType::Game);
+	auto* GI = NewObject<UGameInstance>(GEngine);
+	World->SetGameInstance(GI);
+	Context.OwningGameInstance = GI;
+	Context.SetCurrentWorld(World);
+	GI->Init();
+	ON_SCOPE_EXIT { GI->Shutdown(); GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
+	auto* Dat = GI->GetSubsystem<UACEDatSubsystem>();
+	if (!TestTrue(TEXT("Loads stock outdoor DATs"), Dat->LoadDatDirectory(Directory))) return false;
+
+	auto* Sun = World->SpawnActor<ADirectionalLight>();
+	Sun->SetActorRotation(FRotator(-38., -150., 0.));
+	Sun->GetComponent()->SetMobility(EComponentMobility::Movable);
+	Sun->GetComponent()->SetIntensity(3.8f);
+	Sun->GetComponent()->SetAtmosphereSunLight(true);
+	World->SpawnActor<ASkyAtmosphere>();
+	auto* Fill = World->SpawnActor<ADirectionalLight>();
+	Fill->SetActorRotation(FRotator(-58., 20., 0.));
+	Fill->GetComponent()->SetMobility(EComponentMobility::Movable);
+	Fill->GetComponent()->SetIntensity(1.65f);
+	Fill->GetComponent()->SetCastShadows(false);
+
+	auto* Camera = NewObject<USceneCaptureComponent2D>(World->SpawnActor<AActor>());
+	auto* Target = NewObject<UTextureRenderTarget2D>(Camera);
+	Target->InitAutoFormat(820, 536);
+	Camera->TextureTarget = Target;
+	Camera->CaptureSource = SCS_FinalColorLDR;
+	Camera->bCaptureEveryFrame = false;
+	Camera->bCaptureOnMovement = false;
+	Camera->FOVAngle = 52.f;
+	Camera->PostProcessSettings.bOverride_AutoExposureMethod = true;
+	Camera->PostProcessSettings.AutoExposureMethod = AEM_Manual;
+	Camera->PostProcessSettings.bOverride_AutoExposureBias = true;
+	Camera->PostProcessSettings.AutoExposureBias = 1.f;
+	Camera->PostProcessSettings.bOverride_AutoExposureApplyPhysicalCameraExposure = true;
+	Camera->PostProcessSettings.AutoExposureApplyPhysicalCameraExposure = false;
+	Camera->RegisterComponentWithWorld(World);
+	auto Save = [&](const FString& Name, const FVector& Eye, const FVector& Focus)
+	{
+		++GFrameCounter;
+		Camera->SetWorldLocationAndRotation(Eye, (Focus - Eye).Rotation());
+		World->SendAllEndOfFrameUpdates();
+		Camera->CaptureScene();
+		FlushRenderingCommands();
+		TArray<FColor> Pixels;
+		if (!Target->GameThread_GetRenderTargetResource()->ReadPixels(Pixels)) return false;
+		for (auto& Pixel : Pixels) Pixel.A = 255;
+		TArray64<uint8> PNG;
+		FImageUtils::PNGCompressImageArray(820, 536, Pixels, PNG);
+		return FFileHelper::SaveArrayToFile(PNG, *(Output / (Name + TEXT(".png"))));
+	};
+	auto ToWorld = [](const AACELandblockActor& Block, const FVector& Location)
+	{
+		return Block.GetActorLocation() + FACEPosition::AceVectorToUnreal(Location, 100.f);
+	};
+
+	if (ACEOutdoorStudy::IsGroundStudy())
+	{
+		const bool bMeadowCloseup = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowCloseup"));
+		const bool bGrassBudgetCheck = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorGrassBudgetCheck"));
+		// One stock landblock with authored samples of each DAT type or road overlay.
+		const struct { uint8 Type; uint16 Block; uint8 Primary = 0xff; uint8 Secondary = 0xff; } Sites[] = {
+			{0x00,0xF85D}, {0x01,0xEA45}, {0x02,0xB7C3}, {0x03,0xF3DA},
+			{0x04,0x0E07}, {0x05,0x2CC3}, {0x06,0xCAEC}, {0x07,0x3E20},
+			{0x08,0xD864}, {0x09,0xEA30}, {0x0A,0xF9DB}, {0x0B,0xCCE0},
+			{0x0C,0xAC6E}, {0x0D,0xB074}, {0x0E,0xDB2D}, {0x0F,0xC0CE},
+			{0x10,0xB2AD}, {0x11,0x9FBF}, {0x12,0xC8EA}, {0x13,0xC692}, {0x14,0xFEFE},
+			{0x15,0xF981}, {0x16,0x0D07}, {0x17,0xCDE2}, {0x18,0x2AEF}, {0x19,0x0908},
+			{0x1A,0xBBC7}, {0x1B,0x4AF2}, {0x1C,0xD4DF}, {0x1D,0x19BF},
+			{0x1E,0x23B8}, {0x1F,0xF930}, {0x20,0x33D9},
+			{0x21,0x4BE3,0x03,0x09}, // Lush grass to patchy grass.
+			{0x22,0xF3DA,0x03,0x20}, // Authored road through lush grass.
+			{0x23,0x1034,0x12,0x0A}, // Sand to shallow sea.
+			{0x24,0xA1A3,0x01},     // Grassland reported as too sparse.
+			{0x25,0x0F33,0x12}      // Shallow sea at the Ayan study's western edge.
+		};
+		bool bFoundGroundCover = false, bFoundRocks = false;
+		for (const auto& Site : Sites)
+		{
+			if ((bMeadowCloseup || bGrassBudgetCheck) && Site.Type != 0x24) continue;
+			const uint32 Id = uint32(Site.Block) << 16;
+			const auto* Land = Dat->GetOrBuildLandblockMesh(Id, 100.f);
+			if (!TestTrue(FString::Printf(TEXT("Loads stock terrain sample %02X"), Site.Type), Land && Land->bHasTerrain))
+				continue;
+			int32 Best = -1, CellX = 0, CellY = 0;
+			const uint8 Primary = Site.Primary == 0xff ? Site.Type : Site.Primary;
+			auto Matches = [](uint16 Sample, uint8 Type)
+			{
+				return Type == 0x20 ? (Sample & 3) != 0 : ((Sample >> 2) & 31) == Type;
+			};
+			for (int32 X = 0; X < 8; ++X)
+				for (int32 Y = 0; Y < 8; ++Y)
+				{
+					int32 Matched = 0, Secondary = 0;
+					for (int32 DX = 0; DX <= 1; ++DX)
+						for (int32 DY = 0; DY <= 1; ++DY)
+						{
+							const uint16 Sample = Land->Terrain[(X + DX) * 9 + Y + DY];
+							Matched += Matches(Sample, Primary);
+							Secondary += Matches(Sample, Site.Secondary);
+						}
+					const int32 Mixed = Site.Secondary == 0x20 ? FMath::Min(Secondary, 4 - Secondary) : Secondary;
+					const int32 Count = Site.Secondary == 0xff ? Matched : FMath::Min(Matched, Mixed);
+					const int32 Score = Count * 32 - FMath::Abs(X * 2 - 7) - FMath::Abs(Y * 2 - 7);
+					if (Count && Score > Best) { Best = Score; CellX = X; CellY = Y; }
+				}
+			if (!TestTrue(FString::Printf(TEXT("Finds the authored ground type %02X"), Site.Type), Best > 0))
+				continue;
+			auto* Block = World->SpawnActor<AACELandblockActor>();
+			if (Block->LoadLandblock(Id, 100.f, false))
+			{
+				TArray<AACELandblockActor*> VisibleBlocks{ Block };
+				if (Site.Type == 0x23 || Site.Type == 0x25)
+				{
+					for (int32 Y = -1; Y <= 1; ++Y)
+						for (int32 X = -1; X <= 1; ++X)
+						{
+							if (!X && !Y) continue;
+							const uint32 NeighborId = (uint32(int32(Id >> 24) + X) << 24) |
+								(uint32(int32((Id >> 16) & 255) + Y) << 16);
+							const auto* NeighborLand = Dat->GetOrBuildLandblockMesh(NeighborId, 100.f);
+							if (!NeighborLand || !NeighborLand->bHasTerrain) continue;
+							auto* Neighbor = World->SpawnActor<AACELandblockActor>();
+							if (Neighbor->LoadLandblock(NeighborId, 100.f, false)) VisibleBlocks.Add(Neighbor);
+							else Neighbor->Destroy();
+						}
+				}
+				TArray<UMaterialInstanceDynamic*> Materials;
+				for (const auto* Visible : VisibleBlocks)
+				{
+					for (int32 Slot = 0; Slot < Visible->TerrainMesh->GetNumMaterials(); ++Slot)
+					{
+						auto* MID = Cast<UMaterialInstanceDynamic>(Visible->TerrainMesh->GetMaterial(Slot));
+						float Enabled = 0.f;
+						if (MID && MID->GetScalarParameterValue(TEXT("OutdoorGroundStudy"), Enabled) && Enabled > 0.f)
+							Materials.AddUnique(MID);
+					}
+				}
+				if (TestTrue(FString::Printf(TEXT("Loads terrain weights for %02X"), Site.Type), !Materials.IsEmpty()))
+				{
+					FVector Focus(CellX * 24. + 12., CellY * 24. + 12., 0.);
+					FVector Eye(Focus.X + (CellX >= 4 ? 9. : -9.), Focus.Y - 8., 0.);
+					if (Site.Type == 0x21) Eye = FMath::Lerp(Focus, Eye, .66);
+					float Floor = 0.f, EyeFloor = 0.f;
+					FACELandblockMeshBuilder::SampleHeightAc(*Land, Focus.X, Focus.Y, Floor);
+					FACELandblockMeshBuilder::SampleHeightAc(*Land, Eye.X, Eye.Y, EyeFloor);
+					Focus.Z = Floor;
+					Eye.Z = FMath::Max(Floor, EyeFloor) + (Site.Type == 0x21 ? 2.35 : 3.5);
+					if (Site.Type == 0x23)
+					{
+						Eye = FVector(75., 174., 7.5);
+						Focus = FVector(56., 178., 0.);
+					}
+					else if (Site.Type == 0x24)
+					{
+						Eye = FVector(55.43, 100.11, 95.5);
+						Focus = FVector(60., 107., 91.8);
+					}
+					else if (Site.Type == 0x25)
+					{
+						Eye = FVector(6.22, 139.51, 4.2);
+						Focus = FVector(0., 147., 0.);
+					}
+					const FVector EyeWorld = ToWorld(*Block, Eye), FocusWorld = ToWorld(*Block, Focus);
+					ACEOutdoorVegetation::BuildForView(*Block, *Dat, EyeWorld);
+					TArray<UProceduralMeshComponent*> Decoration;
+					int32 CoverTriangles = 0, RockTriangles = 0;
+					for (auto* Mesh : TInlineComponentArray<UProceduralMeshComponent*>(Block))
+					{
+						const bool bGroundCover = Mesh->ComponentHasTag(TEXT("ACEOutdoorGroundVegetation"));
+						const bool bRocks = Mesh->ComponentHasTag(TEXT("ACEOutdoorGroundRocks"));
+						if (!bGroundCover && !bRocks) continue;
+						TestTrue(TEXT("Decorative relief is outside the collision path"),
+							Mesh->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
+						bFoundGroundCover |= bGroundCover;
+						bFoundRocks |= bRocks;
+						for (int32 Section = 0; Section < Mesh->GetNumSections(); ++Section)
+							if (const auto* Geometry = Mesh->GetProcMeshSection(Section))
+								(bRocks ? RockTriangles : CoverTriangles) += Geometry->ProcIndexBuffer.Num() / 3;
+						Decoration.Add(Mesh);
+					}
+					AddInfo(FString::Printf(TEXT("Outdoor relief %02X: %d ground cover triangles, %d stone triangles"),
+						Site.Type, CoverTriangles, RockTriangles));
+					FAssetCompilingManager::Get().FinishAllCompilation();
+					if (bGrassBudgetCheck)
+					{
+						if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+						ACEOutdoorVegetation::Clear(*Block);
+						ACEOutdoorVegetation::Attach(*Block, *Dat);
+						auto* Vegetation = Block->FindComponentByClass<UACEOutdoorVegetationComponent>();
+						if (!TestNotNull(TEXT("Attaches gameplay vegetation streaming"), Vegetation)) return false;
+						for (int32 Frame = 0; Frame < 64; ++Frame)
+						{
+							++GFrameCounter;
+							Vegetation->UpdateForView(EyeWorld, 1);
+						}
+						int32 StreamedTriangles = 0;
+						for (auto* Mesh : TInlineComponentArray<UProceduralMeshComponent*>(Block))
+							if (Mesh->ComponentHasTag(TEXT("ACEOutdoorGroundVegetation")))
+								if (const auto* Section = Mesh->GetProcMeshSection(0))
+									StreamedTriangles += Section->ProcIndexBuffer.Num() / 3;
+						AddInfo(FString::Printf(TEXT("A1A3 grass budget: %d streamed triangles / %d with full detail"),
+							StreamedTriangles, CoverTriangles));
+						TestTrue(TEXT("Runtime grass remains visible and sheds distant clover detail"),
+							StreamedTriangles > 0 && StreamedTriangles < CoverTriangles);
+						return !HasAnyErrors();
+					}
+					if (bMeadowCloseup)
+					{
+						if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+						TArray<FVector> Fescue, Clover, Plantain;
+						for (auto* Mesh : Decoration)
+						{
+							const auto Collect = [&](int32 Section, int32 VerticesPerPlant, TArray<FVector>& Plants)
+							{
+								if (const auto* Data = Mesh->GetProcMeshSection(Section))
+									for (int32 I = 0; I < Data->ProcVertexBuffer.Num(); I += VerticesPerPlant)
+									{
+										const FVector P = Mesh->GetComponentTransform().TransformPosition(Data->ProcVertexBuffer[I].Position);
+										if (FVector::DistSquared2D(P, EyeWorld) < FMath::Square(700.)) Plants.Add(P);
+									}
+							};
+							Collect(1, 25, Fescue);
+							Collect(2, 128, Clover);
+							Collect(3, 45, Plantain);
+						}
+						double BestScore = TNumericLimits<double>::Max();
+						FVector ChosenClover, ChosenFescue, ChosenPlantain;
+						for (const FVector& C : Clover)
+							for (const FVector& F : Fescue)
+							{
+								const double Distance = FVector::Dist2D(C, F);
+								if (Distance < 30. || Distance > 98.) continue;
+								for (const FVector& W : Plantain)
+								{
+									const double WeedDistance = FVector::Dist2D(C, W);
+									if (WeedDistance < 30. || WeedDistance > 112.) continue;
+									const double Score = FMath::Abs(Distance - 54.) + .6 * FMath::Abs(WeedDistance - 73.) +
+										.06 * FVector::Dist2D(C, EyeWorld);
+									if (Score >= BestScore) continue;
+									BestScore = Score;
+									ChosenClover = C;
+									ChosenFescue = F;
+									ChosenPlantain = W;
+								}
+							}
+						if (!TestTrue(TEXT("Finds a nearby patch with fescue, clover and plantain"), BestScore < TNumericLimits<double>::Max()))
+							return false;
+						const FVector Center = (ChosenClover + ChosenFescue + ChosenPlantain) / 3.;
+						const FVector Between = (ChosenFescue - ChosenClover).GetSafeNormal2D();
+						const FVector Across(-Between.Y, Between.X, 0.);
+						const double Side = FVector::DotProduct(ChosenPlantain - Center, Across) < 0. ? 1. : -1.;
+						const FVector CloseEye = Center + Side * Across * 145. + FVector(0., 0., 98.);
+						const FVector CloseFocus = Center + FVector(0., 0., 11.);
+						Camera->FOVAngle = 53.f;
+						World->Tick(LEVELTICK_All, 1.f / 60.f);
+						Camera->SetWorldLocationAndRotation(CloseEye, (CloseFocus - CloseEye).Rotation());
+						World->SendAllEndOfFrameUpdates();
+						Camera->CaptureScene();
+						FlushRenderingCommands();
+						if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+						for (int32 Pass = 0; Pass < 2; ++Pass)
+						{
+							for (auto* Mesh : Decoration)
+								for (int32 Section = 1; Section < Mesh->GetNumSections(); ++Section)
+									Mesh->SetMeshSectionVisible(Section, Pass != 0);
+							TestTrue(TEXT("Captures the same A1A3 patch with meadow plants toggled"),
+								Save(FString::Printf(TEXT("Meadow-close-%d"), Pass), CloseEye, CloseFocus));
+							TestTrue(TEXT("Captures a tighter view of the same clover and fescue"),
+								Save(FString::Printf(TEXT("Meadow-detail-%d"), Pass),
+									ChosenClover + Side * Across * 76. + FVector(0., 0., 64.),
+									FMath::Lerp(ChosenClover, ChosenFescue, .32) + FVector(0., 0., 12.)));
+						}
+						return !HasAnyErrors();
+					}
+					auto SetEnabled = [&](bool bEnabled)
+					{
+						for (auto* MID : Materials) MID->SetScalarParameterValue(TEXT("OutdoorGroundStudy"), bEnabled ? 1.f : 0.f);
+						if (Site.Type == 0x25 && ACEOutdoorStudy::IsWaterDepthStudy())
+							for (auto* MID : Materials) MID->SetScalarParameterValue(TEXT("OutdoorStudy"), bEnabled ? 1.f : 0.f);
+						for (auto* Mesh : Decoration) Mesh->SetVisibility(bEnabled);
+					};
+					for (int32 Pass = 0; Pass < 2; ++Pass)
+					{
+						SetEnabled(Pass != 0);
+						TestTrue(TEXT("Captures ground comparison"), Save(
+							FString::Printf(TEXT("Ground-%02X-%d"), Site.Type, Pass), EyeWorld, FocusWorld));
+					}
+					if ((Site.Type == 0x21 || Site.Type == 0x23) &&
+						FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorReliefClips")))
+					{
+						for (int32 Frame = 0; Frame < 24; ++Frame)
+						{
+							World->Tick(LEVELTICK_All, 1.f / 15.f);
+							const FVector Move(0., (Frame - 12) * 17., 0.);
+							for (int32 Pass = 0; Pass < 2; ++Pass)
+							{
+								SetEnabled(Pass != 0);
+								TestTrue(TEXT("Captures the matched outdoor motion"),
+									Save(FString::Printf(TEXT("Motion-%02X-%d-%02d"), Site.Type, Pass, Frame),
+										EyeWorld + Move, FocusWorld + Move));
+							}
+						}
+					}
+				}
+				for (auto* Visible : VisibleBlocks)
+					if (Visible != Block) Visible->Destroy();
+			}
+			else AddError(FString::Printf(TEXT("Could not load terrain actor for %04X"), Site.Block));
+			Block->Destroy();
+		}
+		TestTrue(TEXT("Stock vegetated terrain generated visible ground cover"), bFoundGroundCover);
+		TestTrue(TEXT("Stock rocky terrain generated embedded stones"), bFoundRocks);
+	}
+
+	if (ACEOutdoorBushStudy::IsEnabled())
+	{
+		Sun->SetActorRotation(FRotator(-32., 110., 0.));
+		Fill->SetActorRotation(FRotator(-42., -45., 0.));
+		Fill->GetComponent()->SetIntensity(3.3f);
+		Camera->FOVAngle = 48.f;
+		struct FBushShot { const TCHAR* Name; FVector Eye; FVector Focus; };
+		const FBushShot Hoshino[] = {
+			{TEXT("Purple"), FVector(110.6, 111.95, 79.40), FVector(112.29, 114.60, 77.45)},
+			{TEXT("Yellow"), FVector(79.5, 120.65, 80.0), FVector(80.76, 122.70, 78.72)},
+			{TEXT("Pink"), FVector(51.6, 64.05, 85.25), FVector(52.71, 66.36, 84.0)}
+		};
+		const FBushShot Woody[] = {
+			{TEXT("Woody"), FVector(124.05, 101.65, 19.38), FVector(125.44, 104.16, 18.0)}
+		};
+		auto CaptureBushes = [&](uint32 Id, TConstArrayView<FBushShot> Shots)
+		{
+			if (!Dat->GetOrBuildLandblockMesh(Id, 100.f)) return false;
+			auto* Block = World->SpawnActor<AACELandblockActor>();
+			ON_SCOPE_EXIT { Block->Destroy(); };
+			if (!TestTrue(TEXT("Loads the stock shrub site"), Block->LoadLandblock(Id, 100.f, true))) return false;
+			Block->SceneryPerTick = 64;
+			for (int32 Frame = 0; Frame < 550 && !Block->IsSceneryComplete(); ++Frame)
+			{
+				++GFrameCounter;
+				Dat->Tick(1.f / 60.f);
+				Block->Tick(1.f / 60.f);
+				FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+				FPlatformProcess::SleepNoStats(.005f);
+			}
+			FAssetCompilingManager::Get().FinishAllCompilation();
+			TInlineComponentArray<UInstancedStaticMeshComponent*> Instances(Block);
+			TMap<UMaterialInstanceDynamic*, float> Bushes;
+			for (auto* Instance : Instances)
+				for (int32 Slot = 0; Slot < Instance->GetNumMaterials(); ++Slot)
+				{
+					auto* MID = Cast<UMaterialInstanceDynamic>(Instance->GetMaterial(Slot));
+					float Species = 0.f;
+					if (MID && MID->GetScalarParameterValue(ACEOutdoorBushStudy::SpeciesParameter, Species) && Species > 0.f)
+						Bushes.Add(MID, Species);
+				}
+			if (!TestTrue(TEXT("Stock bush instances received species shading"), !Bushes.IsEmpty())) return false;
+			for (int32 Pass = 0; Pass < 2; ++Pass)
+			{
+				for (const auto& Pair : Bushes)
+					Pair.Key->SetScalarParameterValue(ACEOutdoorBushStudy::SpeciesParameter, Pass ? Pair.Value : 0.f);
+				for (const auto& Shot : Shots)
+					TestTrue(TEXT("Captures the matched bush comparison"), Save(
+						FString::Printf(TEXT("Bush-%s-%d"), Shot.Name, Pass),
+						ToWorld(*Block, Shot.Eye), ToWorld(*Block, Shot.Focus)));
+			}
+			return true;
+		};
+		if (!CaptureBushes(ACEOutdoorStudy::DefaultBlock, Hoshino) || !CaptureBushes(0x0E340000u, Woody)) return false;
+	}
+	return true;
+}
+#endif

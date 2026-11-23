@@ -1,0 +1,292 @@
+#ifndef ACE_OUTDOOR_GROUND_SURFACES
+#define ACE_OUTDOOR_GROUND_SURFACES
+
+struct FACEOutdoorGroundProfile
+{
+	float4 Pattern; // Clumps, ridges, stones, fractures.
+	float3 Details; // Grain, hollow pockets, broad bed height.
+	float4 Finish;  // Color contrast, relief in cm, roughness, specular.
+};
+
+// LandDefs.TerrainType order from the stock RegionDesc TerrainDesc catalog.
+// IDs sharing a texture can have distinct finishes. Water has zero strength here.
+static const FACEOutdoorGroundProfile ACEOutdoorGroundProfiles[33] =
+{
+	{float4(.32, .16, .75, .54), float3(.22, .09, 1.35), float4(.44, 12.0, .88, .07)}, // 0x00 BarrenRock
+	{float4(.87, .06, .03, .00), float3(.16, .23, 1.06), float4(.48, 7.2, .96, .025)}, // 0x01 Grassland
+	{float4(.16, .24, .00, .68), float3(.04, .10, .78), float4(.23, 4.0, .38, .25)}, // 0x02 Ice
+	{float4(1.13, .04, .00, .00), float3(.22, .14, 1.13), float4(.53, 8.0, .94, .035)}, // 0x03 LushGrass
+	{float4(.94, .14, .00, .00), float3(.12, .64, 1.23), float4(.48, 8.7, .77, .12)}, // 0x04 MarshSparseSwamp
+	{float4(.39, .19, .04, .13), float3(.09, .86, 1.08), float4(.46, 8.4, .68, .15)}, // 0x05 MudRichDirt
+	{float4(.20, .22, .41, .86), float3(.13, .17, 1.12), float4(.43, 9.1, .71, .16)}, // 0x06 ObsidianPlain
+	{float4(.29, .17, .26, .11), float3(.38, .32, .83), float4(.43, 6.2, .94, .035)}, // 0x07 PackedDirt
+	{float4(.67, .15, .34, .22), float3(.43, .30, 1.02), float4(.47, 7.8, .90, .06)}, // 0x08 PatchyDirt
+	{float4(.97, .09, .17, .00), float3(.24, .29, 1.09), float4(.51, 7.7, .95, .035)}, // 0x09 PatchyGrassland
+	{float4(.13, .91, .00, .00), float3(.24, .10, 1.10), float4(.41, 6.3, .91, .045)}, // 0x0A sand-yellow
+	{float4(.20, .65, .13, .00), float3(.36, .16, .94), float4(.37, 6.1, .92, .045)}, // 0x0B sand-grey
+	{float4(.22, .49, .82, .00), float3(.34, .21, 1.09), float4(.48, 9.1, .89, .065)}, // 0x0C sand-rockStrewn
+	{float4(.17, .98, .22, .47), float3(.17, .18, 1.33), float4(.48, 10.2, .89, .065)}, // 0x0D SedimentaryRock
+	{float4(.49, .25, .63, .34), float3(.26, .20, 1.24), float4(.45, 9.6, .91, .055)}, // 0x0E SemiBarrenRock
+	{float4(.46, .26, .00, .00), float3(.04, .19, 1.26), float4(.21, 6.1, .84, .08)}, // 0x0F Snow
+	{float4(0, 0, 0, 0), float3(0, 0, 0), float4(0, 0, 1, 0)}, // 0x10 WaterRunning
+	{float4(0, 0, 0, 0), float3(0, 0, 0), float4(0, 0, 1, 0)}, // 0x11 WaterStandingFresh
+	{float4(0, 0, 0, 0), float3(0, 0, 0), float4(0, 0, 1, 0)}, // 0x12 WaterShallowSea
+	{float4(0, 0, 0, 0), float3(0, 0, 0), float4(0, 0, 1, 0)}, // 0x13 WaterShallowStillSea
+	{float4(0, 0, 0, 0), float3(0, 0, 0), float4(0, 0, 1, 0)}, // 0x14 WaterDeepSea
+	{float4(.81, .13, .46, .09), float3(.54, .43, 1.18), float4(.52, 9.0, .93, .055)}, // 0x15 forestfloor
+	{float4(0, 0, 0, 0), float3(0, 0, 0), float4(0, 0, 1, 0)}, // 0x16 FauxWaterRunning
+	{float4(.35, .34, .00, .06), float3(.06, .73, .92), float4(.37, 6.4, .58, .19)}, // 0x17 SeaSlime
+	{float4(.32, .27, .04, .72), float3(.17, .46, .92), float4(.41, 7.5, .87, .07)}, // 0x18 Argila
+	{float4(.29, .18, .74, .95), float3(.34, .25, 1.38), float4(.57, 12.0, .84, .085)}, // 0x19 Volcano1
+	{float4(.54, .37, .21, .91), float3(.26, .77, 1.28), float4(.61, 11.2, .81, .10)}, // 0x1A Volcano2
+	{float4(.13, .38, .00, .92), float3(.03, .20, .93), float4(.27, 5.1, .30, .29)}, // 0x1B BlueIce
+	{float4(1.01, .05, .05, .00), float3(.28, .16, 1.12), float4(.47, 7.3, .88, .06)}, // 0x1C Moss
+	{float4(.93, .17, .05, .11), float3(.32, .38, 1.23), float4(.54, 8.6, .80, .09)}, // 0x1D DarkMoss
+	{float4(.49, .31, .07, .61), float3(.18, .81, 1.22), float4(.50, 9.7, .82, .10)}, // 0x1E olthoi
+	{float4(.27, .32, .62, .58), float3(.45, .30, 1.28), float4(.50, 10.4, .93, .045)}, // 0x1F DesolateLands
+	{float4(.13, .07, .24, .00), float3(.40, .12, .70), float4(.31, 4.3, .94, .035)}, // 0x20 Road overlay
+};
+
+struct FACEOutdoorGroundBlend
+{
+	float4 Pattern;
+	float3 Details;
+	float Relief;
+	float Contrast;
+	float DarkStone;
+	float BladeCover;
+};
+
+float ACEOutdoorGroundHash(float2 Cell)
+{
+	float3 P = frac(Cell.xyx * float3(.1031, .11369, .13787));
+	P += dot(P, P.yzx + 19.19);
+	return frac((P.x + P.y) * P.z);
+}
+
+// Noise samples carry their value and world XY gradient in .x and .yz.
+float3 ACEOutdoorGroundNoise(float2 P)
+{
+	float2 Cell = floor(P);
+	float2 F = frac(P);
+	float2 T = F * F * (3.0 - 2.0 * F);
+	float2 Derivative = 6.0 * F * (1.0 - F);
+	float A = ACEOutdoorGroundHash(Cell);
+	float B = ACEOutdoorGroundHash(Cell + float2(1, 0));
+	float C = ACEOutdoorGroundHash(Cell + float2(0, 1));
+	float D = ACEOutdoorGroundHash(Cell + float2(1, 1));
+	float X0 = lerp(A, B, T.x);
+	float X1 = lerp(C, D, T.x);
+	return float3(lerp(X0, X1, T.y) - .5,
+		lerp(B - A, D - C, T.y) * Derivative.x, (X1 - X0) * Derivative.y);
+}
+
+float3 ACEOutdoorGroundNoiseAtScale(float2 P, float Scale)
+{
+	float3 Sample = ACEOutdoorGroundNoise(P / Scale);
+	return float3(Sample.x, Sample.yz / Scale);
+}
+
+float3 ACEOutdoorGroundCaps(float2 P, float Scale, float2 RadiusRange, float Aspect)
+{
+	float2 Grid = P / Scale;
+	float2 Cell = floor(Grid);
+	float A = ACEOutdoorGroundHash(Cell + float2(23, 91));
+	float B = ACEOutdoorGroundHash(Cell + float2(79, 37));
+	float C = ACEOutdoorGroundHash(Cell + float2(43, 23));
+	float2 Offset = frac(Grid) - lerp(.40, .60, float2(A, B));
+	// Each ellipse stays inside its cell and reaches zero with a smooth edge.
+	float2 Axis = 2.0 * float2(C, A) - 1.0;
+	float2 Major = dot(Axis, Axis) > 1e-6 ? normalize(Axis) : float2(1.0, 0.0);
+	float2 Minor = float2(-Major.y, Major.x) * lerp(1.0, Aspect, B);
+	float Radius = lerp(RadiusRange.x, RadiusRange.y, C);
+	float2 Ellipse = float2(dot(Offset, Major), dot(Offset, Minor)) / Radius;
+	float Edge = saturate(1.0 - dot(Ellipse, Ellipse));
+	float Height = lerp(.42, 1.0, B) * smoothstep(.08, .31, A);
+	float2 Gradient = -4.0 * Height * Edge * (Ellipse.x * Major + Ellipse.y * Minor) / (Radius * Scale);
+	return float3(Height * Edge * Edge, Gradient);
+}
+
+float ACEOutdoorGroundVisibility(float Footprint, float Start, float End)
+{
+	return 1.0 - smoothstep(Start, End, Footprint);
+}
+
+// Return height in cm, its analytical XY gradient, and the depth of occluded pockets.
+float4 ACEOutdoorGroundDetail(float2 P, FACEOutdoorGroundBlend Blend, float Footprint)
+{
+	float3 Bed = ACEOutdoorGroundNoiseAtScale(P, 145.0);
+	float3 Detail = Blend.Details.z * Bed * ACEOutdoorGroundVisibility(Footprint, 28.0, 105.0);
+	float Cavity = 0.0;
+
+	[branch] if (Footprint < 49.0)
+	{
+		float3 Clumps = ACEOutdoorGroundNoiseAtScale(P + float2(116, 420), 72.0);
+		Detail += Blend.Pattern.x * Clumps * ACEOutdoorGroundVisibility(Footprint, 13.0, 49.0);
+	}
+
+	[branch] if (Footprint < 27.0 && Blend.Pattern.y > 0.0)
+	{
+		const float2 Across = float2(-.5, .866025);
+		const float2 PhaseGradient = Across * (6.283185 / 53.0);
+		float Phase = dot(P, PhaseGradient) + 5.0 * Bed.x;
+		float Sine, Cosine;
+		sincos(Phase, Sine, Cosine);
+		float Crest = .5 + .5 * Sine;
+		float3 Ridges = float3(Crest * Crest - .375, Crest * Cosine * (PhaseGradient + 5.0 * Bed.yz));
+		Detail += Blend.Pattern.y * Ridges * (.67 * ACEOutdoorGroundVisibility(Footprint, 7.0, 27.0));
+	}
+
+	[branch] if (Footprint < 23.0 && Blend.Pattern.z > 0.0)
+	{
+		float3 Stones = ACEOutdoorGroundCaps(P + float2(713, 384), 39.0, float2(.16, .36), 1.5);
+		Detail += Blend.Pattern.z * Stones * ACEOutdoorGroundVisibility(Footprint, 4.0, 23.0);
+	}
+
+	[branch] if (Footprint < 31.0 && Blend.Details.y > 0.0)
+	{
+		float3 Pockets = ACEOutdoorGroundCaps(P + float2(120, 693), 76.0, float2(.20, .39), 1.8);
+		Pockets *= Blend.Details.y * ACEOutdoorGroundVisibility(Footprint, 7.0, 31.0);
+		Detail -= Pockets;
+		Cavity += Pockets.x;
+	}
+
+	[branch] if (Footprint < 20.0 && Blend.Pattern.w > 0.0)
+	{
+		float3 Crack = ACEOutdoorGroundNoiseAtScale(P + float2(318, 204), 109.0);
+		float CrackDistance = Crack.x + .08;
+		float Edge = saturate(13.5 * abs(CrackDistance));
+		float3 Fractures = float3(smoothstep(0.0, 1.0, Edge) - 1.0,
+			81.0 * Edge * (1.0 - Edge) * sign(CrackDistance) * Crack.yz);
+		Fractures *= Blend.Pattern.w * ACEOutdoorGroundVisibility(Footprint, 3.5, 20.0);
+		Detail += Fractures;
+		Cavity -= Fractures.x;
+	}
+
+	[branch] if (Footprint < 8.0)
+	{
+		float3 Grain = ACEOutdoorGroundNoiseAtScale(P + float2(52, 91), 10.0);
+		Detail += Blend.Details.x * Grain * ACEOutdoorGroundVisibility(Footprint, 1.5, 8.0);
+	}
+	return float4(Detail, Cavity);
+}
+
+FACEOutdoorGroundBlend ACEOutdoorGroundBlend(float4 Weights, float4 Types)
+{
+	int4 IDs = clamp(int4(Types + .5), 0, 31);
+	float Road = saturate(1.0 - dot(Weights, float4(1, 1, 1, 1)));
+	FACEOutdoorGroundProfile RoadProfile = ACEOutdoorGroundProfiles[32];
+	FACEOutdoorGroundBlend Blend;
+	Blend.Relief = Road * RoadProfile.Finish.y;
+	Blend.Pattern = Blend.Relief * RoadProfile.Pattern;
+	Blend.Details = Blend.Relief * RoadProfile.Details;
+	Blend.Contrast = Road * RoadProfile.Finish.x;
+	Blend.DarkStone = 0.0;
+	Blend.BladeCover = 0.0;
+	[unroll]
+	for (int Channel = 0; Channel < 4; ++Channel)
+	{
+		FACEOutdoorGroundProfile Profile = ACEOutdoorGroundProfiles[IDs[Channel]];
+		float Weight = Weights[Channel];
+		float Strength = Weight * Profile.Finish.y;
+		Blend.Relief += Strength;
+		Blend.Pattern += Strength * Profile.Pattern;
+		Blend.Details += Strength * Profile.Details;
+		Blend.Contrast += Weight * Profile.Finish.x;
+		if (IDs[Channel] == 0x01 || IDs[Channel] == 0x03 || IDs[Channel] == 0x09)
+			Blend.BladeCover += Weight * (IDs[Channel] == 0x03 ? 1.0 : .64);
+		if (IDs[Channel] == 0x06 || IDs[Channel] == 0x19)
+			Blend.DarkStone += Weight;
+	}
+	return Blend;
+}
+
+float4 ACEOutdoorGroundParallax(float2 P, float3 N, float3 V, FACEOutdoorGroundBlend Blend,
+	float Footprint, float Amount)
+{
+	float4 Detail = ACEOutdoorGroundDetail(P, Blend, Footprint);
+	float Facing = dot(N, V);
+	float Fade = smoothstep(.12, .31, Facing) * ACEOutdoorGroundVisibility(Footprint, 5.0, 24.0);
+	[branch] if (Fade <= 0.0) return Detail;
+
+	// Intersect the ray with the local height slope, limiting the displacement at steep rims.
+	float2 Ray = (V - N * Facing).xy * (Fade / max(.19, Facing));
+	float2 Shift = Ray * (Amount * Detail.x / max(.70, 1.0 - Amount * dot(Detail.yz, Ray)));
+	float Travel = length(Shift);
+	[branch] if (Travel <= .001) return Detail;
+	Shift *= min(1.0, 11.0 / Travel) * smoothstep(.001, .20, Travel);
+	return ACEOutdoorGroundDetail(P + Shift, Blend, Footprint);
+}
+
+float3 ACEOutdoorGroundColor(float3 Stock, float3 Position, float3 Normal, float3 View, float4 Weights,
+	float4 Types, float Amount)
+{
+	float Footprint = max(length(ddx(Position)), length(ddy(Position)));
+	[branch] if (Amount <= 0.0 || Footprint >= 105.0) return Stock;
+	FACEOutdoorGroundBlend Blend = ACEOutdoorGroundBlend(Weights, Types);
+	[branch] if (Blend.Relief <= 0.0) return Stock;
+	float4 Detail = ACEOutdoorGroundParallax(Position.xy, normalize(Normal), View, Blend, Footprint, saturate(Amount));
+	float Variation = Detail.x * Blend.Contrast / max(1.0, Blend.Relief);
+	float Occlusion = saturate(Detail.w / max(1.0, .62 * Blend.Relief));
+	float Shade = clamp(1.36 * Variation - .19 * Occlusion, -.43, .39);
+	// Shift part of the painted green into nearby blades. Gold/brown patches
+	// keep their stock colors and serve as the exposed soil between clumps.
+	if (Blend.BladeCover > 0.0 && Footprint < 4.1)
+	{
+		float2 AC = Position.xy * float2(-.01, .01);
+		float Growth = .52 + .23 * sin(AC.x * .73 + sin(AC.y * .54))
+			+ .19 * cos(AC.y * .58 - sin(AC.x * .32)) + .06 * sin((AC.x + AC.y) * 1.87);
+		float Green = smoothstep(-.06, .23, (Stock.g - Stock.r) / max(.015, Stock.g));
+		float Roots = Blend.BladeCover * smoothstep(.48, .78, Growth) * Green *
+			ACEOutdoorGroundVisibility(Footprint, 1.4, 4.1) * saturate(Amount);
+		Stock *= 1.0 - Roots * float3(.035, .18, .06);
+	}
+
+	// Lift the near-black crust slightly so relief still reads in shadow.
+	float Peak = max(Stock.r, max(Stock.g, Stock.b));
+	float3 CrustTint = (Stock + .0015) / (Peak + .0015);
+	float Shadow = 1.0 - smoothstep(.004, .020, Peak);
+	float Crust = Blend.DarkStone * Shadow * ACEOutdoorGroundVisibility(Footprint, 28.0, 105.0)
+		* (.004 + .019 * saturate(.43 + 2.0 * Variation - .30 * Occlusion));
+	return Stock * (1.0 + Shade * saturate(Amount)) + CrustTint * (Crust * saturate(Amount));
+}
+
+float3 ACEOutdoorGroundNormal(float3 Position, float3 Normal, float3 View, float4 Weights, float4 Types, float Amount)
+{
+	float Footprint = max(length(ddx(Position)), length(ddy(Position)));
+	[branch] if (Amount <= 0.0 || Footprint >= 105.0) return Normal;
+	FACEOutdoorGroundBlend Blend = ACEOutdoorGroundBlend(Weights, Types);
+	[branch] if (Blend.Relief <= 0.0) return Normal;
+	float3 N = normalize(Normal);
+	float4 Detail = ACEOutdoorGroundParallax(Position.xy, N, View, Blend, Footprint, saturate(Amount));
+	float3 Gradient = float3(Detail.yz, 0.0);
+	Gradient -= N * dot(Gradient, N);
+	return normalize(N - Gradient * saturate(Amount) / max(1.0, length(Gradient) / .95));
+}
+
+float3 ACEOutdoorGroundColor(float3 Stock, float3 Position, float3 Normal, float4 Weights, float4 Types, float Amount)
+{
+	return ACEOutdoorGroundColor(Stock, Position, Normal, float3(0, 0, 0), Weights, Types, Amount);
+}
+
+float3 ACEOutdoorGroundNormal(float3 Position, float3 Normal, float4 Weights, float4 Types, float Amount)
+{
+	return ACEOutdoorGroundNormal(Position, Normal, float3(0, 0, 0), Weights, Types, Amount);
+}
+
+float2 ACEOutdoorGroundSurface(float2 StockSurface, float4 Weights, float4 Types, float Amount)
+{
+	[branch] if (Amount <= 0.0) return StockSurface;
+	int4 IDs = clamp(int4(Types + .5), 0, 31);
+	float Road = saturate(1.0 - dot(Weights, float4(1, 1, 1, 1)));
+	float2 Change = Road * (ACEOutdoorGroundProfiles[32].Finish.zw - StockSurface);
+	[unroll]
+	for (int Channel = 0; Channel < 4; ++Channel)
+	{
+		float4 Finish = ACEOutdoorGroundProfiles[IDs[Channel]].Finish;
+		if (Finish.x > 0.0) Change += Weights[Channel] * (Finish.zw - StockSurface);
+	}
+	return saturate(StockSurface + Change * saturate(Amount));
+}
+
+#endif

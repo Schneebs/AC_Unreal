@@ -9,6 +9,24 @@ class UProceduralMeshComponent;
 class UInstancedStaticMeshComponent;
 class UACEDatSubsystem;
 class AACERegionSceneryActor;
+class UPointLightComponent;
+class UMeshComponent;
+class UMaterialInstanceDynamic;
+class UMaterialInterface;
+
+enum class EACEFacilityLightAction { ToggleDetail, MoveLeft, MoveRight, End, TorchDetail, ToggleTorchSpill };
+enum class EACEHubFinish : uint8 { Original, ArrivalStone, Masonry, Paving, Plaster, Decorated, Timber, Furniture, Barrel, Door, Lantern, Chair, PortalBase, RoundedBarrel, MatteJoinery, GildedTrim, Shell, BenchWood, BookcaseFace, Tableware };
+
+USTRUCT()
+struct FACEFacilityLightBinding
+{
+	GENERATED_BODY()
+	UPROPERTY() TObjectPtr<UMeshComponent> Mesh;
+	UPROPERTY() TObjectPtr<UMaterialInterface> Original;
+	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> Preview;
+	int32 Slot = INDEX_NONE;
+	EACEHubFinish Finish = EACEHubFinish::Original;
+};
 
 /**
  * One indoor EnvCell (dungeon / building interior) — CellStruct wall/floor geometry plus any
@@ -111,6 +129,12 @@ public:
 
 	/** Hide cell mesh + live stab actors (fountains/lamps) together. */
 	void SetEnvCellHiddenInGame(bool bHide);
+	static constexpr uint32 FacilityLightCell = 0x8A020212u;
+	static bool IsFacilityHub(uint32 CellId) { return (CellId >> 16) == 0x8A02u && uint16(CellId) >= 0x100 && uint16(CellId) < 0xFFFE; }
+	void RefreshFacilityHub(bool bEnable);
+	void SetSconceHolderProfile(bool bEnabled);
+	bool UsesFacilityTorchSpill() const { return bFacilityTorchSpill; }
+	FString AdjustFacilityLight(EACEFacilityLightAction Action, const FVector& ViewLocation, const FVector& ViewRight);
 	/** Stabs can occupy a visible neighboring room even when their origin cell is hidden. */
 	void RefreshStaticVisibility(TFunctionRef<bool(const FBox&)> IsVisible);
 
@@ -135,6 +159,38 @@ public:
 	static bool HasActiveCollision(UWorld* World, int32 CellId);
 
 protected:
+	friend class FACEFacilityTableTest;
+	friend class FACEFacilityLightStudyTest;
+	friend class FACEFacilityHubRolloutTest;
+	void EndFacilityLight();
+	TArray<int32> FacilityWallSlots;
+	UPROPERTY(Transient) TArray<FACEFacilityLightBinding> FacilityLightBindings;
+	UPROPERTY(Transient) TObjectPtr<UPointLightComponent> FacilityLight;
+	FVector FacilityLightCenter = FVector::ZeroVector;
+	FVector FacilityLightRight = FVector::ZeroVector;
+	int32 FacilityLightStep = 0;
+	bool bFacilityDetail = false;
+	bool bFacilityTorchSpill = false;
+	bool bHubEnhanced = false;
+	bool bSconceHolderProfile = false;
+	UPROPERTY(Transient) TArray<FACEFacilityLightBinding> HubSlots;
+	TArray<TSharedPtr<struct FFacilityLanternRounding>> FacilityLanternBowls;
+	void SetFacilityLanternRounding(bool bEnabled, bool bIncludeRim = true);
+	UPROPERTY(Transient) TArray<TObjectPtr<UProceduralMeshComponent>> FacilityChairVisuals;
+	UPROPERTY(Transient) TArray<TObjectPtr<UProceduralMeshComponent>> FacilityPortalBaseVisuals;
+	UPROPERTY(Transient) TArray<TObjectPtr<UProceduralMeshComponent>> FacilityBarrelVisuals;
+	UPROPERTY(Transient) TMap<uint32, TObjectPtr<UInstancedStaticMeshComponent>> FacilityFurnitureVisuals;
+	static bool IsFacilityFurniture(uint32 Setup);
+	void RefreshFacilityFurniture();
+	TArray<TObjectPtr<UProceduralMeshComponent>>& GetFacilityPropVisuals(uint32 Setup);
+	void AddFacilityPropVisual(UACEDatSubsystem& Dat, uint32 Setup, const FTransform& Placement);
+	void SetFacilityPropFinish(uint32 Setup, bool bEnabled);
+	static constexpr uint32 FacilityChairSetup = 0x02000121u;
+	static constexpr uint32 FacilityPortalBaseSetup = 0x01002DCAu;
+	static constexpr uint32 FacilityBarrelSetup = 0x020000A5u;
+	void TrackHubSlot(UMeshComponent* Mesh, int32 Slot, EACEHubFinish Finish);
+	void TrackHubFurniture(UMeshComponent* Mesh, uint32 SetupId);
+	static EACEHubFinish ClassifyHubSurface(uint32 SurfaceId, bool bCeiling);
 	/** Last applied collision state — RecreatePhysicsState is far too costly to repeat per tick. */
 	bool bCollisionStateApplied = false;
 	bool bAppliedCollisionActive = false;
@@ -157,6 +213,9 @@ protected:
 
 	UPROPERTY()
 	TMap<uint32, TObjectPtr<UInstancedStaticMeshComponent>> StaticObjectHisms;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UInstancedStaticMeshComponent> FacilityTableVisuals;
 
 	/** Indoor stabs with DefaultScript / DefaultAnimation (fountains, lamps). */
 	UPROPERTY()

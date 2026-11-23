@@ -1,0 +1,77 @@
+#ifndef ACE_OUTDOOR_BUSH_STUDY
+#define ACE_OUTDOOR_BUSH_STUDY
+
+float ACEBushHash(float2 P)
+{
+	float3 H = frac(float3(P.xyx) * .1031);
+	H += dot(H, H.yzx + 33.33);
+	return frac((H.x + H.y) * H.z);
+}
+
+float ACEBushNoise(float2 P)
+{
+	float2 Cell = floor(P);
+	float2 F = frac(P);
+	F = F * F * (3.0 - 2.0 * F);
+	return lerp(
+		lerp(ACEBushHash(Cell), ACEBushHash(Cell + float2(1, 0)), F.x),
+		lerp(ACEBushHash(Cell + float2(0, 1)), ACEBushHash(Cell + float2(1, 1)), F.x),
+		F.y);
+}
+
+float3 ACEOutdoorBushFinish(float3 Paint, float Alpha, float3 World, float3 N, float2 UV,
+	float Species, Texture2D Image, SamplerState ImageSampler, out float3 LeafNormal)
+{
+	N = normalize(N);
+	LeafNormal = N;
+	const float3 Luma = float3(.2126, .7152, .0722);
+	float Value = dot(Paint, Luma);
+	float3 Chroma = sqrt(max(Paint, 0.0));
+	float Green = smoothstep(.055, .25,
+		(Chroma.g - max(Chroma.r, Chroma.b)) / max(.065, Chroma.g));
+
+	// Mip-filtered alpha estimates how many adjacent leaflets shelter this point.
+	// Opacity and shadow cutouts continue to use the original alpha sample.
+	float NearCover = Texture2DSampleBias(Image, ImageSampler, UV, 2.35).a;
+	float FarCover = Texture2DSampleBias(Image, ImageSampler, UV, 4.15).a;
+	float Recess = smoothstep(.29, .76, .37 * NearCover + .63 * FarCover);
+
+	float3 X = ddx(World), Y = ddy(World);
+	float Pixel = max(length(X), length(Y));
+	float Fine = 1.0 - smoothstep(1.6, 11.0, Pixel);
+	float Mid = 1.0 - smoothstep(9.0, 38.0, Pixel);
+	float Pink = 1.0 - step(1.5, Species);
+	float Woody = step(3.5, Species);
+	float Scale = lerp(1.0, 2.25, Pink) * lerp(1.0, .75, Woody);
+	float2 BranchPlane = (World.xy + World.z * float2(.77, -.62)) * Scale;
+	float Branch = ACEBushNoise(BranchPlane / 62.0);
+	float Twig = ACEBushNoise(BranchPlane / 21.0 + float2(17.3, 5.6));
+	float Cluster = smoothstep(.30, .74, lerp(Branch, Twig, .27 * Mid));
+
+	// Keep the flower colors and bark from the stock paint. Foliage receives
+	// cool shelter shadows and a warmer tint on the exposed leaf tips.
+	float Leaf = smoothstep(.42, .92, Alpha);
+	float Exposed = Cluster * (1.0 - .40 * Recess);
+	float Shade = Recess * (1.0 - .70 * Cluster);
+	float LeafGain = 1.19 + 1.05 * Exposed - .43 * Shade;
+	LeafGain += .26 * Exposed * (1.0 - smoothstep(.04, .16, Value));
+	float3 LeafTint = lerp(float3(.88, .96, 1.07), float3(1.16, 1.01, .78), Exposed);
+	float3 Foliage = Paint * LeafGain * LeafTint;
+	float3 FlowersAndWood = Paint * (.99 + .15 * Cluster - .07 * Recess);
+	float3 Color = lerp(FlowersAndWood, Foliage, Green);
+
+	// Lift the leaflet normal off the card using painted color and alpha relief.
+	// Fade fine relief when a leaflet approaches the pixel footprint.
+	float Height = (5.4 * Branch + 2.2 * Twig * Mid + Fine *
+		(1.7 * Leaf + 2.7 * sqrt(max(0.0, Value)))) * lerp(.52, 1.0, Green);
+	float3 A = cross(Y, N);
+	float3 B = cross(N, X);
+	float Det = dot(X, A);
+	float3 Relief = (A * ddx(Height) + B * ddy(Height)) * sign(Det) / max(abs(Det), 1e-5);
+	Relief *= Mid / max(1.0, length(Relief) / .49);
+	float3 Lift = float3(0.0, 0.0, .11 + (.28 + .37 * Cluster) * Green);
+	LeafNormal = normalize(N + Lift - Relief);
+	return Color;
+}
+
+#endif

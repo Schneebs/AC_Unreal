@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Misc/CommandLine.h"
 #include "ACEDatSubsystem.h"
 #include "ACELandblockActor.h"
 #include "Dat/ACEDatFileTypes.h"
@@ -20,7 +21,9 @@ bool FACEVRSceneryCollisionTest::RunTest(const FString&)
  auto* GI=NewObject<UGameInstance>(GEngine);World->SetGameInstance(GI);
  Context.OwningGameInstance=GI;Context.SetCurrentWorld(World);GI->Init();
  auto* Dat=GI->GetSubsystem<UACEDatSubsystem>();
- if(!Dat->LoadDatDirectory(TEXT("C:/Turbine/Asheron's Call")))return false;
+ FString Directory=TEXT("C:/Turbine/Asheron's Call");
+ FParse::Value(FCommandLine::Get(),TEXT("RetailDatDir="),Directory);
+ if(!Dat->LoadDatDirectory(Directory))return false;
  // Retail suppresses the entire occupied outdoor sort cell, including the
  // open Mosswart courtyard at E4540015; neighboring unoccupied cells retain flora.
  for(uint32 Block:{0xE4540000u,0x7D640000u})

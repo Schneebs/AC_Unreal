@@ -1,0 +1,424 @@
+#ifndef ACE_OUTDOOR_STUDY
+#define ACE_OUTDOOR_STUDY
+
+float ACEOutdoorNoise(float2 P)
+{
+	float2 I = floor(P);
+	float2 F = frac(P);
+	F = F * F * (3.0 - 2.0 * F);
+	float4 D = dot(I, float2(127.1, 311.7)) + float4(0.0, 127.1, 311.7, 438.8);
+	float4 V = frac(sin(D) * 43758.5453);
+	return lerp(lerp(V.x, V.y, F.x), lerp(V.z, V.w, F.x), F.y);
+}
+
+float ACEOutdoorCoverage(float2 World, float4 Region)
+{
+	float Border = max(abs(World.x - Region.x), abs(World.y - Region.y));
+	return 1.0 - smoothstep(Region.z - 1250.0, Region.z, Border);
+}
+
+float2 ACEOutdoorHillUV(float3 P, float3 Region)
+{
+	return (P.xy - Region.xy) * float2(-1.0, 1.0) / 19200.0 + .5;
+}
+
+float ACEOutdoorGroundTypeWeight(float3 P, float3 Region, Texture2D Hill, SamplerState HillSampler)
+{
+	float2 UV = ACEOutdoorHillUV(P, Region);
+	if (any(UV < 0) || any(UV > 1)) return 0;
+	return Texture2DSample(Hill, HillSampler, UV).a;
+}
+
+float3 ACEOutdoorHillNormal(float3 P, float3 N, float Amount, float3 Region, Texture2D Hill, SamplerState HillSampler)
+{
+	if (Amount <= 2.5) return N;
+	float2 UV = ACEOutdoorHillUV(P, Region);
+	float2 Margin = min(UV, 1.0 - UV);
+	float Blend = smoothstep(0.0, .13, min(Margin.x, Margin.y));
+	if (Blend <= 0.0) return N;
+	float3 Encoded = Texture2DSample(Hill, HillSampler, UV).rgb;
+	if (Amount > 3.5)
+	{
+		// Broaden the lighting transition around shoulders and crests. Sample
+		// the height-derived normals only, with both geometry and depth intact.
+		const float R = .026;
+		float3 Around = Texture2DSample(Hill, HillSampler, UV + float2(R, 0)).rgb
+			+ Texture2DSample(Hill, HillSampler, UV - float2(R, 0)).rgb
+			+ Texture2DSample(Hill, HillSampler, UV + float2(0, R)).rgb
+			+ Texture2DSample(Hill, HillSampler, UV - float2(0, R)).rgb;
+		Encoded = lerp(Encoded, Around * .25, .73);
+	}
+	float3 SmoothNormal = normalize(Encoded * 2.0 - 1.0);
+	return normalize(lerp(N, SmoothNormal, .94 * Blend));
+}
+
+float3 ACEOutdoorColor(float3 C, float3 P, float3 N, float Amount, float4 Region, int Profile)
+{
+	if (Amount <= 0.0) return C;
+	if (Profile == 0)
+	{
+		float Coverage = ACEOutdoorCoverage(P.xy, Region) * Amount;
+		if (Coverage <= 0.0) return C;
+		float Wide = ACEOutdoorNoise(P.xy / 560.0);
+		float Detail = ACEOutdoorNoise(P.xy / 54.0) - .5;
+		float Grass = smoothstep(.04, .36, (C.g - C.r) / max(.035, C.g));
+		float Fade = 1.0 - smoothstep(9.0, 42.0, max(length(ddx(P)), length(ddy(P))));
+		float Patches = ACEOutdoorNoise((P.xy + float2(140.0, 460.0)) / 190.0) - .5;
+		float Slope = smoothstep(.22, .62, 1.0 - abs(N.z));
+		float Gain = (Wide - .5) * .40 + Patches * lerp(.30, .48, Grass) * (1.0 - .35 * Slope)
+			+ Detail * Fade * lerp(.14, .32, Grass);
+		return C * (1.0 + Gain * Coverage);
+	}
+	if (Profile == 2)
+	{
+		float Canopy = saturate(.55 + .45 * abs(N.z));
+		float Green = smoothstep(.02, .35, (C.g - C.r) / max(.04, C.g));
+		float Open = ACEOutdoorNoise(P.xy / 140.0 + P.z / 230.0);
+		return C * (1.0 + Amount * (.08 + (.24 + .18 * Open) * Green) * Canopy);
+	}
+	float Bark = ACEOutdoorNoise(float2((P.x + .71 * P.y) / 17.0, P.z / 79.0)) - .5;
+	float Crease = ACEOutdoorNoise(float2((P.x - .81 * P.y) / 8.2, P.z / 96.0)) - .5;
+	return C * (1.0 + (.32 * Bark + .18 * Crease) * Amount);
+}
+
+float3 ACEOutdoorNormal(float3 P, float3 N, float3 C, float Amount, float4 Region, int Profile)
+{
+	N = normalize(N);
+	if (Amount <= 0.0) return N;
+	bool Natural = Amount > 1.5;
+	Amount = saturate(Amount);
+	if (Profile == 2)
+	{
+		// Cards retain their cutouts. A small upward normal bias lets the
+		// needles pick up daylight without drawing the card as a flat sheet.
+		return Natural ? normalize(lerp(N, float3(0, 0, 1), .28)) : N;
+	}
+	float Height;
+	if (Profile == 0)
+	{
+		Amount *= ACEOutdoorCoverage(P.xy, Region);
+		if (Amount <= 0.0) return N;
+		Height = Natural
+			? 1.0 * ACEOutdoorNoise(P.xy / 31.0) + 4.1 * ACEOutdoorNoise(P.xy / 112.0)
+			: 2.3 * ACEOutdoorNoise(P.xy / 54.0) + 4.6 * ACEOutdoorNoise(P.xy / 178.0);
+	}
+	else
+	{
+		float Luma = sqrt(max(dot(C, float3(.2126, .7152, .0722)), 0.0));
+		Height = Natural
+			? 1.8 * Luma + 1.25 * ACEOutdoorNoise(float2((P.x + .71 * P.y) / 10.0, P.z / 92.0))
+			: 1.16 * Luma + 2.7 * ACEOutdoorNoise(float2((P.x + .71 * P.y) / 17.0, P.z / 79.0));
+	}
+	float3 X = ddx(P), Y = ddy(P);
+	float3 A = cross(Y, N), B = cross(N, X);
+	float D = dot(X, A);
+	float3 Gradient = (A * ddx(Height) + B * ddy(Height)) * sign(D) / max(abs(D), 1e-6);
+	float Fade = 1.0 - smoothstep(8.0, 34.0, max(length(X), length(Y)));
+	return normalize(N - Gradient * Amount * Fade / max(1.0, length(Gradient) / .23));
+}
+
+float3 ACEOutdoorShading(float3 C, float3 P, float3 N, float Amount, float4 Region, int Profile,
+	float2 UV, Texture2D Image, SamplerState ImageSampler)
+{
+	if (Amount <= 1.5) return ACEOutdoorColor(C, P, N, Amount, Region, Profile);
+	const float3 Luma = float3(.2126, .7152, .0722);
+	if (Profile == 0)
+	{
+		float Coverage = ACEOutdoorCoverage(P.xy, Region);
+		if (Coverage <= 0.0) return C;
+		if (Amount > 3.5)
+		{
+			// The painted grass only seeds the palette. Model the exposed surface
+			// as soil and moss while the separate blades carry the grass color.
+			float2 Local = (P.xy - Region.xy - float2(-4218.4, -744.8)) / 100.0;
+			float Patch = 1.0 - smoothstep(25.0, 36.0, length(Local));
+			float3 Authored = Texture2DSampleBias(Image, ImageSampler, UV, 2.35).rgb;
+			float Vegetated = saturate(Region.w);
+			if (Vegetated <= 0.0039) return C;
+			float BroadSoil = ACEOutdoorNoise(Local * .63);
+			float Moss = smoothstep(.26, .77, ACEOutdoorNoise(Local * 1.12 + 38.0));
+			float SoilGrain = ACEOutdoorNoise(Local * 12.0);
+			float Fine = 1.0 - smoothstep(2.0, 14.0, max(length(ddx(P)), length(ddy(P))));
+			float3 Soil = lerp(float3(.080, .048, .024), float3(.168, .112, .061), BroadSoil);
+			// Preserve the coarse DAT palette: retained moss follows the old
+			// greens and exposed earth follows the old browns and dark patches.
+			// Match the world-space growth field used to place the blade clumps.
+			// Under dense grass, move the painted green into the blades and keep
+			// a subdued earth floor. Outside the clumps, retain the old moss.
+			float Growth = .52 + .22 * sin(Local.x * .52 + sin(Local.y * .61))
+				+ .20 * cos(Local.y * .68 - sin(Local.x * .35));
+			float UnderClumps = smoothstep(.41, .79, Growth) * Vegetated;
+			float3 MossBase = lerp(Authored, C, .19) * (.83 + .16 * Moss);
+			float Value = dot(MossBase, Luma);
+			float3 Understory = Value * float3(1.14, .96, .65);
+			float Steep = smoothstep(.045, .18, 1.0 - abs(normalize(N).z));
+			float UpperSlope = smoothstep(1.3, 7.5, P.z / 100.0 - 64.969);
+			float WornCrest = UpperSlope * (.13 + .19 * Steep) * (.65 + .35 * BroadSoil);
+			MossBase = lerp(MossBase, Understory, saturate(lerp(.28, .74, Steep) * UnderClumps + WornCrest));
+			float3 Earth = lerp(Authored, Soil, .38);
+			float3 Base = lerp(Earth, MossBase, Vegetated) * (.95 + .12 * Fine * SoilGrain);
+			return lerp(C, Base, Coverage * Patch * .89 * smoothstep(.005, .19, Vegetated));
+		}
+		float3 Soft = Texture2DSampleBias(Image, ImageSampler, UV, 1.45).rgb;
+		float Grass = smoothstep(.02, .29, (Soft.g - Soft.r) / max(.035, Soft.g));
+		// Keep the authored color transitions and give the grass patches a
+		// coherent scale. Filter high contrast texels into the surrounding soil.
+		float3 Ground = lerp(C, Soft, .51 + .17 * Grass);
+		float Warp = ACEOutdoorNoise(P.xy / 285.0);
+		float Patch = ACEOutdoorNoise((P.xy + float2(130, -105) * Warp) / 173.0);
+		float Large = ACEOutdoorNoise((P.xy + 855.0) / 720.0);
+		float Dirt = smoothstep(.36, .67, Patch) * lerp(.45, .15, Grass);
+		float3 Neutral = dot(Ground, Luma).xxx;
+		Ground = lerp(Ground, Neutral, .12 + .17 * Dirt);
+		Ground *= (.77 + .38 * Large + .16 * Patch);
+		float Fade = 1.0 - smoothstep(4.0, 19.0, max(length(ddx(P)), length(ddy(P))));
+		float Blade = ACEOutdoorNoise(float2((P.x + .62 * P.y) / 8.5, (P.y - .28 * P.x) / 21.0));
+		Ground *= 1.0 + .23 * Fade * Grass * (Blade - .5);
+		return lerp(C, Ground, Coverage);
+	}
+	if (Profile == 2)
+	{
+		// Sample the visible color only. The original alpha drives the cutout.
+		float Green = smoothstep(.015, .30, (C.g - C.r) / max(.027, C.g));
+		float Cluster = ACEOutdoorNoise(P.xy / 115.0 + P.z / 173.0);
+		float Value = dot(C, Luma);
+		float Lift = 1.0 - smoothstep(.025, .25, Value);
+		return C * (1.0 + (.22 + .60 * Lift) * Green + .29 * Cluster * Lift);
+	}
+	float3 Soft = Texture2DSampleBias(Image, ImageSampler, UV, .86).rgb;
+	float Crease = ACEOutdoorNoise(float2((P.x + .62 * P.y) / 11.0, P.z / 86.0));
+	float3 Wood = lerp(C, Soft, .43);
+	float Highlight = smoothstep(.18, .52, dot(Wood, Luma));
+	return Wood * (.94 + .15 * Crease - .17 * Highlight);
+}
+
+float ACEFauxWaterMask(float3 P, float3 Region, Texture2D Hill, SamplerState HillSampler)
+{
+	float2 UV = ACEOutdoorHillUV(P, Region);
+	if (any(UV < 0) || any(UV > 1)) return 0.0;
+	// In the study block, the two authored types are FauxWaterRunning (0)
+	// and MarshSparseSwamp (74). Invert the same TexMerge blend used by the bank.
+	return saturate(1.0 - Texture2DSample(Hill, HillSampler, UV).a * (255.0 / 74.0));
+}
+
+float3 ACEWaterDepthMask(float3 P, float3 Region, Texture2D DepthMap, SamplerState DepthSampler)
+{
+	float2 UV = (ACEOutdoorHillUV(P, Region) - .5) / 3. + .5;
+	if (any(UV < 0.) || any(UV > 1.)) return 0.;
+	float4 Data = Texture2DSample(DepthMap, DepthSampler, UV);
+	float2 Margin = min(UV, 1. - UV);
+	float Boundary = smoothstep(0., .034, min(Margin.x, Margin.y));
+	return float3(Data.a, Data.r * .9, Boundary);
+}
+
+float2 ACEFauxWaterSlope(float2 P, float T, float Pixel)
+{
+	float2 A = normalize(float2(.82, .57)), B = normalize(float2(-.41, .91));
+	float2 Flow = (P - float2(31., 19.) * T) / 390.;
+	float Swell = ACEOutdoorNoise(Flow);
+	float2 CrossFlow = (P + float2(24., -16.) * T) / 127. + float2(Swell, -Swell) * 1.2;
+	float Cross = ACEOutdoorNoise(CrossFlow);
+	float2 Broad = float2(ACEOutdoorNoise(Flow + float2(.21, 0.)) - Swell,
+		ACEOutdoorNoise(Flow + float2(0., .21)) - Swell);
+	float WaveA = dot(P, A) * .028 - 1.4 * T + 10. * Cross;
+	float WaveB = dot(P, B) * .061 - 2.5 * T + 6. * Swell;
+	float Fine = 1. - smoothstep(5., 31., Pixel);
+	return .24 * Broad + lerp(.021, .059, Cross) * A * cos(WaveA) +
+		Fine * .036 * B * cos(WaveB);
+}
+
+float2 ACEFauxWaterSlope(float2 P, float T)
+{
+	return ACEFauxWaterSlope(P, T, max(length(ddx(P)), length(ddy(P))));
+}
+
+float3 ACEFauxWaterStep(float2 P, float T, float3 Step)
+{
+	float Age = T - (Step.z - 1.);
+	if (Step.z <= 0. || Age < 0. || Age >= 1.55) return 0.;
+	float2 Delta = P - Step.xy;
+	float Radius = length(Delta);
+	float Travel = 8. + Age * 98.;
+	float Band = (Radius - Travel) / 14.;
+	if (abs(Band) > 2.6) return 0.;
+	float Fade = smoothstep(0., .065, Age) * (1. - smoothstep(.34, 1.55, Age));
+	float Envelope = exp(-Band * Band * .78) * Fade;
+	float Phase = Band * 2.9;
+	float2 Outward = Delta / max(Radius, 1.);
+	return float3(Outward * sin(Phase) * Envelope * .31,
+		saturate(cos(Phase)) * Envelope);
+}
+
+void ACEAccumulateWaterWake(float2 P, float T, float4 Step, inout float3 Rings, inout float3 Stream)
+{
+	if (Step.w < 1.)
+	{
+		Rings += ACEFauxWaterStep(P, T, Step.xyz);
+		return;
+	}
+	float Age = T - (Step.z - 1.);
+	if (Age < 0. || Age >= .92) return;
+	float Speed = (floor(Step.w) - .5) * 50.;
+	float Heading = frac(Step.w) * (6.2831853 / .95) - 3.1415927;
+	float2 Forward = float2(cos(Heading), sin(Heading));
+	float2 Across = float2(-Forward.y, Forward.x);
+	float2 Delta = P - Step.xy - Forward * (Speed * min(Age, .095));
+	float Along = -dot(Delta, Forward);
+	float Tail = lerp(145., 415., smoothstep(45., 680., Speed));
+	if (Along < -12. || Along >= Tail) return;
+
+	float Side = dot(Delta, Across);
+	float Behind = max(Along, 0.);
+	float Spread = 10. + .21 * Behind + 3.4 * sin(.031 * Behind - T * 3.6 + sign(Side));
+	float Lip = (abs(Side) - Spread) / (9. + .028 * Behind);
+	float Crest = exp(-Lip * Lip * .85);
+	float Inside = Side / (13. + .075 * max(Along, 0.));
+	float Channel = exp(-Inside * Inside);
+	float Fade = smoothstep(-12., 35., Along) * (1. - smoothstep(Tail * .45, Tail, Along))
+		* (1. - smoothstep(.16, .92, Age));
+	float Streaks = .68 + .32 * sin(.065 * Along + .12 * Side - T * 5.);
+	float3 Trail = float3(Across * sign(Side) * Lip * Crest * .16 - Forward * Channel * .027,
+		1.06 * Crest + .45 * Channel * Streaks) * Fade;
+	// Blend overlapping slopes so the boundary between samples cannot produce a hard specular seam.
+	Stream.xy = lerp(Stream.xy, Trail.xy, smoothstep(-.075, .075, Trail.z - Stream.z));
+	Stream.z = max(Stream.z, Trail.z);
+}
+
+float3 ACEFauxWaterColor(float3 Paint, float3 P, float3 V, float T, float Cover, float3 Wake)
+{
+	float Blend = smoothstep(.05, .92, Cover);
+	if (Blend <= 0.0) return Paint;
+	float2 Slope = ACEFauxWaterSlope(P.xy, T) + Wake.xy;
+	float3 N = normalize(float3(-Slope, 1.0));
+	float3 Reflected = reflect(-normalize(V), N);
+	float Facing = saturate(dot(N, normalize(V)));
+	float Fresnel = .02 + .86 * pow(1.0 - Facing, 5.0);
+	float Luma = dot(Paint, float3(.2126, .7152, .0722));
+	// Keep the blue from the stock palette with only a faint trace of baked tile variation.
+	float3 Deep = float3(.010, .032, .044) + Luma * float3(.015, .042, .056);
+	float3 Shallow = float3(.033, .047, .038) + Paint * float3(.23, .30, .17);
+	float3 Underwater = lerp(Shallow, Deep, smoothstep(.40, 1., Cover));
+	float SkyHeight = smoothstep(0., .55, Reflected.z);
+	float3 Sky = lerp(float3(.126, .168, .186), float3(.035, .098, .168), SkyHeight);
+	float3 Color = lerp(Underwater, Sky, Fresnel);
+	Color += min(Wake.z, 1.) * (.022 + .015 * Fresnel) * float3(.75, .9, 1.);
+	return lerp(Paint, Color, Blend);
+}
+
+float2 ACEWaterDepthSlope(float2 P, float T)
+{
+	// Long swells cross shorter wind ripples. Bending the phase keeps the
+	// highlights from marching across the water as parallel bands.
+	float Pixel = max(length(ddx(P)), length(ddy(P)));
+	float Warp = .85 * sin(dot(P, float2(.0041, -.0068)) + .34 * T);
+	float LocalWind = ACEOutdoorNoise((P + float2(12., -9.) * T) / 273.);
+	float Swell = dot(P, float2(.016, .012)) - .9 * T + Warp + 2.8 * LocalWind;
+	float Cross = dot(P, float2(-.021, .024)) - 1.6 * T - .6 * Warp - 2.1 * LocalWind;
+	float Wind = dot(P, float2(.051, .029)) - 2.5 * T + .8 * sin(Cross) + Warp;
+	float Detail = 1. - smoothstep(4., 22., Pixel);
+	return lerp(.67, 1., LocalWind) * float2(.020, .015) * cos(Swell) + float2(-.014, .018) * cos(Cross)
+		+ Detail * float2(.011, .007) * cos(Wind);
+}
+
+float3 ACEWaterRockBed(float2 P)
+{
+	float2 Grid = mul(float2x2(.8, -.6, .6, .8), P) / 35.;
+	float Patch = ACEOutdoorNoise(Grid * .115 + float2(14.7, -30.8));
+	float2 Cell = floor(Grid), Local = frac(Grid);
+	float Nearest = 9.;
+	float Shape = 0.;
+	float2 Relief = 0.;
+	[unroll] for (int Y = -1; Y <= 1; ++Y)
+	{
+		[unroll] for (int X = -1; X <= 1; ++X)
+		{
+			float2 Offset = float2(X, Y);
+			float2 Key = Cell + Offset;
+			float2 Seed = frac(sin(float2(dot(Key,float2(127.1,311.7)),
+				dot(Key,float2(269.5,183.3)))) * 43758.5453);
+			float2 Delta = Offset + .09 + .82 * Seed - Local;
+			float Twist = (Seed.x - .5) * 1.8;
+			float2 GrainAxis = normalize(float2(1., Twist));
+			float2 GrainCross = float2(-GrainAxis.y, GrainAxis.x);
+			float2 LocalStone = float2(dot(Delta, GrainAxis), dot(Delta, GrainCross)) /
+				float2(lerp(.25, .48, Seed.x), lerp(.15, .34, Seed.y));
+			float Radius = lerp(length(LocalStone), dot(abs(LocalStone), float2(.78, .85)), .52);
+			if (Radius < Nearest)
+			{
+				Nearest = Radius;
+				Shape = Seed.y;
+				Relief = LocalStone;
+			}
+		}
+	}
+	float Pixel = max(length(ddx(Grid)), length(ddy(Grid)));
+	float Edge = max(.07, Pixel);
+	float Grain = lerp(.5, ACEOutdoorNoise(P / 4.7), 1. - smoothstep(2., 7., Pixel * 35.));
+	float Body = 1. - smoothstep(.85 - Edge, .85 + Edge, Nearest + (Grain - .5) * .14);
+	float Cluster = lerp(.15, 1., smoothstep(.19, .67, Patch + .13 * (Shape - .5)));
+	float3 Gravel = lerp(float3(.117, .111, .085), float3(.34, .285, .193), Shape);
+	float Lighting = .88 + .18 * clamp(dot(Relief, float2(.64, -.45)), -1., 1.) - .22 * saturate(Nearest);
+	Gravel *= Lighting * lerp(.9, 1.13, Grain);
+	float3 Soil = lerp(float3(.082, .069, .049), float3(.141, .118, .08), ACEOutdoorNoise(P / 61.));
+	return lerp(Soil * lerp(.92, 1.08, Grain), Gravel, Body * Cluster * (1. - smoothstep(.22, .72, Pixel)));
+}
+
+float ACEWaterFishSilhouette(float2 P, float T, float Pixel)
+{
+	// A sparse swim path stays within its own square and away from grid edges.
+	float2 Cell = floor(P / 900.);
+	float Seed = ACEOutdoorNoise(Cell + float2(51., 28.));
+	if (Seed < .52 || Pixel >= 8.) return 0.;
+	float Phase = T * lerp(.12, .23, Seed) + Seed * 40.;
+	float2 Path = float2(235. * cos(Phase), 167. * sin(Phase));
+	float2 Heading = normalize(float2(-235. * sin(Phase), 167. * cos(Phase)));
+	float2 Offset = P - (Cell + .5) * 900. - Path;
+	float Along = dot(Offset, Heading);
+	float Across = dot(Offset, float2(-Heading.y, Heading.x));
+	float Size = lerp(.72, 1.25, Seed);
+	float Edge = max(.05, Pixel / (7. * Size));
+	float Radius = length(float2(Along / 16., Across / 5.8) / Size);
+	float Body = 1. - smoothstep(1. - Edge, 1. + Edge, Radius);
+	float TailX = (-Along / Size - 12.) / 13.;
+	float TailWidth = max(0., TailX) * 5.;
+	float TailY = Across / Size + TailX * (2.4 * sin(T * 9. + Seed * 11.));
+	float Tail = smoothstep(-.12, .12, TailX) * (1. - smoothstep(.84, 1.04, TailX)) *
+		(1. - smoothstep(TailWidth - 1., TailWidth + 1., abs(TailY)));
+	return max(Body, Tail * .74) * (1. - smoothstep(3., 8., Pixel));
+}
+
+float3 ACEWaterDepthColor(float3 Paint, float3 P, float3 V, float T, float Cover, float Depth, float3 Wake)
+{
+	float2 Slope = ACEWaterDepthSlope(P.xy, T) + Wake.xy * .56;
+	float3 N = normalize(float3(-Slope, 1.));
+	float3 View = normalize(V);
+	float Facing = saturate(dot(N, View));
+	float Pixel = max(length(ddx(P)), length(ddy(P)));
+	float Fresnel = .02 + .57 * pow(1. - Facing, 5.);
+	float Path = Depth / max(.40, Facing);
+	float3 WaterTint = lerp(float3(.045,.068,.063), float3(.021,.039,.048), smoothstep(.10,.9,Depth));
+	float3 ThroughWater = WaterTint;
+	if (Path < 1.48)
+	{
+		float2 Refraction = (Slope * 20. - View.xy * 18.) * Depth;
+		float3 Bed = ACEWaterRockBed(P.xy + Refraction);
+		float3 Extinction = lerp(float3(2.5, 1.55, 1.3), float3(4.2, 2.65, 2.2), smoothstep(.25, .90, Depth));
+		float3 Transmission = exp(-Path * Extinction) * (1. - smoothstep(1.0, 1.48, Path));
+		ThroughWater = lerp(WaterTint, Bed, Transmission);
+		float FishVisibility = smoothstep(.24, .35, Depth) * (1. - smoothstep(.65, .94, Path)) * smoothstep(.55, .90, Cover);
+		if (FishVisibility > .02)
+		{
+			float Fish = ACEWaterFishSilhouette(P.xy + Refraction * .45, T, Pixel) * FishVisibility;
+			ThroughWater = lerp(ThroughWater, WaterTint * .36, Fish * .48);
+		}
+	}
+	float SkyHeight = smoothstep(-.1, .65, reflect(-View, N).z);
+	float3 Sky = lerp(float3(.133,.153,.158), float3(.064,.092,.110), SkyHeight);
+	float3 Color = lerp(ThroughWater, Sky, Fresnel);
+	Color += min(Wake.z, 1.) * lerp(.036, .010, smoothstep(.24, .47, Depth)) * float3(.75,.9,1.);
+	// Anchor the very thin water at the bank to the existing beach color.
+	float WetEdge = smoothstep(.05, .12, Cover) * (1. - smoothstep(.12, .30, Cover));
+	float3 WetBank = Paint * lerp(1., float3(.93, .91, .86), WetEdge);
+	return lerp(WetBank, Color, smoothstep(.08, .74, Cover));
+}
+#endif

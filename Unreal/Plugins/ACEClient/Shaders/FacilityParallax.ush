@@ -1,0 +1,106 @@
+#ifndef ACE_FACILITY_PARALLAX
+#define ACE_FACILITY_PARALLAX
+
+float ACEPavingDepth(float2 UV)
+{
+	float2 Distance = abs(frac(UV * 3.0 + 0.5) - 0.5);
+	return 1.0 - smoothstep(0.010, 0.065, min(Distance.x, Distance.y));
+}
+
+float ACEDoorDepth(float2 UV, Texture2D Paint, SamplerState PaintSampler, float2 Dx, float2 Dy)
+{
+	// Keep the raised frame at the surface and sink the inner panel. The original
+	// cool-toned hardware rises from the warm wood without changing its paint.
+	float2 Panel = smoothstep(float2(0.058, 0.028), float2(0.088, 0.051), UV)
+		* (1.0 - smoothstep(float2(0.938, 0.944), float2(0.997, 0.987), UV));
+	float3 RGB = Texture2DSampleGrad(Paint, PaintSampler, UV, Dx, Dy).rgb;
+	float Iron = smoothstep(0.42, 0.85, sqrt(max(RGB.b, 0.0) / max(RGB.r, 0.002)));
+	return 0.78 * min(Panel.x, Panel.y) * (1.0 - 0.86 * Iron);
+}
+
+float ACEBookcaseOpening(float2 UV)
+{
+	float Across = smoothstep(.110, .132, UV.x) * (1 - smoothstep(.852, .882, UV.x));
+	float3 Start = smoothstep(float3(.054, .355, .652), float3(.079, .382, .672), UV.y);
+	float3 End = 1 - smoothstep(float3(.305, .607, .909), float3(.325, .627, .933), UV.y);
+	return Across * dot(Start * End, float3(1, 1, 1));
+}
+
+float ACEBookcaseRecess(float2 UV, float3 Paint)
+{
+	float Value = sqrt(max(0.0, dot(Paint, float3(.2126, .7152, .0722))));
+	return ACEBookcaseOpening(UV) * lerp(.91, .21, smoothstep(.035, .29, Value));
+}
+
+float ACEGildingMask(float3 Paint)
+{
+	return smoothstep(.014, .10, Paint.g) * smoothstep(.015, .10, Paint.g - Paint.b);
+}
+
+float ACEShellMask(float3 Paint)
+{
+	return smoothstep(.003, .026, Paint.b - Paint.r);
+}
+
+float ACEFurnitureDepth(float2 UV, Texture2D Paint, SamplerState PaintSampler, float2 Dx, float2 Dy, float Profile)
+{
+	const float3 Luma = float3(0.2126, 0.7152, 0.0722);
+	float3 Fine = Texture2DSampleGrad(Paint, PaintSampler, UV, Dx, Dy).rgb;
+	if (Profile == 1.0) return ACEBookcaseRecess(UV, Fine);
+	float3 Broad = Texture2DSampleGrad(Paint, PaintSampler, UV, 4.0 * Dx, 4.0 * Dy).rgb;
+	float Relief = (dot(Fine, Luma) - dot(Broad, Luma)) / max(0.08, dot(Broad, Luma));
+	if (Profile == 2.0)
+	{
+		float Gold = ACEGildingMask(Fine);
+		float GoldNearby = max(Gold, ACEGildingMask(Broad));
+		return GoldNearby * lerp(.70, .12, Gold);
+	}
+	return 0.48 - 0.34 * clamp(Relief, -1.0, 1.0);
+}
+
+float2 ACEFacilityParallax(float2 UV, float3 P, float3 N, float3 V, float DepthCm, float FurnitureDepthCm, float Profile,
+	bool bDoor, Texture2D Paint, SamplerState PaintSampler)
+{
+	bool bFurniture = FurnitureDepthCm > 0.0;
+	if (bFurniture) DepthCm = FurnitureDepthCm;
+	if (DepthCm <= 0.0) return UV;
+	float2 Dx = ddx(UV), Dy = ddy(UV);
+	float3 X = ddx(P), Y = ddy(P);
+	float3 A = cross(Y, N), B = cross(N, X);
+	float Area = dot(X, A);
+	if (abs(Area) < 1e-7) return UV;
+
+	float Facing = saturate(dot(N, V));
+	float Footprint = max(length(Dx), length(Dy));
+	float Fade = smoothstep(0.065, 0.20, Facing) * (1.0 - smoothstep(0.022, 0.055, Footprint));
+	if (Fade <= 0.0) return UV;
+	float2 Ray = (dot(A, V) * Dx + dot(B, V) * Dy) * (DepthCm / (Area * max(0.16, Facing)));
+	float MaxShift = Profile == 1.0 ? .033 : bFurniture ? .014 : .048;
+	Ray *= Fade * min(1.0, MaxShift / max(length(Ray), 1e-6));
+	if (bDoor && !bFurniture)
+	{
+		// Preserve the leaf silhouette and prevent a wrapped sample at the edges.
+		float2 Border = min(UV, 1.0 - UV);
+		Ray *= smoothstep(0.0, 0.055, min(Border.x, Border.y));
+	}
+
+	float PreviousGap = 0.0;
+	const int Steps = Profile == 1.0 ? 8 : bFurniture ? 5 : 12;
+	[loop] for (int Step = 0; Step <= Steps; ++Step)
+	{
+		float Travel = (float)Step / Steps;
+		float2 At = UV - Travel * Ray;
+		float Height = bFurniture ? ACEFurnitureDepth(At, Paint, PaintSampler, Dx, Dy, Profile)
+			: bDoor ? ACEDoorDepth(At, Paint, PaintSampler, Dx, Dy) : ACEPavingDepth(At);
+		float Gap = Travel - Height;
+		if (Gap >= 0.0)
+		{
+			float Fraction = Step == 0 ? 1.0 : saturate(-PreviousGap / max(Gap - PreviousGap, 1e-6));
+			return UV - Ray * max(0.0, Travel - (1.0 - Fraction) / Steps);
+		}
+		PreviousGap = Gap;
+	}
+	return UV - Ray;
+}
+
+#endif
