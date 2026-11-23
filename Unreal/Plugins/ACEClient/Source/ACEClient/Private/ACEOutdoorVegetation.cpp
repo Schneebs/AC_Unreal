@@ -8,7 +8,9 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Materials/Material.h"
+#include "MaterialShared.h"
 #include "ProceduralMeshComponent.h"
+#include "RenderUtils.h"
 
 #if WITH_EDITORONLY_DATA
 #include "Materials/MaterialExpressionConstant.h"
@@ -635,7 +637,12 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 	if (CellBudget == 1 && LastCellAttemptFrame == GFrameCounter) return;
 	if (!GroundCoverMaterial) GroundCoverMaterial = ACEOutdoorVegetation::GetGroundCoverMaterial();
 	// Optional foliage can wait for its shaders without holding up the world reveal.
-	if (!GroundCoverMaterial || (!bCapture && (GroundCoverMaterial->IsCompiling() || !GroundCoverMaterial->IsComplete()))) return;
+	if (!GroundCoverMaterial) return;
+	if (!bCapture)
+	{
+		const FMaterialResource* Resource = GroundCoverMaterial->GetMaterialResource(GMaxRHIShaderPlatform);
+		if (!Resource || !Resource->HasValidGameThreadShaderMap()) return;
+	}
 	const auto* Land = DatSubsystem->FindLandblockMesh(Block->LandblockId);
 	if (!Land || !Land->bHasHeights || !Land->bHasTerrain) return;
 
