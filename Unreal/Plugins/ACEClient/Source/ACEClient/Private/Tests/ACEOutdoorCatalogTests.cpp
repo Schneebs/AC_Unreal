@@ -93,6 +93,80 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 		return Block.GetActorLocation() + FACEPosition::AceVectorToUnreal(Location, 100.f);
 	};
 
+	if (FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowVista")))
+	{
+		constexpr uint32 MeadowId = 0xA1A30000;
+		TArray<AACELandblockActor*> Blocks;
+		auto LoadBlock = [&](uint32 Id)
+		{
+			const auto* Land = Dat->GetOrBuildLandblockMesh(Id, 100.f);
+			if (!Land || !Land->bHasTerrain) return static_cast<AACELandblockActor*>(nullptr);
+			auto* Block = World->SpawnActor<AACELandblockActor>();
+			if (!Block->LoadLandblock(Id, 100.f, true))
+			{
+				Block->Destroy();
+				return static_cast<AACELandblockActor*>(nullptr);
+			}
+			Block->SceneryPerTick = 64;
+			Blocks.Add(Block);
+			return Block;
+		};
+		auto* Meadow = LoadBlock(MeadowId);
+		if (!TestNotNull(TEXT("Loads the stock A1A3 meadow"), Meadow)) return false;
+		for (int32 X = -1; X <= 1; ++X)
+			for (int32 Y = 0; Y <= 1; ++Y)
+				if (X || Y)
+					TestNotNull(TEXT("Loads the adjacent stock terrain and scenery"),
+						LoadBlock((uint32(0xA1 + X) << 24) | (uint32(0xA3 + Y) << 16)));
+
+		const FVector VistaEye = ToWorld(*Meadow, FVector(55.43, 100.11, 95.4));
+		const FVector VistaFocus = ToWorld(*Meadow, FVector(78., 153., 92.6));
+		const FVector DownhillEye = ToWorld(*Meadow, FVector(55.43, 100.11, 94.8));
+		const FVector DownhillFocus = ToWorld(*Meadow, FVector(76., 133., 88.));
+		Sun->SetActorRotation(FRotator(-32., -150., 0.));
+		Sun->GetComponent()->SetLightColor(FLinearColor(1.f, .89f, .75f));
+		Sun->GetComponent()->SetDynamicShadowDistanceMovableLight(15000.f);
+		Fill->GetComponent()->SetLightColor(FLinearColor(.78f, .87f, 1.f));
+		Camera->FOVAngle = 65.f;
+		Camera->SetWorldLocationAndRotation(VistaEye, (VistaFocus - VistaEye).Rotation());
+		for (int32 Frame = 0; Frame < 550; ++Frame)
+		{
+			bool bComplete = true;
+			++GFrameCounter;
+			Dat->Tick(1.f / 60.f);
+			for (auto* Block : Blocks)
+			{
+				Block->Tick(1.f / 60.f);
+				bComplete &= Block->IsSceneryComplete();
+			}
+			FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+			if (bComplete) break;
+			FPlatformProcess::SleepNoStats(.005f);
+		}
+		int32 CoverTriangles = 0;
+		for (auto* Block : Blocks)
+		{
+			TestTrue(TEXT("Finishes the stock scenery queue"), Block->IsSceneryComplete());
+			ACEOutdoorVegetation::BuildForView(*Block, *Dat, VistaEye);
+			for (auto* Mesh : TInlineComponentArray<UProceduralMeshComponent*>(Block))
+			{
+				if (!Mesh->ComponentHasTag(TEXT("ACEOutdoorGroundVegetation"))) continue;
+				TestTrue(TEXT("Rendered meadow is collision-free"), Mesh->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
+				for (int32 Index = 0; Index < Mesh->GetNumSections(); ++Index)
+					if (const auto* Section = Mesh->GetProcMeshSection(Index))
+						CoverTriangles += Section->ProcIndexBuffer.Num() / 3;
+			}
+		}
+		AddInfo(FString::Printf(TEXT("A1A3 vista renders %d ground-cover triangles"), CoverTriangles));
+		TestTrue(TEXT("A1A3 has actual grass geometry"), CoverTriangles > 0);
+		FAssetCompilingManager::Get().FinishAllCompilation();
+		if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+		World->Tick(LEVELTICK_All, 1.f / 60.f);
+		TestTrue(TEXT("Captures A1A3 looking across the meadow"), Save(TEXT("A1A3-Vista"), VistaEye, VistaFocus));
+		TestTrue(TEXT("Captures A1A3 at gameplay height"), Save(TEXT("A1A3-Downhill"), DownhillEye, DownhillFocus));
+		return !HasAnyErrors();
+	}
+
 	if (ACEOutdoorStudy::IsGroundStudy())
 	{
 		const bool bMeadowCloseup = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowCloseup"));

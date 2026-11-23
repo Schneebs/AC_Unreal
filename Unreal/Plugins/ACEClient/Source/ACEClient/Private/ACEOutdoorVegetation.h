@@ -63,6 +63,8 @@ private:
 	struct FStreamedCell
 	{
 		TWeakObjectPtr<UProceduralMeshComponent> Mesh;
+		bool bGrass = false;
+		bool bDetailedGrass = false;
 		bool bDetailedClover = false;
 	};
 
