@@ -13,6 +13,8 @@ struct FFacilityShoulderPreview
 	static constexpr int32 LeftShoulder = 23;
 	static constexpr uint32 MosswartHead = 0x010003B7;
 	static constexpr uint32 PaintedShell = 0x08000997;
+	static int32 FindMatchingShell(UProceduralMeshComponent& Mesh, const FACEBuiltSetupPart& Part);
+	static void ApplyMatchingSculpt(UProceduralMeshComponent& Mesh, int32 Slot);
 	static TSharedPtr<FFacilityShoulderPreview> Bind(UProceduralMeshComponent& Mesh, const FACEBuiltSetupPart& Part);
 	bool SetShape(bool bRound, bool bSculpt, bool bApproved);
 	static UTexture2D* GetHighResolutionPaint();

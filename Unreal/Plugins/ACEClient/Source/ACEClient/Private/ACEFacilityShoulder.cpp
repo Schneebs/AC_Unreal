@@ -158,9 +158,9 @@ namespace
 	}
 }
 
-TSharedPtr<FFacilityShoulderPreview> FFacilityShoulderPreview::Bind(UProceduralMeshComponent& Mesh, const FACEBuiltSetupPart& Part)
+int32 FFacilityShoulderPreview::FindMatchingShell(UProceduralMeshComponent& Mesh, const FACEBuiltSetupPart& Part)
 {
-	if (Part.GfxObjId != MosswartHead) return nullptr;
+	if (Part.GfxObjId != MosswartHead) return INDEX_NONE;
 	for (const auto& Shell : Part.Sections)
 	{
 		if (Shell.bCollisionOnly || Shell.IsEmpty() || Shell.SurfaceId != PaintedShell) continue;
@@ -171,16 +171,28 @@ TSharedPtr<FFacilityShoulderPreview> FFacilityShoulderPreview::Bind(UProceduralM
 				Draw->ProcVertexBuffer.Num() != Shell.Vertices.Num() || Draw->ProcIndexBuffer.Num() != Shell.Triangles.Num()) continue;
 			bool Matches = true;
 			for (int32 I = 0; I < Shell.Vertices.Num() && Matches; ++I) Matches = Draw->ProcVertexBuffer[I].Position == Shell.Vertices[I];
-			if (!Matches) continue;
-			auto ShoulderPreview = MakeShared<FFacilityShoulderPreview>();
-			ShoulderPreview->Mesh = &Mesh;
-			ShoulderPreview->Slot = Slot;
-			ShoulderPreview->Original = *Draw;
-			DeepBrow.AsVariable()->OnChangedDelegate().AddSP(ShoulderPreview, &FFacilityShoulderPreview::OnBrowChanged);
-			return ShoulderPreview;
+			if (Matches) return Slot;
 		}
 	}
-	return nullptr;
+	return INDEX_NONE;
+}
+
+void FFacilityShoulderPreview::ApplyMatchingSculpt(UProceduralMeshComponent& Mesh, int32 Slot)
+{
+	if (const auto* Shell = Mesh.GetProcMeshSection(Slot); Shell && !Shell->bEnableCollision)
+		Mesh.SetProcMeshSection(Slot, BuildShell(*Shell, true, true, 1));
+}
+
+TSharedPtr<FFacilityShoulderPreview> FFacilityShoulderPreview::Bind(UProceduralMeshComponent& Mesh, const FACEBuiltSetupPart& Part)
+{
+	const int32 Slot = FindMatchingShell(Mesh, Part);
+	if (Slot == INDEX_NONE) return nullptr;
+	auto ShoulderPreview = MakeShared<FFacilityShoulderPreview>();
+	ShoulderPreview->Mesh = &Mesh;
+	ShoulderPreview->Slot = Slot;
+	ShoulderPreview->Original = *Mesh.GetProcMeshSection(Slot);
+	DeepBrow.AsVariable()->OnChangedDelegate().AddSP(ShoulderPreview, &FFacilityShoulderPreview::OnBrowChanged);
+	return ShoulderPreview;
 }
 
 UTexture2D* FFacilityShoulderPreview::GetHighResolutionPaint()

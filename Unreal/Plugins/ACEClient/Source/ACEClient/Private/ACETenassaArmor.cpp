@@ -438,11 +438,16 @@ int32 ACETenassaArmor::RefineOutfitPart(UProceduralMeshComponent& Mesh, uint32 M
 	return Changed;
 }
 
+bool ACETenassaArmor::IsReawakenerLimb(uint32 MeshId)
+{
+	return MeshId == 0x01002F5Bu || MeshId == 0x01002F5Du || MeshId == 0x01002F2Du || MeshId == 0x01002F2Au;
+}
+
 TArray<UMaterialInstanceDynamic*> ACETenassaArmor::ApplyOutfitWear(UProceduralMeshComponent& Mesh, UACEDatSubsystem& Dat,
 	uint32 MeshId, bool bInterior, bool bEnclosed)
 {
 	// These meshes are the rigid upper-arm and forearm plates on the captured outfit.
-	if (MeshId != 0x01002F5Bu && MeshId != 0x01002F5Du && MeshId != 0x01002F2Du && MeshId != 0x01002F2Au) return {};
+	if (!IsReawakenerLimb(MeshId)) return {};
 	TArray<UMaterialInstanceDynamic*> Finishes;
 	for (int32 Slot = 0; Slot < Mesh.GetNumSections(); ++Slot)
 	{

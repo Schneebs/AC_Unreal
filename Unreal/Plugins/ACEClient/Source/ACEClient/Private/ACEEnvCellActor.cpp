@@ -813,10 +813,11 @@ bool AACEEnvCellActor::TrySpawnOneStaticObject(UACEDatSubsystem* Dat, const FACE
 			return true;
 		}
 		Scenery->AttachToActor(this, FAttachmentTransformRules::KeepRelativeTransform);
-		if (IsFacilityHub(EnvCellId) && Stab.Id == ACEFacilityTorch::Setup)
+		if (Stab.Id == ACEFacilityTorch::Setup)
 		{
 			Scenery->Tags.Add(ACEFacilityTorch::MountTag);
-			if (bHubEnhanced) Scenery->Tags.Add(ACEFacilityTorch::SoftGlowTag);
+			if (bHubEnhanced || ACERuntimeOptions::EnhancedMatchingAssets())
+				Scenery->Tags.Add(ACEFacilityTorch::SoftGlowTag);
 		}
 		// Residency can create scripted stabs before their room becomes occupied.
 		// Retain the authored PhysicsBSP at creation, just as for static ISMs:
@@ -860,8 +861,7 @@ bool AACEEnvCellActor::TrySpawnOneStaticObject(UACEDatSubsystem* Dat, const FACE
 		Hism->AddInstance(RelXform, /*bWorldSpace*/ false);
 		if (IsFacilityHub(EnvCellId) && (Stab.Id == FacilityChairSetup || Stab.Id == FacilityPortalBaseSetup || Stab.Id == FacilityBarrelSetup))
 			AddFacilityPropVisual(*Dat, Stab.Id, RelXform);
-		if (IsFacilityHub(EnvCellId) && IsFacilityFurniture(Stab.Id) &&
-			(bHubEnhanced || FacilityFurnitureVisuals.Contains(Stab.Id))) RefreshFacilityFurniture();
+		RefreshFurnitureVisual(*Dat, Stab.Id, *Hism, ACERuntimeOptions::EnhancedMatchingAssets());
 		if (FacilityTableVisuals && Stab.Id == 0x0200011Fu)
 		{
 			FTransform VisualTransform = RelXform;
@@ -1044,7 +1044,7 @@ bool AACEEnvCellActor::LoadEnvCell(int32 InEnvCellId, const FVector& LandblockOr
 			TArray<FProcMeshTangent>(),
 			/*bCreateCollision*/ false);
 		SectionIsCeiling.Add(bCeilingBucket);
-		if (bHub) HubFinishes.Add(ClassifyHubSurface(Sec.SurfaceId, bCeilingBucket));
+		HubFinishes.Add(ClassifyHubSurface(Sec.SurfaceId, bCeilingBucket));
 		if (uint32(EnvCellId) == FacilityLightCell && !bCeilingBucket &&
 			(Sec.SurfaceId == 0x0800037Du || Sec.SurfaceId == 0x080070A0u))
 			FacilityWallSlots.Add(SectionIndex);
@@ -1150,23 +1150,26 @@ bool AACEEnvCellActor::LoadEnvCell(int32 InEnvCellId, const FVector& LandblockOr
 	bSeenOutside = Mesh.CanSeeOutside();
 	bHasOutsidePortal = Mesh.HasOutsidePortal();
 	ClearDoorwayLights();
-	if (!bSeenOutside)
+	if (!Mesh.PointLights.IsEmpty())
 	{
 		if (auto* Pool=GetWorld()->GetSubsystem<UACEEffectLightSubsystem>())
 		{
 			TArray<FACEEffectLightRequest> Fixtures;
-			const auto FlamePositions = bHub ? ACEFacilityTorch::GetFlamePositions(*Dat, Mesh, WorldScale) : TArray<FVector>();
-			const auto LanternPositions = bHub ? ACEFacilityLantern::GetLightPositions(*Dat, Mesh, WorldScale) : TArray<FVector>();
+			const auto FlamePositions = ACEFacilityTorch::GetFlamePositions(*Dat, Mesh, WorldScale);
+			const auto LanternPositions = ACEFacilityLantern::GetLightPositions(*Dat, Mesh, WorldScale);
 			Fixtures.Reserve(Mesh.PointLights.Num());
 			for (const auto& Point : Mesh.PointLights)
 			{
+				const bool bSconce = FlamePositions.ContainsByPredicate([&](const FVector& P){ return P.Equals(Point.BlockPosition, .1); });
+				const bool bLantern = LanternPositions.ContainsByPredicate([&](const FVector& P){ return P.Equals(Point.BlockPosition, .1); });
+				if (bSeenOutside && !bSconce && !bLantern) continue;
 				auto& Light = Fixtures.AddDefaulted_GetRef();
 				Light.Position = Point.BlockPosition;
 				Light.Color = Point.Color;
 				Light.Intensity = Point.Intensity;
 				Light.Radius = Point.Radius;
-				Light.bFacilitySconce = FlamePositions.ContainsByPredicate([&](const FVector& P){ return P.Equals(Point.BlockPosition, .1); });
-				Light.bFacilityLantern = LanternPositions.ContainsByPredicate([&](const FVector& P){ return P.Equals(Point.BlockPosition, .1); });
+				Light.bFacilitySconce = bSconce;
+				Light.bFacilityLantern = bLantern;
 			}
 			Pool->SetCellLights(GetRootComponent(),MoveTemp(Fixtures));
 		}
@@ -1272,6 +1275,7 @@ bool AACEEnvCellActor::LoadEnvCell(int32 InEnvCellId, const FVector& LandblockOr
 	// hitch (HISMs + Setup cooks) and left furniture in rooms you had not entered.
 	for (int32 Slot = 0; Slot < HubFinishes.Num(); ++Slot) TrackHubSlot(CellMesh, Slot, HubFinishes[Slot]);
 	if (bHub && ACERuntimeOptions::EnhancedFacilityHub()) RefreshFacilityHub(true);
+	RefreshMatchingRoomSurfaces();
 	DeferredStaticObjects = Mesh.StaticObjects;
 	bStaticsQueued = false;
 	SetEnvCellHiddenInGame(true);

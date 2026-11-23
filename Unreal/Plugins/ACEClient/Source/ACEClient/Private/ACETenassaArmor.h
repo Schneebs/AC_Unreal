@@ -13,6 +13,7 @@ namespace ACETenassaArmor
 	inline constexpr uint32 Breastplate = 0x0100398Cu;
 	inline constexpr uint32 ReawakenerTorso = 0x010041DAu;
 	inline constexpr float ChestWear = 1.15f;
+	bool IsReawakenerLimb(uint32 MeshId);
 	UMaterialInstanceDynamic* Apply(UProceduralMeshComponent& Mesh, UACEDatSubsystem& Dat, uint32 MeshId,
 		float WorldScale, bool bInterior, bool bEnclosed, bool bWear = true);
 	int32 RefineOutfitPart(UProceduralMeshComponent& Mesh, uint32 MeshId, float WorldScale);

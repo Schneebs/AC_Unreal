@@ -2,6 +2,8 @@
 #include "ACEOutdoorStudy.h"
 #include "ACEOutdoorVegetation.h"
 #include "ACEDatSubsystem.h"
+#include "ACEFacilityFurniture.h"
+#include "ACERuntimeOptions.h"
 #include "ACEClientSubsystem.h"
 #include "ACERegionSceneryActor.h"
 #include "ACEScriptComponent.h"
@@ -434,6 +436,11 @@ void AACELandblockActor::SetIndoorScenerySuppressed(bool bSuppress, const TArray
 		SetDetail(Shell.CollisionMesh, true);
 	}
 	for (const auto& Pair : SceneryHisms) SetDetail(Pair.Value);
+	for (const auto& Pair : MatchingSceneryVisuals)
+	{
+		Pair.Value->SetHiddenInGame(!bFullResDetail);
+		Pair.Value->SetVisibility(bFullResDetail);
+	}
 	for (AACERegionSceneryActor* Scenery : AnimatedScenery)
 	{
 		if (!Scenery) continue;
@@ -766,6 +773,11 @@ void AACELandblockActor::ClearScenery()
 		}
 	}
 	SceneryHisms.Reset();
+	for (auto& Pair : MatchingSceneryVisuals)
+	{
+		if (Pair.Value) Pair.Value->DestroyComponent();
+	}
+	MatchingSceneryVisuals.Reset();
 	for (AACERegionSceneryActor* Actor : AnimatedScenery)
 	{
 		if (IsValid(Actor))
@@ -955,14 +967,16 @@ void AACELandblockActor::ApplyDegradeCull(float EndCullCm)
 	AppliedDegradeEndCullCm = FMath::Max(0.f, EndCullCm);
 	const float StartCull = AppliedDegradeEndCullCm > 1.f ? AppliedDegradeEndCullCm * 0.85f : 0.f;
 	const float EndCull = AppliedDegradeEndCullCm > 1.f ? AppliedDegradeEndCullCm : 0.f;
-	for (const auto& Pair : SceneryHisms)
+	auto ApplyCull = [StartCull, EndCull](UInstancedStaticMeshComponent* Mesh)
 	{
-		if (UInstancedStaticMeshComponent* Hism = Pair.Value)
+		if (Mesh)
 		{
-			Hism->bNeverDistanceCull = EndCull <= 1.f;
-			Hism->SetCullDistances(StartCull, EndCull);
+			Mesh->bNeverDistanceCull = EndCull <= 1.f;
+			Mesh->SetCullDistances(StartCull, EndCull);
 		}
-	}
+	};
+	for (const auto& Pair : SceneryHisms) ApplyCull(Pair.Value);
+	for (const auto& Pair : MatchingSceneryVisuals) ApplyCull(Pair.Value);
 }
 
 void AACELandblockActor::ApplyOutdoorDoorwayClips(const TArray<FACEBuildingDoorwayClip>& Clips)
@@ -1018,6 +1032,58 @@ void AACELandblockActor::ApplyWorldDistanceFog(UACEDatSubsystem* Dat)
 	{
 		ApplyMesh(Pair.Value);
 	}
+	for (const auto& Pair : MatchingSceneryVisuals) ApplyMesh(Pair.Value);
+}
+
+void AACELandblockActor::RefreshMatchingScenery()
+{
+	auto* GI = GetGameInstance();
+	auto* Dat = GI ? GI->GetSubsystem<UACEDatSubsystem>() : nullptr;
+	if (!Dat) return;
+	for (const auto& Pair : SceneryHisms)
+	{
+		if (Pair.Value && ACEFurniture::IsEligible(uint32(Pair.Key >> 32)))
+			RefreshMatchingSceneryBatch(*Dat, Pair.Key, *Pair.Value);
+	}
+}
+
+void AACELandblockActor::RefreshMatchingSceneryBatch(
+	UACEDatSubsystem& Dat, uint64 MeshKey, UInstancedStaticMeshComponent& Stock)
+{
+	const bool bEnabled = ACERuntimeOptions::EnhancedMatchingAssets();
+	auto* Visual = MatchingSceneryVisuals.FindRef(MeshKey).Get();
+	const uint32 Setup = uint32(MeshKey >> 32);
+	if (bEnabled && !Visual)
+	{
+		const int32 PlacementId = int32(MeshKey & 0x7FFFFFFFu);
+		Visual = ACEFurniture::CreateVisual(Dat, Stock, WorldScale, Setup, PlacementId);
+		if (Visual)
+		{
+			// Keep the outdoor shadow budget and collision on the authored batch.
+			Visual->SetCastShadow(false);
+			Visual->SetHiddenInGame(Stock.bHiddenInGame);
+			Visual->bNeverDistanceCull = Stock.bNeverDistanceCull;
+			Visual->SetCullDistances(Stock.InstanceStartCullDistance, Stock.InstanceEndCullDistance);
+			ACEFurniture::ApplyFinish(Dat, Stock, *Visual, Setup);
+			Visual->RegisterComponent();
+			MatchingSceneryVisuals.Add(MeshKey, Visual);
+		}
+	}
+	if (!Visual) return;
+
+	if (bEnabled)
+	{
+		for (int32 Index = Visual->GetInstanceCount(); Index < Stock.GetInstanceCount(); ++Index)
+		{
+			FTransform Placement;
+			if (Stock.GetInstanceTransform(Index, Placement)) Visual->AddInstance(Placement);
+		}
+	}
+	const bool bShow = bEnabled && Visual->GetInstanceCount() == Stock.GetInstanceCount();
+	Stock.SetRenderInMainPass(!bShow);
+	Stock.SetRenderInDepthPass(!bShow);
+	Visual->SetRenderInMainPass(bShow);
+	Visual->SetRenderInDepthPass(bShow);
 }
 
 void AACELandblockActor::ApplySceneryShadowWinners(
@@ -1446,6 +1512,8 @@ bool AACELandblockActor::TrySpawnOneScenery(UACEDatSubsystem* Dat, const FPendin
 			}
 			Hism->AddInstance(RelXform, /*bWorldSpace*/ false);
 			Hism->MarkRenderStateDirty();
+			if (ACERuntimeOptions::EnhancedMatchingAssets() && ACEFurniture::IsEligible(Item.ModelId))
+				RefreshMatchingSceneryBatch(*Dat, SceneryMeshKey(Item.ModelId, PlacementId, bCollide), *Hism);
 			return true;
 		}
 	}

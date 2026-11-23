@@ -1,6 +1,9 @@
+#include "ACEFacilityFurniture.h"
 #include "ACEDatSubsystem.h"
 #include "ACEEnvCellActor.h"
+#include "ACERuntimeOptions.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Dat/ACESetupMeshBuilder.h"
 #include "Distance/DistPoint3Triangle3.h"
 #include "DynamicMesh/DynamicMesh3.h"
 #include "DynamicMesh/DynamicMeshAttributeSet.h"
@@ -9,6 +12,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "MeshDescription.h"
 #include "Operations/MeshBevel.h"
+#include "ProceduralMeshComponent.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshResources.h"
 
@@ -16,9 +20,49 @@ using namespace UE::Geometry;
 
 namespace
 {
+	constexpr uint32 OakTableSetup = 0x0200011Fu;
+	constexpr uint32 RoundOakTableSetup = 0x020002FCu;
+	constexpr uint32 RoundOakTableGraphics = 0x01000176u;
+	constexpr uint32 ChairSetup = 0x02000121u;
+	constexpr uint32 BarrelSetup = 0x020000A5u;
+	constexpr uint32 BookcaseSetup = 0x02000183u;
+	constexpr uint32 BenchSetup = 0x02000120u;
+	constexpr uint32 SupplyCrateSetup = 0x02000FA1u;
+	constexpr uint32 ShellChestSetup = 0x02000F45u;
+	constexpr uint32 GildedChestSetup = 0x02001149u;
+	constexpr uint32 CupSetup = 0x020000E6u;
+	constexpr uint32 SmallCupSetup = 0x02000EE3u;
+	constexpr uint32 PortalBaseSetup = 0x01002DCAu;
+
+	uint32 FurnitureProfileSetup(uint32 SetupId)
+	{
+		// The DAT variants below reuse the profile's ordered graphics parts and paint.
+		switch (SetupId)
+		{
+		case 0x010006BAu: // Oak table graphics placed directly
+		case 0x02000272u: case 0x01000C13u: // Trestle table
+		case 0x020002FBu: case 0x01000D30u: // Long table
+		case RoundOakTableSetup: case RoundOakTableGraphics: // Pedestal table
+		case 0x010007B3u: // Small table
+			return OakTableSetup;
+		case 0x02000ED6u: case 0x02001888u: return BarrelSetup;
+		case 0x02000A4Du: case 0x02000AAAu: case 0x02000F37u: return ShellChestSetup;
+		case SmallCupSetup: return CupSetup;
+		default: return SetupId;
+		}
+	}
+
+	EACEHubFinish PropProfile(uint32 SetupId)
+	{
+		if (SetupId == ChairSetup) return EACEHubFinish::Chair;
+		if (SetupId == BarrelSetup) return EACEHubFinish::RoundedBarrel;
+		if (SetupId == PortalBaseSetup) return EACEHubFinish::PortalBase;
+		return EACEHubFinish::Original;
+	}
+
 	bool IsTableware(uint32 SetupId)
 	{
-		return SetupId == 0x020001F2u || SetupId == 0x020000E6u || SetupId == 0x020000E8u;
+		return SetupId == 0x020001F2u || SetupId == CupSetup || SetupId == 0x020000E8u;
 	}
 
 	bool UsesFurniturePaint(UACEDatSubsystem& Dat, UMaterialInterface* Material, uint32 Surface)
@@ -151,7 +195,8 @@ namespace
 	}
 
 	bool BevelFurniture(FDynamicMesh3& Mesh, double Width, bool bKeepMaterialBorders,
-		const FDynamicMesh3* ArtworkSource, double MinEdgeToWidth, double MaxNormalAlignment)
+		const FDynamicMesh3* ArtworkSource, double MinEdgeToWidth, double MaxNormalAlignment,
+		TOptional<double> MinHeight = {})
 	{
 		TArray<int32> Edges;
 		const auto* Materials = Mesh.Attributes()->GetMaterialID();
@@ -169,7 +214,9 @@ namespace
 			}
 			const FIndex2i Ends = Mesh.GetEdgeV(Edge);
 			if (Mesh.IsBowtieVertex(Ends.A) || Mesh.IsBowtieVertex(Ends.B)) continue;
-			const double Length = FVector3d::Distance(Mesh.GetVertex(Ends.A), Mesh.GetVertex(Ends.B));
+			const auto First = Mesh.GetVertex(Ends.A), Second = Mesh.GetVertex(Ends.B);
+			if (MinHeight.IsSet() && FMath::Min(First.Z, Second.Z) < MinHeight.GetValue()) continue;
+			const double Length = FVector3d::Distance(First, Second);
 			if (Length <= Width * MinEdgeToWidth) continue;
 			Edges.Add(Edge);
 			ShortEdge = FMath::Min(ShortEdge, Length);
@@ -185,7 +232,7 @@ namespace
 		return Mesh.CheckValidity(FDynamicMesh3::FValidityOptions(true, false), EValidityCheckFailMode::ReturnOnly);
 	}
 
-	enum class EFurnitureRelief : uint8 { None, Shelves, Lock, BrassPanel, Shell };
+	enum class EFurnitureRelief : uint8 { None, Shelves, Lock, BrassPanel, Shell, RoundTableLip };
 
 	double FeatheredBand(double Value, double Low, double High, double Round)
 	{
@@ -202,7 +249,7 @@ namespace
 				+ FeatheredBand(Y, .656, .934, .026);
 			const double Fronts = FeatheredBand(Y, .314, .357, .014) + FeatheredBand(Y, .615, .660, .014)
 				+ FeatheredBand(Y, .925, .968, .014);
-			return Width * (1.55 * Fronts - 2.35 * Openings);
+			return Width * (1.8 * Fronts - 4.0 * Openings);
 		}
 		if (Relief == EFurnitureRelief::Lock)
 		{
@@ -216,6 +263,27 @@ namespace
 			return .95 * FeatheredBand(X, .035, .965, .045) * RivetedRail;
 		}
 		return 0.;
+	}
+
+	FVector3d RoundTableLip(FVector3d Flat, double Scale)
+	{
+		// The DAT apron is an octagon, 12 cm deep. Fillet its top and bottom
+		// within each original face so a sector keeps the same UV chart.
+		const FVector3d P = Flat / Scale;
+		constexpr double Radius = 2.0;
+		constexpr double Sector = UE_PI / 4.;
+		const double ZFromEnd = FMath::Min(P.Z - 80., 92. - P.Z);
+		if (ZFromEnd >= Radius || P.SizeSquared2D() < 59. * 59.) return Flat;
+		const double Angle = FMath::Atan2(P.Y, P.X);
+		const double FaceAngle = (FMath::FloorToDouble(Angle / Sector) + .5) * Sector;
+		const double Cosine = FMath::Cos(Angle - FaceAngle);
+		const double Rim = P.Size2D() * Cosine - 67. * FMath::Cos(Sector * .5);
+		if (Rim <= -Radius) return Flat;
+		const FVector2d Corner(FMath::Clamp(Rim + Radius, 0., Radius),
+			FMath::Clamp(Radius - ZFromEnd, 0., Radius));
+		const FVector2d Inset = Corner - Corner.GetClampedToMaxSize(Radius);
+		return Flat - Scale * (P.GetSafeNormal2D() * (Inset.X / Cosine) +
+			FVector3d::UpVector * (P.Z >= 86. ? Inset.Y : -Inset.Y));
 	}
 
 	// This edit runs on the duplicate visual mesh. The stock triangles still own collision.
@@ -259,6 +327,7 @@ namespace
 		FVector3d PointAt(FVector3d W) const
 		{
 			const FVector3d Flat = Positions[0] * W.X + Positions[1] * W.Y + Positions[2] * W.Z;
+			if (Relief == EFurnitureRelief::RoundTableLip) return RoundTableLip(Flat, Scale);
 			if (Relief == EFurnitureRelief::Shell)
 			{
 				return Flat + 4. * (EdgeLift[0] * W.Y * W.Z + EdgeLift[1] * W.Z * W.X + EdgeLift[2] * W.X * W.Y)
@@ -464,7 +533,7 @@ namespace
 	}
 
 	UStaticMesh* BuildFurnitureMesh(UACEDatSubsystem& Dat, const UStaticMesh& Stock, const FDynamicMesh3& Mesh,
-		uint32 SetupId, double UnitsPerCentimeter)
+		uint32 SetupId, double UnitsPerCentimeter, const FTransform& StockToProfile)
 	{
 		FMeshDescription Desc;
 		FStaticMeshAttributes Attr(Desc);
@@ -482,7 +551,10 @@ namespace
 			Names[Group] = Material.MaterialSlotName;
 		}
 		TMap<int32, FVertexID> Vertices;
-		for (int32 Vertex : Mesh.VertexIndicesItr())
+		const EACEHubFinish Profile = PropProfile(SetupId);
+		TArray<FProcMeshSection> Sections;
+		if (Profile != EACEHubFinish::Original) Sections.SetNum(Groups.Num());
+		else for (int32 Vertex : Mesh.VertexIndicesItr())
 		{
 			const auto Out = Desc.CreateVertex();
 			Positions[Out] = FVector3f(Mesh.GetVertex(Vertex));
@@ -498,6 +570,7 @@ namespace
 		const FVector PlatterCenter = bPlatter ? PlatterBounds.GetCenter() : FVector::ZeroVector;
 		const double PlatterSpan = bPlatter ? FMath::Max(1., 2. * PlatterBounds.GetExtent().GetMax()) : 1.;
 		const auto SurfaceTypes = ClassifyFurnitureSurfaces(Dat, Stock, SetupId);
+		const bool bRoundTable = SetupId == RoundOakTableSetup || SetupId == RoundOakTableGraphics;
 		auto MaterialSlot = [&Mesh](int32 Face)
 		{
 			int32 Slot = INDEX_NONE;
@@ -520,20 +593,38 @@ namespace
 			const FIndex3i FaceUV = UVLayer->GetTriangle(Triangle);
 			const bool bHasNormals = NormalLayer->IsSetTriangle(Triangle);
 			const FIndex3i FaceNormals = bHasNormals ? NormalLayer->GetTriangle(Triangle) : FIndex3i();
-			const EFurnitureRelief Relief = SurfaceTypes[Slot];
+			if (!Sections.IsEmpty())
+			{
+				auto& Section = Sections[Slot];
+				for (int32 Corner = 0; Corner < 3; ++Corner)
+				{
+					FProcMeshVertex Vertex;
+					Vertex.Position = StockToProfile.TransformPosition(Mesh.GetVertex(Face[Corner]));
+					const FVector Normal = bHasNormals ? FVector(NormalLayer->GetElement(FaceNormals[Corner])) : Mesh.GetTriNormal(Triangle);
+					Vertex.Normal = StockToProfile.TransformVectorNoScale(Normal);
+					Vertex.UV0 = FVector2D(UVLayer->GetElement(FaceUV[Corner]));
+					Vertex.Color = FColor::White;
+					Section.ProcIndexBuffer.Add(Section.ProcVertexBuffer.Add(Vertex));
+				}
+				continue;
+			}
+			const bool bLip = bRoundTable &&
+				FMath::Min3(Mesh.GetVertex(Face.A).Z, Mesh.GetVertex(Face.B).Z, Mesh.GetVertex(Face.C).Z)
+					>= 79. * UnitsPerCentimeter;
+			const EFurnitureRelief Relief = bLip ? EFurnitureRelief::RoundTableLip : SurfaceTypes[Slot];
 			const bool bShell = Relief == EFurnitureRelief::Shell;
 			const FVector2f A = UVLayer->GetElement(FaceUV.A);
 			const FVector2f B = UVLayer->GetElement(FaceUV.B);
 			const FVector2f C = UVLayer->GetElement(FaceUV.C);
 			const float UVArea = FMath::Abs((B.X - A.X) * (C.Y - A.Y) - (B.Y - A.Y) * (C.X - A.X));
-			if (Relief != EFurnitureRelief::None && UVArea > .007f && (!bShell || IsBroadPlate(Triangle)))
+			if (bLip || (Relief != EFurnitureRelief::None && UVArea > .007f && (!bShell || IsBroadPlate(Triangle))))
 			{
 				const FVector3d PlaneNormal = Mesh.GetTriNormal(Triangle);
 				const FVector3d AuthoredNormal = bHasNormals ? FVector3d(NormalLayer->GetElement(FaceNormals.A)) : PlaneNormal;
 				const double Facing = FVector3d::DotProduct(AuthoredNormal, PlaneNormal) >= 0. ? 1. : -1.;
 				FFurniturePatch Patch{{Mesh.GetVertex(Face.A), Mesh.GetVertex(Face.B), Mesh.GetVertex(Face.C)},
 					{A, B, C}, Facing * PlaneNormal, {}, {}, Relief, UnitsPerCentimeter};
-				for (int32 Corner = 0; Corner < 3; ++Corner)
+				for (int32 Corner = 0; !bLip && Corner < 3; ++Corner)
 				{
 					const int32 First = (Corner + 1) % 3, Last = (Corner + 2) % 3;
 					const int32 Edge = Mesh.FindEdge(Face[First], Face[Last]);
@@ -567,7 +658,7 @@ namespace
 				}
 				const FVector3d FlatWinding = FVector3d::CrossProduct(Patch.Positions[1] - Patch.Positions[0], Patch.Positions[2] - Patch.Positions[0]);
 				const double NormalSign = FVector3d::DotProduct(FlatWinding, Patch.Normal) >= 0. ? 1. : -1.;
-				const int32 Steps = bShell ? 5 : Relief == EFurnitureRelief::Shelves ? 64 : 16;
+				const int32 Steps = bLip ? 56 : bShell ? 5 : Relief == EFurnitureRelief::Shelves ? 64 : 16;
 				TArray<TArray<FVertexInstanceID>> Rows;
 				Rows.SetNum(Steps + 1);
 				constexpr double Epsilon = .0008;
@@ -628,6 +719,28 @@ namespace
 			}
 			Desc.CreatePolygon(Groups[Slot], Corners);
 		}
+		for (int32 Slot = 0; Slot < Sections.Num(); ++Slot)
+		{
+			const auto Rounded = ACEFurniture::RoundFacilityPropEdges(Sections[Slot], float(UnitsPerCentimeter * 100.), Profile);
+			TArray<FVertexInstanceID> Instances;
+			Instances.Reserve(Rounded.ProcVertexBuffer.Num());
+			for (const auto& Point : Rounded.ProcVertexBuffer)
+			{
+				const auto Vertex = Desc.CreateVertex();
+				Positions[Vertex] = FVector3f(StockToProfile.InverseTransformPosition(Point.Position));
+				const auto Instance = Desc.CreateVertexInstance(Vertex);
+				Normals[Instance] = FVector3f(StockToProfile.InverseTransformVectorNoScale(Point.Normal));
+				UVs.Set(Instance, 0, FVector2f(Point.UV0));
+				Instances.Add(Instance);
+			}
+			for (int32 Index = 0; Index + 2 < Rounded.ProcIndexBuffer.Num(); Index += 3)
+			{
+				const FVertexInstanceID Face[] = {
+					Instances[Rounded.ProcIndexBuffer[Index]], Instances[Rounded.ProcIndexBuffer[Index + 1]],
+					Instances[Rounded.ProcIndexBuffer[Index + 2]]};
+				Desc.CreatePolygon(Groups[Slot], Face);
+			}
+		}
 		if (IsTableware(SetupId) && Groups.Num() == 1)
 			AddTablewareRim(Desc, Attr, Groups[0], Stock, SetupId, UnitsPerCentimeter);
 		if (!TankardHandle.IsEmpty()) AddRoundedTankardHandle(Desc, Attr, Groups[0], TankardHandle, UnitsPerCentimeter);
@@ -649,35 +762,72 @@ namespace
 	}
 }
 
-UStaticMesh* UACEDatSubsystem::GetOrCreateFacilityFurnitureMesh(UStaticMesh& Stock, float WorldScale, uint32 SetupId)
+UStaticMesh* UACEDatSubsystem::GetOrCreateFacilityFurnitureMesh(UStaticMesh& Stock, float WorldScale, uint32 SetupId,
+	int32 PlacementId)
 {
 	if (const auto* Cached = FacilityFurnitureMeshes.Find(&Stock)) return Cached->Get();
+	const uint32 OriginalSetup = SetupId;
+	SetupId = FurnitureProfileSetup(SetupId);
+	FTransform StockToProfile = FTransform::Identity;
+	if (SetupId == BarrelSetup && (OriginalSetup != BarrelSetup || PlacementId != ACEPlacementResting))
+	{
+		const auto Variant = GetOrBuildSetupMeshShared(OriginalSetup, WorldScale, PlacementId);
+		const auto Canonical = GetOrBuildSetupMeshShared(BarrelSetup, WorldScale, ACEPlacementResting);
+		// The barrel profile expects the upright resting mesh. Use the DAT bind
+		// to round variants in that frame and then return them to their own pose.
+		if (!Variant || !Canonical || Variant->Parts.Num() != 1 || Canonical->Parts.Num() != 1 ||
+			Variant->Parts[0].GfxObjId != Canonical->Parts[0].GfxObjId)
+			return &Stock;
+		StockToProfile = Variant->Parts[0].BindTransform.Inverse() * Canonical->Parts[0].BindTransform;
+	}
 	FDynamicMesh3 Mesh;
 	UStaticMesh* Rounded = nullptr;
 	if (ReadFurnitureMesh(Stock, Mesh))
 	{
+		const bool bRoundTable = OriginalSetup == RoundOakTableSetup || OriginalSetup == RoundOakTableGraphics;
 		const bool bBench = SetupId == 0x02000120u;
 		const bool bShell = SetupId == 0x02000F45u;
 		const bool bTableware = IsTableware(SetupId);
 		const double Alignment = SetupId == 0x020001F2u ? .975 : .65;
 		const double StandardWidth = bTableware ? .008 : bBench ? .038 : bShell ? .021 : .032;
-		const double UnitsPerCentimeter = WorldScale / 100.;
+		const double ObjectScale = OriginalSetup == SmallCupSetup ? .5 : 1.;
+		const double UnitsPerCentimeter = ObjectScale * WorldScale / 100.;
 		// Keep the chest's overlapping lid and lining, and raise only the selected exterior surfaces.
-		if (SetupId == 0x02001149u) Rounded = BuildFurnitureMesh(*this, Stock, Mesh, SetupId, UnitsPerCentimeter);
+		const bool bProfileFromStock = bRoundTable || SetupId == GildedChestSetup ||
+			PropProfile(SetupId) != EACEHubFinish::Original;
+		if (bRoundTable)
+		{
+			const FBox Bounds = Stock.GetRenderData()->Bounds.GetBox();
+			const double Tolerance = .12 * UnitsPerCentimeter;
+			if (Bounds.Min.Equals(FVector(-67., -67., 0.) * UnitsPerCentimeter, Tolerance) &&
+				Bounds.Max.Equals(FVector(67., 67., 92.) * UnitsPerCentimeter, Tolerance))
+				Rounded = BuildFurnitureMesh(*this, Stock, Mesh, OriginalSetup, UnitsPerCentimeter, StockToProfile);
+		}
+		else if (bProfileFromStock)
+			Rounded = BuildFurnitureMesh(*this, Stock, Mesh, SetupId, UnitsPerCentimeter, StockToProfile);
+		else if (bBench && (PlacementId == 0 || PlacementId == ACEPlacementResting))
+		{
+			// Round the seat and its short end joints together, above the stock
+			// supports. The wide generic pass rejected those short joints.
+			const double SeatBase = Stock.GetRenderData()->Bounds.GetBox().Max.Z - .145 * WorldScale;
+			FDynamicMesh3 Candidate(Mesh);
+			if (BevelFurniture(Candidate, .024 * WorldScale, true, &Mesh, 4., Alignment, SeatBase))
+				Rounded = BuildFurnitureMesh(*this, Stock, Candidate, SetupId, UnitsPerCentimeter, StockToProfile);
+		}
 		// Retry from stock topology if the wider pass fails on a small or crowded joint.
 		for (const double Width : {StandardWidth, bTableware ? .004 : .012})
 		{
-			if (SetupId == 0x02001149u) break;
+			if (Rounded || bProfileFromStock) break;
 			FDynamicMesh3 Candidate(Mesh);
 			const bool bWideBench = bBench && Width > .032;
-			if (BevelFurniture(Candidate, Width * WorldScale, Width < .02,
+			if (BevelFurniture(Candidate, Width * WorldScale * ObjectScale, Width < .02,
 				bWideBench || bTableware ? &Mesh : nullptr, bWideBench ? 8. : 2., Alignment))
 			{
-				Rounded = BuildFurnitureMesh(*this, Stock, Candidate, SetupId, UnitsPerCentimeter);
+				Rounded = BuildFurnitureMesh(*this, Stock, Candidate, SetupId, UnitsPerCentimeter, StockToProfile);
 				if (Rounded) break;
 			}
 		}
-		if (!Rounded && bTableware) Rounded = BuildFurnitureMesh(*this, Stock, Mesh, SetupId, UnitsPerCentimeter);
+		if (!Rounded && bTableware) Rounded = BuildFurnitureMesh(*this, Stock, Mesh, SetupId, UnitsPerCentimeter, StockToProfile);
 	}
 	UStaticMesh* Result = Rounded ? Rounded : &Stock;
 	FacilityFurnitureMeshes.Add(&Stock, Result);
@@ -688,85 +838,151 @@ bool AACEEnvCellActor::IsFacilityFurniture(uint32 Setup)
 {
 	switch (Setup)
 	{
-	case 0x02000183u: // Bookcase
-	case 0x02000120u: // Bench
-	case 0x02000FA1u: // Wooden supply crate
-	case 0x02000F45u: case 0x02001149u: // Chests
+	case BookcaseSetup:
+	case BenchSetup:
+	case SupplyCrateSetup:
+	case ShellChestSetup:
+	case GildedChestSetup:
 		return true;
 	default:
 		return IsTableware(Setup);
 	}
 }
 
+bool ACEFurniture::IsEligible(uint32 SetupId)
+{
+	SetupId = FurnitureProfileSetup(SetupId);
+	switch (SetupId)
+	{
+	case OakTableSetup:
+	case ChairSetup:
+	case BarrelSetup:
+	case BookcaseSetup:
+	case BenchSetup:
+	case SupplyCrateSetup:
+	case ShellChestSetup:
+	case GildedChestSetup:
+	case PortalBaseSetup:
+		return true;
+	default:
+		return IsTableware(SetupId);
+	}
+}
+
+UInstancedStaticMeshComponent* ACEFurniture::CreateVisual(UACEDatSubsystem& Dat,
+	UInstancedStaticMeshComponent& Stock, float WorldScale, uint32 SetupId, int32 PlacementId)
+{
+	UStaticMesh* StockMesh = Stock.GetStaticMesh();
+	if (!StockMesh || !IsEligible(SetupId)) return nullptr;
+	// A visual-only exterior instance may skip CPU-readable buffers. Read the
+	// same DAT placement from the CPU-readable setup mesh when needed.
+	auto* Source = StockMesh->bAllowCPUAccess ? StockMesh :
+		Dat.GetOrCreateSetupStaticMesh(SetupId, WorldScale, true, PlacementId);
+	if (!Source || Source->GetStaticMaterials().Num() != StockMesh->GetStaticMaterials().Num()) return nullptr;
+	auto* Mesh = Dat.GetOrCreateFacilityFurnitureMesh(*Source, WorldScale, SetupId, PlacementId);
+	if (!Mesh) return nullptr;
+
+	const FName Name = MakeUniqueObjectName(Stock.GetOwner(), UInstancedStaticMeshComponent::StaticClass(),
+		*FString::Printf(TEXT("MatchingFurniture_%08X"), SetupId));
+	auto* Visual = NewObject<UInstancedStaticMeshComponent>(Stock.GetOwner(), Name);
+	Visual->SetupAttachment(Stock.GetAttachParent());
+	Visual->SetRelativeTransform(Stock.GetRelativeTransform());
+	Visual->SetMobility(Stock.Mobility);
+	Visual->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Visual->SetCanEverAffectNavigation(false);
+	Visual->SetStaticMesh(Mesh == Source ? StockMesh : Mesh);
+	Visual->SetVisibility(Stock.IsVisible());
+	Visual->SetHiddenInGame(Stock.bHiddenInGame);
+	Visual->SetCullDistances(Stock.InstanceStartCullDistance, Stock.InstanceEndCullDistance);
+	Visual->bNeverDistanceCull = Stock.bNeverDistanceCull;
+	Visual->bUseAsOccluder = Stock.bUseAsOccluder;
+	return Visual;
+}
+
+void ACEFurniture::ApplyFinish(UACEDatSubsystem& Dat, UInstancedStaticMeshComponent& Stock,
+	UInstancedStaticMeshComponent& Visual, uint32 SetupId)
+{
+	SetupId = FurnitureProfileSetup(SetupId);
+	for (int32 Slot = 0; Slot < Stock.GetNumMaterials(); ++Slot)
+	{
+		auto* Source = Stock.GetMaterial(Slot);
+		EACEHubFinish Finish = EACEHubFinish::MatteJoinery;
+		if (SetupId == GildedChestSetup)
+		{
+			// Keep the stock satin lining and medallion on their shared atlas.
+			Finish = UsesFurniturePaint(Dat, Source, 0x0800027Eu) ? EACEHubFinish::Original : EACEHubFinish::GildedTrim;
+		}
+		else if (SetupId == OakTableSetup) Finish = EACEHubFinish::Furniture;
+		else if (SetupId == ShellChestSetup) Finish = EACEHubFinish::Shell;
+		else if (SetupId == BenchSetup) Finish = EACEHubFinish::BenchWood;
+		else if (IsTableware(SetupId)) Finish = EACEHubFinish::Tableware;
+		else if (SetupId == BookcaseSetup && UsesFurniturePaint(Dat, Source, 0x080001F1u))
+			Finish = EACEHubFinish::BookcaseFace;
+		else if (const auto Profile = PropProfile(SetupId); Profile != EACEHubFinish::Original) Finish = Profile;
+
+		auto* Material = Finish == EACEHubFinish::Original ? nullptr : Dat.GetFacilityHubMaterial(Source, Finish);
+		Visual.SetMaterial(Slot, Material ? static_cast<UMaterialInterface*>(Material) : Source);
+	}
+}
+
 void AACEEnvCellActor::RefreshFacilityFurniture()
 {
+	RefreshMatchingFurniture(ACERuntimeOptions::EnhancedMatchingAssets());
+}
+
+void AACEEnvCellActor::RefreshMatchingFurniture(bool bEnabled)
+{
+	if (IsFacilityHub(EnvCellId))
+	{
+		SetFacilityPropFinish(FacilityChairSetup, bHubEnhanced || bEnabled);
+		SetFacilityPropFinish(FacilityBarrelSetup, bHubEnhanced || bEnabled);
+		SetFacilityPropFinish(FacilityPortalBaseSetup, bHubEnhanced || bEnabled);
+	}
 	auto* GI = GetGameInstance();
 	auto* Dat = GI ? GI->GetSubsystem<UACEDatSubsystem>() : nullptr;
 	if (!Dat) return;
 	for (const auto& Pair : StaticObjectHisms)
+		if (auto* Stock = Pair.Value.Get()) RefreshFurnitureVisual(*Dat, Pair.Key, *Stock, bEnabled);
+}
+
+void AACEEnvCellActor::RefreshFurnitureVisual(UACEDatSubsystem& Dat, uint32 SetupId,
+	UInstancedStaticMeshComponent& Stock, bool bEnabled)
+{
+	if (!ACEFurniture::IsEligible(SetupId)) return;
+	const bool bHub = IsFacilityHub(EnvCellId);
+	if (bHub && PropProfile(SetupId) != EACEHubFinish::Original) return;
+	if (FacilityTableVisuals && SetupId == OakTableSetup) return;
+	const bool bEnhance = bEnabled || (bHubEnhanced && bHub && IsFacilityFurniture(SetupId));
+	auto* Visual = FacilityFurnitureVisuals.FindRef(SetupId).Get();
+	if (bEnhance && !Visual)
 	{
-		auto* Stock = Pair.Value.Get();
-		if (!IsFacilityFurniture(Pair.Key) || !Stock || !Stock->GetStaticMesh()) continue;
-		auto* Visual = FacilityFurnitureVisuals.FindRef(Pair.Key).Get();
-		if (bHubEnhanced && !Visual)
-		{
-			UStaticMesh* StockMesh = Stock->GetStaticMesh();
-			auto* Mesh = Dat->GetOrCreateFacilityFurnitureMesh(*StockMesh, WorldScale, Pair.Key);
-			Visual = NewObject<UInstancedStaticMeshComponent>(Stock->GetOwner());
-			Visual->SetupAttachment(Stock->GetAttachParent());
-			Visual->SetMobility(EComponentMobility::Movable);
-			Visual->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-			Visual->SetCanEverAffectNavigation(false);
-			Visual->SetStaticMesh(Mesh);
-			Visual->SetVisibility(Stock->IsVisible());
-			ConfigureSceneryLighting(Visual, Dat);
-			FacilityFurnitureVisuals.Add(Pair.Key, Visual);
-			Visual->RegisterComponent();
-		}
-		if (Visual && bHubEnhanced)
-		{
-			for (int32 Slot = 0; Slot < Stock->GetNumMaterials(); ++Slot)
-			{
-				auto* Source = Stock->GetMaterial(Slot);
-				EACEHubFinish Finish = EACEHubFinish::MatteJoinery;
-				if (Pair.Key == 0x02001149u)
-				{
-					// This atlas combines the satin lining and the small lid medallion.
-					// Keep both authored surfaces and emboss the separate exterior panels.
-					if (UsesFurniturePaint(*Dat, Source, 0x0800027Eu))
-					{
-						Visual->SetMaterial(Slot, Source);
-						continue;
-					}
-					Finish = EACEHubFinish::GildedTrim;
-				}
-				else if (Pair.Key == 0x02000F45u) Finish = EACEHubFinish::Shell;
-				else if (Pair.Key == 0x02000120u) Finish = EACEHubFinish::BenchWood;
-				else if (IsTableware(Pair.Key)) Finish = EACEHubFinish::Tableware;
-				else if (Pair.Key == 0x02000183u && UsesFurniturePaint(*Dat, Source, 0x080001F1u))
-					Finish = EACEHubFinish::BookcaseFace;
-				if (auto* Material = Dat->GetFacilityHubMaterial(Source, Finish)) Visual->SetMaterial(Slot, Material);
-			}
-			for (int32 Instance = Visual->GetInstanceCount(); Instance < Stock->GetInstanceCount(); ++Instance)
-			{
-				FTransform Placement;
-				if (!Stock->GetInstanceTransform(Instance, Placement)) continue;
-				// This serving platter's authored resting mesh is just below the tabletop.
-				// Lift only the optional draw at this placement to sit on the table.
-				if (Pair.Key == 0x020001F2u && uint32(EnvCellId) == 0x8A0202E6u)
-					Placement.AddToTranslation(FVector::UpVector * (.05 * WorldScale));
-				Visual->AddInstance(Placement);
-			}
-		}
-		const bool bShow = bHubEnhanced && Visual && Visual->GetInstanceCount() == Stock->GetInstanceCount();
-		Stock->SetRenderInMainPass(!bShow);
-		Stock->SetRenderInDepthPass(!bShow);
-		Stock->SetCastShadow(!bShow && !bSeenOutside);
+		Visual = ACEFurniture::CreateVisual(Dat, Stock, WorldScale, SetupId, UACEDatSubsystem::ACEPlacementResting);
 		if (Visual)
 		{
-			Visual->SetRenderInMainPass(bShow);
-			Visual->SetRenderInDepthPass(bShow);
-			Visual->SetCastShadow(bShow && !bSeenOutside);
+			ConfigureSceneryLighting(Visual, &Dat);
+			FacilityFurnitureVisuals.Add(SetupId, Visual);
+			Visual->RegisterComponent();
 		}
 	}
+	if (!Visual) return;
+	if (bEnhance)
+	{
+		ACEFurniture::ApplyFinish(Dat, Stock, *Visual, SetupId);
+		for (int32 Instance = Visual->GetInstanceCount(); Instance < Stock.GetInstanceCount(); ++Instance)
+		{
+			FTransform Placement;
+			if (!Stock.GetInstanceTransform(Instance, Placement)) break;
+			// Adjust the one Facility Hub platter resting below its tabletop.
+			if (SetupId == 0x020001F2u && uint32(EnvCellId) == 0x8A0202E6u)
+				Placement.AddToTranslation(FVector::UpVector * (.05 * WorldScale));
+			Visual->AddInstance(Placement);
+		}
+	}
+	const bool bShow = bEnhance && Visual->GetInstanceCount() == Stock.GetInstanceCount();
+	Stock.SetRenderInMainPass(!bShow);
+	Stock.SetRenderInDepthPass(!bShow);
+	Stock.SetCastShadow(!bShow && !bSeenOutside);
+	Visual->SetRenderInMainPass(bShow);
+	Visual->SetRenderInDepthPass(bShow);
+	Visual->SetCastShadow(bShow && !bSeenOutside);
 }

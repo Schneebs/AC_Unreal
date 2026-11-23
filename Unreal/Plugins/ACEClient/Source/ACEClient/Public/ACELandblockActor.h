@@ -42,6 +42,7 @@ class ACECLIENT_API AACELandblockActor : public AActor
 	friend class FACECameraEdgeTest;
 	friend class FACESpawnSupportTest;
 	friend class FACERetailRuntimeRegressionTest;
+	friend class FACEMatchingOakTest;
 
 public:
 	AACELandblockActor();
@@ -143,6 +144,7 @@ public:
 
 	/** Push current DAT linear fog onto per-building MIDs (door-clip children). */
 	void ApplyWorldDistanceFog(UACEDatSubsystem* Dat);
+	void RefreshMatchingScenery();
 
 	/** WC baked map: skip duplicate RegionDesc/stab flora (baked tile already draws trees). */
 	void SetSkipNonBuildingScenery(bool bSkip) { bSkipNonBuildingScenery = bSkip; }
@@ -189,6 +191,7 @@ protected:
 	/** Returns false if Setup mesh still pending (item stays at front of queue). */
 	bool TrySpawnOneScenery(UACEDatSubsystem* Dat, const FPendingScenery& Item);
 	UInstancedStaticMeshComponent* GetOrCreateSceneryHism(UACEDatSubsystem* Dat, uint32 SetupId, bool bEnableCollision, int32 PlacementId = 0);
+	void RefreshMatchingSceneryBatch(UACEDatSubsystem& Dat, uint64 MeshKey, UInstancedStaticMeshComponent& Stock);
 
 	UPROPERTY()
 	TArray<TObjectPtr<UProceduralMeshComponent>> SceneryMeshes;
@@ -237,6 +240,9 @@ protected:
 	}
 	UPROPERTY()
 	TMap<uint64, TObjectPtr<UInstancedStaticMeshComponent>> SceneryHisms;
+
+	UPROPERTY(Transient)
+	TMap<uint64, TObjectPtr<UInstancedStaticMeshComponent>> MatchingSceneryVisuals;
 
 	UPROPERTY()
 	TArray<TObjectPtr<AACERegionSceneryActor>> AnimatedScenery;

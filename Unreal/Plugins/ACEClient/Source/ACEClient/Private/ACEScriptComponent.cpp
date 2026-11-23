@@ -136,6 +136,7 @@ void UACEScriptComponent::InitializeFromObject(const FACEWorldObject& Object, fl
 	const bool bSameObject = bHasRandomObject && RandomObjectGuid == Object.Guid;
 	const bool bSameSetup = bSameObject && SetupId == NewSetupId && bDefaultStarted;
 	SetupId = NewSetupId;
+	RefreshMatchingOutdoorTorchGlow();
 	ObjectPeTableId = static_cast<uint32>(Object.PhysicsEffectTableId);
 	ObjectSoundTableId = static_cast<uint32>(Object.SoundTableId);
 	ObjectDefaultScript = static_cast<uint32>(Object.DefaultScriptId);
@@ -3070,6 +3071,16 @@ void UACEScriptComponent::TickEmitters(float DeltaTime)
 	}
 }
 
+void UACEScriptComponent::RefreshMatchingOutdoorTorchGlow()
+{
+	if (SetupId != ACEFacilityTorch::Setup) return;
+	auto* Scenery = Cast<AACERegionSceneryActor>(GetOwner());
+	if (!Scenery || Cast<AACEEnvCellActor>(Scenery->GetOwner())) return;
+	const bool bSoftGlow = ACERuntimeOptions::EnhancedMatchingAssets();
+	if (Scenery->ActorHasTag(ACEFacilityTorch::SoftGlowTag) == bSoftGlow) return;
+	if (auto* Dat = GetDat()) ACEFacilityTorch::SetSoftGlow(*Dat, *Scenery, bSoftGlow);
+}
+
 void UACEScriptComponent::TickParticleLights(bool bPresentationOnly)
 {
 	auto* Lights = GetWorld() ? GetWorld()->GetSubsystem<UACEEffectLightSubsystem>() : nullptr;
@@ -3082,11 +3093,13 @@ void UACEScriptComponent::TickParticleLights(bool bPresentationOnly)
 
 	TArray<FACEEffectLightRequest, TInlineAllocator<8>> Requests;
 	const auto* Entity = Cast<AACEWorldEntityActor>(GetOwner());
-	// The Dark has a distinct particle setup. Apply the Hub light profile
+	const bool bRetailPortal = IsRetailPortalFxSetup(SetupId);
+	const bool bDarkPortal = SetupId == 0x02001A7Cu;
+	const bool bEnhancedPortal = (bRetailPortal || bDarkPortal) && Entity
+		&& UACEEffectLightSubsystem::UsesEnhancedPortalSpill(SetupId, Entity->GetLastAceCellId());
+	// The Dark has a distinct particle setup. Apply the light profile
 	// without changing any of its particle facing, color, or opacity rules.
-	const bool bDarkHubPortal = SetupId == 0x02001A7Cu && Entity &&
-		ACERuntimeOptions::EnhancedFacilityHub() && AACEEnvCellActor::IsFacilityHub(Entity->GetLastAceCellId());
-	const bool bPortal = IsRetailPortalFxSetup(SetupId) || bDarkHubPortal;
+	const bool bPortal = bRetailPortal || (bDarkPortal && bEnhancedPortal);
 	const bool bWielded = IsWieldedItemFx();
 	const bool bMissile = Entity && (Entity->PhysicsState & ACEPhysicsState::Missile) != 0;
 	for (const FActiveEmitter& Emitter : ActiveEmitters)
@@ -3156,8 +3169,7 @@ void UACEScriptComponent::TickParticleLights(bool bPresentationOnly)
 			* FMath::Clamp(Strength / .2f, 0.f, 1.f);
 	}
 	if (bPresentationOnly) return;
-	if (bPortal && Entity && ACERuntimeOptions::EnhancedFacilityHub() &&
-		AACEEnvCellActor::IsFacilityHub(Entity->GetLastAceCellId()) && Requests.IsEmpty())
+	if (bPortal && bEnhancedPortal && Requests.IsEmpty())
 	{
 		// Several portal cards are additive without authored particle luminosity.
 		// Use a modest setup-colored light while their original animation is visible.

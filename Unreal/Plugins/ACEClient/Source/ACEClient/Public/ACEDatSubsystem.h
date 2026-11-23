@@ -165,7 +165,8 @@ public:
 	 * Requires FindSetupMesh Ready. Used by HISM scenery / EnvCell statics.
 	 */
 	UStaticMesh* GetOrCreateSetupStaticMesh(uint32 SetupId, float WorldScale = 1.f, bool bEnableCollision = true, int32 PlacementId = 0, bool bParticleGfx = false, bool bStencilHoleClip = false, bool bOutdoorLit = false, bool bPhysicsCollisionOnly = false);
-	UStaticMesh* GetOrCreateFacilityFurnitureMesh(UStaticMesh& Stock, float WorldScale, uint32 SetupId);
+	UStaticMesh* GetOrCreateFacilityFurnitureMesh(UStaticMesh& Stock, float WorldScale, uint32 SetupId,
+		int32 PlacementId = ACEPlacementResting);
 	/** Particle GfxObj → shared UStaticMesh (HW cube shrink + particle materials, no collision). */
 	UStaticMesh* GetOrCreateParticleStaticMesh(uint32 GfxObjId, float WorldScale);
 	/**

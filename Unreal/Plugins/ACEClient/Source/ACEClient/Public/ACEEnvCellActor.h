@@ -132,6 +132,9 @@ public:
 	static constexpr uint32 FacilityLightCell = 0x8A020212u;
 	static bool IsFacilityHub(uint32 CellId) { return (CellId >> 16) == 0x8A02u && uint16(CellId) >= 0x100 && uint16(CellId) < 0xFFFE; }
 	void RefreshFacilityHub(bool bEnable);
+	void RefreshMatchingFurniture(bool bEnabled);
+	void RefreshMatchingRoomSurfaces();
+	void RefreshMatchingFixtureGlows();
 	void SetSconceHolderProfile(bool bEnabled);
 	bool UsesFacilityTorchSpill() const { return bFacilityTorchSpill; }
 	FString AdjustFacilityLight(EACEFacilityLightAction Action, const FVector& ViewLocation, const FVector& ViewRight);
@@ -162,6 +165,8 @@ protected:
 	friend class FACEFacilityTableTest;
 	friend class FACEFacilityLightStudyTest;
 	friend class FACEFacilityHubRolloutTest;
+	friend class FACEMatchingOakTest;
+	friend class FACEMatchingFurnitureTest;
 	void EndFacilityLight();
 	TArray<int32> FacilityWallSlots;
 	UPROPERTY(Transient) TArray<FACEFacilityLightBinding> FacilityLightBindings;
@@ -182,6 +187,8 @@ protected:
 	UPROPERTY(Transient) TMap<uint32, TObjectPtr<UInstancedStaticMeshComponent>> FacilityFurnitureVisuals;
 	static bool IsFacilityFurniture(uint32 Setup);
 	void RefreshFacilityFurniture();
+	void RefreshFurnitureVisual(UACEDatSubsystem& Dat, uint32 SetupId,
+		UInstancedStaticMeshComponent& Stock, bool bEnabled);
 	TArray<TObjectPtr<UProceduralMeshComponent>>& GetFacilityPropVisuals(uint32 Setup);
 	void AddFacilityPropVisual(UACEDatSubsystem& Dat, uint32 Setup, const FTransform& Placement);
 	void SetFacilityPropFinish(uint32 Setup, bool bEnabled);

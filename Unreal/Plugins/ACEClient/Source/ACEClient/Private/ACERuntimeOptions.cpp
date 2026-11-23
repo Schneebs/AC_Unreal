@@ -5,10 +5,14 @@
 #include "Engine/UserInterfaceSettings.h"
 #include "Engine/World.h"
 #include "ACEEnvCellActor.h"
+#include "ACEEffectLightSubsystem.h"
+#include "ACEScriptComponent.h"
+#include "ACELandblockActor.h"
 #include "ACECharacterAppearanceComponent.h"
 #include "ACEDatSubsystem.h"
 #include "ACETerrainPresenterComponent.h"
 #include "Dat/ACEWorldTextureMipProvider.h"
+#include "Misc/CommandLine.h"
 #include "UObject/UObjectIterator.h"
 namespace ACERuntimeOptions
 {
@@ -21,11 +25,17 @@ namespace
  int32 AppliedDynamicLightingQuality=2;
  bool bUniformDungeonLighting=false;
  bool bEnhancedFacilityHub=false;
+ bool bEnhancedMatchingAssets=false;
  bool bLegionsSky=false;
 }
 int32 DynamicLightingQuality() { return AppliedDynamicLightingQuality; }
 bool UniformDungeonLighting() { return bUniformDungeonLighting; }
 bool EnhancedFacilityHub() { return bEnhancedFacilityHub; }
+bool EnhancedMatchingAssets()
+{
+ static const bool bLaunchEnabled=FParse::Param(FCommandLine::Get(),TEXT("ACEEnhancedMatchingAssets"));
+ return bLaunchEnabled || bEnhancedMatchingAssets;
+}
 bool LegionsSky() { return bLegionsSky; }
 float Get(const TCHAR* Key)
 {
@@ -86,10 +96,18 @@ void Apply()
  const bool bHub=Get(TEXT("EnhancedFacilityHub"))>.5f;
  const bool bHubChanged=bHub!=bEnhancedFacilityHub;
  bEnhancedFacilityHub=bHub;
- if(bHubChanged || (bUniformChanged && bHub))
+ const bool bPreviouslyMatching=EnhancedMatchingAssets();
+ bEnhancedMatchingAssets=Get(TEXT("EnhancedMatchingAssets"))>.5f;
+ const bool bMatchingChanged=bPreviouslyMatching!=EnhancedMatchingAssets();
+ const bool bRefreshMatching=bMatchingChanged || (bUniformChanged && EnhancedMatchingAssets());
+ if(bHubChanged || bMatchingChanged || (bUniformChanged && (bHub || EnhancedMatchingAssets())))
   for(TObjectIterator<UACECharacterAppearanceComponent> It;It;++It)
-   if(IsValid(*It) && It->GetWorld() && It->GetWorld()->IsGameWorld()) It->RefreshFacilityDoorFinish(bHub);
- if(AppliedDynamicLightingQuality!=LightingQuality || bUniformChanged || bHubChanged)
+   if(IsValid(*It) && It->GetWorld() && It->GetWorld()->IsGameWorld())
+   {
+    It->RefreshFacilityDoorFinish(bHub);
+    if (bMatchingChanged) It->RefreshMatchingWearables(EnhancedMatchingAssets());
+   }
+ if(AppliedDynamicLightingQuality!=LightingQuality || bUniformChanged || bHubChanged || bMatchingChanged)
  {
   AppliedDynamicLightingQuality=LightingQuality;
   // Loaded rooms do not tick. Refresh only on preference changes; newly
@@ -99,7 +117,19 @@ void Apply()
    {
     It->RefreshLightingOptions();
     if (bHubChanged || (bUniformChanged && bHub)) It->RefreshFacilityHub(bHub);
+    if (bRefreshMatching || (bHubChanged && EnhancedMatchingAssets())) It->RefreshMatchingRoomSurfaces();
+    if (bRefreshMatching) It->RefreshMatchingFurniture(EnhancedMatchingAssets());
+    if (bMatchingChanged) It->RefreshMatchingFixtureGlows();
    }
+ }
+ if (bMatchingChanged)
+ {
+  for (TObjectIterator<AACELandblockActor> It;It;++It)
+   if (IsValid(*It) && It->GetWorld() && It->GetWorld()->IsGameWorld()) It->RefreshMatchingScenery();
+  for (TObjectIterator<UACEEffectLightSubsystem> It;It;++It)
+   if (IsValid(*It) && It->GetWorld() && It->GetWorld()->IsGameWorld()) It->InvalidateSelection();
+  for (TObjectIterator<UACEScriptComponent> It;It;++It)
+   if (IsValid(*It) && It->GetWorld() && It->GetWorld()->IsGameWorld()) It->RefreshMatchingOutdoorTorchGlow();
  }
  // Keep the existing neutral transfer function; brightness now adjusts the
  // final world image rather than bending gamma while leaving whites at full intensity.

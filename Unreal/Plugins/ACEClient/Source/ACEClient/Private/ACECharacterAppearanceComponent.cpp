@@ -116,6 +116,7 @@ void UACECharacterAppearanceComponent::EnsureMeshRoot()
 void UACECharacterAppearanceComponent::SetPreviewCapture(bool bEnabled)
 {
 	bPreviewCapture = bEnabled;
+	RefreshMatchingWearables(ACERuntimeOptions::EnhancedMatchingAssets() && !bEnabled);
 	for (UProceduralMeshComponent* Part : PartMeshes)
 		if (Part) Part->SetForceHighestDetail(bPreviewCapture || bLocalPlayerAppearance);
 }
@@ -264,6 +265,98 @@ FString UACECharacterAppearanceComponent::ToggleFacilityMaskSet()
 	return FacilityMasks ? FacilityMasks->ToggleSet() : TEXT("Mask set | Equip the Mosswart mask look in the Facility Hub preview.");
 }
 
+void UACECharacterAppearanceComponent::TrackMatchingWearable(int32 Index, const FACEBuiltSetupPart* Part)
+{
+	if (!bUseWorldLighting || !Part || !PartMeshes.IsValidIndex(Index) || !PartMeshes[Index]) return;
+	static const bool bLegacyArmor = FParse::Param(FCommandLine::Get(), TEXT("ACETenassaArmor"));
+	static const bool bLegacyMask = FParse::Param(FCommandLine::Get(), TEXT("ACEFacilityShoulder"));
+	const uint32 Id = Part->GfxObjId;
+	const bool bArmor = !(bLocalPlayerAppearance && bLegacyArmor) &&
+		((Index == ACETenassaArmor::TorsoPart &&
+			(Id == ACETenassaArmor::Breastplate || Id == ACETenassaArmor::ReawakenerTorso))
+			|| ACETenassaArmor::IsReawakenerLimb(Id));
+	int32 MaskSlot = INDEX_NONE;
+	if (Id == FFacilityShoulderPreview::MosswartHead && !(bLocalPlayerAppearance && bLegacyMask))
+	{
+		for (int32 MaskPart : UACEFacilityMaskPreview::PartIndices)
+			if (MaskPart == Index) MaskSlot = FFacilityShoulderPreview::FindMatchingShell(*PartMeshes[Index], *Part);
+	}
+	if (bArmor || MaskSlot != INDEX_NONE)
+	{
+		auto& Matching = MatchingWearables.FindOrAdd(Index);
+		Matching.GfxObjId = Id;
+		Matching.MaskSlot = MaskSlot;
+	}
+}
+
+void UACECharacterAppearanceComponent::ForgetMatchingWearable(int32 Index)
+{
+	if (const auto* Part = MatchingWearables.Find(Index))
+		for (const auto& Section : Part->OriginalSections)
+			if (Section.EnhancedMaterial) WorldLightingInstances.Remove(Section.EnhancedMaterial);
+	MatchingWearables.Remove(Index);
+}
+
+void UACECharacterAppearanceComponent::RefreshMatchingWearables(bool bEnabled)
+{
+	if (MatchingWearables.IsEmpty()) return;
+	bEnabled = bEnabled && bUseWorldLighting && !bPreviewCapture;
+	auto* GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+	auto* Dat = GI ? GI->GetSubsystem<UACEDatSubsystem>() : nullptr;
+	if (bEnabled && !Dat) return;
+	for (auto& Pair : MatchingWearables)
+	{
+		auto* Mesh = PartMeshes.IsValidIndex(Pair.Key) ? PartMeshes[Pair.Key].Get() : nullptr;
+		if (!Mesh) continue;
+		auto& Part = Pair.Value;
+		if (!bEnabled)
+		{
+			for (auto& Original : Part.OriginalSections)
+			{
+				if (const auto* Current = Mesh->GetProcMeshSection(Original.Slot))
+					Original.Geometry.bSectionVisible = Current->bSectionVisible;
+				Mesh->SetProcMeshSection(Original.Slot, Original.Geometry);
+				if (Original.EnhancedMaterial)
+				{
+					Mesh->SetMaterial(Original.Slot, Original.OriginalMaterial);
+					WorldLightingInstances.Remove(Original.EnhancedMaterial);
+				}
+			}
+			Part.OriginalSections.Reset();
+			continue;
+		}
+		if (!Part.OriginalSections.IsEmpty()) continue;
+		for (int32 Slot = 0; Slot < Mesh->GetNumSections(); ++Slot)
+		{
+			const auto* Section = Mesh->GetProcMeshSection(Slot);
+			if (!Section || Section->bEnableCollision || !Mesh->IsHighestDetailSection(Slot) ||
+				(Part.MaskSlot != INDEX_NONE && Part.MaskSlot != Slot)) continue;
+			auto& Original = Part.OriginalSections.AddDefaulted_GetRef();
+			Original.Slot = Slot;
+			Original.Geometry = *Section;
+			Original.OriginalMaterial = Mesh->GetMaterial(Slot);
+		}
+		if (Part.MaskSlot != INDEX_NONE)
+		{
+			FFacilityShoulderPreview::ApplyMatchingSculpt(*Mesh, Part.MaskSlot);
+		}
+		else if (ACETenassaArmor::IsReawakenerLimb(Part.GfxObjId))
+		{
+			ACETenassaArmor::RefineOutfitPart(*Mesh, Part.GfxObjId, WorldScale);
+			for (auto* Finish : ACETenassaArmor::ApplyOutfitWear(*Mesh, *Dat, Part.GfxObjId,
+				bWorldLightingInterior, bWorldLightingEnclosed)) WorldLightingInstances.Add(Finish);
+		}
+		else if (auto* Finish = ACETenassaArmor::Apply(*Mesh, *Dat, Part.GfxObjId, WorldScale,
+			bWorldLightingInterior, bWorldLightingEnclosed))
+		{
+			WorldLightingInstances.Add(Finish);
+		}
+		for (auto& Original : Part.OriginalSections)
+			if (Mesh->GetMaterial(Original.Slot) != Original.OriginalMaterial.Get())
+				Original.EnhancedMaterial = Cast<UMaterialInstanceDynamic>(Mesh->GetMaterial(Original.Slot));
+	}
+}
+
 bool UACECharacterAppearanceComponent::ReplacePartGfxObj(int32 PartIndex, uint32 GfxObjId)
 {
 	if (!PartMeshes.IsValidIndex(PartIndex) || !PartMeshes[PartIndex] || GfxObjId == 0)
@@ -284,6 +377,9 @@ bool UACECharacterAppearanceComponent::ReplacePartGfxObj(int32 PartIndex, uint32
 		const auto* Built = Dat->GetOrBuildSetupMesh(GfxObjId, WorldScale);
 		const auto* NewPart = Built && Built->Parts.Num() == 1 ? &Built->Parts[0] : nullptr;
 		if (FacilityMasks) FacilityMasks->Rebind(PartIndex, PartMeshes[PartIndex], NewPart);
+		ForgetMatchingWearable(PartIndex);
+		TrackMatchingWearable(PartIndex, NewPart);
+		if (ACERuntimeOptions::EnhancedMatchingAssets()) RefreshMatchingWearables(true);
 		if (NewPart)
 		{
 			PartDrawingSpheres.SetNum(PartMeshes.Num());
@@ -657,6 +753,7 @@ void UACECharacterAppearanceComponent::ClearAppearance()
 {
 	if (FacilityMasks) FacilityMasks->Reset();
 	FacilityMasks = nullptr;
+	MatchingWearables.Reset();
 	WalkingMotion.Reset();
 	bRemoteWalkingFramePending = false;
 	WorldLightingInstances.Reset(); bWorldLightingInterior=false; bWorldLightingEnclosed=false;
@@ -883,6 +980,7 @@ bool UACECharacterAppearanceComponent::ApplyWorldObject(const FACEWorldObject& O
 	{
 		return false;
 	}
+	MatchingWearables.Reset();
 	// Retail set_description replaces the setup's default table even when the
 	// server sends no table (zero). Resting decorative bodies must keep their
 	// placement instead of acquiring the human setup's standing idle animation.
@@ -958,6 +1056,11 @@ bool UACECharacterAppearanceComponent::ApplyWorldObject(const FACEWorldObject& O
 	{
 		FacilityMasks->Reset();
 		FacilityMasks = nullptr;
+	}
+	if (bCreatureLike || bIsCorpse)
+	{
+		for (int32 Index = 0; Index < Built.Parts.Num(); ++Index) TrackMatchingWearable(Index, &Built.Parts[Index]);
+		if (ACERuntimeOptions::EnhancedMatchingAssets()) RefreshMatchingWearables(true);
 	}
 	const double ApplyEnd = FPlatformTime::Seconds();
 	if (ApplyEnd-BuildStart > .008)
@@ -1166,7 +1269,8 @@ void UACECharacterAppearanceComponent::RefreshFacilityDoorFinish(bool bEnabled)
 	auto* GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
 	auto* Dat = GI ? GI->GetSubsystem<UACEDatSubsystem>() : nullptr;
 	if (!Dat) return;
-	const bool bFinish = bEnabled && AACEEnvCellActor::IsFacilityHub(FacilityDoorCell);
+	const bool bFinish = ACERuntimeOptions::EnhancedMatchingAssets()
+		|| (bEnabled && AACEEnvCellActor::IsFacilityHub(FacilityDoorCell));
 	if (!bFinish && FacilityDoorOriginals.IsEmpty()) return;
 
 	int32 Index = 0;

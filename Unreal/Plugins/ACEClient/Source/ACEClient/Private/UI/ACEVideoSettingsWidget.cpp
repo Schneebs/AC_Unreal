@@ -169,6 +169,12 @@ TSharedRef<SWidget> UACEVideoSettingsWidget::RebuildWidget()
  Box->AddChild(Fixed(EnhancedFacilityHub,272,20));
  EnhancedFacilityHub->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeEnhancedFacilityHub);
  UACEHoverTooltipWidget::SetWidgetTooltip(EnhancedFacilityHub,FText::FromString(TEXT("Bring out stone and wood grain and extend sconce light throughout the Facility Hub. For torch shadows use Full dynamic lights and turn off uniform dungeon lighting.")));
+ EnhancedMatchingAssets=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),TEXT("EnhancedMatchingAssets"));
+ EnhancedMatchingAssets->SetWidgetStyle(RoundToggle);
+ EnhancedMatchingAssets->SetContent(Label(TEXT("Enhanced matching world assets")));
+ Box->AddChild(Fixed(EnhancedMatchingAssets,272,20));
+ EnhancedMatchingAssets->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeEnhancedMatchingAssets);
+ UACEHoverTooltipWidget::SetWidgetTooltip(EnhancedMatchingAssets,FText::FromString(TEXT("Use the enhanced finish on supported furniture and world surfaces wherever their stock artwork appears.")));
  LegionsSky=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),TEXT("LegionsSky"));
  LegionsSky->SetWidgetStyle(RoundToggle);
  LegionsSky->SetContent(Label(TEXT("Use imported AC2 sky")));
@@ -396,6 +402,7 @@ void UACEVideoSettingsWidget::ResetVideo()
  ObjectGlow->SetIsChecked(ACERuntimeOptions::Get(TEXT("ObjectGlow"))>.5f);
  UniformDungeonLighting->SetIsChecked(ACERuntimeOptions::Get(TEXT("UniformDungeonLighting"))>.5f);
  EnhancedFacilityHub->SetIsChecked(ACERuntimeOptions::EnhancedFacilityHub());
+ EnhancedMatchingAssets->SetIsChecked(ACERuntimeOptions::Get(TEXT("EnhancedMatchingAssets"))>.5f);
  bool NeedsWeather=false;
  const bool HasSky=ACELegionsSky::HasCache(&NeedsWeather);
  if (NeedsWeather && LegionsImport->GetIsEnabled())
@@ -468,6 +475,7 @@ bool UACEVideoSettingsWidget::HasPendingChanges() const
   || ObjectGlow->IsChecked()!=(ACERuntimeOptions::Get(TEXT("ObjectGlow"))>.5f)
   || UniformDungeonLighting->IsChecked()!=(ACERuntimeOptions::Get(TEXT("UniformDungeonLighting"))>.5f)
   || EnhancedFacilityHub->IsChecked()!=ACERuntimeOptions::EnhancedFacilityHub()
+  || EnhancedMatchingAssets->IsChecked()!=(ACERuntimeOptions::Get(TEXT("EnhancedMatchingAssets"))>.5f)
   || ConstrainUIWindows->IsChecked()!=(ACERuntimeOptions::Get(TEXT("ConstrainUIWindows"))>.5f)
   || ShowFrameRate->IsChecked()!=(ACERuntimeOptions::Get(TEXT("ShowFrameRate"))>.5f)
   || ChatFontFace->GetSelectedIndex()!=FMath::RoundToInt(ACERuntimeOptions::Get(TEXT("ChatFontFace")))
@@ -540,6 +548,7 @@ void UACEVideoSettingsWidget::ApplyInterfaceOptions()
  ACERuntimeOptions::Set(TEXT("ObjectGlow"),ObjectGlow->IsChecked()?1.f:0.f);
  ACERuntimeOptions::Set(TEXT("UniformDungeonLighting"),UniformDungeonLighting->IsChecked()?1.f:0.f);
  ACERuntimeOptions::Set(TEXT("EnhancedFacilityHub"),EnhancedFacilityHub->IsChecked()?1.f:0.f);
+ ACERuntimeOptions::Set(TEXT("EnhancedMatchingAssets"),EnhancedMatchingAssets->IsChecked()?1.f:0.f);
  ACERuntimeOptions::Set(TEXT("ConstrainUIWindows"),ConstrainUIWindows->IsChecked()?1.f:0.f);
  ACERuntimeOptions::Set(TEXT("ShowFrameRate"),ShowFrameRate->IsChecked()?1.f:0.f);
  if(ChatFontFace->GetSelectedIndex()>=0) ACERuntimeOptions::Set(TEXT("ChatFontFace"),ChatFontFace->GetSelectedIndex());
@@ -581,6 +590,13 @@ void UACEVideoSettingsWidget::ChangeEnhancedFacilityHub(bool bEnabled)
 {
  if(LoadingSettings || bEnabled==ACERuntimeOptions::EnhancedFacilityHub()) return;
  ACERuntimeOptions::Set(TEXT("EnhancedFacilityHub"),bEnabled?1.f:0.f);
+ ACERuntimeOptions::Apply();
+}
+
+void UACEVideoSettingsWidget::ChangeEnhancedMatchingAssets(bool bEnabled)
+{
+ if (LoadingSettings || bEnabled==(ACERuntimeOptions::Get(TEXT("EnhancedMatchingAssets"))>.5f)) return;
+ ACERuntimeOptions::Set(TEXT("EnhancedMatchingAssets"),bEnabled?1.f:0.f);
  ACERuntimeOptions::Apply();
 }
 
@@ -730,6 +746,7 @@ void UACEVideoSettingsWidget::DefaultsVideo()
  ObjectGlow->SetIsChecked(true); ChangeObjectGlow(true);
  UniformDungeonLighting->SetIsChecked(false); ChangeUniformDungeonLighting(false);
  EnhancedFacilityHub->SetIsChecked(false); ChangeEnhancedFacilityHub(false);
+ EnhancedMatchingAssets->SetIsChecked(false); ChangeEnhancedMatchingAssets(false);
  LegionsSky->SetIsChecked(false); ChangeLegionsSky(false);
  ConstrainUIWindows->SetIsChecked(true);
  ShowFrameRate->SetIsChecked(false);

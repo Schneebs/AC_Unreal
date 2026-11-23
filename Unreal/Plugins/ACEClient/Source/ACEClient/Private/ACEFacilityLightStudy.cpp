@@ -1,4 +1,5 @@
 #include "ACEEnvCellActor.h"
+#include "ACEFacilityFurniture.h"
 #include "ACEFacilityTorch.h"
 #include "ACERegionSceneryActor.h"
 #include "Dat/ACEDatTextureResolver.h"
@@ -314,7 +315,7 @@ static void RoundFacilityBarrelPoint(const FVector& P, FProcMeshVertex& Point, b
 	Point.Normal = FMath::Lerp(Point.Normal, RimNormal, Rim * End).GetSafeNormal();
 }
 
-static FProcMeshSection RoundFacilityPropEdges(const FProcMeshSection& Source, float WorldScale, EACEHubFinish Finish)
+FProcMeshSection ACEFurniture::RoundFacilityPropEdges(const FProcMeshSection& Source, float WorldScale, EACEHubFinish Finish)
 {
 	FProcMeshSection Result;
 	for (int32 Index = 0; Index + 2 < Source.ProcIndexBuffer.Num(); Index += 3)
@@ -393,13 +394,13 @@ void AACEEnvCellActor::AddFacilityPropVisual(UACEDatSubsystem& Dat, uint32 Setup
 	{
 		const auto* Source = Visual->GetProcMeshSection(Slot);
 		if (!Source || Source->bEnableCollision || Source->ProcIndexBuffer.IsEmpty()) continue;
-		Visual->SetProcMeshSection(Slot, RoundFacilityPropEdges(*Source, WorldScale, PropFinish));
+		Visual->SetProcMeshSection(Slot, ACEFurniture::RoundFacilityPropEdges(*Source, WorldScale, PropFinish));
 		if (auto* Finish = Dat.GetFacilityHubMaterial(Visual->GetMaterial(Slot), PropFinish))
 			Visual->SetMaterial(Slot, Finish);
 	}
 	auto& Visuals = GetFacilityPropVisuals(Setup);
 	Visuals.Add(Visual);
-	SetFacilityPropFinish(Setup, bHubEnhanced);
+	SetFacilityPropFinish(Setup, bHubEnhanced || ACERuntimeOptions::EnhancedMatchingAssets());
 	Visual->RegisterComponent();
 }
 
@@ -589,14 +590,14 @@ void AACEEnvCellActor::TrackHubSlot(UMeshComponent* Mesh, int32 Slot, EACEHubFin
 	Binding.Slot = Slot;
 	Binding.Original = Original;
 	Binding.Finish = Finish;
-	if (bHubEnhanced)
+	if (bHubEnhanced || (Finish == EACEHubFinish::Lantern && ACERuntimeOptions::EnhancedMatchingAssets()))
 		if (auto* Dat = GetGameInstance()->GetSubsystem<UACEDatSubsystem>())
 			if (auto* Material = Dat->GetFacilityHubMaterial(Original, Finish)) Mesh->SetMaterial(Slot, Material);
 }
 
 void AACEEnvCellActor::TrackHubFurniture(UMeshComponent* Mesh, uint32 SetupId)
 {
-	if (!IsFacilityHub(EnvCellId)) return;
+	if (!IsFacilityHub(EnvCellId) && SetupId != ACEFacilityLantern::BowlSetup) return;
 	EACEHubFinish Finish;
 	switch (SetupId)
 	{
@@ -634,7 +635,7 @@ void AACEEnvCellActor::TrackHubFurniture(UMeshComponent* Mesh, uint32 SetupId)
 		Bowl->bRim = bRim;
 		FacilityLanternBowls.Add(MoveTemp(Bowl));
 	}
-	SetFacilityLanternRounding(bHubEnhanced);
+	SetFacilityLanternRounding(bHubEnhanced || ACERuntimeOptions::EnhancedMatchingAssets());
 }
 
 void AACEEnvCellActor::RefreshFacilityHub(bool bEnable)
@@ -647,21 +648,53 @@ void AACEEnvCellActor::RefreshFacilityHub(bool bEnable)
 	const bool bChanged = bHubEnhanced != bEnable;
 	bFacilityTorchSpill = bHubEnhanced = bEnable;
 	RefreshFacilityFurniture();
-	SetFacilityPropFinish(FacilityChairSetup, bEnable);
-	SetFacilityPropFinish(FacilityPortalBaseSetup, bEnable);
-	SetFacilityPropFinish(FacilityBarrelSetup, bEnable);
-	SetFacilityLanternRounding(bEnable);
+	const bool bEnhanceLantern = bEnable || ACERuntimeOptions::EnhancedMatchingAssets();
+	SetFacilityLanternRounding(bEnhanceLantern);
 	for (const auto& Binding : HubSlots)
 	{
 		if (!IsValid(Binding.Mesh)) continue;
-		UMaterialInterface* Material = bEnable ? Dat->GetFacilityHubMaterial(Binding.Original, Binding.Finish) : nullptr;
+		const bool bApply = Binding.Finish == EACEHubFinish::Lantern ? bEnhanceLantern : bEnable;
+		UMaterialInterface* Material = bApply ? Dat->GetFacilityHubMaterial(Binding.Original, Binding.Finish) : nullptr;
 		Binding.Mesh->SetMaterial(Binding.Slot, Material ? Material : Binding.Original.Get());
 	}
 	if (!bChanged) return;
+	RefreshMatchingFixtureGlows();
+	if (auto* Lights = GetWorld()->GetSubsystem<UACEEffectLightSubsystem>()) Lights->InvalidateSelection();
+}
+
+void AACEEnvCellActor::RefreshMatchingFixtureGlows()
+{
+	auto* Dat = GetGameInstance() ? GetGameInstance()->GetSubsystem<UACEDatSubsystem>() : nullptr;
+	if (!Dat) return;
+	const bool bEnhanced = bHubEnhanced || ACERuntimeOptions::EnhancedMatchingAssets();
 	for (AACERegionSceneryActor* Sconce : AnimatedStabs)
 		if (IsValid(Sconce) && Sconce->ActorHasTag(ACEFacilityTorch::MountTag))
-			ACEFacilityTorch::SetSoftGlow(*Dat, *Sconce, bEnable);
-	if (auto* Lights = GetWorld()->GetSubsystem<UACEEffectLightSubsystem>()) Lights->InvalidateSelection();
+			ACEFacilityTorch::SetSoftGlow(*Dat, *Sconce, bEnhanced);
+	SetFacilityLanternRounding(bEnhanced);
+	for (const auto& Binding : HubSlots)
+	{
+		if (Binding.Finish != EACEHubFinish::Lantern || !IsValid(Binding.Mesh)) continue;
+		UMaterialInterface* Material = bEnhanced ? Dat->GetFacilityHubMaterial(Binding.Original, Binding.Finish) : nullptr;
+		Binding.Mesh->SetMaterial(Binding.Slot, Material ? Material : Binding.Original.Get());
+	}
+}
+
+void AACEEnvCellActor::RefreshMatchingRoomSurfaces()
+{
+	const bool bHub = IsFacilityHub(EnvCellId);
+	if (bHub && (FParse::Param(FCommandLine::Get(), TEXT("ACEFacilityTorches")) ||
+		FParse::Param(FCommandLine::Get(), TEXT("ACEFacilityLightStudy")))) return;
+	const bool bApply = ACERuntimeOptions::EnhancedMatchingAssets() ||
+		(bHub && ACERuntimeOptions::EnhancedFacilityHub());
+	auto* GI = GetGameInstance();
+	auto* Dat = GI ? GI->GetSubsystem<UACEDatSubsystem>() : nullptr;
+	if (!Dat || !IsValid(CellMesh)) return;
+	for (const auto& Binding : HubSlots)
+	{
+		if (Binding.Mesh.Get() != CellMesh || Binding.Finish == EACEHubFinish::Original) continue;
+		UMaterialInterface* Material = bApply ? Dat->GetFacilityHubMaterial(Binding.Original, Binding.Finish) : nullptr;
+		CellMesh->SetMaterial(Binding.Slot, Material ? Material : Binding.Original.Get());
+	}
 }
 
 FString AACEEnvCellActor::AdjustFacilityLight(EACEFacilityLightAction Action, const FVector& ViewLocation, const FVector& ViewRight)

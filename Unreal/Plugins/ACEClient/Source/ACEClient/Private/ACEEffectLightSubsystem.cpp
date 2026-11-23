@@ -30,18 +30,39 @@ static TAutoConsoleVariable<int32> CVarDungeonFixtureMode(TEXT("ace.DungeonFixtu
 static TAutoConsoleVariable<float> CVarEffectLightMaxDistance(TEXT("ace.FXLightMaxDistance"), 3500.f,
 	TEXT("Maximum scene-light distance in cm (from the player in dungeons, otherwise the camera). Fades over the outer 20 percent."));
 
+bool UACEEffectLightSubsystem::UsesEnhancedPortalSpill(uint32 SetupId, uint32 CellId)
+{
+	if (ACERuntimeOptions::EnhancedFacilityHub() && AACEEnvCellActor::IsFacilityHub(CellId)) return true;
+	if (!ACERuntimeOptions::EnhancedMatchingAssets()) return false;
+	// Setups used by the Facility Hub portal comparison.
+	switch (SetupId)
+	{
+	case 0x020001B3u: // Purple
+	case 0x020005D2u: // Blue
+	case 0x020005D3u: // Green
+	case 0x020005D4u: // Orange
+	case 0x020005D5u: // Red
+	case 0x020005D6u: // Yellow
+	case 0x020006F4u: // White
+	case 0x02001A7Cu: // The Dark
+		return true;
+	default:
+		return false;
+	}
+}
+
 namespace
 {
 	constexpr double SelectionInterval = .05;
 	constexpr double ParticleSubmissionLifetime = .25;
 	constexpr float OverlapIntensityBudget = 12.f;
 
-	const AACEWorldEntityActor* GetEnhancedHubPortal(const UActorComponent* Source, const FACEEffectLightRequest& Request)
+	const AACEWorldEntityActor* GetEnhancedPortal(const UActorComponent* Source, const FACEEffectLightRequest& Request)
 	{
-		if (!ACERuntimeOptions::EnhancedFacilityHub() || !Source) return nullptr;
+		if (!Source || (!ACERuntimeOptions::EnhancedFacilityHub() && !ACERuntimeOptions::EnhancedMatchingAssets())) return nullptr;
 		const auto* Portal = Cast<AACEWorldEntityActor>(Source->GetOwner());
 		return Portal && (Request.bPortal || Portal->SetupId == 0x02001A7C) &&
-			AACEEnvCellActor::IsFacilityHub(Portal->GetLastAceCellId()) ? Portal : nullptr;
+			UACEEffectLightSubsystem::UsesEnhancedPortalSpill(Portal->SetupId, Portal->GetLastAceCellId()) ? Portal : nullptr;
 	}
 
 	double OverlapWeight(const FACEEffectLightRequest& A, const FACEEffectLightRequest& B)
@@ -375,6 +396,7 @@ void UACEEffectLightSubsystem::SelectLights(int32 Budget, const FVector* ViewPos
 {
 	TArray<FChoice> Candidates;
 	const int32 FixtureMode = LastFixtureMode;
+	const bool bMatchingFixtures = ACERuntimeOptions::EnhancedMatchingAssets();
 	int32 IndependentCandidateCount = 0;
 	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
 	const APawn* LocalPawn = PC ? PC->GetPawn() : nullptr;
@@ -402,7 +424,9 @@ void UACEEffectLightSubsystem::SelectLights(int32 Budget, const FVector* ViewPos
 		// same source, regardless of which hook happened to submit first.
 		if (Pair.Value.bScriptEnabled) Add(Pair.Value.Script, true);
 		else for (const auto& Request : Pair.Value.Particles) Add(Request, false);
-		for (int32 I=0; I<Pair.Value.Fixtures.Num(); ++I) Add(Pair.Value.Fixtures[I], false, true, I);
+		const auto* FixtureRoom = Cast<AACEEnvCellActor>(Pair.Key->GetOwner());
+		if (!FixtureRoom || !FixtureRoom->bSeenOutside || (bMatchingFixtures && FixtureMode))
+			for (int32 I=0; I<Pair.Value.Fixtures.Num(); ++I) Add(Pair.Value.Fixtures[I], false, true, I);
 	}
 	Candidates.Sort([](const FChoice& A, const FChoice& B)
 	{
@@ -442,7 +466,7 @@ void UACEEffectLightSubsystem::SelectLights(int32 Budget, const FVector* ViewPos
 	int32 ShadowsRemaining = CastFixtureShadows ? 2 : 0;
 	int32 PortalShadowsLeft = CastFixtureShadows ? 2 : 0;
 	// Chosen mounts are distance-ranked. Restrict expensive extended sconce shadows to the nearest four.
-	int32 HubShadowSlots = FMath::Min(Budget, 4);
+	int32 SconceShadowSlots = FMath::Min(Budget, 4);
 	TSet<TWeakObjectPtr<AACEEnvCellActor>> ActiveProfileRooms;
 	const bool bProfileSupported = CastFixtureShadows && GetWorld()->GetFeatureLevel() >= ERHIFeatureLevel::SM5
 		&& !IsForwardShadingEnabled(GetFeatureLevelShaderPlatform(GetWorld()->GetFeatureLevel()));
@@ -460,20 +484,21 @@ void UACEEffectLightSubsystem::SelectLights(int32 Budget, const FVector* ViewPos
 			Assignments[Slot] = Choice.Key;
 		}
 		const auto* Room = Cast<AACEEnvCellActor>(Choice.Key.Source->GetOwner()->GetOwner());
-		const bool bIndoorFixture = Choice.Key.bFixture || (Room && !Room->bSeenOutside);
+		const auto* FixtureRoom = Choice.Key.bFixture ? Cast<AACEEnvCellActor>(Choice.Key.Source->GetOwner()) : nullptr;
+		const bool bIndoorFixture = (Choice.Key.bFixture && (!FixtureRoom || !FixtureRoom->bSeenOutside)) || (Room && !Room->bSeenOutside);
 		const bool bIndependent=Choice.Key.bFixture && FixtureMode;
 		auto* SconceRoom = Choice.Request.bFacilitySconce ? Cast<AACEEnvCellActor>(Choice.Key.Source->GetOwner()) : nullptr;
-		const bool bFlame = bIndependent && SconceRoom && SconceRoom->UsesFacilityTorchSpill();
+		const bool bFlame = bIndependent && SconceRoom && (bMatchingFixtures || SconceRoom->UsesFacilityTorchSpill());
 		const auto* LanternRoom = Choice.Request.bFacilityLantern ? Cast<AACEEnvCellActor>(Choice.Key.Source->GetOwner()) : nullptr;
-		const bool bLantern = bIndependent && LanternRoom && LanternRoom->UsesFacilityTorchSpill();
-		const bool bHubPortal = !Choice.Key.bFixture && GetEnhancedHubPortal(Choice.Key.Source.Get(), Choice.Request);
-		const bool bPortalShadow = bHubPortal && PortalShadowsLeft > 0;
+		const bool bLantern = bIndependent && LanternRoom && (bMatchingFixtures || LanternRoom->UsesFacilityTorchSpill());
+		const bool bEnhancedPortal = !Choice.Key.bFixture && GetEnhancedPortal(Choice.Key.Source.Get(), Choice.Request);
+		const bool bPortalShadow = bEnhancedPortal && PortalShadowsLeft > 0;
 		if (bPortalShadow) --PortalShadowsLeft;
 		constexpr float SconceReach = 2.45f;
 		const bool bNearbyFlame = !bFlame || !ViewPosition || FVector::DistSquared(Choice.Request.Position,*ViewPosition) <= FMath::Square(Choice.Request.Radius * SconceReach);
 		const bool bShadow = CastFixtureShadows && bIndoorFixture && (ShadowsRemaining>0 || (bIndependent && AllFixtureShadows))
-			&& (!bFlame || (HubShadowSlots > 0 && bNearbyFlame));
-		if (bFlame && bShadow) --HubShadowSlots;
+			&& (!bFlame || (SconceShadowSlots > 0 && bNearbyFlame));
+		if (bFlame && bShadow) --SconceShadowSlots;
 		if (bShadow && ShadowsRemaining>0) --ShadowsRemaining;
 		UPointLightComponent* Light = LightPool[Slot];
 		UTextureLightProfile* Profile = bFlame && bProfileSupported ? GetSconceProfile() : nullptr;
@@ -486,8 +511,8 @@ void UACEEffectLightSubsystem::SelectLights(int32 Budget, const FVector* ViewPos
 		Light->SetCastShadows(bShadow || bPortalShadow);
 		Light->SetLightingChannels(!bIndoorFixture,true,false);
 		// Slots are reused by spells and other rooms. Restore every profile value on reassignment.
-		Light->SetSourceRadius(bFlame ? 8.f : bLantern ? 17.f : bHubPortal ? 28.f : 36.f);
-		Light->SetSoftSourceRadius(bFlame ? 7.f : bLantern ? 22.f : bHubPortal ? 35.f : 64.f);
+		Light->SetSourceRadius(bFlame ? 8.f : bLantern ? 17.f : bEnhancedPortal ? 28.f : 36.f);
+		Light->SetSoftSourceRadius(bFlame ? 7.f : bLantern ? 22.f : bEnhancedPortal ? 35.f : 64.f);
 		// Preserve the existing shadow-map detail for furniture and characters.
 		const float ShadowResolution = bFlame ? .125f : 1.f;
 		if (Light->ShadowResolutionScale != ShadowResolution)
@@ -496,7 +521,7 @@ void UACEEffectLightSubsystem::SelectLights(int32 Budget, const FVector* ViewPos
 			Light->MarkRenderStateDirty();
 		}
 		Light->SetSpecularScale(bFlame ? .10f : bLantern ? .22f : 0.f);
-		Light->SetLightFalloffExponent(bFlame ? 5.25f : bLantern ? 3.8f : bHubPortal ? 4.3f : 2.f);
+		Light->SetLightFalloffExponent(bFlame ? 5.25f : bLantern ? 3.8f : bEnhancedPortal ? 4.3f : 2.f);
 		if (bIndependent)
 		{
 			// The renderer culls the attenuation sphere for each actual view. A
@@ -538,7 +563,7 @@ void UACEEffectLightSubsystem::UpdateSelectedLights(const FVector* ViewPosition,
 		{
 			Requests[I] = *Request;
 			if (Key.bFixture) Requests[I].Position = Key.Source->GetOwner()->GetActorTransform().TransformPosition(Request->Position);
-			if (const auto* Portal = GetEnhancedHubPortal(Key.Source.Get(), *Request))
+			if (const auto* Portal = GetEnhancedPortal(Key.Source.Get(), *Request))
 			{
 				// The animated cards can drift without moving the pool across the floor.
 				auto& Spill = Requests[I];
@@ -573,7 +598,7 @@ void UACEEffectLightSubsystem::UpdateSelectedLights(const FVector* ViewPosition,
 		// The tighter distribution needs a brighter center to light the nearest
 		// surfaces. Apply it after overlap normalization so adjacent portals
 		// still share the same capped contribution before the focusing boost.
-		const auto* Portal = GetEnhancedHubPortal(Assignments[I].Source.Get(), Request);
+		const auto* Portal = GetEnhancedPortal(Assignments[I].Source.Get(), Request);
 		const float FocusedIntensity = Portal ? (Portal->SetupId == 0x02001A7C ? 1.65f : 2.35f) : 1.f;
 		Light->SetIntensity(Request.Intensity * Scale * FocusedIntensity * DistanceFade(Request.Position, ViewPosition, MaxDistance));
 		Light->SetVisibility(true);

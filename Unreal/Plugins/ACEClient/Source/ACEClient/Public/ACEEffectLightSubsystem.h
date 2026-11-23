@@ -49,6 +49,7 @@ public:
 	/** Public for deterministic fixtures; gameplay refreshes after actor/component ticks. */
 	void RefreshLights(float DeltaSeconds);
 	void InvalidateSelection() { bSelectionDirty = true; }
+	static bool UsesEnhancedPortalSpill(uint32 SetupId, uint32 CellId);
 
 private:
 	struct FSourceState

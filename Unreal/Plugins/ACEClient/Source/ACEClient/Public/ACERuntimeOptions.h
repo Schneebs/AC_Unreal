@@ -26,6 +26,7 @@ inline constexpr FOption Values[] = {
  {TEXT("ObjectGlow"),TEXT("Custom object highlighting"),1,0,1},
  {TEXT("UniformDungeonLighting"),TEXT("Uniform dungeon lighting"),0,0,1},
  {TEXT("EnhancedFacilityHub"),TEXT("Enhanced Facility Hub"),0,0,1},
+ {TEXT("EnhancedMatchingAssets"),TEXT("Enhanced matching world assets"),0,0,1},
  {TEXT("LegionsSky"),TEXT("Use imported AC2 sky"),0,0,1},
  {TEXT("ConstrainUIWindows"),TEXT("Keep UI windows on screen"),1,0,1},
  {TEXT("DynamicLightingQuality"),TEXT("Dynamic lights"),2,0,2},
@@ -48,6 +49,7 @@ ACECLIENT_API void Apply();
 ACECLIENT_API int32 DynamicLightingQuality();
 ACECLIENT_API bool UniformDungeonLighting();
 ACECLIENT_API bool EnhancedFacilityHub();
+ACECLIENT_API bool EnhancedMatchingAssets();
 ACECLIENT_API bool LegionsSky();
 ACECLIENT_API float SoundGain(bool bAmbient);
 /** Retail EnumIDMap 25000012; actual glyph atlases from the user's DAT on every platform. */
