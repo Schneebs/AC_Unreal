@@ -94,7 +94,8 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 		return Block.GetActorLocation() + FACEPosition::AceVectorToUnreal(Location, 100.f);
 	};
 
-	const bool bLeafLitter = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorLeafLitter"));
+	const bool bMeadowSoil = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowSoil"));
+	const bool bLeafLitter = bMeadowSoil || FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorLeafLitter"));
 	if (bLeafLitter || FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowVista")))
 	{
 		constexpr uint32 MeadowId = 0xA1A30000;
@@ -160,6 +161,7 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 		}
 		int32 CoverTriangles = 0;
 		TArray<UProceduralMeshComponent*> Litter;
+		TArray<UProceduralMeshComponent*> SoilScatter, AntMounds;
 		for (auto* Block : Blocks)
 		{
 			TestTrue(TEXT("Finishes the stock scenery queue"), Block->IsSceneryComplete());
@@ -170,6 +172,12 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 				{
 					TestTrue(TEXT("Fallen leaves have no collision"), Mesh->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
 					if (Block == Meadow) Litter.Add(Mesh);
+				}
+				if (bMeadowSoil && (Mesh->ComponentHasTag(TEXT("ACEOutdoorSoilScatter")) ||
+					Mesh->ComponentHasTag(TEXT("ACEOutdoorAntMounds"))))
+				{
+					TestTrue(TEXT("Soil scatter has no collision"), Mesh->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
+					(Mesh->ComponentHasTag(TEXT("ACEOutdoorAntMounds")) ? AntMounds : SoilScatter).Add(Mesh);
 				}
 				if (!Mesh->ComponentHasTag(TEXT("ACEOutdoorGroundVegetation"))) continue;
 				TestTrue(TEXT("Rendered meadow is collision-free"), Mesh->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
@@ -222,6 +230,59 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 			Camera->CaptureScene();
 			FlushRenderingCommands();
 			if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+			if (bMeadowSoil)
+			{
+				TArray<UMaterialInstanceDynamic*> Ground;
+				for (const auto* Block : Blocks)
+					for (int32 Slot = 0; Slot < Block->TerrainMesh->GetNumMaterials(); ++Slot)
+					{
+						auto* MID = Cast<UMaterialInstanceDynamic>(Block->TerrainMesh->GetMaterial(Slot));
+						float Soil = 0.f;
+						if (MID && MID->GetScalarParameterValue(TEXT("OutdoorMeadowSoil"), Soil) && Soil > 0.f)
+							Ground.AddUnique(MID);
+					}
+				if (!TestTrue(TEXT("Stock terrain has soil detail controls and decorative scatter"),
+					!Ground.IsEmpty() && !SoilScatter.IsEmpty() && !AntMounds.IsEmpty())) return false;
+				TArray<FColor> Before, SoilOnly, After;
+				for (auto* Mesh : SoilScatter) Mesh->SetVisibility(false);
+				for (auto* Mesh : AntMounds) Mesh->SetVisibility(false);
+				for (auto* MID : Ground) MID->SetScalarParameterValue(TEXT("OutdoorMeadowSoil"), 0.f);
+				TestTrue(TEXT("Captures the previous soil at the exact A1A3 patch"),
+					Save(TEXT("Soil-Before"), LitterEye, LitterFocus, &Before));
+				for (auto* MID : Ground) MID->SetScalarParameterValue(TEXT("OutdoorMeadowSoil"), 1.f);
+				TestTrue(TEXT("Captures the bare soil material change"), Save(TEXT("Soil-MaterialOnly"), LitterEye, LitterFocus, &SoilOnly));
+				for (auto* Mesh : SoilScatter) Mesh->SetVisibility(true);
+				for (auto* Mesh : AntMounds) Mesh->SetVisibility(true);
+				TestTrue(TEXT("Captures the soil with nearby litter and pebbles"),
+					Save(TEXT("Soil-After"), LitterEye, LitterFocus, &After));
+				int32 SoilPixels = 0, DebrisPixels = 0;
+				for (int32 Index = 0; Index < FMath::Min3(Before.Num(), SoilOnly.Num(), After.Num()); ++Index)
+				{
+					if (FMath::Abs(int32(Before[Index].G) - SoilOnly[Index].G) > 8) ++SoilPixels;
+					if (FMath::Abs(int32(SoilOnly[Index].R) - After[Index].R) > 8) ++DebrisPixels;
+				}
+				AddInfo(FString::Printf(TEXT("A1A3 soil changed %d pixels, ground scatter changed %d"), SoilPixels, DebrisPixels));
+				TestTrue(TEXT("The soil and ground scatter separately change the same view"), SoilPixels > 5000 && DebrisPixels > 180);
+				FVector NestCenter = FVector::ZeroVector;
+				double NestDistance = TNumericLimits<double>::Max();
+				for (auto* Mesh : AntMounds)
+					if (const auto* Section = Mesh->GetProcMeshSection(0))
+						for (int32 Index = 0; Index < Section->ProcVertexBuffer.Num(); Index += 31)
+						{
+							const FVector P = Mesh->GetComponentTransform().TransformPosition(Section->ProcVertexBuffer[Index].Position);
+							const double Distance = FVector::DistSquared2D(P, LitterFocus);
+							if (Distance < NestDistance) { NestCenter = P; NestDistance = Distance; }
+						}
+				if (NestDistance < TNumericLimits<double>::Max())
+				{
+					FVector NestEye = NestCenter + FVector(35., -34., 76.);
+					float NestFloor = 0.f;
+					if (Dat->SampleOutdoorGroundZ(NestEye.X, NestEye.Y, 100.f, NestFloor)) NestEye.Z = NestFloor + 75.;
+					Camera->FOVAngle = 48.f;
+					TestTrue(TEXT("Captures an A1A3 ant mound"), Save(TEXT("Soil-AntMound"), NestEye, NestCenter));
+				}
+				return !HasAnyErrors();
+			}
 			TArray<FColor> Before, TextureOnly, After;
 			for (auto* Mesh : Litter) Mesh->SetVisibility(false);
 			Grass->SetScalarParameterValue(TEXT("MeadowPigmentDetail"), 0.f);

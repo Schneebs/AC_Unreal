@@ -586,6 +586,9 @@ namespace
 		auto* Amount = NewObject<UMaterialExpressionScalarParameter>(Material);
 		Amount->ParameterName = TEXT("OutdoorGroundStudy");
 		Amount->DefaultValue = 0.f;
+		auto* Soil = NewObject<UMaterialExpressionScalarParameter>(Material);
+		Soil->ParameterName = TEXT("OutdoorMeadowSoil");
+		Soil->DefaultValue = 1.f;
 		auto* Types = NewObject<UMaterialExpressionVectorParameter>(Material);
 		Types->ParameterName = TEXT("OutdoorGroundTypes");
 		auto* Weights = NewObject<UMaterialExpressionTextureObjectParameter>(Material);
@@ -609,7 +612,7 @@ namespace
 			Normal = NewObject<UMaterialExpressionVertexNormalWS>(Material);
 			Editor->ExpressionCollection.AddExpression(Normal);
 		}
-		for (auto* Expression : TArray<UMaterialExpression*>{Amount, Types, Weights, UV, Position, View, Clock})
+		for (auto* Expression : TArray<UMaterialExpression*>{Amount, Soil, Types, Weights, UV, Position, View, Clock})
 			Editor->ExpressionCollection.AddExpression(Expression);
 		auto Make = [&](ECustomMaterialOutputType Type, const TCHAR* Code)
 		{
@@ -620,7 +623,7 @@ namespace
 			for (const auto& Entry : {TPair<const TCHAR*, UMaterialExpression*>(TEXT("Control"), Weights),
 				{TEXT("Amount"), Amount}, {TEXT("Types"), Types}, {TEXT("UV"), UV}, {TEXT("P"), Position},
 				{TEXT("N"), Normal}, {TEXT("Paint"), Paint}, {TEXT("Rough"), Roughness}, {TEXT("Spec"), Specular},
-				{TEXT("V"), View}, {TEXT("Clock"), Clock}})
+				{TEXT("V"), View}, {TEXT("Clock"), Clock}, {TEXT("Soil"), Soil}})
 			{
 				auto& Pin = Node->Inputs.AddDefaulted_GetRef();
 				Pin.InputName = Entry.Key;
@@ -633,7 +636,7 @@ namespace
 		};
 		Material->bTangentSpaceNormal = false;
 		Editor->Normal.Connect(0, Make(CMOT_Float3,
-			TEXT("float3 Bed=ACEOutdoorGroundNormal(P,N,V,W,Types,Amount); ")
+			TEXT("float3 Bed=ACEOutdoorGroundNormal(P,N,V,W,Types,Amount,Soil); ")
 			TEXT("return ACEOutdoorWaterNormal(Bed,P,Clock,W,Types,Amount,Depth);")));
 		Editor->Roughness.Connect(0, Make(CMOT_Float1,
 			TEXT("float2 Ground=ACEOutdoorGroundSurface(float2(Rough,Spec),W,Types,Amount); ")
@@ -642,7 +645,7 @@ namespace
 			TEXT("float2 Ground=ACEOutdoorGroundSurface(float2(Rough,Spec),W,Types,Amount); ")
 			TEXT("return ACEOutdoorWaterSurface(Ground,W,Types,Amount,Depth).y;")));
 		return Make(CMOT_Float3,
-			TEXT("float3 Ground=ACEOutdoorGroundColor(Paint,P,N,V,W,Types,Amount); ")
+			TEXT("float3 Ground=ACEOutdoorGroundColor(Paint,P,N,V,W,Types,Amount,Soil); ")
 			TEXT("return ACEOutdoorWaterColor(Ground,P,V,Clock,W,Types,Amount,Depth);"));
 	}
 #endif

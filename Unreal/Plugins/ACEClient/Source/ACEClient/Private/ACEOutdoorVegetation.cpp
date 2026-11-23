@@ -44,6 +44,8 @@ namespace
 	const FName VegetationTag(TEXT("ACEOutdoorGroundVegetation"));
 	const FName RocksTag(TEXT("ACEOutdoorGroundRocks"));
 	const FName LitterTag(TEXT("ACEOutdoorLeafLitter"));
+	const FName SoilScatterTag(TEXT("ACEOutdoorSoilScatter"));
+	const FName NestTag(TEXT("ACEOutdoorAntMounds"));
 	const FName FootprintBounds(TEXT("MeadowFootprintBounds"));
 	const FName FootprintPins[] = { TEXT("MeadowStep0"), TEXT("MeadowStep1"), TEXT("MeadowStep2"),
 		TEXT("MeadowStep3"), TEXT("MeadowStep4"), TEXT("MeadowStep5"), TEXT("MeadowStep6"), TEXT("MeadowStep7") };
@@ -73,7 +75,8 @@ namespace
 
 	bool IsGroundCoverMesh(const UProceduralMeshComponent& Mesh)
 	{
-		return Mesh.ComponentHasTag(VegetationTag) || Mesh.ComponentHasTag(RocksTag) || Mesh.ComponentHasTag(LitterTag);
+		return Mesh.ComponentHasTag(VegetationTag) || Mesh.ComponentHasTag(RocksTag) || Mesh.ComponentHasTag(LitterTag) ||
+			Mesh.ComponentHasTag(SoilScatterTag) || Mesh.ComponentHasTag(NestTag);
 	}
 
 	struct FCoverProfile
@@ -391,6 +394,87 @@ namespace
 			I + 2, I + 4, I + 1, I + 2, I + 3, I + 4});
 	}
 
+	bool SampleDebrisGround(const FACEBuiltLandblockMesh& Land, ACEOutdoorVegetation::FGroundSampler& Sampler,
+		const FVector2D& Position, float Scale, FVector& Root, FVector& Up, bool bDrySoil = false)
+	{
+		if (Position.X <= .22 || Position.Y <= .22 || Position.X >= BlockSize - .22 || Position.Y >= BlockSize - .22)
+			return false;
+		const FVector2D Cell = Position / CellSize;
+		const int32 X = int32(Cell.X), Y = int32(Cell.Y);
+		const auto* DebrisGround = Sampler.GetTile(X, Y);
+		if (!DebrisGround) return false;
+		const FVector4f W = DebrisGround->SampleWeights(Cell.X - X, Cell.Y - Y);
+		float Suitable = 0.f;
+		for (int32 I = 0; I < 4; ++I)
+		{
+			const int32 Type = DebrisGround->Types[I];
+			if (IsGrass(Type) || Type == 0x08 || Type == 0x15 || (!bDrySoil && Type == 0x1C)) Suitable += W[I];
+		}
+		if (W.X + W.Y + W.Z + W.W < .90f || Suitable < (bDrySoil ? .93f : .86f) ||
+			FACELandblockMeshBuilder::GetWaterDepthAc(Land, Position.X, Position.Y) > .02f) return false;
+		if (bDrySoil)
+		{
+			const FLinearColor Paint = DebrisGround->SampleColor(Cell.X - X, Cell.Y - Y);
+			if (Paint.G > 1.12f * Paint.R) return false;
+		}
+		float Elevation = 0.f;
+		FVector Normal;
+		if (!FACELandblockMeshBuilder::SampleHeightAc(Land, Position.X, Position.Y, Elevation, &Normal) ||
+			Normal.Z < (bDrySoil ? .88 : .72)) return false;
+		Root = FACEPosition::AceVectorToUnreal(FVector(Position.X, Position.Y, Elevation), Scale);
+		Up = FACEPosition::AceVectorToUnreal(Normal).GetSafeNormal();
+		return true;
+	}
+
+	void RegisterDebris(AACELandblockActor& Block, const FCoverMesh& Mesh, FName Tag)
+	{
+		if (Mesh.Indices.IsEmpty()) return;
+		auto* Component = NewObject<UProceduralMeshComponent>(&Block, NAME_None, RF_Transient);
+		Component->ComponentTags.Add(Tag);
+		Component->SetupAttachment(Block.GetRootComponent());
+		Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Component->SetGenerateOverlapEvents(false);
+		Component->SetCanEverAffectNavigation(false);
+		Component->SetCastShadow(false);
+		Component->SetCullDistance(80.f * Block.WorldScale);
+		Component->SetMaterial(0, GetCoverMaterial(true));
+		Component->CreateMeshSection_LinearColor(0, Mesh.Positions, Mesh.Indices, Mesh.Normals, Mesh.UVs, Mesh.Colors, {}, false, false);
+		Component->RegisterComponent();
+	}
+
+	void AddSoilPebble(FCoverMesh& Mesh, FRandomStream& Random, const FVector& Root, const FVector& Up,
+		const FVector& Direction, double Radius)
+	{
+		const FVector Side = FVector::CrossProduct(Up, Direction);
+		const FLinearColor Stone = FMath::Lerp(FLinearColor(.137f, .113f, .088f),
+			FLinearColor(.30f, .291f, .252f), Random.FRand());
+		const int32 Center = Mesh.Add(Root + Up * (Radius * Random.FRandRange(.32f, .62f)), Up, Stone);
+		constexpr int32 Sides = 6;
+		for (int32 Index = 0; Index < Sides; ++Index)
+		{
+			const double Angle = UE_TWO_PI * Index / Sides;
+			const FVector Radial = FMath::Cos(Angle) * Direction + .76 * FMath::Sin(Angle) * Side;
+			const FVector Rim = Root + Radial * Radius * Random.FRandRange(.72f, 1.19f);
+			Mesh.Add(Rim, (Up + Radial * .65).GetSafeNormal(), Stone * Random.FRandRange(.64f, .93f));
+			Mesh.Indices.Append({Center, Center + 1 + (Index + 1) % Sides, Center + 1 + Index});
+		}
+	}
+
+	void AddTwig(FCoverMesh& Mesh, const FVector& Root, const FVector& Up, const FVector& Along, double Length, double Width)
+	{
+		const FVector Side = FVector::CrossProduct(Up, Along);
+		const FLinearColor Bark(.179f, .098f, .052f);
+		const FVector Mid = Root + Along * (.52 * Length) + Up * (Width * .32);
+		const int32 I = Mesh.Add(Root - Side * Width, Up, Bark * .73f, 0., {2., 0.});
+		Mesh.Add(Root + Side * Width, Up, Bark * 1.09f, 0., {3., 0.});
+		Mesh.Add(Mid - Side * Width * .58, Up, Bark, 0., {2., .52});
+		Mesh.Add(Mid + Side * Width * .64, Up, Bark * 1.20f, 0., {3., .52});
+		Mesh.Add(Root + Along * Length + Side * (.75 * Width), Up, Bark * .77f, 0., {2.5, 1.});
+		Mesh.Add(Mid + Along * (Width * .7), Up, Bark * .91f, 0., {2., .52});
+		Mesh.Add(Mid + (Along * .25 + Side * .30) * Length, Up, Bark * .94f, 0., {2.5, .82});
+		Mesh.Indices.Append({I, I + 2, I + 1, I + 1, I + 2, I + 3, I + 2, I + 4, I + 3, I + 3, I + 6, I + 5});
+	}
+
 	void BuildLeafLitter(AACELandblockActor& Block, UACEDatSubsystem& Dat, const FACEBuiltLandblockMesh& Land,
 		ACEOutdoorVegetation::FGroundSampler& Sampler)
 	{
@@ -400,7 +484,7 @@ namespace
 			for (const auto& Stab : Info->Objects)
 				Trees.Add({Stab.Id, FVector(Stab.Origin), FQuat::Identity, 1.f});
 
-		FCoverMesh Mesh;
+		FCoverMesh Mesh, Clusters;
 		for (const auto& Tree : Trees)
 		{
 			// Only confirmed stock canopy assets shed litter.
@@ -446,6 +530,37 @@ namespace
 					const double Size = Random.FRandRange(.070f, .153f) * Block.WorldScale;
 					AddRoundedLeaf(Mesh, Root, Along, N, Size, Size * Random.FRandRange(.27f, .40f),
 						Size * Random.FRandRange(.08f, .23f), Dry, .15f);
+					// Each original leaf patch gets its own bounded scatter so later trees
+					// in the stock placement list receive the same treatment.
+					{
+						FRandomStream Debris{int32(HashCombineFast(Seed, uint32(Item)))};
+						const int32 Count = Debris.RandRange(4, 6);
+						for (int32 Piece = 0; Piece < Count; ++Piece)
+						{
+							const double Heading = Debris.FRandRange(0.f, float(UE_TWO_PI));
+							const double Offset = Debris.FRandRange(.045f, .34f);
+							const FVector2D Where(X + Offset * FMath::Cos(Heading), Y + .69 * Offset * FMath::Sin(Heading));
+							FVector Ground, Up;
+							if (!SampleDebrisGround(Land, Sampler, Where, Block.WorldScale, Ground, Up)) continue;
+							const FVector Turn = FVector::VectorPlaneProject(
+								FVector(FMath::Sin(Heading + .41), FMath::Cos(Heading + .41), 0.), Up).GetSafeNormal();
+							const double S = Block.WorldScale;
+							if (Piece == 0)
+								AddTwig(Clusters, Ground + Up * (.018 * S), Up, Turn,
+									S * Debris.FRandRange(.13f, .29f), S * Debris.FRandRange(.0028f, .0065f));
+							else if (Piece <= 2)
+								AddSoilPebble(Clusters, Debris, Ground + Up * (.009 * S), Up, Turn,
+									S * Debris.FRandRange(.012f, .034f));
+							else
+							{
+								const double LeafSize = S * Debris.FRandRange(.038f, .126f);
+								const FLinearColor Fallen = FMath::Lerp(FLinearColor(.19f, .102f, .047f),
+									FLinearColor(.43f, .187f, .069f), Debris.FRand());
+								AddRoundedLeaf(Clusters, Ground + Up * (.020 * S), Turn, Up, LeafSize,
+									LeafSize * Debris.FRandRange(.23f, .45f), LeafSize * Debris.FRandRange(.11f, .28f), Fallen, .13f);
+							}
+						}
+					}
 					continue;
 				}
 				const FVector Side = FVector::CrossProduct(N, Along);
@@ -462,18 +577,53 @@ namespace
 				}
 			}
 		}
-		if (Mesh.Indices.IsEmpty()) return;
-		auto* Component = NewObject<UProceduralMeshComponent>(&Block, NAME_None, RF_Transient);
-		Component->ComponentTags.Add(LitterTag);
-		Component->SetupAttachment(Block.GetRootComponent());
-		Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-		Component->SetGenerateOverlapEvents(false);
-		Component->SetCanEverAffectNavigation(false);
-		Component->SetCastShadow(false);
-		Component->SetCullDistance(80.f * Block.WorldScale);
-		Component->SetMaterial(0, GetCoverMaterial(true));
-		Component->CreateMeshSection_LinearColor(0, Mesh.Positions, Mesh.Indices, Mesh.Normals, Mesh.UVs, Mesh.Colors, {}, false, false);
-		Component->RegisterComponent();
+		RegisterDebris(Block, Mesh, LitterTag);
+		RegisterDebris(Block, Clusters, SoilScatterTag);
+	}
+
+	void BuildAntMounds(AACELandblockActor& Block, const FACEBuiltLandblockMesh& Land,
+		ACEOutdoorVegetation::FGroundSampler& Sampler)
+	{
+		FCoverMesh Mounds;
+		FRandomStream Nests{int32(HashCombineFast(Block.LandblockId, 0x3a1b92c7u))};
+		constexpr int32 Grid = 16;
+		const double Scale = Block.WorldScale;
+		for (int32 X = 0; X < Grid; ++X)
+			for (int32 Y = 0; Y < Grid; ++Y)
+			{
+				const FVector2D Where = FVector2D(X + Nests.FRandRange(.08f, .92f),
+					Y + Nests.FRandRange(.08f, .92f)) * (BlockSize / Grid);
+				if (Nests.FRand() > .46f) continue;
+				FVector Ground, Up;
+				if (!SampleDebrisGround(Land, Sampler, Where, Block.WorldScale, Ground, Up, true)) continue;
+				const double Radius = Scale * FMath::Lerp(.055, .184, FMath::Square(double(Nests.FRand())));
+				const double Rise = Radius * Nests.FRandRange(.23f, .46f);
+				const FLinearColor Earth = FMath::Lerp(FLinearColor(.14f, .073f, .033f),
+					FLinearColor(.31f, .187f, .102f), Nests.FRand());
+				const FVector East = FVector::CrossProduct(FVector::RightVector, Up).GetSafeNormal();
+				const FVector North = FVector::CrossProduct(Up, East);
+				const FVector Root = Ground + Up * (.009 * Scale);
+				const int32 Pit = Mounds.Add(Root + Up * (Rise * .41), Up, Earth * .11f);
+				constexpr int32 Sides = 10;
+				for (int32 Side = 0; Side < Sides; ++Side)
+				{
+					const double Angle = UE_TWO_PI * Side / Sides;
+					const FVector Radial = East * FMath::Cos(Angle) + .8 * North * FMath::Sin(Angle);
+					const FVector Offset = Radial * Radius * Nests.FRandRange(.73f, 1.22f);
+					const float Mottle = Nests.FRandRange(.72f, 1.20f);
+					const double Across = double(Side) / Sides;
+					Mounds.Add(Root + Offset, (Up + Radial * .32).GetSafeNormal(),
+						Earth * (.77f * Mottle), 0., {6.0 + Across, .02});
+					Mounds.Add(Root + Offset * .55 + Up * (Rise * .62), (Up + Radial * .46).GetSafeNormal(),
+						Earth * Mottle, 0., {6.0 + Across, .51});
+					Mounds.Add(Root + Offset * .21 + Up * (Rise * Nests.FRandRange(.84f, 1.13f)),
+						(Up - Radial * .46).GetSafeNormal(), Earth * (.98f * Mottle), 0., {6.0 + Across, .84});
+					const int32 A = Pit + 1 + Side * 3, B = Pit + 1 + ((Side + 1) % Sides) * 3;
+					Mounds.Indices.Append({A, B, A + 1, A + 1, B, B + 1, A + 1, B + 1, A + 2,
+						A + 2, B + 1, B + 2, A + 2, B + 2, Pit});
+				}
+			}
+		RegisterDebris(Block, Mounds, NestTag);
 	}
 
 	void AddMoss(FCoverMesh& Mesh, FRandomStream& Random, const FVector& Root, const FVector& Axis,
@@ -879,9 +1029,11 @@ UMaterialInterface* GetCoverMaterial(bool bMeadow)
 		Fibers->OutputType = CMOT_Float3;
 		Fibers->Code = TEXT(R"(
 			float IsLeaf = step(4.0, UV.x);
-			float2 Local = float2(UV.x - lerp(2.0, 4.0, IsLeaf), UV.y);
+			float IsEarth = step(6.0, UV.x);
+			float2 Local = float2(UV.x - (2.0 + 2.0 * IsLeaf + 2.0 * IsEarth), UV.y);
 			float3 GrainValue = Texture2DSample(GrainMap, GrainMapSampler, saturate(Local)).rgb;
 			float Pigment = lerp(GrainValue.r, GrainValue.g, IsLeaf);
+			Pigment = lerp(Pigment, GrainValue.b, IsEarth);
 			float Amount = step(2.0, UV.x) * DetailLevel;
 			float Weathering = smoothstep(0.42, 0.74, GrainValue.b) *
 				lerp(smoothstep(0.56, 0.98, Local.y), 0.35, IsLeaf);
@@ -1161,6 +1313,7 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 #if WITH_EDITOR
 		ACEOutdoorRocks::Attach(*Block, *Land, Sampler, Block->WorldScale);
 		BuildLeafLitter(*Block, *DatSubsystem, *Land, Sampler);
+		BuildAntMounds(*Block, *Land, Sampler);
 #endif
 	}
 	Pending.Sort([](const FPendingCell& A, const FPendingCell& B)
