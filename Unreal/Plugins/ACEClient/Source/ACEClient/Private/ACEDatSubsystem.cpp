@@ -575,6 +575,22 @@ namespace
 		};
 		for (auto* E : TArray<UMaterialExpression*>{Amount, Region, Position, Normal})
 			Editor->ExpressionCollection.AddExpression(E);
+		if (Profile == 2 && ACEOutdoorStudy::IsTreeRefinement())
+		{
+			auto* Cutout = NewObject<UMaterialExpressionCustom>(Mat);
+			Cutout->OutputType = CMOT_Float1;
+			Cutout->IncludeFilePaths.Add(TEXT("/ACERetail/OutdoorStudy.ush"));
+			Cutout->Code = TEXT("return ACEOutdoorCanopyCutout(Alpha,P,Amount);");
+			for (const auto& Pair : {TPair<FName, UMaterialExpression*>(TEXT("Alpha"), Color),
+				{TEXT("P"), Position}, {TEXT("Amount"), Amount}})
+			{
+				auto& Pin = Cutout->Inputs.AddDefaulted_GetRef();
+				Pin.InputName = Pair.Key;
+				Pin.Input.Connect(Pair.Value == Color ? 4 : 0, Pair.Value);
+			}
+			Editor->ExpressionCollection.AddExpression(Cutout);
+			Editor->OpacityMask.Connect(0, Cutout);
+		}
 		Mat->bTangentSpaceNormal = false;
 		Editor->Normal.Expression = Make(true);
 		return Make(false);
@@ -1370,7 +1386,7 @@ namespace
 			{
 				WireRetailDistanceFog(Mat, EditorOnly, EmissiveMul, 0, BaseSrc, BaseSrcOut);
 			}
-			if (Kind == EACEAceMaterialKind::Masked)
+			if (Kind == EACEAceMaterialKind::Masked && !EditorOnly->OpacityMask.Expression)
 			{
 				EditorOnly->OpacityMask.Expression = Sample;
 				EditorOnly->OpacityMask.OutputIndex = 4;
@@ -4088,7 +4104,9 @@ UMaterialInterface* UACEDatSubsystem::EnsureAceOutdoorLitMaterialBase()
 		return OutdoorLitMaterialBase;
 	}
 	OutdoorLitMaterialBase = CreateAceOverlayMaterial(
-		(WITH_EDITOR && FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorStudy"))) ? TEXT("M_ACETreeOutdoorStudy") : TEXT("M_ACEOutdoorLit_v3"), EACEAceMaterialKind::Opaque,
+		(WITH_EDITOR && (ACEOutdoorStudy::IsTreeRefinement() ||
+			FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorStudy")))) ?
+			TEXT("M_ACETreeOutdoorStudy") : TEXT("M_ACEOutdoorLit_v3"), EACEAceMaterialKind::Opaque,
 		/*bDisableFog*/ false, /*bDisableDepthTest*/ false, /*bForceUvWrap*/ false,
 		/*bEmissiveTimesOpacity*/ false, /*bTwoSided*/ false, /*bWorldLit*/ true);
 	if (OutdoorLitMaterialBase)
@@ -4105,7 +4123,8 @@ UMaterialInterface* UACEDatSubsystem::EnsureAceOutdoorLitMaskedMaterialBase()
 	{
 		return OutdoorLitMaskedMaterialBase;
 	}
-	const bool bTreeStudy = WITH_EDITOR && FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorStudy"));
+	const bool bTreeStudy = WITH_EDITOR && (ACEOutdoorStudy::IsTreeRefinement() ||
+		FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorStudy")));
 	const bool bBushStudy = ACEOutdoorBushStudy::IsEnabled();
 	const TCHAR* Name = bBushStudy ? (bTreeStudy ? TEXT("M_ACECanopyOutdoorStudy_OutdoorBushStudy") : TEXT("M_ACECanopyOutdoorBushStudy"))
 		: (bTreeStudy ? TEXT("M_ACECanopyOutdoorStudy") : TEXT("M_ACEOutdoorLitMasked_v3"));

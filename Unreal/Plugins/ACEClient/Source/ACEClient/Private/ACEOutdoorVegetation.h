@@ -45,6 +45,7 @@ namespace ACEOutdoorVegetation
 	void Clear(AACELandblockActor& Block);
 	void SetEnabled(AACELandblockActor& Block, bool bEnabled);
 	void BuildForView(AACELandblockActor& Block, UACEDatSubsystem& Dat, const FVector& ViewerWorld);
+	void AddTreeBranches(AACELandblockActor& Block, const FTransform& Tree);
 }
 
 /** Streams decorative ground cover beside the view while the landblock's detail is active. */

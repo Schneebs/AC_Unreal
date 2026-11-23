@@ -1219,8 +1219,9 @@ UInstancedStaticMeshComponent* AACELandblockActor::GetOrCreateSceneryHism(
 	FString CaptureDirectory;
 	const bool bInStudyRegion = FMath::Abs(BlockX - int32(StudyBlock >> 24)) <= 1
 		&& FMath::Abs(BlockY - int32((StudyBlock >> 16) & 0xFF)) <= 1;
-	if (SetupId == ACEOutdoorStudy::TreeSetup && FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorStudy"))
-		&& (bInStudyRegion || FParse::Value(FCommandLine::Get(), TEXT("ACEOutdoorCaptureDir="), CaptureDirectory)))
+	const bool bRefinedTree = ACEOutdoorStudy::RefinesTree(SetupId, LandblockId);
+	if (bRefinedTree || (SetupId == ACEOutdoorStudy::TreeSetup && FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorStudy"))
+		&& (bInStudyRegion || FParse::Value(FCommandLine::Get(), TEXT("ACEOutdoorCaptureDir="), CaptureDirectory))))
 	{
 		// Override the display materials of these instances only. Their static mesh
 		// and its authored body setup remain shared with the stock path.
@@ -1231,7 +1232,7 @@ UInstancedStaticMeshComponent* AACELandblockActor::GetOrCreateSceneryHism(
 			if (!Source || !Source->GetScalarParameterValue(TEXT("OutdoorStudy"), Enabled)) continue;
 			auto* Study = UMaterialInstanceDynamic::Create(Source->GetMaterial(), Hism);
 			Study->CopyMaterialUniformParameters(Source);
-			Study->SetScalarParameterValue(TEXT("OutdoorStudy"), 2.f);
+			Study->SetScalarParameterValue(TEXT("OutdoorStudy"), bRefinedTree ? 3.f : 2.f);
 			Hism->SetMaterial(Slot, Study);
 		}
 	}
@@ -1512,6 +1513,10 @@ bool AACELandblockActor::TrySpawnOneScenery(UACEDatSubsystem* Dat, const FPendin
 			}
 			Hism->AddInstance(RelXform, /*bWorldSpace*/ false);
 			Hism->MarkRenderStateDirty();
+#if WITH_EDITOR
+			if (ACEOutdoorStudy::RefinesTree(Item.ModelId, LandblockId))
+				ACEOutdoorVegetation::AddTreeBranches(*this, RelXform);
+#endif
 			if (ACERuntimeOptions::EnhancedMatchingAssets() && ACEFurniture::IsEligible(Item.ModelId))
 				RefreshMatchingSceneryBatch(*Dat, SceneryMeshKey(Item.ModelId, PlacementId, bCollide), *Hism);
 			return true;

@@ -97,7 +97,8 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 	const bool bMeadowSubstrate = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowSubstrate"));
 	const bool bMeadowSoil = bMeadowSubstrate || FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowSoil"));
 	const bool bLeafLitter = bMeadowSoil || FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorLeafLitter"));
-	if (bLeafLitter || FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowVista")))
+	const bool bTreeCapture = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorTreeCapture"));
+	if (bTreeCapture || bLeafLitter || FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowVista")))
 	{
 		constexpr uint32 MeadowId = 0xA1A30000;
 		TArray<AACELandblockActor*> Blocks;
@@ -192,6 +193,94 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 		FAssetCompilingManager::Get().FinishAllCompilation();
 		if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
 		World->Tick(LEVELTICK_All, 1.f / 60.f);
+		if (bTreeCapture)
+		{
+			TArray<FACEDatRegionSceneryItem> Placements;
+			Dat->CollectRegionScenery(MeadowId, 100.f, Placements);
+			const auto* Selected = Placements.FindByPredicate([](const auto& Item)
+			{
+				return Item.SetupId == ACEOutdoorStudy::TreeSetup &&
+					Item.OriginAc.Equals(FVector(38.04987, 104.26832, 98.0788), .045);
+			});
+			if (!TestNotNull(TEXT("Finds the same authored A1A3 conifer"), Selected)) return false;
+			const FVector Trunk = ToWorld(*Meadow, Selected->OriginAc);
+			const FVector Direction(-.918, -.397, 0.);
+			struct FTreeShot
+			{
+				const TCHAR* Name;
+				FVector Eye;
+				FVector Focus;
+				float FOV;
+			};
+			const double TreeHeight = 2220. * Selected->Scale;
+			const FTreeShot Shots[] = {
+				{TEXT("Whole"), Trunk + Direction * 2050. + FVector(0., 0., 460.),
+					Trunk + FVector(0., 0., TreeHeight * .48), 57.f},
+				{TEXT("Canopy"), Trunk + Direction * 980. + FVector(0., 0., 530.),
+					Trunk + FVector(0., 0., TreeHeight * .47), 62.f},
+				{TEXT("Bark"), Trunk + Direction * 275. + FVector(0., 0., 147.),
+					Trunk + FVector(0., 0., 176.), 53.f},
+			};
+			TArray<UMaterialInstanceDynamic*> Materials;
+			TArray<UProceduralMeshComponent*> Branches;
+			TMap<UInstancedStaticMeshComponent*, int32> StockDraws;
+			for (auto* Instance : TInlineComponentArray<UInstancedStaticMeshComponent*>(Meadow))
+			{
+				if (!Instance->GetName().StartsWith(TEXT("SceneryISM_02000258_"))) continue;
+				StockDraws.Add(Instance, Instance->GetInstanceCount());
+				for (int32 Slot = 0; Slot < Instance->GetNumMaterials(); ++Slot)
+				{
+					auto* MID = Cast<UMaterialInstanceDynamic>(Instance->GetMaterial(Slot));
+					float Value = 0.f;
+					if (MID && MID->GetScalarParameterValue(TEXT("OutdoorStudy"), Value) && Value == 3.f)
+						Materials.AddUnique(MID);
+				}
+			}
+			bool bHasSelectedBranches = false;
+			for (auto* Mesh : TInlineComponentArray<UProceduralMeshComponent*>(Meadow))
+			{
+				if (!Mesh->ComponentHasTag(TEXT("ACEOutdoorTreeBranches"))) continue;
+				Branches.Add(Mesh);
+				bHasSelectedBranches |= FVector::Dist(Mesh->GetComponentLocation(), Trunk) < 7.;
+				TestTrue(TEXT("The new branches and needles are render-only"),
+					Mesh->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
+			}
+			if (!TestTrue(TEXT("The stock A1A3 tree has both refined materials and extra boughs"),
+				Materials.Num() >= 2 && bHasSelectedBranches)) return false;
+
+			Sun->SetActorRotation(FRotator(-34., (-Direction + FVector(0., .87, 0.)).Rotation().Yaw, 0.));
+			Sun->GetComponent()->SetIntensity(4.3f);
+			Fill->SetActorRotation(FRotator(-40., (-Direction).Rotation().Yaw, 0.));
+			Fill->GetComponent()->SetIntensity(2.55f);
+			Camera->PostProcessSettings.AutoExposureBias = 1.45f;
+			Camera->ShowFlags.SetTemporalAA(false);
+			Camera->SetWorldLocationAndRotation(Shots[0].Eye, (Shots[0].Focus - Shots[0].Eye).Rotation());
+			World->SendAllEndOfFrameUpdates();
+			Camera->CaptureScene();
+			FlushRenderingCommands();
+			if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+			for (const auto& Shot : Shots)
+			{
+				Camera->FOVAngle = Shot.FOV;
+				TArray<FColor> Frames[2];
+				for (int32 Mode = 0; Mode < 2; ++Mode)
+				{
+					for (auto* MID : Materials) MID->SetScalarParameterValue(TEXT("OutdoorStudy"), Mode ? 3.f : 0.f);
+					for (auto* Mesh : Branches) Mesh->SetVisibility(Mode != 0);
+					TestTrue(TEXT("Captures the same stock tree from a fixed camera"), Save(
+						FString::Printf(TEXT("Tree-%s-%s"), Shot.Name, Mode ? TEXT("After") : TEXT("Before")),
+						Shot.Eye, Shot.Focus, &Frames[Mode]));
+				}
+				int32 Changed = 0;
+				for (int32 Index = 0; Index < FMath::Min(Frames[0].Num(), Frames[1].Num()); ++Index)
+					if (FMath::Abs(int32(Frames[0][Index].G) - Frames[1][Index].G) > 9) ++Changed;
+				AddInfo(FString::Printf(TEXT("A1A3 tree %s changed %d pixels"), Shot.Name, Changed));
+				TestTrue(TEXT("The matched tree view has visible changes"), Changed > 1400);
+			}
+			for (const auto& Draw : StockDraws)
+				TestEqual(TEXT("The stock instanced tree stays in place"), Draw.Key->GetInstanceCount(), Draw.Value);
+			return !HasAnyErrors();
+		}
 		if (bLeafLitter)
 		{
 			if (!TestTrue(TEXT("Stock tree placements generate leaf litter"), !Litter.IsEmpty())) return false;

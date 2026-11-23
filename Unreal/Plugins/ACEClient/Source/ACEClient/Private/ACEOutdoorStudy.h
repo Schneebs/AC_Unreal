@@ -35,6 +35,17 @@ namespace ACEOutdoorStudy
 		return bEnabled;
 	}
 
+	inline bool IsTreeRefinement()
+	{
+		static const bool bEnabled = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorTreeRefinement"));
+		return bEnabled;
+	}
+
+	inline bool RefinesTree(uint32 Setup, uint32 Landblock)
+	{
+		return IsTreeRefinement() && Setup == TreeSetup && Landblock == 0xA1A30000u;
+	}
+
 	inline uint32 Block()
 	{
 		static const uint32 Value = []

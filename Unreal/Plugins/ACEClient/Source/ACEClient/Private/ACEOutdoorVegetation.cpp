@@ -46,6 +46,7 @@ namespace
 	const FName LitterTag(TEXT("ACEOutdoorLeafLitter"));
 	const FName SoilScatterTag(TEXT("ACEOutdoorSoilScatter"));
 	const FName NestTag(TEXT("ACEOutdoorAntMounds"));
+	const FName TreeBranchesTag(TEXT("ACEOutdoorTreeBranches"));
 	const FName FootprintBounds(TEXT("MeadowFootprintBounds"));
 	const FName FootprintPins[] = { TEXT("MeadowStep0"), TEXT("MeadowStep1"), TEXT("MeadowStep2"),
 		TEXT("MeadowStep3"), TEXT("MeadowStep4"), TEXT("MeadowStep5"), TEXT("MeadowStep6"), TEXT("MeadowStep7") };
@@ -76,7 +77,7 @@ namespace
 	bool IsGroundCoverMesh(const UProceduralMeshComponent& Mesh)
 	{
 		return Mesh.ComponentHasTag(VegetationTag) || Mesh.ComponentHasTag(RocksTag) || Mesh.ComponentHasTag(LitterTag) ||
-			Mesh.ComponentHasTag(SoilScatterTag) || Mesh.ComponentHasTag(NestTag);
+			Mesh.ComponentHasTag(SoilScatterTag) || Mesh.ComponentHasTag(NestTag) || Mesh.ComponentHasTag(TreeBranchesTag);
 	}
 
 	struct FCoverProfile
@@ -1342,7 +1343,7 @@ void ACEOutdoorVegetation::Attach(AACELandblockActor& Block, UACEDatSubsystem& D
 
 void ACEOutdoorVegetation::Clear(AACELandblockActor& Block)
 {
-	if (!ACEOutdoorStudy::IsGroundStudy()) return;
+	if (!ACEOutdoorStudy::IsGroundStudy() && !ACEOutdoorStudy::IsTreeRefinement()) return;
 	if (auto* Detail = Block.FindComponentByClass<UACEOutdoorVegetationComponent>()) Detail->DestroyComponent();
 	TInlineComponentArray<UProceduralMeshComponent*> Components(&Block);
 	for (UProceduralMeshComponent* Mesh : Components)
@@ -1353,7 +1354,7 @@ void ACEOutdoorVegetation::Clear(AACELandblockActor& Block)
 
 void ACEOutdoorVegetation::SetEnabled(AACELandblockActor& Block, bool bEnabled)
 {
-	if (!ACEOutdoorStudy::IsGroundStudy()) return;
+	if (!ACEOutdoorStudy::IsGroundStudy() && !ACEOutdoorStudy::IsTreeRefinement()) return;
 	if (auto* Detail = Block.FindComponentByClass<UACEOutdoorVegetationComponent>())
 	{
 		Detail->SetComponentTickEnabled(bEnabled);
@@ -1365,6 +1366,99 @@ void ACEOutdoorVegetation::SetEnabled(AACELandblockActor& Block, bool bEnabled)
 		Mesh->SetVisibility(bEnabled);
 		Mesh->SetHiddenInGame(!bEnabled);
 	}
+}
+
+void ACEOutdoorVegetation::AddTreeBranches(AACELandblockActor& Block, const FTransform& Tree)
+{
+	if (!WITH_EDITOR || !ACEOutdoorStudy::IsTreeRefinement()) return;
+	const float S = Block.WorldScale;
+	const FVector Location = Tree.GetLocation();
+	FRandomStream Random{int32(HashCombineFast(Block.LandblockId, GetTypeHash(Location)))};
+	FCoverMesh Boughs, Needles;
+	const FVector Up = FVector::UpVector;
+	auto AddBough = [&](const FVector& Root, const FVector& Tip, double Width)
+	{
+		const FVector Along = (Tip - Root).GetSafeNormal();
+		const FVector Side = FVector::CrossProduct(Along, Up).GetSafeNormal();
+		const FVector Crown = FVector::CrossProduct(Side, Along);
+		const FLinearColor Bark(.123f, .074f, .036f);
+		constexpr int32 Sides = 6;
+		const int32 Start = Boughs.Positions.Num();
+		for (int32 Ring = 0; Ring < 3; ++Ring)
+		{
+			const double T = Ring * .5;
+			const FVector Center = FMath::Lerp(Root, Tip, T) - Up * (Width * .82 * FMath::Sin(PI * T));
+			for (int32 Point = 0; Point < Sides; ++Point)
+			{
+				const double A = Point * UE_TWO_PI / Sides;
+				const FVector Out = FMath::Cos(A) * Side + FMath::Sin(A) * Crown;
+				Boughs.Add(Center + Out * Width * FMath::Lerp(1., .10, T), Out,
+					Bark * float(.80 + .24 * FMath::Sin(A)));
+				if (Ring == 0) continue;
+				const int32 Left = Start + Ring * Sides + Point;
+				const int32 Right = Start + Ring * Sides + (Point + 1) % Sides;
+				Boughs.Indices.Append({Left - Sides, Left, Right - Sides, Right - Sides, Left, Right});
+			}
+		}
+	};
+	// Stock 02000258 tapers from a wide skirt near 5 AC meters to an upright crown.
+	for (int32 Tier = 0; Tier < 6; ++Tier)
+	{
+		const double Height = 4.38 + Tier * 2.65;
+		const double Reach = FMath::Lerp(5.55, 1.25, Tier / 5.);
+		const int32 Whorl = Tier < 3 ? 5 : 4;
+		for (int32 Bough = 0; Bough < Whorl; ++Bough)
+		{
+			const double A = (Bough + .42 * Tier) * UE_TWO_PI / Whorl + Random.FRandRange(-.20f, .18f);
+			const FVector Along(FMath::Cos(A), FMath::Sin(A), 0.);
+			const FVector Side(-Along.Y, Along.X, 0.);
+			const FVector Root = Up * (S * (Height + Random.FRandRange(-.42f, .42f)));
+			const FVector Tip = Root + S * (Along * Reach * Random.FRandRange(.72f, 1.12f) + Up * Random.FRandRange(-.22f, .76f));
+			AddBough(Root, Tip, S * FMath::Lerp(.19, .055, Tier / 5.));
+			const FLinearColor Green = FMath::Lerp(FLinearColor(.042f, .088f, .028f),
+				FLinearColor(.146f, .191f, .068f), Random.FRand());
+			for (int32 Spray = 0; Spray < 7; ++Spray)
+			{
+				const double T = .34 + .1 * Spray;
+				const FVector Seat = FMath::Lerp(Root, Tip, T);
+				const FVector Angle = (.41 * Along + (Spray % 2 ? -.88 : .88) * Side).GetSafeNormal();
+				const FVector End = Seat + S * (Angle * Reach * (1. - .7 * T) * .42 + Up * Random.FRandRange(-.33f, .45f));
+				if (Spray < 5) AddBough(Seat, End, S * .038);
+				for (int32 Blade = 0; Blade < 17; ++Blade)
+				{
+					const double AlongSpray = Random.FRandRange(.18f, 1.f);
+					const FVector Base = FMath::Lerp(Seat, End, AlongSpray);
+					const FVector Fan(-Angle.Y, Angle.X, 0.);
+					const FVector Shoot = (Angle * .48 + Fan * Random.FRandRange(-.78f, .78f) + Up * Random.FRandRange(-.28f, .52f))
+						.GetSafeNormal();
+					const FVector Edge = FVector::CrossProduct(Shoot, Up).GetSafeNormal() * S * Random.FRandRange(.026f, .063f);
+					const FVector NeedleTip = Base + Shoot * S * Random.FRandRange(.27f, .68f) * (1.3 - .5 * AlongSpray);
+					const FLinearColor Pigment = Green * Random.FRandRange(.64f, 1.31f);
+					const FVector Normal = (Up + Fan * Random.FRandRange(-.31f, .31f)).GetSafeNormal();
+					const int32 I = Needles.Add(Base - Edge * .37, Normal, Pigment * .65f);
+					Needles.Add(Base + Edge * .37, Normal, Pigment * .67f);
+					Needles.Add(FMath::Lerp(Base, NeedleTip, .48) + Edge, Normal, Pigment);
+					Needles.Add(NeedleTip, Normal, Pigment * 1.28f);
+					Needles.Indices.Append({I, I + 2, I + 1, I, I + 3, I + 2});
+				}
+			}
+		}
+	}
+
+	auto* Mesh = NewObject<UProceduralMeshComponent>(&Block, NAME_None, RF_Transient);
+	Mesh->ComponentTags.Add(TreeBranchesTag);
+	Mesh->SetupAttachment(Block.GetRootComponent());
+	Mesh->SetRelativeTransform(Tree);
+	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Mesh->SetGenerateOverlapEvents(false);
+	Mesh->SetCanEverAffectNavigation(false);
+	Mesh->SetCastShadow(false);
+	Mesh->SetCullDistance(78.f * S);
+	Mesh->SetMaterial(0, GetCoverMaterial(false));
+	Mesh->SetMaterial(1, GetCoverMaterial(true));
+	Mesh->CreateMeshSection_LinearColor(0, Boughs.Positions, Boughs.Indices, Boughs.Normals, {}, Boughs.Colors, {}, false, false);
+	Mesh->CreateMeshSection_LinearColor(1, Needles.Positions, Needles.Indices, Needles.Normals, {}, Needles.Colors, {}, false, false);
+	Mesh->RegisterComponent();
 }
 
 void ACEOutdoorVegetation::BuildForView(AACELandblockActor& Block, UACEDatSubsystem& Dat, const FVector& ViewerWorld)

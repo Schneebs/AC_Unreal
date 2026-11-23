@@ -11,6 +11,29 @@ float ACEOutdoorNoise(float2 P)
 	return lerp(lerp(V.x, V.y, F.x), lerp(V.z, V.w, F.x), F.y);
 }
 
+float ACEOutdoorBarkHeight(float3 P, float3 N, float Luma)
+{
+	float2 Axis = float2(-N.y, N.x);
+	Axis /= max(.25, length(Axis));
+	float Across = dot(P.xy, Axis);
+	float2 CoarseUV = float2(Across / 13.9, P.z / 62.0);
+	float Warp = ACEOutdoorNoise(CoarseUV + float2(23.0, 7.0));
+	float Ridges = ACEOutdoorNoise(float2(Across / 6.0 + .72 * Warp, P.z / 36.0));
+	float Fissure = smoothstep(.11, .45, Ridges);
+	float Chips = ACEOutdoorNoise(float2(Across / 2.8, P.z / 6.5) + Warp * .31);
+	return .87 * Fissure + .26 * Chips + .95 * sqrt(max(Luma, .001));
+}
+
+float ACEOutdoorCanopyCutout(float Alpha, float3 P, float Amount)
+{
+	if (Amount < 2.5) return Alpha;
+	// Cut a few irregular openings into broad stock cards. Retain their
+	// authored outline and use narrower branch geometry behind openings.
+	float Gaps = ACEOutdoorNoise(P.xy / 56.0 + P.z * float2(.009, -.017));
+	float Edge = ACEOutdoorNoise(P.xy / 18.0 + P.z * float2(-.030, .018));
+	return Alpha * (1.0 - .63 * smoothstep(.69, .93, .72 * Gaps + .28 * Edge));
+}
+
 float ACEOutdoorCoverage(float2 World, float4 Region)
 {
 	float Border = max(abs(World.x - Region.x), abs(World.y - Region.y));
@@ -86,12 +109,13 @@ float3 ACEOutdoorNormal(float3 P, float3 N, float3 C, float Amount, float4 Regio
 	N = normalize(N);
 	if (Amount <= 0.0) return N;
 	bool Natural = Amount > 1.5;
+	bool DetailedTree = Amount > 2.5 && Profile != 0;
 	Amount = saturate(Amount);
 	if (Profile == 2)
 	{
 		// Cards retain their cutouts. A small upward normal bias lets the
 		// needles pick up daylight without drawing the card as a flat sheet.
-		return Natural ? normalize(lerp(N, float3(0, 0, 1), .28)) : N;
+		return Natural ? normalize(lerp(N, float3(0, 0, 1), DetailedTree ? .31 : .28)) : N;
 	}
 	float Height;
 	if (Profile == 0)
@@ -105,7 +129,7 @@ float3 ACEOutdoorNormal(float3 P, float3 N, float3 C, float Amount, float4 Regio
 	else
 	{
 		float Luma = sqrt(max(dot(C, float3(.2126, .7152, .0722)), 0.0));
-		Height = Natural
+		Height = DetailedTree ? ACEOutdoorBarkHeight(P, N, Luma * Luma) : Natural
 			? 1.8 * Luma + 1.25 * ACEOutdoorNoise(float2((P.x + .71 * P.y) / 10.0, P.z / 92.0))
 			: 1.16 * Luma + 2.7 * ACEOutdoorNoise(float2((P.x + .71 * P.y) / 17.0, P.z / 79.0));
 	}
@@ -114,7 +138,7 @@ float3 ACEOutdoorNormal(float3 P, float3 N, float3 C, float Amount, float4 Regio
 	float D = dot(X, A);
 	float3 Gradient = (A * ddx(Height) + B * ddy(Height)) * sign(D) / max(abs(D), 1e-6);
 	float Fade = 1.0 - smoothstep(8.0, 34.0, max(length(X), length(Y)));
-	return normalize(N - Gradient * Amount * Fade / max(1.0, length(Gradient) / .23));
+	return normalize(N - Gradient * Amount * Fade / max(1.0, length(Gradient) / (DetailedTree ? .42 : .23)));
 }
 
 float3 ACEOutdoorShading(float3 C, float3 P, float3 N, float Amount, float4 Region, int Profile,
@@ -183,7 +207,22 @@ float3 ACEOutdoorShading(float3 C, float3 P, float3 N, float Amount, float4 Regi
 		float Cluster = ACEOutdoorNoise(P.xy / 115.0 + P.z / 173.0);
 		float Value = dot(C, Luma);
 		float Lift = 1.0 - smoothstep(.025, .25, Value);
+		if (Amount > 2.5)
+		{
+			float Needles = ACEOutdoorNoise(P.xy / 24.0 + P.z * float2(.013, -.047));
+			float3 Forest = C * (1.04 + .22 * Cluster + .15 * Needles);
+			float3 Light = float3(.036, .053, .023) * (.63 + .48 * Cluster + .22 * Needles);
+			return lerp(Forest, Forest + Light, Lift * (.58 + .40 * Green));
+		}
 		return C * (1.0 + (.22 + .60 * Lift) * Green + .29 * Cluster * Lift);
+	}
+	if (Amount > 2.5)
+	{
+		float Height = ACEOutdoorBarkHeight(P, N, dot(C, Luma));
+		float3 Wood = lerp(C, Texture2DSampleBias(Image, ImageSampler, UV, .75).rgb, .28);
+		float Grain = smoothstep(.26, 1.21, Height);
+		float3 Dust = float3(.115, .082, .044) * (.62 + .50 * Grain);
+		return lerp(Wood * (.85 + .50 * Grain), Dust, .14);
 	}
 	float3 Soft = Texture2DSampleBias(Image, ImageSampler, UV, .86).rgb;
 	float Crease = ACEOutdoorNoise(float2((P.x + .62 * P.y) / 11.0, P.z / 86.0));
