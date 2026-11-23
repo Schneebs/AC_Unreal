@@ -15,7 +15,7 @@ class UMaterialInstanceDynamic;
 class UMaterialInterface;
 
 enum class EACEFacilityLightAction { ToggleDetail, MoveLeft, MoveRight, End, TorchDetail, ToggleTorchSpill };
-enum class EACEHubFinish : uint8 { Original, ArrivalStone, Masonry, Paving, Plaster, Decorated, Timber, Furniture, Barrel, Door, Lantern, Chair, PortalBase, RoundedBarrel, MatteJoinery, GildedTrim, Shell, BenchWood, BookcaseFace, Tableware };
+enum class EACEHubFinish : uint8 { Original, ArrivalStone, Masonry, Paving, Plaster, Decorated, Timber, Furniture, Barrel, Door, Lantern, Chair, PortalBase, RoundedBarrel, MatteJoinery, GildedTrim, Shell, BenchWood, BookcaseFace, Tableware, Flagstone, PlasterWithStoneTrim };
 
 USTRUCT()
 struct FACEFacilityLightBinding

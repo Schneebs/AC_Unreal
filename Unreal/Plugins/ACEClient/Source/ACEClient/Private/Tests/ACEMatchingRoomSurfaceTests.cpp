@@ -81,12 +81,17 @@ bool FACEMatchingRoomSurfaceTest::RunTest(const FString&)
 		{TEXT("Plaster"), 0x011901CCu, 0x0800037Cu},
 		{TEXT("Decorated Stone"), 0x8D0001ECu, 0x08000424u},
 		{TEXT("Timber"), 0x001E02B5u, 0x0800037Fu},
+		{TEXT("Marketplace Flagstone"), 0x016C01BCu, 0x08000373u},
+		{TEXT("Marketplace Plaster and Trim"), 0x016C01BCu, 0x08000374u},
+		{TEXT("Marketplace Connector Masonry"), 0x016C01BAu, 0x08000370u},
+		{TEXT("Marketplace Balcony Timber"), 0x016C0192u, 0x08000539u},
 	};
 	for (const auto& Site : Sites)
 	{
 		SetEnhanced(false);
 		const auto* Built = Dat->GetOrBuildEnvCellMesh(Site.Cell, 100.f);
 		if (!TestNotNull(TEXT("The test uses the real room mesh"), Built)) continue;
+		const bool bEnclosed = !Built->CanSeeOutside();
 		auto* Room = World->SpawnActor<AACEEnvCellActor>();
 		ON_SCOPE_EXIT { Room->Destroy(); };
 		if (!TestTrue(FString::Printf(TEXT("%s loads outside the Hub at %08X"), Site.Name, Site.Cell),
@@ -95,7 +100,7 @@ bool FACEMatchingRoomSurfaceTest::RunTest(const FString&)
 		TSet<UTexture*> Paint;
 		for (const bool bWrap : {false, true})
 		{
-			auto* Material = Dat->GetOrCreateEnvCellMaterial(Site.Surface, bWrap, !Built->CanSeeOutside());
+			auto* Material = Dat->GetOrCreateEnvCellMaterial(Site.Surface, bWrap, bEnclosed);
 			UTexture* Texture = nullptr;
 			if (Material && Material->GetTextureParameterValue(TEXT("ACETexture"), Texture) && Texture) Paint.Add(Texture);
 		}
@@ -129,11 +134,17 @@ bool FACEMatchingRoomSurfaceTest::RunTest(const FString&)
 		UTexture* OriginalPaint = nullptr;
 		Stock->GetTextureParameterValue(TEXT("ACETexture"), OriginalPaint);
 		const auto Transform = Mesh->GetComponentTransform();
+		const bool bMarketplaceConnector = Site.Cell == 0x016C01BAu;
+		if (bMarketplaceConnector)
+			LocalFocus = FACEPosition::AceVectorToUnreal(FVector(-2.5, -1.67, 1.5), 100.f);
 		const FVector Focus = Transform.TransformPosition(LocalFocus);
 		const FVector Fan = Transform.TransformVectorNoScale(LocalNormal).GetSafeNormal();
 		const FVector Side = FVector::CrossProduct(Fan, FVector::UpVector).GetSafeNormal(UE_SMALL_NUMBER, FVector::RightVector);
-		const FVector Eye = Focus + Fan * FMath::Clamp(FMath::Sqrt(Area) * .65, 75., 265.) + Side * 17.;
-		Lamp->SetActorLocation(Focus + Fan * 115. + Side * 125.);
+		const bool bMarketplace = (Site.Cell >> 16) == 0x016C;
+		const bool bMarketplaceFloor = bMarketplace && Fan.Z > .9;
+		const FVector Eye = bMarketplaceFloor ? Focus + Fan * 145. + Side * 220. :
+			Focus + Fan * FMath::Clamp(FMath::Sqrt(Area) * .65, 75., 265.) + Side * (bMarketplace ? 65. : 17.);
+		Lamp->SetActorLocation(Focus + Fan * 115. + Side * (bMarketplace ? 170. : 125.));
 		const auto Save = [&](const TCHAR* State)
 		{
 			if (!bCapture) return true;
@@ -159,6 +170,12 @@ bool FACEMatchingRoomSurfaceTest::RunTest(const FString&)
 		if (Enhanced) Enhanced->GetTextureParameterValue(TEXT("ACETexture"), EnhancedPaint);
 		TestTrue(FString::Printf(TEXT("%s toggles its finish and keeps the DAT paint"), Site.Name),
 			Enhanced && Enhanced != Stock && EnhancedPaint == OriginalPaint);
+		if (bMarketplace)
+		{
+			float ParallaxDepth = 0.f;
+			if (Enhanced) Enhanced->GetScalarParameterValue(TEXT("FacilityParallaxCm"), ParallaxDepth);
+			TestEqual(TEXT("Marketplace surfaces keep their own painted joints"), ParallaxDepth, 0.f);
+		}
 		TestTrue(TEXT("Captures the same camera with the finish enabled"), Save(TEXT("After")));
 		SetEnhanced(false);
 		TestEqual(TEXT("Turning the option off restores the original material"), Mesh->GetMaterial(Chosen), Stock);

@@ -499,10 +499,13 @@ EACEHubFinish AACEEnvCellActor::ClassifyHubSurface(uint32 SurfaceId, bool bCeili
 	case 0x0800037D: case 0x080070A0: return bCeiling ? F::Plaster : F::ArrivalStone;
 	case 0x08000375: case 0x08000376: case 0x08000379: case 0x0800037A: case 0x0800037B:
 		return bCeiling ? F::Plaster : F::Masonry;
+	case 0x08000370: case 0x08000371: case 0x08000372: return F::Masonry;
+	case 0x08000373: return F::Flagstone;
+	case 0x08000374: return F::PlasterWithStoneTrim;
 	case 0x08000377: return F::Paving;
 	case 0x08000378: case 0x0800037C: return F::Plaster;
 	case 0x0800037E: case 0x08000421: case 0x08000424: case 0x08000425: return F::Decorated;
-	case 0x0800032A: case 0x0800037F: return F::Timber;
+	case 0x0800032A: case 0x0800037F: case 0x08000539: return F::Timber;
 	default: return F::Original;
 	}
 }
@@ -539,6 +542,10 @@ UMaterialInstanceDynamic* UACEDatSubsystem::GetFacilityHubMaterial(UMaterialInte
 	case EACEHubFinish::Door:         Response = {2.4f, .60f, .80f, .36f}; break;
 	case EACEHubFinish::Masonry:      Response = {1.7f, .91f, .38f, .10f}; break;
 	case EACEHubFinish::Paving:       Response = {2.1f, .88f, .46f, .18f}; break;
+	// These stock textures carry their own joints and trim. Use the sampled
+	// texture derivatives rather than projecting the Hub's paving grid.
+	case EACEHubFinish::Flagstone:    Response = {3.2f, .88f, .67f, .19f}; break;
+	case EACEHubFinish::PlasterWithStoneTrim: Response = {1.55f, .93f, .39f, .11f}; break;
 	case EACEHubFinish::Plaster:      Response = {.65f, .94f, .22f, .09f}; break;
 	case EACEHubFinish::Decorated:    Response = {.55f, .82f, .18f, .18f}; break;
 	case EACEHubFinish::Timber:       Response = {1.f, .64f, .40f, .22f}; break;

@@ -101,6 +101,11 @@ bool FACEMatchingFurnitureTest::RunTest(const FString&)
         {TEXT("Cup"), 0x005F0164u, 0x020000E6u, true},
         {TEXT("Small-Cup"), 0x005F0164u, 0x02000EE3u, true},
         {TEXT("Tankard"), 0x00070114u, 0x020000E8u, true},
+        {TEXT("Marketplace-Counter"), 0x016C01BCu, 0x02000122u},
+        {TEXT("Marketplace-Divider"), 0x016C0169u, 0x020001C0u},
+        {TEXT("Marketplace-Forge-Sign"), 0x016C01BCu, 0x01002D28u},
+        {TEXT("Marketplace-Gear-Sign"), 0x016C01BDu, 0x01002D27u},
+        {TEXT("Marketplace-Spiral-Sign"), 0x016C01C2u, 0x01002D29u},
     };
     for (const auto& Sample : Samples)
     {
@@ -131,6 +136,9 @@ bool FACEMatchingFurnitureTest::RunTest(const FString&)
         if (!TestNotNull(Label + TEXT(" streams its stock instance"), Stock)) continue;
         UStaticMesh* StockMesh = Stock->GetStaticMesh();
         if (!TestNotNull(Label + TEXT(" streams its stock mesh"), StockMesh)) continue;
+        const bool bMarketplaceCounter = Sample.Setup == 0x02000122u;
+        const bool bMarketplaceDivider = Sample.Setup == 0x020001C0u;
+        const bool bMarketplaceSign = Sample.Setup >= 0x01002D27u && Sample.Setup <= 0x01002D29u;
         FTransform Placement;
         if (!TestTrue(Label + TEXT(" has a world instance transform"), Stock->GetInstanceTransform(0, Placement, true))) continue;
         FTransform LocalPlacement;
@@ -228,6 +236,15 @@ bool FACEMatchingFurnitureTest::RunTest(const FString&)
                 HeightOffset = .28;
                 Intensity = 14.f;
             }
+            else if (bMarketplaceCounter || bMarketplaceDivider)
+            {
+                View = Placement.TransformVectorNoScale(-FVector::RightVector).GetSafeNormal2D();
+                if (bMarketplaceDivider && FVector::DotProduct(View, Inward) < 0.) View = -View;
+                Distance = 1.12;
+                SideOffset = .27;
+                HeightOffset = bMarketplaceCounter ? .29 : .14;
+                Intensity = 8.2f;
+            }
             else if (Sample.Setup == 0x02000120u || Sample.Setup == 0x020002FBu || Sample.Setup == 0x010007B3u)
             {
                 const bool bSmall = Sample.Setup == 0x010007B3u;
@@ -270,10 +287,28 @@ bool FACEMatchingFurnitureTest::RunTest(const FString&)
             Capture->SetWorldLocationAndRotation(Eye, (Aim - Eye).Rotation());
             Capture->RegisterComponentWithWorld(World);
         }
-        const auto Save = [&](const TCHAR* State)
+        const auto Save = [&](const TCHAR* State, bool bArrivalView = false)
         {
             TArray<FColor> Pixels;
             if (!Capture) return Pixels;
+            const FVector PreviousEye = Capture->GetComponentLocation();
+            const FRotator PreviousRotation = Capture->GetComponentRotation();
+            const float PreviousFov = Capture->FOVAngle;
+            if (bArrivalView)
+            {
+                const FVector Eye = FACEPosition::AceVectorToUnreal(FVector(49.206, -31.935, 1.62), 100.f);
+                const FVector Aim = FACEPosition::AceVectorToUnreal(FVector(46.2, -28.35, 1.15), 100.f);
+                Capture->FOVAngle = 67.f;
+                Capture->SetWorldLocationAndRotation(Eye, (Aim - Eye).Rotation());
+            }
+            ON_SCOPE_EXIT
+            {
+                if (bArrivalView)
+                {
+                    Capture->FOVAngle = PreviousFov;
+                    Capture->SetWorldLocationAndRotation(PreviousEye, PreviousRotation);
+                }
+            };
             FAssetCompilingManager::Get().FinishAllCompilation();
             World->SendAllEndOfFrameUpdates();
             Capture->CaptureScene();
@@ -283,11 +318,13 @@ bool FACEMatchingFurnitureTest::RunTest(const FString&)
             for (auto& Pixel : Pixels) Pixel.A = 255;
             TArray64<uint8> PNG;
             FImageUtils::PNGCompressImageArray(Width, Height, Pixels, PNG);
-            const FString File = CaptureDirectory / FString::Printf(TEXT("%s-%s.png"), *Label, State);
+            const FString File = CaptureDirectory / FString::Printf(TEXT("%s-%s.png"),
+                bArrivalView ? TEXT("Marketplace-Arrival-016C01BC") : *Label, State);
             TestTrue(Label + TEXT(" saves capture"), FFileHelper::SaveArrayToFile(PNG, *File));
             return Pixels;
         };
         const auto Before = Save(TEXT("Before"));
+        const auto ArrivalBefore = bMarketplaceCounter ? Save(TEXT("Before"), true) : TArray<FColor>();
 
         SetEnhanced(true);
         auto* Visual = Room->FacilityFurnitureVisuals.FindRef(Sample.Setup).Get();
@@ -321,12 +358,36 @@ bool FACEMatchingFurnitureTest::RunTest(const FString&)
         }
         TestTrue(Label + TEXT(" binds an enhanced finish to DAT paint"), bHasFinish);
         const int32 StockFaces = StockMesh->GetNumTriangles(0);
-        const int32 VisualFaces = Visual->GetStaticMesh()->GetNumTriangles(0);
+        const UStaticMesh* VisualMesh = Visual->GetStaticMesh();
+        const int32 VisualFaces = VisualMesh->GetNumTriangles(0);
         AddInfo(FString::Printf(TEXT("%s geometry %d -> %d triangles"), *Label, StockFaces, VisualFaces));
-        TestTrue(Label + TEXT(" gains physical detail triangles"), VisualFaces > StockFaces);
+        if (bMarketplaceCounter || bMarketplaceDivider)
+        {
+            TestTrue(Label + TEXT(" keeps the detail mesh within the instance triangle budget"), VisualFaces <= 5 * StockFaces);
+            TestEqual(Label + TEXT(" preserves all DAT material slots"),
+                VisualMesh->GetStaticMaterials().Num(), StockMesh->GetStaticMaterials().Num());
+        }
+        if (bMarketplaceSign)
+        {
+            TestTrue(Label + TEXT(" bounds the raised sign face geometry"), VisualFaces <= 1100);
+            TestEqual(Label + TEXT(" preserves all sign material slots"),
+                VisualMesh->GetStaticMaterials().Num(), StockMesh->GetStaticMaterials().Num());
+        }
+        if (bMarketplaceDivider && VisualMesh == StockMesh)
+            TestEqual(Label + TEXT(" keeps the stock topology when the divider cannot be beveled"), VisualFaces, StockFaces);
+        else
+            TestTrue(Label + TEXT(" gains physical detail triangles"), VisualFaces > StockFaces);
         const auto After = Save(TEXT("After"));
         if (bCapture)
+        {
             TestTrue(Label + TEXT(" has a visible difference"), !Before.IsEmpty() && Before.Num() == After.Num() && Before != After);
+            if (bMarketplaceCounter)
+            {
+                const auto ArrivalAfter = Save(TEXT("After"), true);
+                TestTrue(TEXT("Marketplace arrival view shows the upgrade"),
+                    !ArrivalBefore.IsEmpty() && ArrivalBefore.Num() == ArrivalAfter.Num() && ArrivalBefore != ArrivalAfter);
+            }
+        }
         SetEnhanced(false);
         TestTrue(Label + TEXT(" restores stock draw and collision"),
             Stock->bRenderInMainPass && Stock->bRenderInDepthPass && !Visual->bRenderInMainPass &&

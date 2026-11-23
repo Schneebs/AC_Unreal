@@ -33,6 +33,18 @@ namespace
 	constexpr uint32 CupSetup = 0x020000E6u;
 	constexpr uint32 SmallCupSetup = 0x02000EE3u;
 	constexpr uint32 PortalBaseSetup = 0x01002DCAu;
+	constexpr uint32 MarketplaceCounterSetup = 0x02000122u;
+	constexpr uint32 MarketplaceDividerSetup = 0x020001C0u;
+
+	bool IsMarketplaceFurniture(uint32 SetupId)
+	{
+		return SetupId == MarketplaceCounterSetup || SetupId == MarketplaceDividerSetup;
+	}
+
+	bool IsMarketplaceSign(uint32 SetupId)
+	{
+		return SetupId == 0x01002D27u || SetupId == 0x01002D28u || SetupId == 0x01002D29u;
+	}
 
 	uint32 FurnitureProfileSetup(uint32 SetupId)
 	{
@@ -196,7 +208,7 @@ namespace
 
 	bool BevelFurniture(FDynamicMesh3& Mesh, double Width, bool bKeepMaterialBorders,
 		const FDynamicMesh3* ArtworkSource, double MinEdgeToWidth, double MaxNormalAlignment,
-		TOptional<double> MinHeight = {})
+		TOptional<double> MinHeight = {}, bool bPreserveOpenEdges = false)
 	{
 		TArray<int32> Edges;
 		const auto* Materials = Mesh.Attributes()->GetMaterialID();
@@ -214,6 +226,7 @@ namespace
 			}
 			const FIndex2i Ends = Mesh.GetEdgeV(Edge);
 			if (Mesh.IsBowtieVertex(Ends.A) || Mesh.IsBowtieVertex(Ends.B)) continue;
+			if (bPreserveOpenEdges && (Mesh.IsBoundaryVertex(Ends.A) || Mesh.IsBoundaryVertex(Ends.B))) continue;
 			const auto First = Mesh.GetVertex(Ends.A), Second = Mesh.GetVertex(Ends.B);
 			if (MinHeight.IsSet() && FMath::Min(First.Z, Second.Z) < MinHeight.GetValue()) continue;
 			const double Length = FVector3d::Distance(First, Second);
@@ -224,7 +237,7 @@ namespace
 		if (Edges.IsEmpty()) return false;
 		FMeshBevel Bevel;
 		Bevel.InsetDistance = FMath::Min(Width, ShortEdge * .12);
-		Bevel.NumSubdivisions = 3;
+		Bevel.NumSubdivisions = bPreserveOpenEdges ? 1 : 3;
 		Bevel.MaterialIDMode = FMeshBevel::EMaterialIDMode::InferMaterialID;
 		Bevel.InitializeFromTriangleEdges(Mesh, Edges);
 		if (!Bevel.Apply(Mesh, nullptr) || Bevel.NewTriangles.IsEmpty()) return false;
@@ -232,7 +245,7 @@ namespace
 		return Mesh.CheckValidity(FDynamicMesh3::FValidityOptions(true, false), EValidityCheckFailMode::ReturnOnly);
 	}
 
-	enum class EFurnitureRelief : uint8 { None, Shelves, Lock, BrassPanel, Shell, RoundTableLip };
+	enum class EFurnitureRelief : uint8 { None, Shelves, Lock, BrassPanel, Shell, RoundTableLip, SignRim };
 
 	double FeatheredBand(double Value, double Low, double High, double Round)
 	{
@@ -261,6 +274,18 @@ namespace
 		{
 			const double RivetedRail = FeatheredBand(Y, .06, .29, .08);
 			return .95 * FeatheredBand(X, .035, .965, .045) * RivetedRail;
+		}
+		if (Relief == EFurnitureRelief::SignRim)
+		{
+			// The three stock signs share this rounded brass frame in UV space.
+			const FVector2d Q(FMath::Abs(X - .5) - .258, FMath::Abs(Y - .5) - .247);
+			const double Distance = FVector2d(FMath::Max(Q.X, 0.), FMath::Max(Q.Y, 0.)).Size()
+				+ FMath::Min(FMath::Max(Q.X, Q.Y), 0.) - .185;
+			const double Edge = FMath::Min(FMath::Min(X, 1. - X), FMath::Min(Y, 1. - Y));
+			const double OuterFade = FMath::SmoothStep(.0, .045, Edge);
+			const double Brass = FMath::SmoothStep(-.018, .019, Distance);
+			const double Lip = 1. - FMath::SmoothStep(.005, .062, FMath::Abs(Distance - .007));
+			return OuterFade * (.85 * Brass + 2.15 * Lip);
 		}
 		return 0.;
 	}
@@ -294,6 +319,8 @@ namespace
 		for (int32 Slot = 0; Slot < Surfaces.Num(); ++Slot)
 		{
 			auto* Paint = Stock.GetMaterial(Slot);
+			if (IsMarketplaceSign(SetupId) && Paint && Paint->GetBlendMode() == BLEND_Opaque)
+				Surfaces[Slot] = EFurnitureRelief::SignRim;
 			if (SetupId == 0x02000183u && UsesFurniturePaint(Dat, Paint, 0x080001F1u)) Surfaces[Slot] = EFurnitureRelief::Shelves;
 			if (SetupId == 0x02001149u)
 			{
@@ -617,7 +644,9 @@ namespace
 			const FVector2f B = UVLayer->GetElement(FaceUV.B);
 			const FVector2f C = UVLayer->GetElement(FaceUV.C);
 			const float UVArea = FMath::Abs((B.X - A.X) * (C.Y - A.Y) - (B.Y - A.Y) * (C.X - A.X));
-			if (bLip || (Relief != EFurnitureRelief::None && UVArea > .007f && (!bShell || IsBroadPlate(Triangle))))
+			const bool bSignFace = Relief != EFurnitureRelief::SignRim ||
+				Mesh.GetTriArea(Triangle) > FMath::Square(UnitsPerCentimeter) * 1500.;
+			if (bLip || (Relief != EFurnitureRelief::None && UVArea > .007f && bSignFace && (!bShell || IsBroadPlate(Triangle))))
 			{
 				const FVector3d PlaneNormal = Mesh.GetTriNormal(Triangle);
 				const FVector3d AuthoredNormal = bHasNormals ? FVector3d(NormalLayer->GetElement(FaceNormals.A)) : PlaneNormal;
@@ -784,16 +813,17 @@ UStaticMesh* UACEDatSubsystem::GetOrCreateFacilityFurnitureMesh(UStaticMesh& Sto
 	UStaticMesh* Rounded = nullptr;
 	if (ReadFurnitureMesh(Stock, Mesh))
 	{
+		const bool bMarketplace = IsMarketplaceFurniture(SetupId);
 		const bool bRoundTable = OriginalSetup == RoundOakTableSetup || OriginalSetup == RoundOakTableGraphics;
 		const bool bBench = SetupId == 0x02000120u;
 		const bool bShell = SetupId == 0x02000F45u;
 		const bool bTableware = IsTableware(SetupId);
 		const double Alignment = SetupId == 0x020001F2u ? .975 : .65;
-		const double StandardWidth = bTableware ? .008 : bBench ? .038 : bShell ? .021 : .032;
+		const double StandardWidth = bTableware ? .008 : bBench ? .038 : bShell ? .021 : bMarketplace ? .018 : .032;
 		const double ObjectScale = OriginalSetup == SmallCupSetup ? .5 : 1.;
 		const double UnitsPerCentimeter = ObjectScale * WorldScale / 100.;
 		// Keep the chest's overlapping lid and lining, and raise only the selected exterior surfaces.
-		const bool bProfileFromStock = bRoundTable || SetupId == GildedChestSetup ||
+		const bool bProfileFromStock = bRoundTable || SetupId == GildedChestSetup || IsMarketplaceSign(SetupId) ||
 			PropProfile(SetupId) != EACEHubFinish::Original;
 		if (bRoundTable)
 		{
@@ -820,9 +850,13 @@ UStaticMesh* UACEDatSubsystem::GetOrCreateFacilityFurnitureMesh(UStaticMesh& Sto
 			if (Rounded || bProfileFromStock) break;
 			FDynamicMesh3 Candidate(Mesh);
 			const bool bWideBench = bBench && Width > .032;
+			// The Marketplace props have uncapped and overlapping pieces at their
+			// joints. Leave open boundaries and artwork seams in the stock pose.
 			if (BevelFurniture(Candidate, Width * WorldScale * ObjectScale, Width < .02,
-				bWideBench || bTableware ? &Mesh : nullptr, bWideBench ? 8. : 2., Alignment))
+				bWideBench || bTableware || bMarketplace ? &Mesh : nullptr, bWideBench ? 8. : 2., Alignment,
+				{}, bMarketplace))
 			{
+				if (bMarketplace && Candidate.TriangleCount() > 5 * Mesh.TriangleCount()) continue;
 				Rounded = BuildFurnitureMesh(*this, Stock, Candidate, SetupId, UnitsPerCentimeter, StockToProfile);
 				if (Rounded) break;
 			}
@@ -863,9 +897,11 @@ bool ACEFurniture::IsEligible(uint32 SetupId)
 	case ShellChestSetup:
 	case GildedChestSetup:
 	case PortalBaseSetup:
+	case MarketplaceCounterSetup:
+	case MarketplaceDividerSetup:
 		return true;
 	default:
-		return IsTableware(SetupId);
+		return IsTableware(SetupId) || IsMarketplaceSign(SetupId);
 	}
 }
 
@@ -906,6 +942,12 @@ void ACEFurniture::ApplyFinish(UACEDatSubsystem& Dat, UInstancedStaticMeshCompon
 	for (int32 Slot = 0; Slot < Stock.GetNumMaterials(); ++Slot)
 	{
 		auto* Source = Stock.GetMaterial(Slot);
+		if ((IsMarketplaceFurniture(SetupId) || IsMarketplaceSign(SetupId)) &&
+			Source && Source->GetBlendMode() != BLEND_Opaque)
+		{
+			Visual.SetMaterial(Slot, Source);
+			continue;
+		}
 		EACEHubFinish Finish = EACEHubFinish::MatteJoinery;
 		if (SetupId == GildedChestSetup)
 		{
@@ -915,6 +957,7 @@ void ACEFurniture::ApplyFinish(UACEDatSubsystem& Dat, UInstancedStaticMeshCompon
 		else if (SetupId == OakTableSetup) Finish = EACEHubFinish::Furniture;
 		else if (SetupId == ShellChestSetup) Finish = EACEHubFinish::Shell;
 		else if (SetupId == BenchSetup) Finish = EACEHubFinish::BenchWood;
+		else if (IsMarketplaceSign(SetupId)) Finish = EACEHubFinish::GildedTrim;
 		else if (IsTableware(SetupId)) Finish = EACEHubFinish::Tableware;
 		else if (SetupId == BookcaseSetup && UsesFurniturePaint(Dat, Source, 0x080001F1u))
 			Finish = EACEHubFinish::BookcaseFace;
