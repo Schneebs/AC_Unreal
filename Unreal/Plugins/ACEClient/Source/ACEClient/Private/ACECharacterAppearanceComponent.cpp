@@ -26,6 +26,8 @@
 #include "HAL/IConsoleManager.h"
 #include "UObject/UObjectIterator.h"
 
+static constexpr int32 MarketplaceVendorHeadPart = 16;
+
 static TAutoConsoleVariable<int32> CVarACEReusePoseBuffers(TEXT("ace.Animation.ReusePoseBuffers"), 1,
 	TEXT("Reuse per-actor pose storage across animation ticks without changing sampling or hooks."));
 
@@ -313,9 +315,12 @@ void UACECharacterAppearanceComponent::RefreshMatchingWearables(bool bEnabled)
 		{
 			for (auto& Original : Part.OriginalSections)
 			{
-				if (const auto* Current = Mesh->GetProcMeshSection(Original.Slot))
-					Original.Geometry.bSectionVisible = Current->bSectionVisible;
-				Mesh->SetProcMeshSection(Original.Slot, Original.Geometry);
+				if (!Part.bVendorFinish)
+				{
+					if (const auto* Current = Mesh->GetProcMeshSection(Original.Slot))
+						Original.Geometry.bSectionVisible = Current->bSectionVisible;
+					Mesh->SetProcMeshSection(Original.Slot, Original.Geometry);
+				}
 				if (Original.EnhancedMaterial)
 				{
 					Mesh->SetMaterial(Original.Slot, Original.OriginalMaterial);
@@ -326,6 +331,45 @@ void UACECharacterAppearanceComponent::RefreshMatchingWearables(bool bEnabled)
 			continue;
 		}
 		if (!Part.OriginalSections.IsEmpty()) continue;
+		if (Part.bVendorFinish)
+		{
+			// All draw LODs share the finish. The animation mesh and query
+			// collision stay on the existing component.
+			const bool bHead = Pair.Key == MarketplaceVendorHeadPart;
+			TMap<UMaterialInterface*, UMaterialInstanceDynamic*> Finishes;
+			for (int32 Slot = 0; Slot < Mesh->GetNumSections(); ++Slot)
+			{
+				const auto* Section = Mesh->GetProcMeshSection(Slot);
+				if (!Section || Section->bEnableCollision || Section->ProcIndexBuffer.IsEmpty()) continue;
+				auto* Source = Mesh->GetMaterial(Slot);
+				if (!Source) continue;
+				auto** Cached = Finishes.Find(Source);
+				using ESurface = UACEDatSubsystem::EFacilitySurface;
+				auto* Finish = Cached ? *Cached : Dat->CreateFacilityLightMaterial(Source,
+					bHead ? ESurface::Armor : ESurface::Wood, Mesh);
+				if (!Cached)
+				{
+					Finishes.Add(Source, Finish);
+					if (Finish)
+					{
+						Finish->SetScalarParameterValue(TEXT("FacilityMaskFinish"), 0.f);
+						Finish->SetScalarParameterValue(TEXT("FacilityReliefCm"), bHead ? .16f : 1.2f);
+						Finish->SetScalarParameterValue(TEXT("FacilityRoughness"), bHead ? .70f : .79f);
+						Finish->SetScalarParameterValue(TEXT("FacilityCavity"), bHead ? .18f : .53f);
+						Finish->SetScalarParameterValue(TEXT("FacilitySpecular"), bHead ? .24f : .18f);
+						Dat->UpdateWorldObjectLighting(Finish, bWorldLightingInterior, bWorldLightingEnclosed);
+						WorldLightingInstances.Add(Finish);
+					}
+				}
+				if (!Finish) continue;
+				auto& Original = Part.OriginalSections.AddDefaulted_GetRef();
+				Original.Slot = Slot;
+				Original.OriginalMaterial = Source;
+				Original.EnhancedMaterial = Finish;
+				Mesh->SetMaterial(Slot, Finish);
+			}
+			continue;
+		}
 		for (int32 Slot = 0; Slot < Mesh->GetNumSections(); ++Slot)
 		{
 			const auto* Section = Mesh->GetProcMeshSection(Slot);
@@ -1057,9 +1101,22 @@ bool UACECharacterAppearanceComponent::ApplyWorldObject(const FACEWorldObject& O
 		FacilityMasks->Reset();
 		FacilityMasks = nullptr;
 	}
-	if (bCreatureLike || bIsCorpse)
+	const bool bMarketplaceVendor = !Object.bIsPlayer && !bIsCorpse && Object.IsVendor() &&
+		SetupId == 0x02000001u && (Object.WeenieClassId == 35730 || Object.WeenieClassId == 42428 || Object.WeenieClassId == 46425);
+	if (bCreatureLike || bIsCorpse || bMarketplaceVendor)
 	{
 		for (int32 Index = 0; Index < Built.Parts.Num(); ++Index) TrackMatchingWearable(Index, &Built.Parts[Index]);
+		if (bMarketplaceVendor)
+		{
+			// Use the server's equipped parts and face. Bare limbs with no
+			// authored clothing substitution keep their stock finish.
+			if (Built.Parts.IsValidIndex(MarketplaceVendorHeadPart) && !MatchingWearables.Contains(MarketplaceVendorHeadPart))
+				MatchingWearables.FindOrAdd(MarketplaceVendorHeadPart).bVendorFinish = true;
+			for (const auto& Change : Object.Appearance.AnimPartChanges)
+				if (Change.PartIndex < MarketplaceVendorHeadPart && Change.PartId && Built.Parts.IsValidIndex(Change.PartIndex) &&
+					!MatchingWearables.Contains(Change.PartIndex))
+					MatchingWearables.FindOrAdd(Change.PartIndex).bVendorFinish = true;
+		}
 		if (ACERuntimeOptions::EnhancedMatchingAssets()) RefreshMatchingWearables(true);
 	}
 	const double ApplyEnd = FPlatformTime::Seconds();

@@ -32,6 +32,7 @@ struct FACEMatchingWearablePart
 	GENERATED_BODY()
 	uint32 GfxObjId = 0;
 	int32 MaskSlot = INDEX_NONE;
+	bool bVendorFinish = false;
 	UPROPERTY(Transient) TArray<FACEMatchingWearableSection> OriginalSections;
 };
 
