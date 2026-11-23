@@ -329,11 +329,11 @@ namespace
 				int32 Layer = INDEX_NONE;
 				for (int32 Index = 0; Index < 4; ++Index)
 				{
-					const int32 Surface = GroundTile.Types[Index];
-					float Probability = GrowthProbability(Surface, Growth);
-					if (IsGrass(Surface))
+					const int32 TerrainTypeId = GroundTile.Types[Index];
+					float Probability = GrowthProbability(TerrainTypeId, Growth);
+					if (IsGrass(TerrainTypeId))
 					{
-						const float BareGround = Surface == 0x09 ? .14f : .59f;
+						const float BareGround = TerrainTypeId == 0x09 ? .14f : .59f;
 						Probability *= FMath::Lerp(BareGround, 1.f, GrassPaint);
 					}
 					else Probability *= CandidateCompensation;
