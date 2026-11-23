@@ -8,6 +8,7 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "ProceduralMeshComponent.h"
 
 #if WITH_EDITORONLY_DATA
@@ -19,6 +20,7 @@
 #include "Materials/MaterialExpressionTime.h"
 #include "Materials/MaterialExpressionVertexColor.h"
 #include "Materials/MaterialExpressionVertexNormalWS.h"
+#include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
 #endif
 
@@ -39,6 +41,9 @@ namespace
 	constexpr double CloverReleaseDistance = 13.;
 	const FName VegetationTag(TEXT("ACEOutdoorGroundVegetation"));
 	const FName RocksTag(TEXT("ACEOutdoorGroundRocks"));
+	const FName FootprintBounds(TEXT("MeadowFootprintBounds"));
+	const FName FootprintPins[] = { TEXT("MeadowStep0"), TEXT("MeadowStep1"), TEXT("MeadowStep2"),
+		TEXT("MeadowStep3"), TEXT("MeadowStep4"), TEXT("MeadowStep5"), TEXT("MeadowStep6"), TEXT("MeadowStep7") };
 	uint64 LastCellAttemptFrame = MAX_uint64;
 	UMaterialInterface* GetCoverMaterial(bool bMeadow);
 
@@ -133,14 +138,17 @@ namespace
 		TArray<FVector> Normals;
 		TArray<FLinearColor> Colors;
 		TArray<FVector2D> UVs;
+		TArray<FVector2D> RootOffsets;
 		TArray<int32> Indices;
 
-		int32 Add(const FVector& P, const FVector& N, FLinearColor Color, double Wind = 0., FVector2D UV = FVector2D::ZeroVector)
+		int32 Add(const FVector& P, const FVector& N, FLinearColor Color, double Wind = 0.,
+			FVector2D UV = FVector2D::ZeroVector, FVector2D RootOffset = FVector2D::ZeroVector)
 		{
 			Normals.Add(N);
 			Color.A = FMath::Clamp(Wind, 0., 1.);
 			Colors.Add(Color);
 			UVs.Add(UV);
+			RootOffsets.Add(RootOffset);
 			return Positions.Add(P);
 		}
 	};
@@ -180,14 +188,15 @@ namespace
 			const FVector Normal = (GroundNormal + Bend * (.14 + T * .20)).GetSafeNormal();
 			const float Light = FMath::Lerp(.54f, 1.08f, float(T));
 			const double Wind = MeadowWindWeight(Height, T);
-			const int32 I = Mesh.Add(Center - Side * HalfWidth, (Normal - Side * .17).GetSafeNormal(),
-				Color * Light, Wind, FVector2D(2., T));
-			Mesh.Add(Center + Side * HalfWidth, (Normal + Side * .19).GetSafeNormal(),
-				Color * (Light * 1.09f), Wind, FVector2D(3., T));
+			const FVector Left = Center - Side * HalfWidth, Right = Center + Side * HalfWidth;
+			const int32 I = Mesh.Add(Left, (Normal - Side * .17).GetSafeNormal(),
+				Color * Light, Wind, FVector2D(2., T), FVector2D(Root - Left));
+			Mesh.Add(Right, (Normal + Side * .19).GetSafeNormal(),
+				Color * (Light * 1.09f), Wind, FVector2D(3., T), FVector2D(Root - Right));
 			if (Slice > 0) Mesh.Indices.Append({I - 2, I, I - 1, I - 1, I, I + 1});
 		}
 		const int32 End = Mesh.Add(Tip, (GroundNormal + Bend * .37).GetSafeNormal(), Color * 1.18f,
-			MeadowWindWeight(Height, 1.), FVector2D(2.5, 1.));
+			MeadowWindWeight(Height, 1.), FVector2D(2.5, 1.), FVector2D(Root - Tip));
 		Mesh.Indices.Append({End - 2, End, End - 1});
 		return Tip;
 	}
@@ -199,7 +208,7 @@ namespace
 		// At distance a wider blade preserves the tuft silhouette with one triangle.
 		const int32 CurvedLeaves = bDetailed ? 2 : 0;
 		const int32 LeafCount = bDetailed ? (Type == 0x09 ? 4 : 6) : 3;
-		const double Height = Profile.Height * Scale * FMath::Lerp(.76f, 1.66f, Growth);
+		const double Height = Profile.Height * Scale * FMath::Lerp(.62f, 1.92f, Growth);
 		const double BladeWidth = Profile.Width * Scale * (bDetailed ? 1.35 : 2.1);
 		for (int32 Leaf = 0; Leaf < LeafCount; ++Leaf)
 		{
@@ -216,7 +225,7 @@ namespace
 				const bool bTall = Leaf < CurvedLeaves;
 				const double Arch = Random.FRandRange(.29f, .93f);
 				AddMeadowBlade(Mesh, Foot, Direction, GroundNormal,
-					Height * Random.FRandRange(bTall ? .80f : .42f, bTall ? 1.46f : .94f),
+					Height * Random.FRandRange(bTall ? .92f : .34f, bTall ? 1.68f : .90f),
 					Width * (bTall ? .81 : .59), BladeColor, Arch, .34 * Arch, bTall ? 4 : 2);
 				continue;
 			}
@@ -226,7 +235,7 @@ namespace
 			const FVector Normal = (GroundNormal + Along * .21).GetSafeNormal();
 			const int32 I = Mesh.Add(Foot - Side * Width, Normal, BladeColor * .64f);
 			Mesh.Add(Foot + Side * Width, Normal, BladeColor * .77f);
-			Mesh.Add(Tip, Normal, BladeColor * 1.12f, MeadowWindWeight(Height, .84));
+			Mesh.Add(Tip, Normal, BladeColor * 1.12f, MeadowWindWeight(Height, .84), {}, FVector2D(Foot - Tip));
 			Mesh.Indices.Append({I, I + 2, I + 1});
 		}
 	}
@@ -240,6 +249,10 @@ namespace
 			Green, Lean, 0., bDetailed ? 3 : 2);
 		const double TipWind = MeadowWindWeight(Height, 1.);
 		const FVector Side(-Bend.Y, Bend.X, 0.);
+		auto AddHead = [&](const FVector& P, const FVector& N, const FLinearColor& Color, double Wind)
+		{
+			return Mesh.Add(P, N, Color, Wind, {}, FVector2D(Root - P));
+		};
 		if (bFlower)
 		{
 			const FLinearColor Petal = Random.FRand() < .74f ? FLinearColor(.76f, .73f, .52f)
@@ -247,16 +260,16 @@ namespace
 			const FVector FlowerNormal = (Normal + Bend * .42).GetSafeNormal();
 			const FVector Along = FVector::CrossProduct(Side, FlowerNormal);
 			const double Radius = Random.FRandRange(.026f, .036f) * Scale;
-			const int32 Center = Mesh.Add(Tip, FlowerNormal, FLinearColor(.57f, .34f, .065f), TipWind);
+			const int32 Center = AddHead(Tip, FlowerNormal, FLinearColor(.57f, .34f, .065f), TipWind);
 			for (int32 Petals = 0; Petals < 5; ++Petals)
 			{
 				const double Angle = Petals * (UE_TWO_PI / 5.);
 				const FVector Forward = FMath::Cos(Angle) * Side + FMath::Sin(Angle) * Along;
 				const FVector Across = FVector::CrossProduct(FlowerNormal, Forward);
 				const FVector Rim = Tip + Radius * (.75 * Forward + .12 * FlowerNormal);
-				const int32 Edge = Mesh.Add(Rim - Radius * .29 * Across, FlowerNormal, Petal * .87f, TipWind);
-				Mesh.Add(Tip + Radius * (Forward + .17 * FlowerNormal), FlowerNormal, Petal, TipWind);
-				Mesh.Add(Rim + Radius * .29 * Across, FlowerNormal, Petal * .91f, TipWind);
+				const int32 Edge = AddHead(Rim - Radius * .29 * Across, FlowerNormal, Petal * .87f, TipWind);
+				AddHead(Tip + Radius * (Forward + .17 * FlowerNormal), FlowerNormal, Petal, TipWind);
+				AddHead(Rim + Radius * .29 * Across, FlowerNormal, Petal * .91f, TipWind);
 				Mesh.Indices.Append({Center, Edge, Edge + 1, Center, Edge + 1, Edge + 2});
 			}
 			return;
@@ -269,9 +282,9 @@ namespace
 			const FVector Node = Tip - FVector::UpVector * (Index * .018 * Scale);
 			const FVector Branch = (Index % 2 ? Side : -Side) * (Scale * (.009 + Index * .004));
 			const double Wind = MeadowWindWeight(Height, FMath::Clamp(1. - Index * .018 * Scale / Height, 0., 1.));
-			const int32 I = Mesh.Add(Node, Normal, Green, Wind);
-			Mesh.Add(Node + Branch * .8 + FVector::UpVector * (.010 * Scale), Normal, Seed, Wind);
-			Mesh.Add(Node + Branch + FVector::UpVector * (.037 * Scale), Normal, Seed * 1.21f, Wind);
+			const int32 I = AddHead(Node, Normal, Green, Wind);
+			AddHead(Node + Branch * .8 + FVector::UpVector * (.010 * Scale), Normal, Seed, Wind);
+			AddHead(Node + Branch + FVector::UpVector * (.037 * Scale), Normal, Seed * 1.21f, Wind);
 			Mesh.Indices.Append({I, I + 1, I + 2});
 		}
 	}
@@ -554,8 +567,13 @@ namespace
 		Component->SetCanEverAffectNavigation(false);
 		Component->SetCastShadow(false);
 		Component->SetCullDistance((bGrassCell ? GrassReleaseDistance + CellSize : 58.) * Block.WorldScale);
-		Component->SetMaterial(0, GetCoverMaterial(bGrassCell));
-		Component->CreateMeshSection_LinearColor(0, Mesh.Positions, Mesh.Indices, Mesh.Normals, Mesh.UVs, Mesh.Colors, {}, false, false);
+		auto* Material = GetCoverMaterial(bGrassCell);
+		if (bGrassCell)
+			if (auto* Footprints = Block.GetWorld()->GetSubsystem<UACEMeadowFootprints>())
+				Material = Footprints->GetMaterial(Material);
+		Component->SetMaterial(0, Material);
+		Component->CreateMeshSection_LinearColor(0, Mesh.Positions, Mesh.Indices, Mesh.Normals, Mesh.UVs, Mesh.RootOffsets,
+			{}, {}, Mesh.Colors, {}, false, false);
 		if (bCaptureMeadow)
 		{
 			for (int32 Kind = 0; Kind < 3; ++Kind)
@@ -564,7 +582,7 @@ namespace
 				if (Plants.Indices.IsEmpty()) continue;
 				Component->SetMaterial(Kind + 1, Component->GetMaterial(0));
 				Component->CreateMeshSection_LinearColor(Kind + 1, Plants.Positions, Plants.Indices, Plants.Normals,
-					Plants.UVs, Plants.Colors, {}, false, false);
+					Plants.UVs, Plants.RootOffsets, {}, {}, Plants.Colors, {}, false, false);
 			}
 		}
 		Component->RegisterComponent();
@@ -732,11 +750,14 @@ UMaterialInterface* GetCoverMaterial(bool bMeadow)
 		Preview->DefaultValue = -1.f;
 		auto* Position = NewObject<UMaterialExpressionWorldPosition>(Material);
 		Position->WorldPositionShaderOffset = WPT_ExcludeAllShaderOffsets;
+		auto* Anchor = NewObject<UMaterialExpressionTextureCoordinate>(Material);
+		Anchor->CoordinateIndex = 1;
 		auto* Wind = NewObject<UMaterialExpressionCustom>(Material);
 		Wind->OutputType = CMOT_Float3;
 		Wind->Code = TEXT(R"(
 			float T = Preview >= 0 ? Preview : Clock;
-			float2 Meters = LWCToFloat(P).xy * 0.01;
+			float2 Root = LWCToFloat(P).xy + Anchor;
+			float2 Meters = Root * 0.01;
 			float2 Direction = float2(0.82, 0.57);
 			float Across = dot(Meters, float2(-0.57, 0.82));
 			float Downwind = dot(Meters, Direction);
@@ -745,16 +766,52 @@ UMaterialInterface* GetCoverMaterial(bool bMeadow)
 			float Flutter = sin(Downwind * 3.1 + Across * 2.3 - T * 5.3);
 			float Bend = (1.2 + 12.0 * Pulse + 1.0 * Flutter) * Flex;
 			float Crosswind = 1.8 * sin(Across * 0.95 - T * 2.0) * Flex;
-			return float3(Bend * Direction + Crosswind * float2(-0.57, 0.82), -0.17 * Bend);
+			float3 Offset = float3(Bend * Direction + Crosswind * float2(-0.57, 0.82), -0.17 * Bend);
+			float2 Local = Root - Bounds.xy;
+			if (Flex > 0.0 && Bounds.z > 0.0 && dot(Local, Local) < Bounds.z)
+			{
+				float4 Steps[8] = { Mark0, Mark1, Mark2, Mark3, Mark4, Mark5, Mark6, Mark7 };
+				float Pressure = 0.0;
+				float2 Scuff = 0.0;
+				[unroll] for (int I = 0; I < 8; ++I)
+				{
+					float2 Delta = Root - Steps[I].xy;
+					if (Steps[I].w <= 0.0 || dot(Delta, Delta) > 31.0 * 31.0) continue;
+					float S, C;
+					sincos(Steps[I].z, S, C);
+					float2 Forward = float2(C, S);
+					float2 Axis = float2(dot(Delta, Forward) / 30.0, dot(Delta, float2(-S, C)) / 16.0);
+					float Weight = Steps[I].w * (1.0 - smoothstep(0.32, 1.0, dot(Axis, Axis)));
+					if (Weight <= Pressure) continue;
+					Pressure = Weight;
+					Scuff = Forward * (7.0 * Weight);
+				}
+				Offset *= (1.0 - 0.74 * Pressure);
+				Offset += float3(Scuff, -35.0 * Pressure) * Flex;
+			}
+			return Offset;
 		)");
 		for (const auto& Pair : {TPair<FName, UMaterialExpression*>(TEXT("P"), Position),
-			{TEXT("Clock"), Clock}, {TEXT("Preview"), Preview}, {TEXT("Flex"), Vertex}})
+			{TEXT("Clock"), Clock}, {TEXT("Preview"), Preview}, {TEXT("Flex"), Vertex}, {TEXT("Anchor"), Anchor}})
 		{
 			auto& Pin = Wind->Inputs.AddDefaulted_GetRef();
 			Pin.InputName = Pair.Key;
 			Pin.Input.Connect(Pair.Value == Vertex ? 4 : 0, Pair.Value);
 		}
-		for (auto* Expression : TArray<UMaterialExpression*>{Clock, Preview, Position, Wind})
+		auto AddPrintPin = [&](FName Input, FName Name)
+		{
+			auto* Parameter = NewObject<UMaterialExpressionVectorParameter>(Material);
+			Parameter->ParameterName = Name;
+			Parameter->DefaultValue = FLinearColor::Transparent;
+			Editor->ExpressionCollection.AddExpression(Parameter);
+			auto& Pin = Wind->Inputs.AddDefaulted_GetRef();
+			Pin.InputName = Input;
+			Pin.Input.Connect(5, Parameter);
+		};
+		AddPrintPin(TEXT("Bounds"), FootprintBounds);
+		for (int32 Index = 0; Index < UE_ARRAY_COUNT(FootprintPins); ++Index)
+			AddPrintPin(FName(*FString::Printf(TEXT("Mark%d"), Index)), FootprintPins[Index]);
+		for (auto* Expression : TArray<UMaterialExpression*>{Clock, Preview, Position, Anchor, Wind})
 			Editor->ExpressionCollection.AddExpression(Expression);
 		Editor->WorldPositionOffset.Connect(0, Wind);
 	}
@@ -772,6 +829,85 @@ UMaterialInterface* GetCoverMaterial(bool bMeadow)
 UMaterialInterface* ACEOutdoorVegetation::GetGroundCoverMaterial()
 {
 	return GetCoverMaterial(false);
+}
+
+UMaterialInterface* UACEMeadowFootprints::GetMaterial(UMaterialInterface* Base)
+{
+	if (!Material && Base) Material = UMaterialInstanceDynamic::Create(Base, this);
+	return Material ? Material.Get() : Base;
+}
+
+void UACEMeadowFootprints::Reset()
+{
+	if (!Previous.IsSet() && !LastWalker.IsValid() && !bHasActiveSteps) return;
+	Previous.Reset();
+	LastWalker.Reset();
+	bLeft = false;
+	NextStep = 0;
+	NextUpdate = 0.;
+	LastStepTime = -1.;
+	for (FStep& Step : Steps) Step = {};
+	UpdateMaterial(0.);
+}
+
+void UACEMeadowFootprints::UpdateMaterial(double Now)
+{
+	if (!Material) return;
+	// Update at most eight boot prints, and let distant grass skip the contact loop.
+	FBox2D Bounds(ForceInit);
+	for (int32 Index = 0; Index < UE_ARRAY_COUNT(Steps); ++Index)
+	{
+		const FStep& Step = Steps[Index];
+		const double Age = Now - Step.Time;
+		const float Strength = Step.Time >= 0. && Age >= 0. ?
+			1.f - FMath::SmoothStep(.36f, 3.1f, float(Age)) : 0.f;
+		if (Strength > 0.f) Bounds += Step.Position;
+		Material->SetVectorParameterValue(FootprintPins[Index],
+			FLinearColor(Step.Position.X, Step.Position.Y, Step.Heading, Strength));
+	}
+	const FVector2D Center = Bounds.bIsValid ? Bounds.GetCenter() : FVector2D::ZeroVector;
+	const double RadiusSq = Bounds.bIsValid ? FMath::Square(Bounds.GetExtent().Size() + 34.) : 0.;
+	bHasActiveSteps = Bounds.bIsValid;
+	Material->SetVectorParameterValue(FootprintBounds, FLinearColor(Center.X, Center.Y, RadiusSq, 0.f));
+}
+
+void UACEMeadowFootprints::Sample(const FVector& Feet, bool bGrounded, const AActor* Walker, UACEDatSubsystem& Dat)
+{
+	if (!Material || !GetWorld()) return;
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (LastWalker.Get() != Walker) Reset();
+	LastWalker = Walker;
+	if (bHasActiveSteps && Now >= NextUpdate)
+	{
+		UpdateMaterial(Now);
+		NextUpdate = Now + 1. / 24.;
+	}
+	if (!bGrounded || !Walker)
+	{
+		Previous.Reset();
+		return;
+	}
+	if (!Previous.IsSet() || FVector::DistSquared(Feet, Previous.GetValue()) > FMath::Square(220.))
+	{
+		Previous = LastStep = Feet;
+		return;
+	}
+	Previous = Feet;
+	const FVector Travel = Feet - LastStep;
+	if (Travel.SizeSquared2D() < FMath::Square(52.) || Now - LastStepTime < .15) return;
+	LastStep = Feet;
+	const FVector Direction = Travel.GetSafeNormal2D();
+	const FVector Side(-Direction.Y, Direction.X, 0.);
+	const FVector Foot = Feet + (bLeft ? -10.5 : 10.5) * Side;
+	bLeft = !bLeft;
+	float GroundZ = 0.f;
+	if (!Dat.SampleOutdoorGroundZ(Foot.X, Foot.Y, 100.f, GroundZ) || FMath::Abs(GroundZ - Foot.Z) > 32. ||
+		Dat.GetOutdoorWaterDepthCm(Foot.X, Foot.Y, 100.f) > 11.f) return;
+	Steps[NextStep] = {FVector2D(Foot), FMath::Atan2(Direction.Y, Direction.X), Now};
+	NextStep = (NextStep + 1) % UE_ARRAY_COUNT(Steps);
+	LastStepTime = Now;
+	UpdateMaterial(Now);
+	NextUpdate = Now + 1. / 24.;
 }
 
 UACEOutdoorVegetationComponent::UACEOutdoorVegetationComponent()

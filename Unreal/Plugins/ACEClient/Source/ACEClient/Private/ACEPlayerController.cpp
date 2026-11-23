@@ -27,6 +27,7 @@
 #include "ACESession.h"
 #include "ACEDatSubsystem.h"
 #include "ACEOutdoorStudy.h"
+#include "ACEOutdoorVegetation.h"
 #include "ACEScriptComponent.h"
 #include "Dat/ACEEnvCellMeshBuilder.h"
 #include "Dat/ACECellTransit.h"
@@ -988,17 +989,23 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
 	if (IsLocalController())
 	{
 #if WITH_EDITOR
-		if (ACEOutdoorStudy::IsWaterStudy() && !IsWorldTransitionActive() && Client &&
-			Client->GetSessionState() == EACESessionState::InWorld && GetPawn() && GetGameInstance())
+		const bool bWaterSteps = ACEOutdoorStudy::IsWaterStudy();
+		auto* GrassSteps = ACEOutdoorStudy::IsGroundStudy() && GetWorld() ?
+			GetWorld()->GetSubsystem<UACEMeadowFootprints>() : nullptr;
+		if (bWaterSteps || GrassSteps)
 		{
-			const auto* Capsule = GetPawn()->FindComponentByClass<UCapsuleComponent>();
-			if (Capsule)
+			const bool bCanSample = !IsWorldTransitionActive() && Client &&
+				Client->GetSessionState() == EACESessionState::InWorld && GetPawn() && GetGameInstance();
+			const auto* Capsule = bCanSample ? GetPawn()->FindComponentByClass<UCapsuleComponent>() : nullptr;
+			auto* Dat = Capsule ? GetGameInstance()->GetSubsystem<UACEDatSubsystem>() : nullptr;
+			if (Dat)
 			{
-				auto* Dat = GetGameInstance()->GetSubsystem<UACEDatSubsystem>();
-				if (Dat)
-					Dat->SampleFauxWaterFootsteps(GetPawn()->GetActorLocation() -
-						FVector(0., 0., Capsule->GetScaledCapsuleHalfHeight()), !bJumpAirborne, GetPawn());
+				const FVector Feet = GetPawn()->GetActorLocation() -
+					FVector(0., 0., Capsule->GetScaledCapsuleHalfHeight());
+				if (bWaterSteps) Dat->SampleFauxWaterFootsteps(Feet, !bJumpAirborne, GetPawn());
+				if (GrassSteps) GrassSteps->Sample(Feet, !bJumpAirborne, GetPawn(), *Dat);
 			}
+			else if (GrassSteps) GrassSteps->Reset();
 		}
 #endif
 		int32 Width=0,Height=0; GetViewportSize(Width,Height);

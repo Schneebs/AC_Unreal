@@ -2,11 +2,13 @@
 
 #include "Components/ActorComponent.h"
 #include "Dat/ACELandblockMeshBuilder.h"
+#include "Subsystems/WorldSubsystem.h"
 #include "ACEOutdoorVegetation.generated.h"
 
 class AACELandblockActor;
 class UACEDatSubsystem;
 class UMaterialInterface;
+class UMaterialInstanceDynamic;
 class UProceduralMeshComponent;
 
 namespace ACEOutdoorVegetation
@@ -75,4 +77,36 @@ private:
 	TMap<int32, FStreamedCell> Cells;
 	TOptional<FVector> LastSettledView;
 	bool bBuiltRockBatch = false;
+};
+
+/** Recent local boot contacts shared by the opt-in meadow material for this world. */
+UCLASS(Transient)
+class UACEMeadowFootprints final : public UWorldSubsystem
+{
+	GENERATED_BODY()
+
+public:
+	UMaterialInterface* GetMaterial(UMaterialInterface* Base);
+	void Sample(const FVector& Feet, bool bGrounded, const AActor* Walker, UACEDatSubsystem& Dat);
+	void Reset();
+
+private:
+	void UpdateMaterial(double Now);
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> Material;
+	TWeakObjectPtr<const AActor> LastWalker;
+	TOptional<FVector> Previous;
+	FVector LastStep = FVector::ZeroVector;
+	double LastStepTime = -1.;
+	double NextUpdate = 0.;
+	int32 NextStep = 0;
+	bool bLeft = false;
+	bool bHasActiveSteps = false;
+	struct FStep
+	{
+		FVector2D Position = FVector2D::ZeroVector;
+		double Heading = 0.;
+		double Time = -1.;
+	};
+	FStep Steps[8];
 };

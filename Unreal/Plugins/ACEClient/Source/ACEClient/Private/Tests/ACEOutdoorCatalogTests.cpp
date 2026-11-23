@@ -381,6 +381,50 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 						Camera->CaptureScene();
 						FlushRenderingCommands();
 						if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+						if (FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowFootprints")))
+						{
+							auto* Trail = World->GetSubsystem<UACEMeadowFootprints>();
+							auto* Material = Trail ? Cast<UMaterialInstanceDynamic>(Trail->GetMaterial(nullptr)) : nullptr;
+							if (!TestNotNull(TEXT("Meadow shares its local footprint material"), Material)) return false;
+							Material->SetScalarParameterValue(TEXT("OutdoorWindPreviewTime"), .65f);
+							Camera->ShowFlags.SetTemporalAA(false);
+							auto* Walker = World->SpawnActor<AActor>();
+							auto Walk = [&](double Along, bool bGrounded)
+							{
+								FVector Feet = Center + Between * Along;
+								float Floor = 0.f;
+								if (!Dat->SampleOutdoorGroundZ(Feet.X, Feet.Y, 100.f, Floor)) return false;
+								Feet.Z = Floor;
+								World->Tick(LEVELTICK_All, .18f);
+								Trail->Sample(Feet, bGrounded, Walker, *Dat);
+								return true;
+							};
+							TArray<FColor> Before, After, Recovered;
+							TestTrue(TEXT("Captures untracked grass"), Save(TEXT("Footprints-Before"), CloseEye, CloseFocus, &Before));
+							Walk(-112., false);
+							Walk(-52., false);
+							FLinearColor Contact = FLinearColor::Transparent;
+							Material->GetVectorParameterValue(TEXT("MeadowStep0"), Contact);
+							TestEqual(TEXT("An airborne player leaves no meadow print"), Contact.A, 0.f);
+							for (int32 Step = 0; Step < 5; ++Step)
+								TestTrue(TEXT("Samples trail contacts on stock ground"), Walk(-136. + Step * 56., true));
+							Material->GetVectorParameterValue(TEXT("MeadowStep0"), Contact);
+							TestTrue(TEXT("Grounded steps leave a short-lived contact"), Contact.A > .5f);
+							TestTrue(TEXT("Captures flattened grass"), Save(TEXT("Footprints-After"), CloseEye, CloseFocus, &After));
+							for (int32 Frame = 0; Frame < 20; ++Frame) Walk(88., true);
+							Material->GetVectorParameterValue(TEXT("MeadowStep0"), Contact);
+							TestEqual(TEXT("Grass contact expires after recovery"), Contact.A, 0.f);
+							TestTrue(TEXT("Captures recovered grass"), Save(TEXT("Footprints-Recovered"), CloseEye, CloseFocus, &Recovered));
+							int32 Flattened = 0, Residual = 0;
+							for (int32 Index = 0; Index < FMath::Min3(Before.Num(), After.Num(), Recovered.Num()); ++Index)
+							{
+								if (FMath::Abs(int32(Before[Index].G) - After[Index].G) > 9) ++Flattened;
+								if (FMath::Abs(int32(Before[Index].G) - Recovered[Index].G) > 9) ++Residual;
+							}
+							AddInfo(FString::Printf(TEXT("Meadow footprints: %d changed pixels, %d after recovery"), Flattened, Residual));
+							TestTrue(TEXT("Flattening is visible and fades during recovery"), Flattened > 300 && Residual < Flattened / 3);
+							return !HasAnyErrors();
+						}
 						if (FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowWind")))
 						{
 							UMaterialInstanceDynamic* Wind = nullptr;
@@ -391,7 +435,11 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 								if (!Mesh->ComponentHasTag(TEXT("ACEOutdoorGroundVegetation"))) continue;
 								auto* Base = Mesh->GetMaterial(0);
 								if (!Base || !Base->GetScalarParameterValue(TEXT("OutdoorWindPreviewTime"), PreviewTime)) continue;
-								if (!Wind) Wind = UMaterialInstanceDynamic::Create(Base, Camera);
+								if (!Wind)
+								{
+									Wind = Cast<UMaterialInstanceDynamic>(Base);
+									if (!Wind) Wind = UMaterialInstanceDynamic::Create(Base, Camera);
+								}
 								for (int32 Slot = 0; Slot < Mesh->GetNumSections(); ++Slot)
 								{
 									if (const auto* Section = Mesh->GetProcMeshSection(Slot))
