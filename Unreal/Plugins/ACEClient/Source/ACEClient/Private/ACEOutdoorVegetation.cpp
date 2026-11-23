@@ -35,6 +35,7 @@ namespace
 	const FName VegetationTag(TEXT("ACEOutdoorGroundVegetation"));
 	const FName RocksTag(TEXT("ACEOutdoorGroundRocks"));
 	uint64 LastCellAttemptFrame = MAX_uint64;
+	UMaterialInterface* GetCoverMaterial(bool bMeadow);
 
 	uint16 TerrainCorner(const FACEBuiltLandblockMesh& Land, int32 X, int32 Y)
 	{
@@ -79,10 +80,10 @@ namespace
 	{
 		switch (Type)
 		{
-		case 0x01: return {.97f, .225f, .022f, FLinearColor(.126f, .154f, .042f)}; // Grassland
-		case 0x03: return {1.f, .255f, .024f, FLinearColor(.125f, .207f, .041f)}; // LushGrass
+		case 0x01: return {.97f, .245f, .010f, FLinearColor(.119f, .220f, .048f)}; // Grassland
+		case 0x03: return {1.f, .285f, .011f, FLinearColor(.099f, .246f, .051f)}; // LushGrass
 		case 0x04: return {.41f, .28f, .013f, FLinearColor(.127f, .144f, .044f)}; // MarshSparseSwamp
-		case 0x09: return {.90f, .18f, .018f, FLinearColor(.161f, .167f, .059f)}; // PatchyGrassland
+		case 0x09: return {.90f, .18f, .009f, FLinearColor(.207f, .223f, .070f)}; // PatchyGrassland
 		case 0x15: return {.58f, .22f, .035f, FLinearColor(.173f, .093f, .039f)}; // ForestFloor
 		case 0x1C: return {.72f, .095f, .24f, FLinearColor(.137f, .175f, .056f)}; // Moss
 		case 0x1D: return {.67f, .075f, .22f, FLinearColor(.077f, .102f, .039f)}; // DarkMoss
@@ -156,10 +157,10 @@ namespace
 		float Growth, bool bDetailed)
 	{
 		// At distance a wider blade preserves the tuft silhouette with one triangle.
-		const int32 CurvedLeaves = bDetailed ? 2 : 0;
+		const int32 CurvedLeaves = bDetailed ? 3 : 0;
 		const int32 LeafCount = bDetailed ? (Type == 0x09 ? 4 : 6) : 3;
 		const double Height = Profile.Height * Scale * FMath::Lerp(.76f, 1.66f, Growth);
-		const double BladeWidth = Profile.Width * Scale * (bDetailed ? 1.17 : 2.4);
+		const double BladeWidth = Profile.Width * Scale * (bDetailed ? 1.35 : 2.1);
 		for (int32 Leaf = 0; Leaf < LeafCount; ++Leaf)
 		{
 			const double Heading = Angle + Leaf * 2.399963 + Random.FRandRange(-.32f, .32f);
@@ -167,11 +168,13 @@ namespace
 			const FVector Along = FVector::VectorPlaneProject(Direction, GroundNormal).GetSafeNormal();
 			const FVector Foot = Root + Along * (Scale * Random.FRandRange(.022f, bDetailed ? .093f : .14f))
 				- FVector::UpVector * (.021 * Scale);
-			const FLinearColor BladeColor = Color * Random.FRandRange(.85f, 1.28f);
-			const double Width = BladeWidth * Random.FRandRange(.73f, 1.20f);
+			const FLinearColor BladeColor = FMath::Lerp(Color, FLinearColor(.29f, .26f, .105f),
+				FMath::Square(Random.FRand()) * .46f) * Random.FRandRange(.82f, 1.19f);
+			const double Width = BladeWidth * Random.FRandRange(.52f, 1.18f);
 			if (Leaf < CurvedLeaves)
 			{
-				AddBlade(Mesh, Foot, Direction, GroundNormal, Height * Random.FRandRange(.79f, 1.35f), Width, BladeColor);
+				AddBlade(Mesh, Foot, Direction, GroundNormal, Height * Random.FRandRange(.58f, 1.35f),
+					Width, BladeColor, Random.FRandRange(.21f, .93f));
 				continue;
 			}
 			const FVector Side = FVector::CrossProduct(GroundNormal, Along);
@@ -182,6 +185,47 @@ namespace
 			Mesh.Add(Foot + Side * Width, Normal, BladeColor * .77f);
 			Mesh.Add(Tip, Normal, BladeColor * 1.12f);
 			Mesh.Indices.Append({I, I + 2, I + 1});
+		}
+	}
+
+	void AddMeadowStem(FCoverMesh& Mesh, FRandomStream& Random, const FVector& Root, const FVector& Bend,
+		const FVector& Normal, double Scale, const FLinearColor& Green, bool bFlower, bool bDetailed)
+	{
+		const double Height = Random.FRandRange(.34f, .60f) * Scale;
+		const double Lean = Random.FRandRange(.09f, .24f);
+		const FVector Tip = Root + FVector::UpVector * Height + Bend * (Height * Lean);
+		AddBlade(Mesh, Root, Bend, Normal, Height, Scale * (bDetailed ? .0032 : .0055), Green, Lean);
+		const FVector Side(-Bend.Y, Bend.X, 0.);
+		if (bFlower)
+		{
+			const FLinearColor Petal = Random.FRand() < .74f ? FLinearColor(.76f, .73f, .52f)
+				: FLinearColor(.51f, .35f, .53f);
+			const FVector FlowerNormal = (Normal + Bend * .42).GetSafeNormal();
+			const FVector Along = FVector::CrossProduct(Side, FlowerNormal);
+			const double Radius = Random.FRandRange(.026f, .036f) * Scale;
+			const int32 Center = Mesh.Add(Tip, FlowerNormal, FLinearColor(.57f, .34f, .065f));
+			for (int32 Petals = 0; Petals < 5; ++Petals)
+			{
+				const double Angle = Petals * (UE_TWO_PI / 5.);
+				const int32 Edge = Mesh.Add(Tip + Radius * (FMath::Cos(Angle - .36) * Side +
+					FMath::Sin(Angle - .36) * Along), FlowerNormal, Petal);
+				Mesh.Add(Tip + Radius * (FMath::Cos(Angle + .36) * Side +
+					FMath::Sin(Angle + .36) * Along), FlowerNormal, Petal * .85f);
+				Mesh.Indices.Append({Center, Edge, Edge + 1});
+			}
+			return;
+		}
+		const int32 Spikelets = bDetailed ? 5 : 3;
+		const FLinearColor Seed = FMath::Lerp(FLinearColor(.42f, .34f, .132f),
+			FLinearColor(.26f, .30f, .097f), Random.FRand());
+		for (int32 Index = 0; Index < Spikelets; ++Index)
+		{
+			const FVector Node = Tip - FVector::UpVector * (Index * .018 * Scale);
+			const FVector Branch = (Index % 2 ? Side : -Side) * (Scale * (.009 + Index * .004));
+			const int32 I = Mesh.Add(Node, Normal, Green);
+			Mesh.Add(Node + Branch * .8 + FVector::UpVector * (.010 * Scale), Normal, Seed);
+			Mesh.Add(Node + Branch + FVector::UpVector * (.037 * Scale), Normal, Seed * 1.21f);
+			Mesh.Indices.Append({I, I + 1, I + 2});
 		}
 	}
 
@@ -375,9 +419,18 @@ namespace
 				{
 					const float MeadowGrowth = FMath::Clamp(.5f + FMath::PerlinNoise2D(FVector2D(Px * .15, Py * .15))
 						+ .38f * (Growth - .5f), 0.f, 1.f);
-					const FLinearColor Grass = FMath::Lerp(Ground, Profile.Tint, .52f)
-						* FMath::Lerp(.84f, 1.30f, MeadowGrowth);
+					const float Dryness = FMath::SmoothStep(.48f, .80f,
+						.5f + FMath::PerlinNoise2D(FVector2D(Px * .086 + 51., Py * .086 - 23.)));
+					const FLinearColor Grass = FMath::Lerp(FMath::Lerp(Ground, Profile.Tint, .72f),
+						FLinearColor(.31f, .272f, .106f), Dryness * .72f)
+						* FMath::Lerp(.85f, 1.28f, MeadowGrowth);
 					AddGrassTurf(Mesh, Random, Root, GroundNormal, Profile, Type, Scale, Angle, Grass, MeadowGrowth, bDetailedGrass);
+					const float Stems = AccentRandom.FRand();
+					const float Flowers = FMath::SmoothStep(.43f, .72f,
+						.5f + FMath::PerlinNoise2D(FVector2D(Px * .38 - 17., Py * .38 + 29.)));
+					const bool bFlower = bDetailedGrass && Stems < Flowers * .078f * (1.f - Dryness);
+					if (bFlower || Stems > 1.f - FMath::Lerp(.017f, .105f, Dryness))
+						AddMeadowStem(Mesh, AccentRandom, Root, Bend, GroundNormal, Scale, Grass, bFlower, bDetailedGrass);
 					if (!bDetailedGrass) continue;
 					const float Accent = AccentRandom.FRand();
 					const float Patch = float(.5 + .28 * FMath::Sin(Px * .62 + FMath::Sin(Py * .33)) +
@@ -454,7 +507,7 @@ namespace
 		Component->SetCanEverAffectNavigation(false);
 		Component->SetCastShadow(false);
 		Component->SetCullDistance((bGrassCell ? GrassReleaseDistance + CellSize : 58.) * Block.WorldScale);
-		Component->SetMaterial(0, ACEOutdoorVegetation::GetGroundCoverMaterial());
+		Component->SetMaterial(0, GetCoverMaterial(bGrassCell));
 		Component->CreateMeshSection_LinearColor(0, Mesh.Positions, Mesh.Indices, Mesh.Normals, {}, Mesh.Colors, {}, false, false);
 		if (bCaptureMeadow)
 		{
@@ -569,13 +622,16 @@ const ACEOutdoorVegetation::FGroundTile* ACEOutdoorVegetation::FGroundSampler::G
 	return &GroundTile;
 }
 
-UMaterialInterface* ACEOutdoorVegetation::GetGroundCoverMaterial()
+namespace
+{
+UMaterialInterface* GetCoverMaterial(bool bMeadow)
 {
 #if WITH_EDITORONLY_DATA
-	static TWeakObjectPtr<UMaterial> Cached;
+	static TWeakObjectPtr<UMaterial> Materials[2];
+	auto& Cached = Materials[bMeadow ? 1 : 0];
 	if (UMaterial* Material = Cached.Get()) return Material;
 	auto* Material = NewObject<UMaterial>(GetTransientPackage(), NAME_None, RF_Transient);
-	Material->SetShadingModel(MSM_DefaultLit);
+	Material->SetShadingModel(bMeadow ? MSM_TwoSidedFoliage : MSM_DefaultLit);
 	Material->TwoSided = true;
 	Material->bTangentSpaceNormal = false;
 	auto* Editor = Material->GetEditorOnlyData();
@@ -586,7 +642,8 @@ UMaterialInterface* ACEOutdoorVegetation::GetGroundCoverMaterial()
 	Base->ConstB = .68f;
 	auto* Ambient = NewObject<UMaterialExpressionMultiply>(Material);
 	Ambient->A.Connect(0, Vertex);
-	Ambient->ConstB = .34f;
+	// A little diffuse fill keeps thin shaded blades and petals readable under the canopy.
+	Ambient->ConstB = bMeadow ? .63f : .34f;
 	auto* Roughness = NewObject<UMaterialExpressionConstant>(Material);
 	Roughness->R = .94f;
 	auto* Specular = NewObject<UMaterialExpressionConstant>(Material);
@@ -598,6 +655,7 @@ UMaterialInterface* ACEOutdoorVegetation::GetGroundCoverMaterial()
 	Editor->BaseColor.Connect(0, Base);
 	Editor->Normal.Connect(0, Normal);
 	Editor->EmissiveColor.Connect(0, Ambient);
+	if (bMeadow) Editor->SubsurfaceColor.Connect(0, Base);
 	Editor->Roughness.Connect(0, Roughness);
 	Editor->Specular.Connect(0, Specular);
 	Material->PostEditChange();
@@ -606,6 +664,12 @@ UMaterialInterface* ACEOutdoorVegetation::GetGroundCoverMaterial()
 #else
 	return UMaterial::GetDefaultMaterial(MD_Surface);
 #endif
+}
+}
+
+UMaterialInterface* ACEOutdoorVegetation::GetGroundCoverMaterial()
+{
+	return GetCoverMaterial(false);
 }
 
 UACEOutdoorVegetationComponent::UACEOutdoorVegetationComponent()
@@ -653,7 +717,7 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 	const double BlockDistance = BoundsDistanceSquared(View, 0, 0, BlockSize);
 	if (BlockDistance > FMath::Square(GrassLoadDistance)) return;
 	if (CellBudget == 1 && LastCellAttemptFrame == GFrameCounter) return;
-	if (!GroundCoverMaterial) GroundCoverMaterial = ACEOutdoorVegetation::GetGroundCoverMaterial();
+	if (!GroundCoverMaterial) GroundCoverMaterial = GetCoverMaterial(true);
 	const auto* Land = DatSubsystem->FindLandblockMesh(Block->LandblockId);
 	if (!Land || !Land->bHasHeights || !Land->bHasTerrain) return;
 
