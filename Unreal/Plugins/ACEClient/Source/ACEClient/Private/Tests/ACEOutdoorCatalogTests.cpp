@@ -195,6 +195,7 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 		World->Tick(LEVELTICK_All, 1.f / 60.f);
 		if (bTreeCapture)
 		{
+			const bool bCrownCapture = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorTreeCrownCapture"));
 			TArray<FACEDatRegionSceneryItem> Placements;
 			Dat->CollectRegionScenery(MeadowId, 100.f, Placements);
 			const auto* Selected = Placements.FindByPredicate([](const auto& Item)
@@ -221,6 +222,12 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 				{TEXT("Bark"), Trunk + Direction * 275. + FVector(0., 0., 147.),
 					Trunk + FVector(0., 0., 176.), 53.f},
 			};
+			FTreeShot CrownShots[] = {
+				{TEXT("Crown"), Trunk + Direction * 1180. + FVector(0., 0., TreeHeight * .78),
+					Trunk + FVector(0., 0., TreeHeight * .855), 42.f},
+				Shots[0],
+			};
+			CrownShots[1].FOV = 62.f;
 			TArray<UMaterialInstanceDynamic*> Materials;
 			TArray<UProceduralMeshComponent*> Branches;
 			UMaterialInstanceDynamic* CanopyWind = nullptr;
@@ -239,11 +246,13 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 			}
 			bool bHasSelectedBranches = false;
 			bool bHasFlexibleNeedles = false;
+			bool bHasFlexibleCrown = false;
 			for (auto* Mesh : TInlineComponentArray<UProceduralMeshComponent*>(Meadow))
 			{
 				if (!Mesh->ComponentHasTag(TEXT("ACEOutdoorTreeBranches"))) continue;
 				Branches.Add(Mesh);
-				bHasSelectedBranches |= FVector::Dist(Mesh->GetComponentLocation(), Trunk) < 7.;
+				const bool bSelectedTree = FVector::Dist(Mesh->GetComponentLocation(), Trunk) < 7.;
+				bHasSelectedBranches |= bSelectedTree;
 				TestTrue(TEXT("The new branches and needles are render-only"),
 					Mesh->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
 				if (const auto* Needles = Mesh->GetProcMeshSection(1))
@@ -252,10 +261,19 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 				if (!CanopyWind && Mesh->GetMaterial(1))
 					CanopyWind = UMaterialInstanceDynamic::Create(Mesh->GetMaterial(1), Camera);
 				if (CanopyWind) Mesh->SetMaterial(1, CanopyWind);
+				if (const auto* Crown = Mesh->GetProcMeshSection(2))
+				{
+					if (CanopyWind) Mesh->SetMaterial(2, CanopyWind);
+					if (bSelectedTree)
+						bHasFlexibleCrown = Crown->ProcVertexBuffer.ContainsByPredicate(
+							[](const auto& Vertex) { return Vertex.Color.A >= 128; });
+				}
 			}
 			if (!TestTrue(TEXT("The stock A1A3 tree has both refined materials and extra boughs"),
 				Materials.Num() >= 2 && bHasSelectedBranches)) return false;
 			if (!TestTrue(TEXT("The needle clusters can bend in the wind"), CanopyWind && bHasFlexibleNeedles)) return false;
+			if (bCrownCapture && !TestTrue(TEXT("The selected tree has flexible crown needles"), bHasFlexibleCrown))
+				return false;
 			CanopyWind->SetScalarParameterValue(TEXT("OutdoorWindPreviewTime"), .75f);
 
 			Sun->SetActorRotation(FRotator(-34., (-Direction + FVector(0., .87, 0.)).Rotation().Yaw, 0.));
@@ -269,36 +287,49 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 			Camera->CaptureScene();
 			FlushRenderingCommands();
 			if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
-			for (const auto& Shot : Shots)
+			const TConstArrayView<FTreeShot> ComparisonShots = bCrownCapture ?
+				MakeArrayView(static_cast<const FTreeShot*>(CrownShots), UE_ARRAY_COUNT(CrownShots)) : MakeArrayView(Shots);
+			for (const auto& Shot : ComparisonShots)
 			{
 				Camera->FOVAngle = Shot.FOV;
 				TArray<FColor> Frames[2];
 				for (int32 Mode = 0; Mode < 2; ++Mode)
 				{
-					for (auto* MID : Materials) MID->SetScalarParameterValue(TEXT("OutdoorStudy"), Mode ? 3.f : 0.f);
-					for (auto* Mesh : Branches) Mesh->SetVisibility(Mode != 0);
-					TestTrue(TEXT("Captures the same stock tree from a fixed camera"), Save(
-						FString::Printf(TEXT("Tree-%s-%s"), Shot.Name, Mode ? TEXT("After") : TEXT("Before")),
+					if (bCrownCapture)
+					{
+						for (auto* Mesh : Branches)
+							if (Mesh->GetProcMeshSection(2)) Mesh->SetMeshSectionVisible(2, Mode != 0);
+					}
+					else
+					{
+						for (auto* MID : Materials) MID->SetScalarParameterValue(TEXT("OutdoorStudy"), Mode ? 3.f : 0.f);
+						for (auto* Mesh : Branches) Mesh->SetVisibility(Mode != 0);
+					}
+					TestTrue(TEXT("Captures the same tree from a fixed camera"), Save(
+						FString::Printf(TEXT("%s-%s-%s"), bCrownCapture ? TEXT("Crown") : TEXT("Tree"),
+							Shot.Name, Mode ? TEXT("After") : TEXT("Before")),
 						Shot.Eye, Shot.Focus, &Frames[Mode]));
 				}
 				int32 Changed = 0;
 				for (int32 Index = 0; Index < FMath::Min(Frames[0].Num(), Frames[1].Num()); ++Index)
 					if (FMath::Abs(int32(Frames[0][Index].G) - Frames[1][Index].G) > 9) ++Changed;
 				AddInfo(FString::Printf(TEXT("A1A3 tree %s changed %d pixels"), Shot.Name, Changed));
-				TestTrue(TEXT("The matched tree view has visible changes"), Changed > 1400);
+				TestTrue(TEXT("The matched tree view has visible changes"), Changed > (bCrownCapture ? 500 : 1400));
 			}
 			for (const auto& Draw : StockDraws)
 				TestEqual(TEXT("The stock instanced tree stays in place"), Draw.Key->GetInstanceCount(), Draw.Value);
 			if (FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorTreeWindCapture")))
 			{
-				Camera->FOVAngle = Shots[1].FOV;
+				const auto& WindShot = bCrownCapture ? CrownShots[0] : Shots[1];
+				Camera->FOVAngle = WindShot.FOV;
 				TArray<FColor> Start, Gust;
 				constexpr int32 Frames = 24;
 				for (int32 Frame = 0; Frame < Frames; ++Frame)
 				{
 					CanopyWind->SetScalarParameterValue(TEXT("OutdoorWindPreviewTime"), Frame / 12.f);
-					TestTrue(TEXT("Captures the same canopy in motion"), Save(FString::Printf(TEXT("Tree-Wind-%02d"), Frame),
-						Shots[1].Eye, Shots[1].Focus, Frame == 0 ? &Start : Frame == Frames / 2 ? &Gust : nullptr));
+					TestTrue(TEXT("Captures the same canopy in motion"), Save(
+						FString::Printf(TEXT("%s-Wind-%02d"), bCrownCapture ? TEXT("Crown") : TEXT("Tree"), Frame),
+						WindShot.Eye, WindShot.Focus, Frame == 0 ? &Start : Frame == Frames / 2 ? &Gust : nullptr));
 				}
 				int32 Moved = 0;
 				for (int32 Index = 0; Index < FMath::Min(Start.Num(), Gust.Num()); ++Index)

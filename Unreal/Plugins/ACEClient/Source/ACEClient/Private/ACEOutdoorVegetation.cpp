@@ -1374,7 +1374,9 @@ void ACEOutdoorVegetation::AddTreeBranches(AACELandblockActor& Block, const FTra
 	const float S = Block.WorldScale;
 	const FVector Location = Tree.GetLocation();
 	FRandomStream Random{int32(HashCombineFast(Block.LandblockId, GetTypeHash(Location)))};
-	FCoverMesh Boughs, Needles;
+	FCoverMesh Boughs, Needles, CrownNeedles;
+	struct FUpperLimb { FVector Root; FVector Tip; FLinearColor Color; double Level; };
+	TArray<FUpperLimb, TInlineAllocator<20>> UpperLimbs;
 	const FVector Up = FVector::UpVector;
 	auto AddBough = [&](const FVector& Root, const FVector& Tip, double Width)
 	{
@@ -1404,26 +1406,26 @@ void ACEOutdoorVegetation::AddTreeBranches(AACELandblockActor& Block, const FTra
 	// Stock 02000258 tapers from a wide skirt near 5 AC meters to an upright crown.
 	// Each needle has a triangular cross-section and a pointed tip. The several
 	// levels of side shoots fill the canopy in depth and break up its outline.
-	auto AddNeedle = [&](const FVector& Base, const FVector& Shoot, const FVector& Seat, const FLinearColor& Pigment,
+	auto AddNeedle = [&](FCoverMesh& Foliage, const FVector& Base, const FVector& Shoot, const FVector& Seat, const FLinearColor& Pigment,
 		double Length, double Radius, double Flex)
 	{
 		const FVector Across = FVector::CrossProduct(Shoot, Up).GetSafeNormal();
 		const FVector Above = FVector::CrossProduct(Across, Shoot);
 		const FVector Shoulder = Base + Shoot * (.12 * Length);
 		const FVector Tip = Base + Shoot * Length - Up * (.13 * Length);
-		const int32 I = Needles.Positions.Num();
+		const int32 I = Foliage.Positions.Num();
 		for (int32 Side = 0; Side < 3; ++Side)
 		{
 			const double Ring = UE_TWO_PI * Side / 3.;
 			const FVector Out = FMath::Cos(Ring) * Across + FMath::Sin(Ring) * Above;
 			const FVector P = Shoulder + Out * Radius;
 			const FVector N = (Up + Out * .44).GetSafeNormal();
-			Needles.Add(P, N, Pigment * float(.85 + .13 * FMath::Sin(Ring)), Flex + .07, {},
+			Foliage.Add(P, N, Pigment * float(.85 + .13 * FMath::Sin(Ring)), Flex + .07, {},
 				FVector2D(Tree.TransformVector(Seat - P)));
-			Needles.Indices.Append({I + Side, I + (Side + 1) % 3, I + 3});
+			Foliage.Indices.Append({I + Side, I + (Side + 1) % 3, I + 3});
 		}
-		Needles.Indices.Append({I + 2, I + 1, I});
-		Needles.Add(Tip, (Up + Above * .22).GetSafeNormal(), Pigment * 1.12f, Flex + .29, {},
+		Foliage.Indices.Append({I + 2, I + 1, I});
+		Foliage.Add(Tip, (Up + Above * .22).GetSafeNormal(), Pigment * 1.12f, Flex + .29, {},
 			FVector2D(Tree.TransformVector(Seat - Tip)));
 	};
 	constexpr int32 Tiers = 11;
@@ -1444,6 +1446,7 @@ void ACEOutdoorVegetation::AddTreeBranches(AACELandblockActor& Block, const FTra
 			AddBough(Root, Tip, S * FMath::Lerp(.145, .025, Crown));
 			const FLinearColor Green = FMath::Lerp(FLinearColor(.028f, .066f, .025f),
 				FLinearColor(.097f, .145f, .048f), Random.FRand());
+			if (Tier >= 7) UpperLimbs.Add({Root, Tip, Green, Crown});
 			const int32 Sprays = Tier < 5 ? 12 : Tier < 8 ? 9 : 6;
 			for (int32 Spray = 0; Spray < Sprays; ++Spray)
 			{
@@ -1474,7 +1477,7 @@ void ACEOutdoorVegetation::AddTreeBranches(AACELandblockActor& Block, const FTra
 						const FVector Shoot = (Drift * Random.FRandRange(.61f, 1.07f) + Spread).GetSafeNormal();
 						const FVector Base = OnTwig + Drift * (S * TuftSize * AlongShoot * .40);
 						const double Length = S * TuftSize * Random.FRandRange(.30f, .73f) * (1.17 - .49 * AlongShoot);
-						AddNeedle(Base, Shoot, OnTwig, Pigment, Length,
+						AddNeedle(Needles, Base, Shoot, OnTwig, Pigment, Length,
 							S * TuftSize * Random.FRandRange(.021f, .046f), Flex + .11 * AlongShoot);
 					}
 				}
@@ -1505,12 +1508,63 @@ void ACEOutdoorVegetation::AddTreeBranches(AACELandblockActor& Block, const FTra
 						const FVector Spread = Across * FMath::Cos(Heading) + CrownSide * FMath::Sin(Heading);
 						const FVector Sprig = (Axis * .61 + Spread).GetSafeNormal();
 						const FVector Base = OnShoot + Spread * (S * Random.FRandRange(.025f, .18f));
-						AddNeedle(Base, Sprig, OnShoot, DarkGreen, S * Random.FRandRange(.26f, .51f) *
+						AddNeedle(Needles, Base, Sprig, OnShoot, DarkGreen, S * Random.FRandRange(.26f, .51f) *
 							FMath::Lerp(1.14, .81, Crown), S * Random.FRandRange(.014f, .033f), .13 + .23 * Travel);
 					}
 				}
 			}
 		}
+	}
+
+	// The crown has shorter, upright shoots that overlap at the center and
+	// taper to the leader. A separate stream preserves the existing lower tree.
+	FRandomStream CrownRandom{int32(HashCombineFast(GetTypeHash(Location), 0xc7a41d25u))};
+	auto AddCrownShoot = [&](const FVector& Fork, const FVector& Direction, double Reach, double Size,
+		const FLinearColor& Color)
+	{
+		const FVector Side = FVector::CrossProduct(Direction, Up).GetSafeNormal();
+		const FVector Across = FVector::CrossProduct(Side, Direction).GetSafeNormal();
+		AddNeedle(CrownNeedles, Fork, Direction, Fork, FLinearColor(.071f, .046f, .024f), Reach, .013 * S, .07);
+		for (int32 Whorl = 0; Whorl < 6; ++Whorl)
+		{
+			const double Along = .13 + Whorl * .147;
+			const FVector Seat = Fork + Direction * (Reach * Along);
+			const double StartAngle = CrownRandom.FRandRange(0.f, float(UE_TWO_PI));
+			const FLinearColor Pigment = Color * CrownRandom.FRandRange(.77f, 1.30f);
+			for (int32 Needle = 0; Needle < 10; ++Needle)
+			{
+				const double Angle = StartAngle + Needle * 2.39996;
+				const FVector Spread = Side * FMath::Cos(Angle) + Across * FMath::Sin(Angle);
+				const FVector Axis = (Direction * CrownRandom.FRandRange(.44f, .80f) + Spread).GetSafeNormal();
+				const double Length = S * Size * (1.15 - .43 * Along) * CrownRandom.FRandRange(.25f, .48f);
+				AddNeedle(CrownNeedles, Seat + Spread * (S * Size * .032), Axis, Seat, Pigment, Length,
+					S * Size * CrownRandom.FRandRange(.011f, .023f), .15 + .27 * Along);
+			}
+		}
+	};
+	for (const auto& Limb : UpperLimbs)
+	{
+		const FVector Along = (Limb.Tip - Limb.Root).GetSafeNormal2D();
+		const FVector Side(-Along.Y, Along.X, 0.);
+		const double Maturity = FMath::Clamp((Limb.Level - .7) / .3, 0., 1.);
+		for (int32 Sprig = 0; Sprig < 5; ++Sprig)
+		{
+			const double Place = FMath::Lerp(.17, .86, (Sprig + CrownRandom.FRandRange(.04f, .66f)) / 5.);
+			const FVector Seat = FMath::Lerp(Limb.Root, Limb.Tip, Place);
+			const FVector Direction = (Along * (.70 + .18 * Place) + Side * CrownRandom.FRandRange(-.78f, .78f) +
+				Up * CrownRandom.FRandRange(.49f, 1.28f)).GetSafeNormal();
+			const double Reach = S * FMath::Lerp(1.22, .45, Maturity) * CrownRandom.FRandRange(.72f, 1.13f);
+			AddCrownShoot(Seat, Direction, Reach, FMath::Lerp(1.0, .63, Maturity), Limb.Color);
+		}
+	}
+	const FLinearColor TipGreen(.060f, .109f, .037f);
+	for (int32 Sprig = 0; Sprig < 9; ++Sprig)
+	{
+		const double T = double(Sprig) / 8.;
+		const double Angle = Sprig * 2.39996 + CrownRandom.FRandRange(-.2f, .2f);
+		const FVector Direction(.49 * FMath::Cos(Angle), .49 * FMath::Sin(Angle), 1.);
+		const FVector Seat = Up * S * FMath::Lerp(20.21, 21.96, T);
+		AddCrownShoot(Seat, Direction.GetSafeNormal(), S * FMath::Lerp(.85, .33, T), FMath::Lerp(.83, .53, T), TipGreen);
 	}
 
 	auto* Mesh = NewObject<UProceduralMeshComponent>(&Block, NAME_None, RF_Transient);
@@ -1524,9 +1578,12 @@ void ACEOutdoorVegetation::AddTreeBranches(AACELandblockActor& Block, const FTra
 	Mesh->SetCullDistance(69.f * S);
 	Mesh->SetMaterial(0, GetCoverMaterial(false));
 	Mesh->SetMaterial(1, GetCoverMaterial(true));
+	Mesh->SetMaterial(2, Mesh->GetMaterial(1));
 	Mesh->CreateMeshSection_LinearColor(0, Boughs.Positions, Boughs.Indices, Boughs.Normals, {}, Boughs.Colors, {}, false, false);
 	Mesh->CreateMeshSection_LinearColor(1, Needles.Positions, Needles.Indices, Needles.Normals, {}, Needles.RootOffsets,
 		{}, {}, Needles.Colors, {}, false, false);
+	Mesh->CreateMeshSection_LinearColor(2, CrownNeedles.Positions, CrownNeedles.Indices, CrownNeedles.Normals,
+		{}, CrownNeedles.RootOffsets, {}, {}, CrownNeedles.Colors, {}, false, false);
 	Mesh->RegisterComponent();
 }
 
