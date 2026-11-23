@@ -11,6 +11,7 @@
 #include "MaterialShared.h"
 #include "ProceduralMeshComponent.h"
 #include "RenderUtils.h"
+#include "SceneInterface.h"
 
 #if WITH_EDITORONLY_DATA
 #include "Materials/MaterialExpressionConstant.h"
@@ -640,7 +641,9 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 	if (!GroundCoverMaterial) return;
 	if (!bCapture)
 	{
-		const FMaterialResource* Resource = GroundCoverMaterial->GetMaterialResource(GMaxRHIShaderPlatform);
+		const FSceneInterface* Scene = GetWorld() ? GetWorld()->Scene : nullptr;
+		const FMaterialResource* Resource = GroundCoverMaterial->GetMaterialResource(
+			Scene ? Scene->GetShaderPlatform() : GMaxRHIShaderPlatform);
 		if (!Resource || !Resource->HasValidGameThreadShaderMap()) return;
 	}
 	const auto* Land = DatSubsystem->FindLandblockMesh(Block->LandblockId);

@@ -224,17 +224,25 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 					if (bGrassBudgetCheck)
 					{
 						if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
-						ACEOutdoorVegetation::Clear(*Block);
-						ACEOutdoorVegetation::Attach(*Block, *Dat);
-						auto* Vegetation = Block->FindComponentByClass<UACEOutdoorVegetationComponent>();
+						Camera->SetWorldLocationAndRotation(EyeWorld, (FocusWorld - EyeWorld).Rotation());
+						World->SendAllEndOfFrameUpdates();
+						Camera->CaptureScene();
+						FlushRenderingCommands();
+						if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+						auto* GameplayBlock = World->SpawnActor<AACELandblockActor>();
+						if (!TestTrue(TEXT("Loads a fresh landblock for gameplay streaming"), GameplayBlock->LoadLandblock(Id, 100.f, false)))
+							return false;
+						ACEOutdoorVegetation::Attach(*GameplayBlock, *Dat);
+						auto* Vegetation = GameplayBlock->FindComponentByClass<UACEOutdoorVegetationComponent>();
 						if (!TestNotNull(TEXT("Attaches gameplay vegetation streaming"), Vegetation)) return false;
 						for (int32 Frame = 0; Frame < 64; ++Frame)
 						{
 							++GFrameCounter;
+							World->Tick(LEVELTICK_All, 1.f / 60.f);
 							Vegetation->UpdateForView(EyeWorld, 1);
 						}
 						int32 StreamedTriangles = 0;
-						for (auto* Mesh : TInlineComponentArray<UProceduralMeshComponent*>(Block))
+						for (auto* Mesh : TInlineComponentArray<UProceduralMeshComponent*>(GameplayBlock))
 							if (Mesh->ComponentHasTag(TEXT("ACEOutdoorGroundVegetation")))
 								if (const auto* Section = Mesh->GetProcMeshSection(0))
 									StreamedTriangles += Section->ProcIndexBuffer.Num() / 3;
