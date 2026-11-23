@@ -1225,13 +1225,28 @@ UInstancedStaticMeshComponent* AACELandblockActor::GetOrCreateSceneryHism(
 	{
 		// Override the display materials of these instances only. Their static mesh
 		// and its authored body setup remain shared with the stock path.
+		const bool bBroadleaf = SetupId == ACEOutdoorStudy::BroadleafSetup;
+		// The broadleaf trunk also uses a clip map. Fade only the separate
+		// leaf-card surface so the new forks stay attached to the stock trunk.
+		constexpr uint32 BroadleafCanopySurface = 0x08000001u;
+		const auto* LeafClamp = bBroadleaf ? Dat->GetOrCreateOutdoorLitMaterial(BroadleafCanopySurface, false) : nullptr;
+		const auto* LeafWrap = bBroadleaf ? Dat->GetOrCreateOutdoorLitMaterial(BroadleafCanopySurface, true) : nullptr;
 		for (int32 Slot = 0; Slot < Hism->GetNumMaterials(); ++Slot)
 		{
 			auto* Source = Hism->GetMaterial(Slot);
 			float Enabled = 0.f;
 			if (!Source || !Source->GetScalarParameterValue(TEXT("OutdoorStudy"), Enabled)) continue;
+			if (bBroadleaf && Source != LeafClamp && Source != LeafWrap) continue;
 			auto* Study = UMaterialInstanceDynamic::Create(Source->GetMaterial(), Hism);
 			Study->CopyMaterialUniformParameters(Source);
+			if (bBroadleaf)
+			{
+				// Keep the authored alpha texture for shadows and distant views.
+				UTexture* FoliagePaint = nullptr;
+				if (!Source->GetTextureParameterValue(TEXT("ACETexture"), FoliagePaint) || !FoliagePaint)
+					continue;
+				Study->SetTextureParameterValue(TEXT("ACETexture"), FoliagePaint);
+			}
 			Study->SetScalarParameterValue(TEXT("OutdoorStudy"), bRefinedTree ? 3.f : 2.f);
 			Hism->SetMaterial(Slot, Study);
 		}

@@ -489,7 +489,7 @@ namespace
 		for (const auto& Tree : Trees)
 		{
 			// Only confirmed stock canopy assets shed litter.
-			const bool bBroadleaf = Tree.SetupId == 0x02000246u;
+			const bool bBroadleaf = Tree.SetupId == ACEOutdoorStudy::BroadleafSetup;
 			if (!bBroadleaf && Tree.SetupId != ACEOutdoorStudy::TreeSetup && Tree.SetupId != 0x020002D3u &&
 				Tree.SetupId != 0x020002D8u && Tree.SetupId != 0x020002D9u) continue;
 			if (Mesh.Indices.Num() > 45000) break;
@@ -1371,19 +1371,46 @@ void ACEOutdoorVegetation::SetEnabled(AACELandblockActor& Block, bool bEnabled)
 void ACEOutdoorVegetation::AddTreeBranches(AACELandblockActor& Block, uint32 SetupId, const FTransform& Tree)
 {
 	const auto* Profile = ACEOutdoorStudy::ConiferProfile(SetupId);
-	if (!WITH_EDITOR || !Profile) return;
+	const bool bBroadleaf = SetupId == ACEOutdoorStudy::BroadleafSetup;
+	if (!WITH_EDITOR || (!Profile && !bBroadleaf)) return;
 	const bool bFullDetail = SetupId == ACEOutdoorStudy::TreeSetup && Block.LandblockId == ACEOutdoorStudy::TreeStudyBlock;
+	const bool bTallConifer = Profile && Profile->CrownTop >= 29.;
 	const float S = Block.WorldScale;
 	const FVector Location = Tree.GetLocation();
-	const double ZScale = (Profile->CrownTop - Profile->CrownBase) / (22.22 - 4.15);
-	const double CrownOffset = Profile->CrownBase - 4.15 * ZScale;
 	FTransform CrownTransform = Tree;
-	CrownTransform.SetLocation(Tree.TransformPosition(FVector(0., 0., S * CrownOffset)));
-	CrownTransform.SetScale3D(Tree.GetScale3D() * FVector(Profile->WidthScale, Profile->WidthScale, ZScale));
+	if (Profile)
+	{
+		const double ZScale = (Profile->CrownTop - Profile->CrownBase) / (22.22 - 4.15);
+		const double CrownOffset = Profile->CrownBase - 4.15 * ZScale;
+		CrownTransform.SetLocation(Tree.TransformPosition(FVector(0., 0., S * CrownOffset)));
+		CrownTransform.SetScale3D(Tree.GetScale3D() * FVector(Profile->WidthScale, Profile->WidthScale, ZScale));
+	}
 	const double NeedleWidth = bFullDetail ? 1. : 2.15;
 	const double NeedleLength = bFullDetail ? 1. : 1.55;
 	FRandomStream Random{int32(HashCombineFast(Block.LandblockId, GetTypeHash(Location)))};
 	FCoverMesh Boughs, Needles, CrownNeedles;
+	auto RegisterCanopy = [&]
+	{
+		auto* Mesh = NewObject<UProceduralMeshComponent>(&Block, NAME_None, RF_Transient);
+		Mesh->ComponentTags.Add(TreeBranchesTag);
+		if (bBroadleaf) Mesh->ComponentTags.Add(TEXT("ACEOutdoorBroadleaf"));
+		Mesh->SetupAttachment(Block.GetRootComponent());
+		Mesh->SetRelativeTransform(CrownTransform);
+		Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Mesh->SetGenerateOverlapEvents(false);
+		Mesh->SetCanEverAffectNavigation(false);
+		Mesh->SetCastShadow(false);
+		Mesh->SetCullDistance(69.f * S);
+		Mesh->SetMaterial(0, GetCoverMaterial(false));
+		Mesh->SetMaterial(1, GetCoverMaterial(true));
+		Mesh->SetMaterial(2, Mesh->GetMaterial(1));
+		Mesh->CreateMeshSection_LinearColor(0, Boughs.Positions, Boughs.Indices, Boughs.Normals, {}, Boughs.Colors, {}, false, false);
+		Mesh->CreateMeshSection_LinearColor(1, Needles.Positions, Needles.Indices, Needles.Normals,
+			Needles.UVs, Needles.RootOffsets, {}, {}, Needles.Colors, {}, false, false);
+		Mesh->CreateMeshSection_LinearColor(2, CrownNeedles.Positions, CrownNeedles.Indices, CrownNeedles.Normals,
+			CrownNeedles.UVs, CrownNeedles.RootOffsets, {}, {}, CrownNeedles.Colors, {}, false, false);
+		Mesh->RegisterComponent();
+	};
 	struct FUpperLimb { FVector Root; FVector Tip; FLinearColor Color; double Level; };
 	TArray<FUpperLimb, TInlineAllocator<20>> UpperLimbs;
 	const FVector Up = FVector::UpVector;
@@ -1412,6 +1439,49 @@ void ACEOutdoorVegetation::AddTreeBranches(AACELandblockActor& Block, uint32 Set
 			}
 		}
 	};
+	if (bBroadleaf)
+	{
+		// Rounded crowns grow on staggered forks anchored to the existing trunk.
+		const double Twist = Random.FRandRange(0.f, float(UE_TWO_PI));
+		for (int32 Limb = 0; Limb < 8; ++Limb)
+		{
+			const double Heading = Twist + Limb * 2.399963;
+			const FVector Radial(FMath::Cos(Heading), FMath::Sin(Heading), 0.);
+			const FVector Tangent(-Radial.Y, Radial.X, 0.);
+			const double Tier = Limb / 7.;
+			const FVector Fork = Up * (S * FMath::Lerp(1.45, 3.03, Tier));
+			const FVector Knuckle = Fork + S * (Radial * FMath::Lerp(1.12, .47, Tier) + Up * 1.18);
+			AddBough(Fork, Knuckle, S * FMath::Lerp(.12, .075, Tier));
+			for (int32 Shoot = 0; Shoot < 6; ++Shoot)
+			{
+				const double Fan = Shoot / 5.;
+				const FVector Bud = Knuckle + S * (Radial * Random.FRandRange(.32f, 1.12f) +
+					Tangent * ((Fan - .5) * 1.85) + Up * Random.FRandRange(.36f, 1.40f));
+				AddBough(Knuckle, Bud, .035 * S);
+				const FLinearColor Green = FMath::Lerp(FLinearColor(.043f, .105f, .028f),
+					FLinearColor(.142f, .213f, .071f), Random.FRand());
+				FCoverMesh& Leaves = Limb < 4 ? Needles : CrownNeedles;
+				for (int32 Leaf = 0; Leaf < 43; ++Leaf)
+				{
+					const FVector Offset = Random.VRand() * (S * Random.FRandRange(.12f, .89f));
+					const FVector LeafRoot = Bud + Offset;
+					const FVector Axis = (Random.VRand() + Up * -.17).GetSafeNormal();
+					const FVector Normal = FVector::VectorPlaneProject(Up + Random.VRand() * .57, Axis).GetSafeNormal();
+					const double Size = S * Random.FRandRange(.18f, .34f);
+					const int32 First = Leaves.Positions.Num();
+					AddRoundedLeaf(Leaves, LeafRoot, Axis, Normal, Size, .31 * Size, .105 * Size,
+						Green * Random.FRandRange(.72f, 1.26f), .16f);
+					for (int32 Vertex = First; Vertex < Leaves.Positions.Num(); ++Vertex)
+					{
+						Leaves.Colors[Vertex].A = FMath::Lerp(.26f, .74f, float(Leaves.UVs[Vertex].Y));
+						Leaves.RootOffsets[Vertex] = FVector2D(Tree.TransformVector(Bud - Leaves.Positions[Vertex]));
+					}
+				}
+			}
+		}
+		RegisterCanopy();
+		return;
+	}
 	// Stock 02000258 tapers from a wide skirt near 5 AC meters to an upright crown.
 	// Each needle has a triangular cross-section and a pointed tip. The several
 	// levels of side shoots fill the canopy in depth and break up its outline.
@@ -1449,7 +1519,10 @@ void ACEOutdoorVegetation::AddTreeBranches(AACELandblockActor& Block, uint32 Set
 	{
 		const double Crown = double(Tier) / (Tiers - 1);
 		const double Height = FMath::Lerp(4.15, 21.55, Crown);
-		const double Reach = FMath::Lerp(6.75, .58, FMath::Pow(Crown, .88));
+		// Tall stock pines carry a wider skirt and keep more width through
+		// the lower-middle tiers than the pilot conifer.
+		const double Reach = bTallConifer ? FMath::Lerp(8.5, .39, FMath::Pow(Crown, 1.27)) :
+			FMath::Lerp(6.75, .58, FMath::Pow(Crown, .88));
 		const int32 Whorl = bFullDetail ? (Tier < 5 ? 6 : Tier < 8 ? 5 : 4) : 4;
 		for (int32 Bough = 0; Bough < Whorl; ++Bough)
 		{
@@ -1463,7 +1536,8 @@ void ACEOutdoorVegetation::AddTreeBranches(AACELandblockActor& Block, uint32 Set
 			const FLinearColor Green = FMath::Lerp(FLinearColor(.028f, .066f, .025f),
 				FLinearColor(.097f, .145f, .048f), Random.FRand()) * Profile->NeedleTint;
 			if (Crown >= .7) UpperLimbs.Add({Root, Tip, Green, Crown});
-			const int32 Sprays = bFullDetail ? (Tier < 5 ? 12 : Tier < 8 ? 9 : 6) : (Crown < .45 ? 7 : 5);
+			const int32 Sprays = bFullDetail ? (Tier < 5 ? 12 : Tier < 8 ? 9 : 6) :
+				(Crown < .57 ? (bTallConifer ? 9 : 7) : 5);
 			for (int32 Spray = 0; Spray < Sprays; ++Spray)
 			{
 				const double T = FMath::Lerp(.19, .98, double(Spray) / (Sprays - 1));
@@ -1473,7 +1547,7 @@ void ACEOutdoorVegetation::AddTreeBranches(AACELandblockActor& Block, uint32 Set
 					Up * Random.FRandRange(-.49f, .70f));
 				if (Spray < 8) AddBough(Seat, End, S * FMath::Lerp(.041, .014, Crown));
 				const FVector Fan(-Angle.Y, Angle.X, 0.);
-				const int32 Tufts = bFullDetail ? (Tier < 6 ? 4 : 3) : 2;
+				const int32 Tufts = bFullDetail ? (Tier < 6 ? 4 : 3) : (bTallConifer && Crown < .64 ? 3 : 2);
 				for (int32 Tuft = 0; Tuft < Tufts; ++Tuft)
 				{
 					const double AlongSpray = FMath::Lerp(.18, .98, (Tuft + .19 + Random.FRandRange(0.f, .46f)) / Tufts);
@@ -1502,12 +1576,13 @@ void ACEOutdoorVegetation::AddTreeBranches(AACELandblockActor& Block, uint32 Set
 			const int32 Shoots = bFullDetail ? 3 : 2;
 			for (int32 ShootIndex = 0; ShootIndex < Shoots; ++ShootIndex)
 			{
-				const double T = .20 + .16 * ShootIndex;
+				const double T = bTallConifer ? .37 + .28 * ShootIndex : .20 + .16 * ShootIndex;
 				const FVector Fork = FMath::Lerp(Root, Tip, T);
 				const double Angle = (ShootIndex - (Shoots - 1) * .5) * .67;
 				const FVector Axis = (Along * FMath::Cos(Angle) + Side * FMath::Sin(Angle) +
-					Up * FMath::Lerp(.91, .70, Crown)).GetSafeNormal();
-				const double HeightGain = FMath::Lerp(1.78, .88, Crown) * Random.FRandRange(.78f, 1.22f);
+					Up * (bTallConifer && ShootIndex == 1 ? .31 : FMath::Lerp(.91, .70, Crown))).GetSafeNormal();
+				const double HeightGain = FMath::Lerp(1.78, .88, Crown) * Random.FRandRange(.78f, 1.22f) *
+					(bTallConifer ? 1.24 : 1.);
 				const FVector End = Fork + Axis * (S * HeightGain);
 				AddBough(Fork, End, S * FMath::Lerp(.035, .015, Crown));
 				const int32 Clusters = bFullDetail ? 6 : 4;
@@ -1588,24 +1663,7 @@ void ACEOutdoorVegetation::AddTreeBranches(AACELandblockActor& Block, uint32 Set
 		AddCrownShoot(Seat, Direction.GetSafeNormal(), S * FMath::Lerp(.85, .33, T), FMath::Lerp(.83, .53, T), TipGreen);
 	}
 
-	auto* Mesh = NewObject<UProceduralMeshComponent>(&Block, NAME_None, RF_Transient);
-	Mesh->ComponentTags.Add(TreeBranchesTag);
-	Mesh->SetupAttachment(Block.GetRootComponent());
-	Mesh->SetRelativeTransform(CrownTransform);
-	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	Mesh->SetGenerateOverlapEvents(false);
-	Mesh->SetCanEverAffectNavigation(false);
-	Mesh->SetCastShadow(false);
-	Mesh->SetCullDistance(69.f * S);
-	Mesh->SetMaterial(0, GetCoverMaterial(false));
-	Mesh->SetMaterial(1, GetCoverMaterial(true));
-	Mesh->SetMaterial(2, Mesh->GetMaterial(1));
-	Mesh->CreateMeshSection_LinearColor(0, Boughs.Positions, Boughs.Indices, Boughs.Normals, {}, Boughs.Colors, {}, false, false);
-	Mesh->CreateMeshSection_LinearColor(1, Needles.Positions, Needles.Indices, Needles.Normals, {}, Needles.RootOffsets,
-		{}, {}, Needles.Colors, {}, false, false);
-	Mesh->CreateMeshSection_LinearColor(2, CrownNeedles.Positions, CrownNeedles.Indices, CrownNeedles.Normals,
-		{}, CrownNeedles.RootOffsets, {}, {}, CrownNeedles.Colors, {}, false, false);
-	Mesh->RegisterComponent();
+	RegisterCanopy();
 }
 
 void ACEOutdoorVegetation::BuildForView(AACELandblockActor& Block, UACEDatSubsystem& Dat, const FVector& ViewerWorld)

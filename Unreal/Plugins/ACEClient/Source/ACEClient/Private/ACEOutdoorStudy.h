@@ -6,6 +6,7 @@
 namespace ACEOutdoorStudy
 {
 	inline constexpr uint32 TreeSetup = 0x02000258u; // Stock Hoshino tree.
+	inline constexpr uint32 BroadleafSetup = 0x02000246u;
 	inline constexpr uint32 TreeStudyBlock = 0xA1A30000u;
 	inline constexpr uint32 DefaultBlock = 0x4BE30000u;
 	inline constexpr uint32 FauxWaterBlock = 0x0D070000u;
@@ -77,7 +78,7 @@ namespace ACEOutdoorStudy
 		return IsTreeRefinement() &&
 			FMath::Abs(int32(Landblock >> 24) - int32(TreeStudyBlock >> 24)) <= 1 &&
 			FMath::Abs(int32((Landblock >> 16) & 0xFF) - int32((TreeStudyBlock >> 16) & 0xFF)) <= 1 &&
-			ConiferProfile(Setup);
+			(ConiferProfile(Setup) || Setup == BroadleafSetup);
 	}
 
 	inline uint32 Block()

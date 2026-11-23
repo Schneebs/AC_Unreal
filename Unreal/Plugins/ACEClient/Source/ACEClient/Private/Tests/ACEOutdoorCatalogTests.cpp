@@ -201,9 +201,21 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 			if (!TestTrue(TEXT("Captures either the full outdoor pass or the stock scene"),
 				bEnhanced == ACEOutdoorStudy::IsGroundStudy() && bEnhanced == ACEOutdoorStudy::IsWaterDepthStudy())) return false;
 
-			int32 ExpectedConifers = 0, RefinedCanopies = 0;
+			int32 ExpectedConifers = 0, RefinedConifers = 0;
+			int32 ExpectedBroadleaf = 0, RefinedBroadleaf = 0;
 			UMaterialInstanceDynamic* Wind = nullptr;
 			TSet<uint32> LoadedConiferTypes;
+			TSet<UTexture*> BroadleafPaint;
+			if (bEnhanced)
+			{
+				for (bool bWrap : {false, true})
+				{
+					UTexture* Paint = nullptr;
+					const auto* Stock = Dat->GetOrCreateOutdoorLitMaterial(0x08000001u, bWrap);
+					if (Stock && Stock->GetTextureParameterValue(TEXT("ACETexture"), Paint) && Paint)
+						BroadleafPaint.Add(Paint);
+				}
+			}
 			for (auto* Block : Blocks)
 			{
 				for (auto* Instances : TInlineComponentArray<UInstancedStaticMeshComponent*>(Block))
@@ -211,27 +223,47 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 					const FString Name = Instances->GetName();
 					if (!Name.StartsWith(TEXT("SceneryISM_"))) continue;
 					const uint32 Setup = FCString::Strtoui64(*Name.Mid(11, 8), nullptr, 16);
-					if (!ACEOutdoorStudy::ConiferProfile(Setup)) continue;
-					LoadedConiferTypes.Add(Setup);
-					ExpectedConifers += Instances->GetInstanceCount();
+					if (Setup == ACEOutdoorStudy::BroadleafSetup)
+					{
+						ExpectedBroadleaf += Instances->GetInstanceCount();
+					}
+					else
+					{
+						if (!ACEOutdoorStudy::ConiferProfile(Setup)) continue;
+						LoadedConiferTypes.Add(Setup);
+						ExpectedConifers += Instances->GetInstanceCount();
+					}
 					if (bEnhanced)
 					{
-						float Study = 0.f;
-						TestTrue(TEXT("The conifer uses the bark and foliage treatment"),
-							Instances->GetMaterial(0) &&
-							Instances->GetMaterial(0)->GetScalarParameterValue(TEXT("OutdoorStudy"), Study) && Study == 3.f);
+						bool bFadesCards = false;
+						for (int32 Slot = 0; Slot < Instances->GetNumMaterials(); ++Slot)
+						{
+							float Study = 0.f;
+							const auto* Material = Instances->GetMaterial(Slot);
+							if (!Material || !Material->GetScalarParameterValue(TEXT("OutdoorStudy"), Study) || Study != 3.f)
+								continue;
+							bFadesCards = true;
+							if (Setup == ACEOutdoorStudy::BroadleafSetup)
+							{
+								UTexture* Paint = nullptr;
+								TestTrue(TEXT("The broadleaf fade is scoped to its authored leaf texture"),
+									Material->GetTextureParameterValue(TEXT("ACETexture"), Paint) && BroadleafPaint.Contains(Paint));
+							}
+						}
+						TestTrue(TEXT("The tree fades the stock foliage cards at close distance"), bFadesCards);
 					}
 				}
 				for (auto* Mesh : TInlineComponentArray<UProceduralMeshComponent*>(Block))
 				{
 					if (!Mesh->ComponentHasTag(TEXT("ACEOutdoorTreeBranches"))) continue;
-					++RefinedCanopies;
+					if (Mesh->ComponentHasTag(TEXT("ACEOutdoorBroadleaf"))) ++RefinedBroadleaf;
+					else ++RefinedConifers;
 					const auto* Branch = Mesh->GetProcMeshSection(0);
-					const auto* Needles = Mesh->GetProcMeshSection(1);
+					const auto* Foliage = Mesh->GetProcMeshSection(1);
 					const auto* Crown = Mesh->GetProcMeshSection(2);
 					TestTrue(TEXT("Each tree adds branches and a full, flexible crown without collision"),
 						Mesh->GetCollisionEnabled() == ECollisionEnabled::NoCollision &&
-						Branch && !Branch->ProcIndexBuffer.IsEmpty() && Needles && !Needles->ProcIndexBuffer.IsEmpty() &&
+						Branch && !Branch->ProcIndexBuffer.IsEmpty() && Foliage && !Foliage->ProcIndexBuffer.IsEmpty() &&
 						Crown && Crown->ProcVertexBuffer.ContainsByPredicate([](const auto& V) { return V.Color.A >= 128; }));
 					if (!Wind && Mesh->GetMaterial(1))
 					{
@@ -246,10 +278,15 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 				}
 			}
 			AddInfo(FString::Printf(TEXT("A1A3 hillside: %d stock conifers across %d models; %d enhanced crowns"),
-				ExpectedConifers, LoadedConiferTypes.Num(), RefinedCanopies));
+				ExpectedConifers, LoadedConiferTypes.Num(), RefinedConifers));
+			AddInfo(FString::Printf(TEXT("A1A3 hillside: %d stock broadleaf placements; %d enhanced leaf crowns"),
+				ExpectedBroadleaf, RefinedBroadleaf));
 			TestTrue(TEXT("The region covers several authored conifer models"), LoadedConiferTypes.Num() >= 5);
 			TestEqual(TEXT("A complete display-only canopy for each eligible conifer with the pass enabled"),
-				RefinedCanopies, bEnhanced ? ExpectedConifers : 0);
+				RefinedConifers, bEnhanced ? ExpectedConifers : 0);
+			TestTrue(TEXT("The region has authored broadleaf trees"), ExpectedBroadleaf > 0);
+			TestEqual(TEXT("Each eligible broadleaf retains its placement and gains a display-only crown when enabled"),
+				RefinedBroadleaf, bEnhanced ? ExpectedBroadleaf : 0);
 			TestTrue(TEXT("The baseline has no procedural grass or branches"), bEnhanced || CoverTriangles == 0);
 			if (auto* Footprints = World->GetSubsystem<UACEMeadowFootprints>())
 				if (auto* Grass = Cast<UMaterialInstanceDynamic>(Footprints->GetMaterial(nullptr)))
@@ -272,6 +309,29 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 			Fill->SetActorRotation(FRotator(-46., ViewHeading + 22., 0.));
 			Fill->GetComponent()->SetIntensity(2.45f);
 			CaptureView(TEXT("Hillside"), VistaEye, VistaFocus, 76.f);
+			if (FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorTreeLandscapeCapture")))
+			{
+				const FVector LeafEye = ToWorld(*Meadow, FVector(46.5, 113.5, 103.8));
+				const FVector LeafFocus = ToWorld(*Meadow, FVector(37.2, 110.4, 102.1));
+				CaptureView(TEXT("Broadleaf"), LeafEye, LeafFocus, 66.f);
+				if (Wind)
+				{
+					TArray<FColor> Calm, Gust;
+					constexpr int32 FrameCount = 16;
+					for (int32 Frame = 0; Frame < FrameCount; ++Frame)
+					{
+						Wind->SetScalarParameterValue(TEXT("OutdoorWindPreviewTime"), Frame / 8.f);
+						TestTrue(TEXT("Captures the tree wind from the fixed camera"), Save(
+							FString::Printf(TEXT("Broadleaf-Wind-%02d"), Frame), LeafEye, LeafFocus,
+							Frame == 0 ? &Calm : Frame == FrameCount / 2 ? &Gust : nullptr));
+					}
+					int32 Changed = 0;
+					for (int32 Pixel = 0; Pixel < FMath::Min(Calm.Num(), Gust.Num()); ++Pixel)
+						if (FMath::Abs(int32(Calm[Pixel].G) - Gust[Pixel].G) > 7) ++Changed;
+					TestTrue(TEXT("The fixed view shows moving foliage"), Changed > 300);
+				}
+				return !HasAnyErrors();
+			}
 
 			FVector GrassEye = ToWorld(*Meadow, FVector(55.43, 100.11, 95.0));
 			FVector GrassFocus = ToWorld(*Meadow, FVector(54., 108., 92.));
@@ -373,7 +433,8 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 			bool bHasFlexibleCrown = false;
 			for (auto* Mesh : TInlineComponentArray<UProceduralMeshComponent*>(Meadow))
 			{
-				if (!Mesh->ComponentHasTag(TEXT("ACEOutdoorTreeBranches"))) continue;
+				if (!Mesh->ComponentHasTag(TEXT("ACEOutdoorTreeBranches")) ||
+					Mesh->ComponentHasTag(TEXT("ACEOutdoorBroadleaf"))) continue;
 				Branches.Add(Mesh);
 				const bool bSelectedTree = FVector::Dist(Mesh->GetComponentLocation(), Trunk) < 7.;
 				bHasSelectedBranches |= bSelectedTree;
