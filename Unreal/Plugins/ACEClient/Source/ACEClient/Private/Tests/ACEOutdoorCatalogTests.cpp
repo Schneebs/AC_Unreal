@@ -94,7 +94,8 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 		return Block.GetActorLocation() + FACEPosition::AceVectorToUnreal(Location, 100.f);
 	};
 
-	if (FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowVista")))
+	const bool bLeafLitter = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorLeafLitter"));
+	if (bLeafLitter || FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowVista")))
 	{
 		constexpr uint32 MeadowId = 0xA1A30000;
 		TArray<AACELandblockActor*> Blocks;
@@ -124,6 +125,19 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 		const FVector VistaFocus = ToWorld(*Meadow, FVector(78., 153., 92.6));
 		const FVector DownhillEye = ToWorld(*Meadow, FVector(55.43, 100.11, 94.8));
 		const FVector DownhillFocus = ToWorld(*Meadow, FVector(76., 133., 88.));
+		FVector LitterEye = FVector::ZeroVector, LitterFocus = FVector::ZeroVector;
+		if (bLeafLitter)
+		{
+			const auto* Land = Dat->FindLandblockMesh(MeadowId);
+			float EyeFloor = 0.f, FocusFloor = 0.f;
+			if (!TestTrue(TEXT("Samples the ground below the authored A1A3 conifer"), Land &&
+				FACELandblockMeshBuilder::SampleHeightAc(*Land, 61.3f, 109.8f, EyeFloor) &&
+				FACELandblockMeshBuilder::SampleHeightAc(*Land, 63.1f, 111.45f, FocusFloor))) return false;
+			LitterEye = ToWorld(*Meadow, FVector(61.3, 109.8, EyeFloor + 1.07));
+			LitterFocus = ToWorld(*Meadow, FVector(63.1, 111.45, FocusFloor + .08));
+			Camera->PostProcessSettings.AutoExposureBias = 1.35f;
+			Fill->GetComponent()->SetIntensity(3.0f);
+		}
 		Sun->SetActorRotation(FRotator(-32., -150., 0.));
 		Sun->GetComponent()->SetLightColor(FLinearColor(1.f, .89f, .75f));
 		Sun->GetComponent()->SetDynamicShadowDistanceMovableLight(15000.f);
@@ -145,12 +159,18 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 			FPlatformProcess::SleepNoStats(.005f);
 		}
 		int32 CoverTriangles = 0;
+		TArray<UProceduralMeshComponent*> Litter;
 		for (auto* Block : Blocks)
 		{
 			TestTrue(TEXT("Finishes the stock scenery queue"), Block->IsSceneryComplete());
-			ACEOutdoorVegetation::BuildForView(*Block, *Dat, VistaEye);
+			ACEOutdoorVegetation::BuildForView(*Block, *Dat, bLeafLitter ? LitterEye : VistaEye);
 			for (auto* Mesh : TInlineComponentArray<UProceduralMeshComponent*>(Block))
 			{
+				if (Mesh->ComponentHasTag(TEXT("ACEOutdoorLeafLitter")))
+				{
+					TestTrue(TEXT("Fallen leaves have no collision"), Mesh->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
+					if (Block == Meadow) Litter.Add(Mesh);
+				}
 				if (!Mesh->ComponentHasTag(TEXT("ACEOutdoorGroundVegetation"))) continue;
 				TestTrue(TEXT("Rendered meadow is collision-free"), Mesh->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
 				for (int32 Index = 0; Index < Mesh->GetNumSections(); ++Index)
@@ -163,6 +183,63 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 		FAssetCompilingManager::Get().FinishAllCompilation();
 		if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
 		World->Tick(LEVELTICK_All, 1.f / 60.f);
+		if (bLeafLitter)
+		{
+			if (!TestTrue(TEXT("Stock tree placements generate leaf litter"), !Litter.IsEmpty())) return false;
+			const FVector TreeCenter = ToWorld(*Meadow, FVector(63.98, 112.66, 89.23));
+			const FVector TargetPatch = LitterFocus;
+			double BestLeaf = TNumericLimits<double>::Max();
+			for (auto* Mesh : Litter)
+				if (const auto* Section = Mesh->GetProcMeshSection(0))
+					for (const auto& Vertex : Section->ProcVertexBuffer)
+					{
+						if (!FMath::IsNearlyEqual(Vertex.UV0.X, 4.5, .01) || !FMath::IsNearlyEqual(Vertex.UV0.Y, .43, .01)) continue;
+						const FVector Center = Mesh->GetComponentTransform().TransformPosition(Vertex.Position);
+						const double Score = FVector::DistSquared2D(Center, TargetPatch);
+						if (Score >= BestLeaf) continue;
+						BestLeaf = Score;
+						LitterFocus = Center + FVector(0., 0., 4.);
+					}
+			if (!TestTrue(TEXT("Finds a fallen leaf placed from the stock tree data"),
+				BestLeaf < TNumericLimits<double>::Max())) return false;
+			const FVector Away = (LitterFocus - TreeCenter).GetSafeNormal2D();
+			LitterEye = LitterFocus + Away * 122. + FVector(0., 0., 62.);
+			float LocalFloor = 0.f;
+			if (Dat->SampleOutdoorGroundZ(LitterEye.X, LitterEye.Y, 100.f, LocalFloor))
+				LitterEye.Z = LocalFloor + 67.;
+			ACEOutdoorVegetation::BuildForView(*Meadow, *Dat, LitterEye);
+			FAssetCompilingManager::Get().FinishAllCompilation();
+			auto* Footprints = World->GetSubsystem<UACEMeadowFootprints>();
+			auto* Grass = Footprints ? Cast<UMaterialInstanceDynamic>(Footprints->GetMaterial(nullptr)) : nullptr;
+			float Detail = 0.f;
+			if (!TestTrue(TEXT("Grass draws use the new surface map"),
+				Grass && Grass->GetScalarParameterValue(TEXT("MeadowPigmentDetail"), Detail) && Detail > 0.f)) return false;
+			Grass->SetScalarParameterValue(TEXT("OutdoorWindPreviewTime"), .65f);
+			Camera->FOVAngle = 59.f;
+			Camera->ShowFlags.SetTemporalAA(false);
+			Camera->SetWorldLocationAndRotation(LitterEye, (LitterFocus - LitterEye).Rotation());
+			World->SendAllEndOfFrameUpdates();
+			Camera->CaptureScene();
+			FlushRenderingCommands();
+			if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+			TArray<FColor> Before, TextureOnly, After;
+			for (auto* Mesh : Litter) Mesh->SetVisibility(false);
+			Grass->SetScalarParameterValue(TEXT("MeadowPigmentDetail"), 0.f);
+			TestTrue(TEXT("Captures the flat grass surface"), Save(TEXT("LeafLitter-Before"), LitterEye, LitterFocus, &Before));
+			Grass->SetScalarParameterValue(TEXT("MeadowPigmentDetail"), 1.f);
+			TestTrue(TEXT("Captures textured vegetation alone"), Save(TEXT("LeafLitter-TextureOnly"), LitterEye, LitterFocus, &TextureOnly));
+			for (auto* Mesh : Litter) Mesh->SetVisibility(true);
+			TestTrue(TEXT("Captures blade texture and fallen foliage"), Save(TEXT("LeafLitter-After"), LitterEye, LitterFocus, &After));
+			int32 TextureChanges = 0, FallenChanges = 0;
+			for (int32 Index = 0; Index < FMath::Min3(Before.Num(), TextureOnly.Num(), After.Num()); ++Index)
+			{
+				if (FMath::Abs(int32(Before[Index].G) - TextureOnly[Index].G) > 8) ++TextureChanges;
+				if (FMath::Abs(int32(TextureOnly[Index].R) - After[Index].R) > 8) ++FallenChanges;
+			}
+			AddInfo(FString::Printf(TEXT("Meadow texture changed %d pixels, fallen foliage changed %d"), TextureChanges, FallenChanges));
+			TestTrue(TEXT("Surface texture and fallen foliage separately change the render"), TextureChanges > 500 && FallenChanges > 120);
+			return !HasAnyErrors();
+		}
 		TestTrue(TEXT("Captures A1A3 looking across the meadow"), Save(TEXT("A1A3-Vista"), VistaEye, VistaFocus));
 		TestTrue(TEXT("Captures A1A3 at gameplay height"), Save(TEXT("A1A3-Downhill"), DownhillEye, DownhillFocus));
 		return !HasAnyErrors();
