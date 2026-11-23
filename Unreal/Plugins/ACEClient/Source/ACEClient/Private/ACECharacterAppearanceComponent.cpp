@@ -348,10 +348,14 @@ void UACECharacterAppearanceComponent::RefreshMatchingWearables(bool bEnabled)
 				if (!Section || Section->bEnableCollision || Section->ProcIndexBuffer.IsEmpty()) continue;
 				auto* Source = Mesh->GetMaterial(Slot);
 				if (!Source) continue;
+				using EHeadDetail = ACETenassaArmor::EMaridHeadDetail;
+				const auto HeadDetail = bMaridHead ? ACETenassaArmor::ClassifyMaridHeadSection(*Section, WorldScale)
+					: EHeadDetail::None;
+				const bool bHair = HeadDetail == EHeadDetail::Hair;
 				auto** Cached = Finishes.Find(Source);
 				using ESurface = UACEDatSubsystem::EFacilitySurface;
 				auto* Finish = Cached ? *Cached : Dat->CreateFacilityLightMaterial(Source,
-					bHead ? ESurface::Armor : ESurface::Wood, Mesh);
+					bHead && !bHair ? ESurface::Armor : ESurface::Wood, Mesh);
 				if (!Cached)
 				{
 					Finishes.Add(Source, Finish);
@@ -362,6 +366,18 @@ void UACECharacterAppearanceComponent::RefreshMatchingWearables(bool bEnabled)
 						Finish->SetScalarParameterValue(TEXT("FacilityRoughness"), bHead ? .70f : .79f);
 						Finish->SetScalarParameterValue(TEXT("FacilityCavity"), bHead ? .18f : .53f);
 						Finish->SetScalarParameterValue(TEXT("FacilitySpecular"), bHead ? .24f : .18f);
+						if (bHair)
+						{
+							Finish->SetScalarParameterValue(TEXT("FacilityReliefCm"), .48f);
+							Finish->SetScalarParameterValue(TEXT("FacilityRoughness"), .60f);
+							Finish->SetScalarParameterValue(TEXT("FacilitySpecular"), .32f);
+							Finish->SetScalarParameterValue(TEXT("FacilityCavity"), .19f);
+						}
+						else if (HeadDetail == EHeadDetail::Eyes)
+						{
+							Finish->SetScalarParameterValue(TEXT("FacilityReliefCm"), .07f);
+							Finish->SetScalarParameterValue(TEXT("FacilitySpecular"), .44f);
+						}
 						if (bMaridBody)
 						{
 							Finish->SetScalarParameterValue(TEXT("FacilityDoorHardware"), 1.f);
@@ -382,7 +398,7 @@ void UACECharacterAppearanceComponent::RefreshMatchingWearables(bool bEnabled)
 				Original.OriginalMaterial = Source;
 				Original.EnhancedMaterial = Finish;
 				if (bContour && Mesh->IsHighestDetailSection(Slot) &&
-					Section->ProcIndexBuffer.Num() >= 9 && Section->ProcIndexBuffer.Num() <= 900)
+					Section->ProcIndexBuffer.Num() >= 9 && Section->ProcIndexBuffer.Num() <= (bHair ? 1800 : 900))
 				{
 					Original.Geometry = *Section;
 					ContourSlots.Add(Slot);

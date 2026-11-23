@@ -4,6 +4,7 @@
 #include "ACEDatSubsystem.h"
 #include "ACEEnvCellActor.h"
 #include "ACERuntimeOptions.h"
+#include "ACETenassaArmor.h"
 #include "ACEWorldEntityActor.h"
 #include "AssetCompilingManager.h"
 #include "Components/PointLightComponent.h"
@@ -160,6 +161,8 @@ bool FACEMarketplaceVendorTest::RunTest(const FString&)
         Appearance->SetComponentTickEnabled(false);
         const auto InitialTransform = Actor->GetActorTransform();
         const uint64 InitialRevision = Appearance->GetAppearanceRevision();
+        const bool bMarid = Sample.ClassId == 46425;
+        using EHeadDetail = ACETenassaArmor::EMaridHeadDetail;
 
         struct FDraw
         {
@@ -170,6 +173,7 @@ bool FACEMarketplaceVendorTest::RunTest(const FString&)
             UTexture* Paint;
             int32 Indices;
             bool bCollision;
+            EHeadDetail HeadDetail;
         };
         TArray<FDraw> Draws;
         for (int32 Part = 0; Part < Appearance->GetPartCount(); ++Part)
@@ -183,19 +187,24 @@ bool FACEMarketplaceVendorTest::RunTest(const FString&)
                 auto* Material = Mesh->GetMaterial(Slot);
                 UTexture* Paint = nullptr;
                 if (Material) Material->GetTextureParameterValue(TEXT("ACETexture"), Paint);
-                Draws.Add({Mesh, Part, Slot, Material, Paint, Section->ProcIndexBuffer.Num(), Section->bEnableCollision});
+                const auto HeadDetail = bMarid && Part == 16 && Mesh->IsHighestDetailSection(Slot) ?
+                    ACETenassaArmor::ClassifyMaridHeadSection(*Section, 100.f) : EHeadDetail::None;
+                Draws.Add({Mesh, Part, Slot, Material, Paint, Section->ProcIndexBuffer.Num(), Section->bEnableCollision, HeadDetail});
             }
         }
 
         constexpr int32 Width = 850, Height = 680;
         USceneCaptureComponent2D* Camera = nullptr;
         UTextureRenderTarget2D* Target = nullptr;
-        FVector Front = Object.Position.GetAceForwardVector().GetSafeNormal2D();
+        UPointLightComponent* PortraitFill = nullptr;
+        const FVector Facing = Object.Position.GetAceForwardVector().GetSafeNormal2D();
+        const FVector Side = FVector::CrossProduct(Facing, FVector::UpVector);
+        const FVector Front = (Facing * .94 + Side * .34).GetSafeNormal();
+        const auto* Head = Cast<UProceduralMeshComponent>(Appearance->GetPartMesh(16));
+        const FVector HeadCenter = Head ? Head->GetHighestDetailBounds().Origin : Actor->GetActorLocation() + FVector::UpVector * 160.;
         if (bCapture)
         {
             const FVector Base = Actor->GetActorLocation();
-            const FVector Side = FVector::CrossProduct(Front, FVector::UpVector);
-            Front = (Front * .94 + Side * .34).GetSafeNormal();
             auto* Lamp = NewObject<UPointLightComponent>(Actor);
             Lamp->SetMobility(EComponentMobility::Movable);
             Lamp->SetLightingChannels(true, true, true);
@@ -206,6 +215,20 @@ bool FACEMarketplaceVendorTest::RunTest(const FString&)
             Lamp->SetCastShadows(false);
             Lamp->SetWorldLocation(Base + Front * 150. - Side * 90. + FVector::UpVector * 230.);
             Lamp->RegisterComponentWithWorld(World);
+            if (bMarid)
+            {
+                PortraitFill = NewObject<UPointLightComponent>(Actor);
+                PortraitFill->SetMobility(EComponentMobility::Movable);
+                PortraitFill->SetLightingChannels(true, true, true);
+                PortraitFill->SetLightColor(FLinearColor(1.f, .93f, .86f));
+                PortraitFill->SetUseInverseSquaredFalloff(false);
+                PortraitFill->SetIntensity(2.9f);
+                PortraitFill->SetAttenuationRadius(260.f);
+                PortraitFill->SetCastShadows(false);
+                PortraitFill->SetWorldLocation(HeadCenter + Facing * 93. - Side * 52. + FVector::UpVector * 28.);
+                PortraitFill->SetVisibility(false);
+                PortraitFill->RegisterComponentWithWorld(World);
+            }
             Camera = NewObject<USceneCaptureComponent2D>(Actor);
             Target = NewObject<UTextureRenderTarget2D>(Camera);
             Target->InitAutoFormat(Width, Height);
@@ -217,12 +240,15 @@ bool FACEMarketplaceVendorTest::RunTest(const FString&)
             Camera->FOVAngle = 55.f;
             Camera->RegisterComponentWithWorld(World);
         }
-        const auto Save = [&](const TCHAR* Phase, bool bClose)
+        const auto Save = [&](const TCHAR* Phase, bool bClose, const TCHAR* Portrait = nullptr, bool bProfile = false)
         {
             TArray<FColor> Pixels;
             if (!Camera) return Pixels;
-            const FVector Focus = Actor->GetActorLocation() + FVector::UpVector * (bClose ? 135. : 96.);
-            const FVector Eye = Focus + Front * (bClose ? 120. : 255.) + FVector::UpVector * 4.;
+            const FVector Focus = Portrait ? HeadCenter : Actor->GetActorLocation() + FVector::UpVector * (bClose ? 135. : 96.);
+            const FVector View = Portrait ? (bProfile ? (.42 * Facing - .90 * Side).GetSafeNormal() : Facing) : Front;
+            const FVector Eye = Focus + View * (Portrait ? 55. : bClose ? 120. : 255.) + FVector::UpVector * 4.;
+            if (PortraitFill) PortraitFill->SetVisibility(Portrait != nullptr);
+            Camera->FOVAngle = Portrait ? 48.f : 55.f;
             Camera->SetWorldLocationAndRotation(Eye, (Focus - Eye).Rotation());
             ++GFrameCounter;
             FAssetCompilingManager::Get().FinishAllCompilation();
@@ -235,19 +261,23 @@ bool FACEMarketplaceVendorTest::RunTest(const FString&)
             TArray64<uint8> PNG;
             FImageUtils::PNGCompressImageArray(Width, Height, Pixels, PNG);
             const FString File = CaptureDirectory / FString::Printf(TEXT("%s-%s-%s.png"), Sample.Label,
-                bClose ? TEXT("Close") : TEXT("Gameplay"), Phase);
+                Portrait ? Portrait : bClose ? TEXT("Close") : TEXT("Gameplay"), Phase);
             TestTrue(TEXT("Save the Marketplace vendor capture"), FFileHelper::SaveArrayToFile(PNG, *File));
             return Pixels;
         };
         const auto CloseBefore = Save(TEXT("Before"), true);
         const auto GameplayBefore = Save(TEXT("Before"), false);
+        if (bMarid)
+        {
+            Save(TEXT("Before"), true, TEXT("Portrait"));
+            Save(TEXT("Before"), true, TEXT("Profile"), true);
+        }
         SetEnhanced(1.f);
         // Keep the hall's stock finish in both captures so only the vendor
         // material changes in the matched comparisons.
         for (int32 Slot = 0; Slot < RoomMaterials.Num(); ++Slot)
             Room->CellMesh->SetMaterial(Slot, RoomMaterials[Slot]);
-        const bool bMarid = Sample.ClassId == 46425;
-        int32 RefinedFace = 0, RefinedClothing = 0, RoundedHead = 0, RoundedOutfit = 0;
+        int32 RefinedFace = 0, RefinedClothing = 0, RoundedHead = 0, RoundedOutfit = 0, ShapedHair = 0, ShapedEyes = 0;
         for (const auto& Draw : Draws)
         {
             const auto* Section = Draw.Mesh->GetProcMeshSection(Draw.Slot);
@@ -257,9 +287,12 @@ bool FACEMarketplaceVendorTest::RunTest(const FString&)
             if (Indices != Draw.Indices)
             {
                 const bool bRefinablePart = Draw.Part == 16 || Draw.Part == 9 || Draw.Part == 10 || Draw.Part == 13;
+                const int32 Factor = Draw.HeadDetail == EHeadDetail::Hair ? 16 : Draw.HeadDetail == EHeadDetail::Eyes ? 64 : 9;
                 TestTrue(TEXT("Only eligible close draw meshes receive bounded refinement"),
                     bMarid && bRefinablePart && Draw.Mesh->IsHighestDetailSection(Draw.Slot) &&
-                    !Draw.bCollision && Indices == 9 * Draw.Indices);
+                    !Draw.bCollision && Indices == Factor * Draw.Indices);
+                if (Draw.HeadDetail == EHeadDetail::Hair) ++ShapedHair;
+                if (Draw.HeadDetail == EHeadDetail::Eyes) ++ShapedEyes;
                 if (Draw.Part == 16) ++RoundedHead;
                 else ++RoundedOutfit;
             }
@@ -275,12 +308,19 @@ bool FACEMarketplaceVendorTest::RunTest(const FString&)
         {
             TestTrue(TEXT("Marid has visible rounded head geometry"), RoundedHead > 0);
             TestTrue(TEXT("Marid has visible rounded outfit geometry"), RoundedOutfit > 0);
+            TestTrue(TEXT("The authored hair shell receives its lock geometry"), ShapedHair > 0);
+            TestTrue(TEXT("The authored eye strip receives its lid geometry"), ShapedEyes > 0);
         }
         TestTrue(FString::Printf(TEXT("%s can enhance the head and clothing"), Sample.Label), RefinedFace > 0 && RefinedClothing > 0);
         TestEqual(TEXT("The finish does not rebuild appearance or animation"), Appearance->GetAppearanceRevision(), InitialRevision);
         TestTrue(TEXT("The vendor stays at its authored position"), InitialTransform.Equals(Actor->GetActorTransform()));
         const auto CloseAfter = Save(TEXT("After"), true);
         const auto GameplayAfter = Save(TEXT("After"), false);
+        if (bMarid)
+        {
+            Save(TEXT("After"), true, TEXT("Portrait"));
+            Save(TEXT("After"), true, TEXT("Profile"), true);
+        }
         if (bCapture)
         {
             TestTrue(TEXT("Close view visibly changes"), !CloseBefore.IsEmpty() && CloseBefore.Num() == CloseAfter.Num() && CloseBefore != CloseAfter);

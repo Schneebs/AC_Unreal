@@ -326,9 +326,42 @@ FIntVector ContourKey(const FVector& P)
 }
 
 using FContourNormals = TMap<FIntVector, TArray<FVector>>;
+using EMaridHeadDetail = ACETenassaArmor::EMaridHeadDetail;
+
+FVector MaridHeadRelief(EMaridHeadDetail Detail, const FVector& Position, const FVector2D& UV)
+{
+	if (Detail == EMaridHeadDetail::Hair)
+	{
+		// The separate 0x080016A3 hair shell uses a vertical-flow atlas.
+		// Raise the broad locks smoothly and taper them toward the tips.
+		const double Flow = UV.X + .095 * FMath::Sin(3.5 * UV.Y + 1.5 * UV.X);
+		const double Ridge = .5 + .5 * FMath::Cos(UE_TWO_PI * (5.2 * Flow + .78 * UV.Y));
+		const double Tip = FMath::SmoothStep(-1., 9., Position.Z);
+		const double Part = (1. - FMath::SmoothStep(3., 7., FMath::Abs(Position.X))) *
+			FMath::SmoothStep(15., 21., Position.Z) * (1. - FMath::SmoothStep(-7., -3., Position.Y));
+		const FVector Outward = FVector(Position.X, Position.Y - 1., .7 * (Position.Z - 10.)).GetSafeNormal();
+		return Outward * ((.39 + .62 * Ridge * Ridge) * Tip * (1. - .84 * Part));
+	}
+	if (Detail == EMaridHeadDetail::Eyes)
+	{
+		// Both eyes use the same mapped stock atlas. Form the socket and
+		// lids around its painted opening, keeping the original iris.
+		const double Across = (UV.X - .61) / .21;
+		const double Arc = FMath::Max(0., 1. - Across * Across);
+		const double Height = UV.Y - .852;
+		const double HalfOpening = .054 * Arc;
+		const double Ends = 1. - FMath::SmoothStep(.66, 1.10, FMath::Abs(Across));
+		const double Socket = 1. - FMath::SmoothStep(.012, .086, FMath::Abs(Height));
+		const double Upper = 1. - FMath::SmoothStep(.009, .040, FMath::Abs(Height + HalfOpening));
+		const double Lower = 1. - FMath::SmoothStep(.007, .035, FMath::Abs(Height - HalfOpening));
+		const double Globe = Arc * (1. - FMath::SmoothStep(.0, FMath::Max(.001, HalfOpening), FMath::Abs(Height)));
+		return FVector(0., -Ends * (-.29 * Socket + .57 * Upper + .39 * Lower + .29 * Globe), 0.);
+	}
+	return FVector::ZeroVector;
+}
 
 bool RefineYoroiContour(UProceduralMeshComponent& Mesh, int32 Section, double MaxOffset, const FContourNormals* SkinNormals,
-	int32 Steps = 6, double Scale = 1., bool bVisibleOnly = true)
+	int32 Steps = 6, double Scale = 1., bool bVisibleOnly = true, EMaridHeadDetail Detail = EMaridHeadDetail::None)
 {
 	const bool bFace = SkinNormals != nullptr;
 	const auto* Source = Mesh.GetProcMeshSection(Section);
@@ -371,7 +404,7 @@ bool RefineYoroiContour(UProceduralMeshComponent& Mesh, int32 Section, double Ma
 	}
 
 	const auto Rounded = RefineSection(Guide, Scale, Steps,
-		[&](FVector Flat, FVector2D, const FProcMeshVertex& A, const FProcMeshVertex& B,
+		[&](FVector Flat, FVector2D UV, const FProcMeshVertex& A, const FProcMeshVertex& B,
 			const FProcMeshVertex& C, double U, double V, double W)
 		{
 			const FVector NA = A.Normal.GetSafeNormal(), NB = B.Normal.GetSafeNormal(), NC = C.Normal.GetSafeNormal();
@@ -386,8 +419,10 @@ bool RefineYoroiContour(UProceduralMeshComponent& Mesh, int32 Section, double Ma
 			if (EdgeUses.FindChecked(Edge(B.Position, C.Position)) == 1) Pin = FMath::Min(Pin, U);
 			if (EdgeUses.FindChecked(Edge(C.Position, A.Position)) == 1) Pin = FMath::Min(Pin, V);
 			if (EdgeUses.FindChecked(Edge(A.Position, B.Position)) == 1) Pin = FMath::Min(Pin, W);
-			return Flat + (Curved * FMath::SmoothStep(0., .36, Pin) * Offset).GetClampedToMaxSize(MaxOffset);
-		}, !bFace);
+			const FVector Shape = Curved * Offset + Scale * MaridHeadRelief(Detail, Flat / Scale, UV);
+			return Flat + (FMath::SmoothStep(0., Detail == EMaridHeadDetail::Hair ? .23 : .36, Pin) * Shape)
+				.GetClampedToMaxSize(MaxOffset);
+		}, !bFace || Detail == EMaridHeadDetail::Hair);
 	Mesh.SetProcMeshSection(Section, Rounded);
 	return true;
 }
@@ -409,6 +444,22 @@ int32 ACETenassaArmor::RefineYoroiFace(UProceduralMeshComponent& Mesh, TConstArr
 	return Refined;
 }
 
+ACETenassaArmor::EMaridHeadDetail ACETenassaArmor::ClassifyMaridHeadSection(const FProcMeshSection& Section, float WorldScale)
+{
+	if (!Section.SectionLocalBox.IsValid || !FMath::IsFinite(WorldScale) || WorldScale <= UE_SMALL_NUMBER)
+		return EMaridHeadDetail::None;
+	const double Scale = WorldScale / 100.;
+	const auto Min = Section.SectionLocalBox.Min / Scale;
+	const auto Max = Section.SectionLocalBox.Max / Scale;
+	// Exact stock GfxObj 0x01004802 is checked by the caller. Match the
+	// independent hair shell and eye strip by their authored bounds.
+	if (Min.Equals(FVector(-10.52, -12.33, -1.60), .10) && Max.Equals(FVector(10.52, 12.24, 24.01), .10))
+		return EMaridHeadDetail::Hair;
+	if (Min.Equals(FVector(-7.35, -11.07, 9.75), .10) && Max.Equals(FVector(7.35, -7.04, 14.88), .10))
+		return EMaridHeadDetail::Eyes;
+	return EMaridHeadDetail::None;
+}
+
 int32 ACETenassaArmor::RefineVendorContour(UProceduralMeshComponent& Mesh, TConstArrayView<int32> Sections,
 	bool bHead, float WorldScale)
 {
@@ -426,9 +477,12 @@ int32 ACETenassaArmor::RefineVendorContour(UProceduralMeshComponent& Mesh, TCons
 	int32 Refined = 0;
 	for (int32 Slot : Sections)
 	{
-		// Keep the existing part seams and bone attachments at their authored positions.
-		Refined += ::RefineYoroiContour(Mesh, Slot, Scale * (bHead ? .72 : 1.60),
-			bHead ? &Normals : nullptr, 3, Scale, /*bVisibleOnly*/ false);
+		const auto Detail = bHead ? ClassifyMaridHeadSection(*Mesh.GetProcMeshSection(Slot), WorldScale)
+			: EMaridHeadDetail::None;
+		const int32 Steps = Detail == EMaridHeadDetail::Eyes ? 8 : Detail == EMaridHeadDetail::Hair ? 4 : 3;
+		const double MaxOffset = Detail == EMaridHeadDetail::Hair ? 1.55 : bHead ? .72 : 1.60;
+		Refined += ::RefineYoroiContour(Mesh, Slot, Scale * MaxOffset,
+			bHead ? &Normals : nullptr, Steps, Scale, /*bVisibleOnly*/ false, Detail);
 	}
 	return Refined;
 }
