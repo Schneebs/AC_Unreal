@@ -47,6 +47,8 @@ public:
  UFUNCTION() void ChangeEnhancedFacilityHub(bool bEnabled);
  UFUNCTION() void ChangeEnhancedMatchingAssets(bool bEnabled);
  UFUNCTION() void ChangeLegionsSky(bool bEnabled);
+ UFUNCTION() void ChangeVisualStyle(FString Value, ESelectInfo::Type SelectionType);
+ UFUNCTION() void ChangeCustomGrass(bool bEnabled);
  UFUNCTION() void ImportLegionsSky();
  UFUNCTION() void BrowseLegionsDat();
  UFUNCTION() void ChangeScreenBrightness(float Value);
@@ -56,6 +58,7 @@ public:
  float GetScrollEnd() const;
  void SetScrollOffset(float Offset);
 private:
+ void RefreshVisualStyleControls();
  bool LoadingSettings=false;
  int32 InitialQuality = 0;
  int32 ObservedWindowMode = -1;
@@ -80,6 +83,10 @@ private:
  UPROPERTY() TObjectPtr<UCheckBox> EnhancedFacilityHub;
  UPROPERTY() TObjectPtr<UCheckBox> EnhancedMatchingAssets;
  UPROPERTY() TObjectPtr<UCheckBox> LegionsSky;
+ UPROPERTY() TObjectPtr<UComboBoxString> VisualStyle;
+ UPROPERTY() TObjectPtr<UTextBlock> VisualStyleStatus;
+ UPROPERTY() TObjectPtr<UCheckBox> EnhancedOutdoorGround;
+ UPROPERTY() TObjectPtr<UCheckBox> LegionsGrass;
  UPROPERTY() TObjectPtr<UEditableTextBox> LegionsDirectory;
  UPROPERTY() TObjectPtr<UButton> LegionsImport;
  UPROPERTY() TObjectPtr<UButton> LegionsBrowse;

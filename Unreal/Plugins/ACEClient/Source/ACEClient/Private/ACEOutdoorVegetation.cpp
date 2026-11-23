@@ -5,6 +5,7 @@
 #include "ACEPlayerController.h"
 #include "ACEOutdoorRocks.h"
 #include "ACEOutdoorStudy.h"
+#include "ACEVisualStyle.h"
 #include "Engine/World.h"
 #include "Engine/Texture2D.h"
 #include "GameFramework/PlayerController.h"
@@ -12,6 +13,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "ProceduralMeshComponent.h"
 #include "Sky/ACELegionsSky.h"
+#include "UObject/Package.h"
 
 #if WITH_EDITORONLY_DATA
 #include "Materials/MaterialExpressionConstant.h"
@@ -20,6 +22,7 @@
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionTextureObject.h"
+#include "Materials/MaterialExpressionTextureObjectParameter.h"
 #include "Materials/MaterialExpressionTime.h"
 #include "Materials/MaterialExpressionVertexColor.h"
 #include "Materials/MaterialExpressionVertexNormalWS.h"
@@ -54,15 +57,14 @@ namespace
 	uint64 LastCellAttemptFrame = MAX_uint64;
 	UMaterialInterface* GetCoverMaterial(bool bMeadow);
 	UTexture2D* GetLegionsGrassAtlas();
+	UMaterialInterface* GetLegionsGrassMaterial();
 
 	const ACELegionsSky::FGrass* LegionsGrass()
 	{
 		static const auto Grass = []() -> TOptional<ACELegionsSky::FGrass>
 		{
-			FString Directory;
-			if (!ACEOutdoorStudy::IsGroundStudy() ||
-				!FParse::Value(FCommandLine::Get(), TEXT("ACEAC2GrassDatDir="), Directory))
-				return {};
+			const FString Directory = ACERuntimeOptions::ActiveLegionsGrassDirectory();
+			if (Directory.IsEmpty()) return {};
 			ACELegionsSky::FGrass Import;
 			if (!ACELegionsSky::ReadGrass(Directory, Import))
 			{
@@ -717,6 +719,7 @@ namespace
 		const bool bGrassCell = IsGrass(GroundTile.Types[0]) || IsGrass(GroundTile.Types[1]) ||
 			IsGrass(GroundTile.Types[2]) || IsGrass(GroundTile.Types[3]);
 		const auto* ImportedGrass = bGrassCell && GetLegionsGrassAtlas() ? LegionsGrass() : nullptr;
+		const bool bImportedOnly = !WITH_EDITOR || !ACEOutdoorStudy::IsGroundStudy();
 		bool bUsedImportedGrass = false;
 		const int32 CandidateDim = bGrassCell ? (bDetailedGrass ? 90 : 64) : 56;
 		const float CandidateCompensation = FMath::Square(56.f / CandidateDim);
@@ -785,6 +788,7 @@ namespace
 						AddLegionsTurf(Mesh, *ImportedGrass, Root, GroundNormal, Bend, Profile, Grass, Scale, MeadowGrowth);
 						bUsedImportedGrass = true;
 					}
+					if (bImportedOnly) continue;
 					const float Stems = AccentRandom.FRand();
 					const float Flowers = FMath::SmoothStep(.43f, .72f,
 						.5f + FMath::PerlinNoise2D(FVector2D(Px * .38 - 17., Py * .38 + 29.)));
@@ -825,6 +829,7 @@ namespace
 					}
 					continue;
 				}
+				if (bImportedOnly) continue;
 				const FVector Axis = FVector::VectorPlaneProject(Bend, GroundNormal).GetSafeNormal();
 
 				if (Type == 0x1C || Type == 0x1D)
@@ -868,7 +873,7 @@ namespace
 		Component->SetCanEverAffectNavigation(false);
 		Component->SetCastShadow(false);
 		Component->SetCullDistance((bGrassCell ? GrassReleaseDistance + CellSize : 58.) * Block.WorldScale);
-		auto* Material = GetCoverMaterial(bGrassCell);
+		auto* Material = bImportedOnly ? GetLegionsGrassMaterial() : GetCoverMaterial(bGrassCell);
 		if (bGrassCell)
 			if (auto* Footprints = Block.GetWorld()->GetSubsystem<UACEMeadowFootprints>())
 				Material = Footprints->GetMaterial(Material);
@@ -1048,7 +1053,6 @@ UTexture2D* MakeMeadowSurfaceTexture()
 
 UTexture2D* GetLegionsGrassAtlas()
 {
-#if WITH_EDITORONLY_DATA
 	static TWeakObjectPtr<UTexture2D> Cached;
 	if (auto* Atlas = Cached.Get()) return Atlas;
 	const auto* Grass = LegionsGrass();
@@ -1076,20 +1080,14 @@ UTexture2D* GetLegionsGrassAtlas()
 	Atlas->UpdateResource();
 	Cached = Atlas;
 	return Atlas;
-#else
-	return nullptr;
-#endif
 }
 
-UMaterialInterface* GetCoverMaterial(bool bMeadow)
-{
 #if WITH_EDITORONLY_DATA
-	static TWeakObjectPtr<UMaterial> Materials[2];
-	auto& Cached = Materials[bMeadow ? 1 : 0];
-	if (UMaterial* Material = Cached.Get()) return Material;
-	auto* Material = NewObject<UMaterial>(GetTransientPackage(), NAME_None, RF_Transient);
-	auto* GrassAtlas = bMeadow ? GetLegionsGrassAtlas() : nullptr;
-	if (GrassAtlas)
+UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Package = nullptr)
+{
+	auto* Material = Package ? NewObject<UMaterial>(Package, TEXT("M_ACEVisualStyleGrass_v1"), RF_Public | RF_Standalone) :
+		NewObject<UMaterial>(GetTransientPackage(), NAME_None, RF_Transient);
+	if (GrassAtlas || Package)
 	{
 		Material->BlendMode = BLEND_Masked;
 		Material->OpacityMaskClipValue = .32f;
@@ -1123,8 +1121,9 @@ UMaterialInterface* GetCoverMaterial(bool bMeadow)
 		Editor->SubsurfaceColor.Connect(0, Base);
 		auto* BladeUV = NewObject<UMaterialExpressionTextureCoordinate>(Material);
 		auto* Grain = NewObject<UMaterialExpressionTextureObject>(Material);
-		Grain->Texture = MakeMeadowSurfaceTexture();
-		Grain->SamplerType = SAMPLERTYPE_LinearColor;
+		Grain->Texture = Package ? LoadObject<UTexture2D>(nullptr, TEXT("/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture")) :
+			MakeMeadowSurfaceTexture();
+		Grain->SamplerType = Package ? SAMPLERTYPE_Color : SAMPLERTYPE_LinearColor;
 		auto* DetailAmount = NewObject<UMaterialExpressionScalarParameter>(Material);
 		DetailAmount->ParameterName = TEXT("MeadowPigmentDetail");
 		DetailAmount->DefaultValue = 1.f;
@@ -1151,10 +1150,11 @@ UMaterialInterface* GetCoverMaterial(bool bMeadow)
 			Pin.InputName = Pair.Key;
 			Pin.Input.Connect(0, Pair.Value);
 		}
-		if (GrassAtlas)
+		if (GrassAtlas || Package)
 		{
-			auto* Atlas = NewObject<UMaterialExpressionTextureObject>(Material);
-			Atlas->Texture = GrassAtlas;
+			auto* Atlas = NewObject<UMaterialExpressionTextureObjectParameter>(Material);
+			Atlas->ParameterName = TEXT("LegionsGrassAtlas");
+			Atlas->Texture = Package ? Grain->Texture : GrassAtlas;
 			Atlas->SamplerType = SAMPLERTYPE_Color;
 			auto& ColorInput = Fibers->Inputs.AddDefaulted_GetRef();
 			ColorInput.InputName = TEXT("Atlas");
@@ -1255,14 +1255,56 @@ UMaterialInterface* GetCoverMaterial(bool bMeadow)
 	Editor->Roughness.Connect(0, Roughness);
 	Editor->Specular.Connect(0, Specular);
 	Material->PostEditChange();
-	if (GrassAtlas) Material->ForceRecompileForRendering();
+	if (GrassAtlas || Package) Material->ForceRecompileForRendering();
+	return Material;
+}
+#endif
+
+UMaterialInterface* GetCoverMaterial(bool bMeadow)
+{
+#if WITH_EDITORONLY_DATA
+	static TWeakObjectPtr<UMaterial> Materials[2];
+	auto& Cached = Materials[bMeadow ? 1 : 0];
+	if (UMaterial* Material = Cached.Get()) return Material;
+	auto* Material = MakeCoverMaterial(bMeadow, bMeadow ? GetLegionsGrassAtlas() : nullptr);
 	Cached = Material;
 	return Material;
 #else
 	return UMaterial::GetDefaultMaterial(MD_Surface);
 #endif
 }
+
+UMaterialInterface* GetLegionsGrassMaterial()
+{
+	static TWeakObjectPtr<UMaterialInterface> Cached;
+	if (auto* Material = Cached.Get()) return Material;
+	auto* Material = LoadObject<UMaterialInterface>(nullptr,
+		TEXT("/Game/ACE/RuntimeMaterials/M_ACEVisualStyleGrass_v1.M_ACEVisualStyleGrass_v1"), nullptr, LOAD_NoWarn);
+#if WITH_EDITORONLY_DATA
+	if (!Material) Material = GetCoverMaterial(true);
+#endif
+	Cached = Material;
+	return Material;
 }
+}
+
+bool ACEOutdoorVegetation::SupportsImportedGrass()
+{
+#if WITH_EDITORONLY_DATA
+	return true;
+#else
+	return GetLegionsGrassMaterial() != nullptr;
+#endif
+}
+
+#if WITH_EDITOR
+UMaterialInterface* ACEOutdoorVegetation::BakeLegionsGrassMaterial()
+{
+	auto* Package = CreatePackage(TEXT("/Game/ACE/RuntimeMaterials/M_ACEVisualStyleGrass_v1"));
+	if (auto* Existing = FindObject<UMaterial>(Package, TEXT("M_ACEVisualStyleGrass_v1"))) return Existing;
+	return MakeCoverMaterial(true, nullptr, Package);
+}
+#endif
 
 UMaterialInterface* ACEOutdoorVegetation::GetGroundCoverMaterial()
 {
@@ -1271,7 +1313,11 @@ UMaterialInterface* ACEOutdoorVegetation::GetGroundCoverMaterial()
 
 UMaterialInterface* UACEMeadowFootprints::GetMaterial(UMaterialInterface* Base)
 {
-	if (!Material && Base) Material = UMaterialInstanceDynamic::Create(Base, this);
+	if (!Material && Base)
+	{
+		Material = UMaterialInstanceDynamic::Create(Base, this);
+		if (auto* Atlas = GetLegionsGrassAtlas()) Material->SetTextureParameterValue(TEXT("LegionsGrassAtlas"), Atlas);
+	}
 	return Material ? Material.Get() : Base;
 }
 
@@ -1393,7 +1439,8 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 	const double BlockDistance = BoundsDistanceSquared(View, 0, 0, BlockSize);
 	if (BlockDistance > FMath::Square(GrassLoadDistance)) return;
 	if (CellBudget == 1 && LastCellAttemptFrame == GFrameCounter) return;
-	if (!GroundCoverMaterial) GroundCoverMaterial = GetCoverMaterial(true);
+	const bool bCustomGround = WITH_EDITOR && ACEOutdoorStudy::IsGroundStudy();
+	if (!GroundCoverMaterial) GroundCoverMaterial = bCustomGround ? GetCoverMaterial(true) : GetLegionsGrassMaterial();
 	const auto* Land = DatSubsystem->FindLandblockMesh(Block->LandblockId);
 	if (!Land || !Land->bHasHeights || !Land->bHasTerrain) return;
 
@@ -1423,15 +1470,17 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 			const double Distance = BoundsDistanceSquared(View, X, Y, CellSize);
 			if (Distance > FMath::Square(GrassLoadDistance)) continue;
 			const bool bGrass = Cell ? Cell->bGrass : HasGrassCorners(*Land, X, Y);
-			if (!bGrass && (Distance > FMath::Square(CellLoadDistance) || !HasCoverCorners(*Land, X, Y))) continue;
+			if (!bGrass && (!bCustomGround || Distance > FMath::Square(CellLoadDistance) || !HasCoverCorners(*Land, X, Y)))
+				continue;
 			const bool bDetailedGrass = bGrass && WantsDetailedGrass(Cell, Distance);
-			const bool bDetailedClover = bDetailedGrass && WantsDetailedClover(Cell, Distance);
+			const bool bDetailedClover = bCustomGround && bDetailedGrass && WantsDetailedClover(Cell, Distance);
 			if (!Cell || Cell->bDetailedGrass != bDetailedGrass || Cell->bDetailedClover != bDetailedClover)
 				Pending.Add({Key, Distance, bGrass, bDetailedGrass, bDetailedClover});
 		}
 	}
 	if (Pending.Num() <= CellBudget) LastSettledView = View;
-	const bool bBuildRocks = !bBuiltRockBatch && BlockDistance <= FMath::Square(CellLoadDistance);
+	const bool bBuildRocks = bCustomGround && !bBuiltRockBatch &&
+		BlockDistance <= FMath::Square(CellLoadDistance);
 	if (Pending.IsEmpty() && !bBuildRocks) return;
 	if (CellBudget == 1) LastCellAttemptFrame = GFrameCounter;
 	ACEOutdoorVegetation::FGroundSampler Sampler(*DatSubsystem, *Land);
@@ -1462,7 +1511,9 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 
 void ACEOutdoorVegetation::Attach(AACELandblockActor& Block, UACEDatSubsystem& Dat)
 {
-	if (!WITH_EDITOR || !ACEOutdoorStudy::IsGroundStudy() || Block.FindComponentByClass<UACEOutdoorVegetationComponent>()) return;
+	const bool bCustomGround = WITH_EDITOR && ACEOutdoorStudy::IsGroundStudy();
+	if ((!bCustomGround && (!GetLegionsGrassAtlas() || !GetLegionsGrassMaterial())) ||
+		Block.FindComponentByClass<UACEOutdoorVegetationComponent>()) return;
 	auto* Detail = NewObject<UACEOutdoorVegetationComponent>(&Block, NAME_None, RF_Transient);
 	Detail->SetDat(Dat);
 	Detail->RegisterComponent();
@@ -1470,7 +1521,8 @@ void ACEOutdoorVegetation::Attach(AACELandblockActor& Block, UACEDatSubsystem& D
 
 void ACEOutdoorVegetation::Clear(AACELandblockActor& Block)
 {
-	if (!ACEOutdoorStudy::IsGroundStudy() && !ACEOutdoorStudy::IsTreeRefinement()) return;
+	if (!ACEOutdoorStudy::IsGroundStudy() && !ACEOutdoorStudy::IsTreeRefinement() &&
+		ACERuntimeOptions::ActiveLegionsGrassDirectory().IsEmpty()) return;
 	if (auto* Detail = Block.FindComponentByClass<UACEOutdoorVegetationComponent>()) Detail->DestroyComponent();
 	TInlineComponentArray<UProceduralMeshComponent*> Components(&Block);
 	for (UProceduralMeshComponent* Mesh : Components)
@@ -1481,7 +1533,8 @@ void ACEOutdoorVegetation::Clear(AACELandblockActor& Block)
 
 void ACEOutdoorVegetation::SetEnabled(AACELandblockActor& Block, bool bEnabled)
 {
-	if (!ACEOutdoorStudy::IsGroundStudy() && !ACEOutdoorStudy::IsTreeRefinement()) return;
+	if (!ACEOutdoorStudy::IsGroundStudy() && !ACEOutdoorStudy::IsTreeRefinement() &&
+		ACERuntimeOptions::ActiveLegionsGrassDirectory().IsEmpty()) return;
 	if (auto* Detail = Block.FindComponentByClass<UACEOutdoorVegetationComponent>())
 	{
 		Detail->SetComponentTickEnabled(bEnabled);

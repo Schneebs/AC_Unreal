@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "ACEVisualStyle.h"
 #include "Misc/CommandLine.h"
 
 namespace ACEOutdoorStudy
@@ -19,13 +20,13 @@ namespace ACEOutdoorStudy
 	inline bool IsFauxWaterStudy()
 	{
 		static const bool bEnabled = FParse::Param(FCommandLine::Get(), TEXT("ACEFauxWaterStudy"));
-		return bEnabled;
+		return ACERuntimeOptions::CustomVisualsActive() && bEnabled;
 	}
 
 	inline bool IsWaterDepthStudy()
 	{
 		static const bool bEnabled = FParse::Param(FCommandLine::Get(), TEXT("ACEWaterDepthStudy"));
-		return bEnabled;
+		return ACERuntimeOptions::CustomVisualsActive() && bEnabled;
 	}
 
 	inline bool IsWaterStudy() { return IsWaterDepthStudy() || IsFauxWaterStudy(); }
@@ -34,13 +35,13 @@ namespace ACEOutdoorStudy
 	inline bool IsGroundStudy()
 	{
 		static const bool bEnabled = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorGroundStudy"));
-		return bEnabled;
+		return ACERuntimeOptions::CustomVisualsActive() && (bEnabled || ACERuntimeOptions::EnhancedOutdoorGround());
 	}
 
 	inline bool IsTreeRefinement()
 	{
 		static const bool bEnabled = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorTreeRefinement"));
-		return bEnabled;
+		return ACERuntimeOptions::CustomVisualsActive() && bEnabled;
 	}
 
 	struct FConiferProfile

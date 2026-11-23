@@ -13,6 +13,10 @@ class UProceduralMeshComponent;
 
 namespace ACEOutdoorVegetation
 {
+	bool SupportsImportedGrass();
+#if WITH_EDITOR
+	UMaterialInterface* BakeLegionsGrassMaterial();
+#endif
 	struct FGroundTile
 	{
 		int32 Types[4] = {};

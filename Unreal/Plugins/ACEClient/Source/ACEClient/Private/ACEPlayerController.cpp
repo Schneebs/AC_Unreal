@@ -1,4 +1,5 @@
 #include "ACEPlayerController.h"
+#include "ACEVisualStyle.h"
 #include "ACEOrbitCameraBoom.h"
 #include "Mobile/ACEMobileWidget.h"
 #include "Mobile/ACEMobileSettings.h"
@@ -990,9 +991,13 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
 	{
 #if WITH_EDITOR
 		const bool bWaterSteps = ACEOutdoorStudy::IsWaterStudy();
-		auto* GrassSteps = ACEOutdoorStudy::IsGroundStudy() && GetWorld() ?
-			GetWorld()->GetSubsystem<UACEMeadowFootprints>() : nullptr;
-		if (bWaterSteps || GrassSteps)
+#else
+		constexpr bool bWaterSteps = false;
+#endif
+		static const bool bGrassSteps = (WITH_EDITOR && ACEOutdoorStudy::IsGroundStudy()) ||
+			!ACERuntimeOptions::ActiveLegionsGrassDirectory().IsEmpty();
+		auto* GrassSteps = bGrassSteps && GetWorld() ? GetWorld()->GetSubsystem<UACEMeadowFootprints>() : nullptr;
+		if (bWaterSteps || (GrassSteps && GrassSteps->GetMaterial(nullptr)))
 		{
 			const bool bCanSample = !IsWorldTransitionActive() && Client &&
 				Client->GetSessionState() == EACESessionState::InWorld && GetPawn() && GetGameInstance();
@@ -1002,12 +1007,13 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
 			{
 				const FVector Feet = GetPawn()->GetActorLocation() -
 					FVector(0., 0., Capsule->GetScaledCapsuleHalfHeight());
+#if WITH_EDITOR
 				if (bWaterSteps) Dat->SampleFauxWaterFootsteps(Feet, !bJumpAirborne, GetPawn());
+#endif
 				if (GrassSteps) GrassSteps->Sample(Feet, !bJumpAirborne, GetPawn(), *Dat);
 			}
 			else if (GrassSteps) GrassSteps->Reset();
 		}
-#endif
 		int32 Width=0,Height=0; GetViewportSize(Width,Height);
 		const auto* Viewport=GetWorld()?GetWorld()->GetGameViewport():nullptr;
 		const auto Window=Viewport?Viewport->GetWindow():TSharedPtr<SWindow>();

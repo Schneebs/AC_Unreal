@@ -552,6 +552,30 @@ bool ReadDayKeys(FReader& R, uint32 DayId, TArray<FKey>& Keys)
 
 bool Decode(FSource& Src, FBackdrop& Sky, bool WithCloudMask, bool WithWeather)
 {
+	FReader Forecast;
+	int32 DayCount = 0;
+	bool bExpandedForecast = false;
+	if (WithWeather)
+	{
+		Forecast = Src.Get(0x15000000);
+		Forecast.Word();
+		if (Forecast.Word() != 0x15000000)
+			return false;
+		Forecast.Take(36);
+		DayCount = Forecast.Count(16);
+		if (DayCount == 7)
+		{
+			FReader Listed = Forecast;
+			bExpandedForecast = true;
+			for (uint32 Id = 0x1a000001; Id <= 0x1a000007; ++Id)
+			{
+				bExpandedForecast &= Listed.Word() == Id;
+				Listed.Float();
+			}
+			bExpandedForecast &= Listed.Ok && Listed.Pos == Listed.Data.Num();
+		}
+	}
+	const uint32 ClearDayId = bExpandedForecast ? 0x1a000007 : ClearDay;
 	if (WithCloudMask)
 	{
 		FReader Surface = Src.Get(0x13000000);
@@ -565,25 +589,19 @@ bool Decode(FSource& Src, FBackdrop& Sky, bool WithCloudMask, bool WithWeather)
 		if (!Surface.Ok || !ReadTexture(Src, Sky.CloudMask, Sky))
 			return false;
 	}
-	FReader R = Src.Get(ClearDay);
-	if (!ReadDayKeys(R, ClearDay, Sky.Keys))
+	FReader R = Src.Get(ClearDayId);
+	if (!ReadDayKeys(R, ClearDayId, Sky.Keys))
 		return false;
 	if (WithWeather)
 	{
-		// Legions SkyDesc lists the early shower, daytime shower and clear day.
-		// Ignore unreferenced test days in portal.dat.
-		FReader Desc = Src.Get(0x15000000);
-		Desc.Word();
-		if (Desc.Word() != 0x15000000)
-			return false;
-		Desc.Take(36);
-		const int32 Count = Desc.Count(16);
+		// The expanded archive also lists four event skies with independent
+		// geometry. AC1 weather selects among the clear and shower schedules.
 		const auto Objects = R.Data.RightChop(R.Pos);
-		for (int32 I = 0; I < Count; ++I)
+		for (int32 I = 0; I < DayCount; ++I)
 		{
-			const uint32 DayId = Desc.Word();
-			const float Weight = Desc.Float();
-			if (DayId == ClearDay || Weight <= 0)
+			const uint32 DayId = Forecast.Word();
+			const float Weight = Forecast.Float();
+			if (DayId == ClearDayId || Weight <= 0 || (bExpandedForecast && DayId < 0x1a000005))
 				continue;
 			auto& Day = Sky.RainDays.AddDefaulted_GetRef();
 			FReader Rain = Src.Get(DayId);
@@ -601,7 +619,7 @@ bool Decode(FSource& Src, FBackdrop& Sky, bool WithCloudMask, bool WithWeather)
 			while (Day.Cloudy > 0 && Day.Keys[Day.Cloudy].Rain > 0)
 				--Day.Cloudy;
 		}
-		if (!Desc.Ok || Desc.Pos != Desc.Data.Num() || Sky.RainDays.IsEmpty())
+		if (!Forecast.Ok || Forecast.Pos != Forecast.Data.Num() || Sky.RainDays.IsEmpty())
 			return false;
 	}
 	const int32 NO = R.Count(16);

@@ -1,13 +1,18 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 #include "ACEOutdoorBushStudy.h"
 #include "ACEOutdoorStudy.h"
+#include "ACEVisualStyle.h"
 #include "ACEOutdoorVegetation.h"
 #include "ACECharacterAppearanceComponent.h"
+#include "ACERuntimeOptions.h"
+#include "Sky/ACELegionsSkyRenderer.h"
+#include "UI/ACEVideoSettingsWidget.h"
 #include "ACEDatSubsystem.h"
 #include "ACELandblockActor.h"
 #include "AssetCompilingManager.h"
 #include "Async/TaskGraphInterfaces.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/ComboBoxString.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/SkyAtmosphereComponent.h"
@@ -25,6 +30,23 @@
 #include "ProceduralMeshComponent.h"
 #include "RenderingThread.h"
 #include "ShaderCompiler.h"
+#include "UObject/Package.h"
+#include "UObject/SavePackage.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEBakeVisualStyleGrass, "ACE.Graphics.BakeVisualStyleGrass",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FACEBakeVisualStyleGrass::RunTest(const FString&)
+{
+	FString Output;
+	if (!FParse::Value(FCommandLine::Get(), TEXT("ACEVisualStyleMaterialOut="), Output)) return true;
+	auto* Material = ACEOutdoorVegetation::BakeLegionsGrassMaterial();
+	if (!TestNotNull(TEXT("Builds the cookable grass master"), Material)) return false;
+	if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+	FSavePackageArgs Args;
+	Args.TopLevelFlags = RF_Public | RF_Standalone;
+	return TestTrue(TEXT("Saves the visual-style grass master"),
+		UPackage::SavePackage(Material->GetPackage(), Material, *Output, Args));
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEOutdoorCatalogTest, "ACE.Rendering.OutdoorCatalog",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -64,6 +86,8 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 	auto* Target = NewObject<UTextureRenderTarget2D>(Camera);
 	const bool bGraphicsComparison = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorGraphicsComparison"));
 	const bool bGrassWalk = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorGrassWalkCapture"));
+	int32 ExpectedStyle = INDEX_NONE;
+	const bool bStyleCapture = FParse::Value(FCommandLine::Get(), TEXT("ACEExpectedVisualStyle="), ExpectedStyle);
 	Target->InitAutoFormat(bGraphicsComparison ? 1280 : bGrassWalk ? 960 : 820,
 		bGraphicsComparison ? 800 : bGrassWalk ? 600 : 536);
 	Camera->TextureTarget = Target;
@@ -201,9 +225,8 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 		World->Tick(LEVELTICK_All, 1.f / 60.f);
 		if (bGrassWalk)
 		{
-			FString AtlasDirectory;
-			const bool bExpectAC2 = FParse::Value(FCommandLine::Get(), TEXT("ACEAC2GrassDatDir="), AtlasDirectory) &&
-				!FParse::Param(FCommandLine::Get(), TEXT("ACEExpectGrassFallback"));
+			const FString AtlasDirectory = ACERuntimeOptions::ActiveLegionsGrassDirectory();
+			const bool bExpectAC2 = !AtlasDirectory.IsEmpty() && !FParse::Param(FCommandLine::Get(), TEXT("ACEExpectGrassFallback"));
 			int32 ImportedCells = 0;
 			for (auto* Block : Blocks)
 				for (auto* Mesh : TInlineComponentArray<UProceduralMeshComponent*>(Block))
@@ -223,6 +246,61 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 			if (!Ground(57.0, 101.8, Eye) || !Ground(53.5, 107., Focus)) return false;
 			Eye.Z += 157.;
 			Focus.Z += 45.;
+			FACELegionsSkyRenderer StyleSky;
+			if (bStyleCapture)
+			{
+				using namespace ACERuntimeOptions;
+				const auto Original = SavedVisualStyle();
+				TestEqual(TEXT("Launch applies the saved visual style"), int32(ActiveVisualStyle()), ExpectedStyle);
+				auto* Video = CreateWidget<UACEVideoSettingsWidget>(World);
+				if (!TestNotNull(TEXT("Opens the desktop graphics settings"), Video)) return false;
+				const auto Menu = Video->TakeWidget();
+				auto* Selector = Cast<UComboBoxString>(Video->GetWidgetFromName(TEXT("VisualStyle")));
+				if (!TestNotNull(TEXT("The visual style selector exists"), Selector)) return false;
+				TestEqual(TEXT("Graphics settings show the saved style"), Selector->GetSelectedIndex(), ExpectedStyle);
+				const float Furniture = Get(TEXT("EnhancedMatchingAssets")), Hub = Get(TEXT("EnhancedFacilityHub"));
+				for (auto Next : {EVisualStyle::AC1, EVisualStyle::AC2, EVisualStyle::Custom})
+				{
+					Selector->SetSelectedIndex(int32(Next));
+					TestEqual(TEXT("The next-launch style is saved"), int32(SavedVisualStyle()), int32(Next));
+					TestEqual(TEXT("The running style remains stable until restart"), int32(ActiveVisualStyle()), ExpectedStyle);
+				}
+				Selector->SetSelectedIndex(int32(Original));
+				TestEqual(TEXT("The preset round-trip preserves Custom furniture"), Get(TEXT("EnhancedMatchingAssets")), Furniture);
+				TestEqual(TEXT("The preset round-trip preserves Custom Facility Hub"), Get(TEXT("EnhancedFacilityHub")), Hub);
+				TestEqual(TEXT("The preset enables the appropriate sky source"), LegionsSky(), ExpectedStyle == int32(EVisualStyle::AC2));
+				if (LegionsSky())
+				{
+					ACELegionsSky::FBackdrop Backdrop;
+					FString Error;
+					FString ImportSource;
+					if (FParse::Value(FCommandLine::Get(), TEXT("ACEVisualStyleImportSky="), ImportSource) &&
+						!TestTrue(TEXT("Imports the AC2 sky into the isolated cache"),
+							ACELegionsSky::Import(ImportSource, ACELegionsSky::CachePath(), Error)))
+					{
+						AddError(Error);
+						return false;
+					}
+					if (!TestTrue(TEXT("Loads the imported AC2 sky"), ACELegionsSky::Load(ACELegionsSky::CachePath(), Backdrop, Error)))
+					{
+						AddError(Error);
+						return false;
+					}
+					auto* Sky = World->SpawnActor<AActor>();
+					auto* SkyRoot = NewObject<USceneComponent>(Sky);
+					Sky->SetRootComponent(SkyRoot);
+					SkyRoot->RegisterComponent();
+					Sky->SetActorLocation(Eye);
+					if (!TestTrue(TEXT("Draws the imported sky over AC1 terrain"), StyleSky.Build(*Sky, MoveTemp(Backdrop))))
+						return false;
+					FACELegionsSkyFrame Frame;
+					Frame.bClearForecast = true;
+					Frame.CloudOpacity = .7f;
+					Frame.LightDirection = FVector(.32, .16, -.93).GetSafeNormal();
+					StyleSky.SetVisible(true);
+					StyleSky.Update(.47f, Frame);
+				}
+			}
 			Sun->SetActorRotation(FRotator(-34., -58., 0.));
 			Fill->SetActorRotation(FRotator(-49., 15., 0.));
 			Fill->GetComponent()->SetIntensity(2.5f);
@@ -251,7 +329,8 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 			Heading.SetAceFacingFromUnrealDir2D(FVector::RightVector);
 			auto* Trail = World->GetSubsystem<UACEMeadowFootprints>();
 			auto* Wind = Cast<UMaterialInstanceDynamic>(Trail->GetMaterial(nullptr));
-			TestEqual(TEXT("Only enhanced grass has a footprint material"), Wind != nullptr, ACEOutdoorStudy::IsGroundStudy());
+			TestEqual(TEXT("Only enhanced grass has a footprint material"), Wind != nullptr,
+				ACEOutdoorStudy::IsGroundStudy() || bExpectAC2);
 			if (Wind) Wind->GetMaterial()->ForceRecompileForRendering();
 			FAssetCompilingManager::Get().FinishAllCompilation();
 			Camera->SetWorldLocationAndRotation(Eye, (Focus - Eye).Rotation());
@@ -264,7 +343,8 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 			bool bBent = false, bMovedLimbs = false;
 			FTransform FirstLeg;
 			constexpr float Interval = 1.f / 12.f;
-			for (int32 Frame = 0; Frame < 48; ++Frame)
+			const int32 FrameCount = bStyleCapture ? 16 : 48;
+			for (int32 Frame = 0; Frame < FrameCount; ++Frame)
 			{
 				const double Travel = FMath::Clamp((Frame - 2) * .187, 0., 3.6);
 				FVector Feet;
