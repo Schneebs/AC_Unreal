@@ -12,9 +12,14 @@
 
 #if WITH_EDITORONLY_DATA
 #include "Materials/MaterialExpressionConstant.h"
+#include "Materials/MaterialExpressionCustom.h"
 #include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionTextureCoordinate.h"
+#include "Materials/MaterialExpressionTime.h"
 #include "Materials/MaterialExpressionVertexColor.h"
 #include "Materials/MaterialExpressionVertexNormalWS.h"
+#include "Materials/MaterialExpressionWorldPosition.h"
 #endif
 
 namespace
@@ -127,15 +132,24 @@ namespace
 		TArray<FVector> Positions;
 		TArray<FVector> Normals;
 		TArray<FLinearColor> Colors;
+		TArray<FVector2D> UVs;
 		TArray<int32> Indices;
 
-		int32 Add(const FVector& P, const FVector& N, const FLinearColor& C)
+		int32 Add(const FVector& P, const FVector& N, FLinearColor Color, double Wind = 0., FVector2D UV = FVector2D::ZeroVector)
 		{
 			Normals.Add(N);
-			Colors.Add(C);
+			Color.A = FMath::Clamp(Wind, 0., 1.);
+			Colors.Add(Color);
+			UVs.Add(UV);
 			return Positions.Add(P);
 		}
 	};
+
+	// Alpha stores tip displacement as a fraction of the material's maximum bend.
+	double MeadowWindWeight(double Height, double AlongBlade)
+	{
+		return FMath::Min(Height / 54., 1.) * AlongBlade * AlongBlade;
+	}
 
 	void AddBlade(FCoverMesh& Mesh, const FVector& Root, const FVector& Bend, const FVector& GroundNormal,
 		double Height, double Width, const FLinearColor& Color, double Arch = .53)
@@ -152,12 +166,38 @@ namespace
 		Mesh.Indices.Append({I, I + 2, I + 1, I + 1, I + 2, I + 3, I + 2, I + 4, I + 3});
 	}
 
+	FVector AddMeadowBlade(FCoverMesh& Mesh, const FVector& Root, const FVector& Bend, const FVector& GroundNormal,
+		double Height, double Width, const FLinearColor& Color, double Arch, double TipDrop, int32 Segments = 4)
+	{
+		const FVector Side(-Bend.Y, Bend.X, 0.);
+		const FVector Tip = Root + Height * (Arch * Bend + (1. - TipDrop) * FVector::UpVector);
+		for (int32 Slice = 0; Slice < Segments; ++Slice)
+		{
+			const double T = double(Slice) / Segments;
+			const FVector Center = Root + Height * (T * T * Arch * Bend +
+				(T - TipDrop * T * T * T) * FVector::UpVector);
+			const double HalfWidth = Width * (1. - T) * (.64 + 1.12 * T);
+			const FVector Normal = (GroundNormal + Bend * (.14 + T * .20)).GetSafeNormal();
+			const float Light = FMath::Lerp(.54f, 1.08f, float(T));
+			const double Wind = MeadowWindWeight(Height, T);
+			const int32 I = Mesh.Add(Center - Side * HalfWidth, (Normal - Side * .17).GetSafeNormal(),
+				Color * Light, Wind, FVector2D(2., T));
+			Mesh.Add(Center + Side * HalfWidth, (Normal + Side * .19).GetSafeNormal(),
+				Color * (Light * 1.09f), Wind, FVector2D(3., T));
+			if (Slice > 0) Mesh.Indices.Append({I - 2, I, I - 1, I - 1, I, I + 1});
+		}
+		const int32 End = Mesh.Add(Tip, (GroundNormal + Bend * .37).GetSafeNormal(), Color * 1.18f,
+			MeadowWindWeight(Height, 1.), FVector2D(2.5, 1.));
+		Mesh.Indices.Append({End - 2, End, End - 1});
+		return Tip;
+	}
+
 	void AddGrassTurf(FCoverMesh& Mesh, FRandomStream& Random, const FVector& Root, const FVector& GroundNormal,
 		const FCoverProfile& Profile, int32 Type, double Scale, double Angle, const FLinearColor& Color,
 		float Growth, bool bDetailed)
 	{
 		// At distance a wider blade preserves the tuft silhouette with one triangle.
-		const int32 CurvedLeaves = bDetailed ? 3 : 0;
+		const int32 CurvedLeaves = bDetailed ? 2 : 0;
 		const int32 LeafCount = bDetailed ? (Type == 0x09 ? 4 : 6) : 3;
 		const double Height = Profile.Height * Scale * FMath::Lerp(.76f, 1.66f, Growth);
 		const double BladeWidth = Profile.Width * Scale * (bDetailed ? 1.35 : 2.1);
@@ -171,19 +211,22 @@ namespace
 			const FLinearColor BladeColor = FMath::Lerp(Color, FLinearColor(.29f, .26f, .105f),
 				FMath::Square(Random.FRand()) * .46f) * Random.FRandRange(.82f, 1.19f);
 			const double Width = BladeWidth * Random.FRandRange(.52f, 1.18f);
-			if (Leaf < CurvedLeaves)
+			if (bDetailed)
 			{
-				AddBlade(Mesh, Foot, Direction, GroundNormal, Height * Random.FRandRange(.58f, 1.35f),
-					Width, BladeColor, Random.FRandRange(.21f, .93f));
+				const bool bTall = Leaf < CurvedLeaves;
+				const double Arch = Random.FRandRange(.29f, .93f);
+				AddMeadowBlade(Mesh, Foot, Direction, GroundNormal,
+					Height * Random.FRandRange(bTall ? .80f : .42f, bTall ? 1.46f : .94f),
+					Width * (bTall ? .81 : .59), BladeColor, Arch, .34 * Arch, bTall ? 4 : 2);
 				continue;
 			}
 			const FVector Side = FVector::CrossProduct(GroundNormal, Along);
 			const FVector Tip = Foot + Along * (Height * Random.FRandRange(.48f, 1.10f))
-				+ FVector::UpVector * (Height * Random.FRandRange(.34f, bDetailed ? .76f : 1.12f));
+				+ FVector::UpVector * (Height * Random.FRandRange(.34f, 1.12f));
 			const FVector Normal = (GroundNormal + Along * .21).GetSafeNormal();
 			const int32 I = Mesh.Add(Foot - Side * Width, Normal, BladeColor * .64f);
 			Mesh.Add(Foot + Side * Width, Normal, BladeColor * .77f);
-			Mesh.Add(Tip, Normal, BladeColor * 1.12f);
+			Mesh.Add(Tip, Normal, BladeColor * 1.12f, MeadowWindWeight(Height, .84));
 			Mesh.Indices.Append({I, I + 2, I + 1});
 		}
 	}
@@ -193,8 +236,9 @@ namespace
 	{
 		const double Height = Random.FRandRange(.34f, .60f) * Scale;
 		const double Lean = Random.FRandRange(.09f, .24f);
-		const FVector Tip = Root + FVector::UpVector * Height + Bend * (Height * Lean);
-		AddBlade(Mesh, Root, Bend, Normal, Height, Scale * (bDetailed ? .0032 : .0055), Green, Lean);
+		const FVector Tip = AddMeadowBlade(Mesh, Root, Bend, Normal, Height, Scale * (bDetailed ? .0032 : .0055),
+			Green, Lean, 0., bDetailed ? 3 : 2);
+		const double TipWind = MeadowWindWeight(Height, 1.);
 		const FVector Side(-Bend.Y, Bend.X, 0.);
 		if (bFlower)
 		{
@@ -203,15 +247,17 @@ namespace
 			const FVector FlowerNormal = (Normal + Bend * .42).GetSafeNormal();
 			const FVector Along = FVector::CrossProduct(Side, FlowerNormal);
 			const double Radius = Random.FRandRange(.026f, .036f) * Scale;
-			const int32 Center = Mesh.Add(Tip, FlowerNormal, FLinearColor(.57f, .34f, .065f));
+			const int32 Center = Mesh.Add(Tip, FlowerNormal, FLinearColor(.57f, .34f, .065f), TipWind);
 			for (int32 Petals = 0; Petals < 5; ++Petals)
 			{
 				const double Angle = Petals * (UE_TWO_PI / 5.);
-				const int32 Edge = Mesh.Add(Tip + Radius * (FMath::Cos(Angle - .36) * Side +
-					FMath::Sin(Angle - .36) * Along), FlowerNormal, Petal);
-				Mesh.Add(Tip + Radius * (FMath::Cos(Angle + .36) * Side +
-					FMath::Sin(Angle + .36) * Along), FlowerNormal, Petal * .85f);
-				Mesh.Indices.Append({Center, Edge, Edge + 1});
+				const FVector Forward = FMath::Cos(Angle) * Side + FMath::Sin(Angle) * Along;
+				const FVector Across = FVector::CrossProduct(FlowerNormal, Forward);
+				const FVector Rim = Tip + Radius * (.75 * Forward + .12 * FlowerNormal);
+				const int32 Edge = Mesh.Add(Rim - Radius * .29 * Across, FlowerNormal, Petal * .87f, TipWind);
+				Mesh.Add(Tip + Radius * (Forward + .17 * FlowerNormal), FlowerNormal, Petal, TipWind);
+				Mesh.Add(Rim + Radius * .29 * Across, FlowerNormal, Petal * .91f, TipWind);
+				Mesh.Indices.Append({Center, Edge, Edge + 1, Center, Edge + 1, Edge + 2});
 			}
 			return;
 		}
@@ -222,9 +268,10 @@ namespace
 		{
 			const FVector Node = Tip - FVector::UpVector * (Index * .018 * Scale);
 			const FVector Branch = (Index % 2 ? Side : -Side) * (Scale * (.009 + Index * .004));
-			const int32 I = Mesh.Add(Node, Normal, Green);
-			Mesh.Add(Node + Branch * .8 + FVector::UpVector * (.010 * Scale), Normal, Seed);
-			Mesh.Add(Node + Branch + FVector::UpVector * (.037 * Scale), Normal, Seed * 1.21f);
+			const double Wind = MeadowWindWeight(Height, FMath::Clamp(1. - Index * .018 * Scale / Height, 0., 1.));
+			const int32 I = Mesh.Add(Node, Normal, Green, Wind);
+			Mesh.Add(Node + Branch * .8 + FVector::UpVector * (.010 * Scale), Normal, Seed, Wind);
+			Mesh.Add(Node + Branch + FVector::UpVector * (.037 * Scale), Normal, Seed * 1.21f, Wind);
 			Mesh.Indices.Append({I, I + 1, I + 2});
 		}
 	}
@@ -237,9 +284,9 @@ namespace
 		{
 			const double Heading = Angle + Leaf * 2.399963;
 			const FVector Direction(FMath::Cos(Heading), FMath::Sin(Heading), 0.);
-			AddBlade(Mesh, Root + FVector::VectorPlaneProject(Direction, Normal) * (.026 * Scale), Direction,
+			AddMeadowBlade(Mesh, Root + FVector::VectorPlaneProject(Direction, Normal) * (.026 * Scale), Direction,
 				Normal, Height * Random.FRandRange(.62f, 1.24f), Scale * Random.FRandRange(.0035f, .007f),
-				Color * Random.FRandRange(.84f, 1.17f), Random.FRandRange(.57f, .91f));
+				Color * Random.FRandRange(.84f, 1.17f), Random.FRandRange(.57f, .91f), .21, 2);
 		}
 	}
 
@@ -422,7 +469,7 @@ namespace
 					const float Dryness = FMath::SmoothStep(.48f, .80f,
 						.5f + FMath::PerlinNoise2D(FVector2D(Px * .086 + 51., Py * .086 - 23.)));
 					const FLinearColor Grass = FMath::Lerp(FMath::Lerp(Ground, Profile.Tint, .72f),
-						FLinearColor(.31f, .272f, .106f), Dryness * .72f)
+						FLinearColor(.31f, .272f, .106f), Dryness * .52f)
 						* FMath::Lerp(.85f, 1.28f, MeadowGrowth);
 					AddGrassTurf(Mesh, Random, Root, GroundNormal, Profile, Type, Scale, Angle, Grass, MeadowGrowth, bDetailedGrass);
 					const float Stems = AccentRandom.FRand();
@@ -508,7 +555,7 @@ namespace
 		Component->SetCastShadow(false);
 		Component->SetCullDistance((bGrassCell ? GrassReleaseDistance + CellSize : 58.) * Block.WorldScale);
 		Component->SetMaterial(0, GetCoverMaterial(bGrassCell));
-		Component->CreateMeshSection_LinearColor(0, Mesh.Positions, Mesh.Indices, Mesh.Normals, {}, Mesh.Colors, {}, false, false);
+		Component->CreateMeshSection_LinearColor(0, Mesh.Positions, Mesh.Indices, Mesh.Normals, Mesh.UVs, Mesh.Colors, {}, false, false);
 		if (bCaptureMeadow)
 		{
 			for (int32 Kind = 0; Kind < 3; ++Kind)
@@ -517,7 +564,7 @@ namespace
 				if (Plants.Indices.IsEmpty()) continue;
 				Component->SetMaterial(Kind + 1, Component->GetMaterial(0));
 				Component->CreateMeshSection_LinearColor(Kind + 1, Plants.Positions, Plants.Indices, Plants.Normals,
-					{}, Plants.Colors, {}, false, false);
+					Plants.UVs, Plants.Colors, {}, false, false);
 			}
 		}
 		Component->RegisterComponent();
@@ -655,7 +702,62 @@ UMaterialInterface* GetCoverMaterial(bool bMeadow)
 	Editor->BaseColor.Connect(0, Base);
 	Editor->Normal.Connect(0, Normal);
 	Editor->EmissiveColor.Connect(0, Ambient);
-	if (bMeadow) Editor->SubsurfaceColor.Connect(0, Base);
+	if (bMeadow)
+	{
+		Editor->SubsurfaceColor.Connect(0, Base);
+		auto* BladeUV = NewObject<UMaterialExpressionTextureCoordinate>(Material);
+		auto* Fibers = NewObject<UMaterialExpressionCustom>(Material);
+		Fibers->OutputType = CMOT_Float3;
+		Fibers->Code = TEXT(R"(
+			float X = UV.x - 2.0;
+			float PixelWidth = fwidth(X);
+			float Detail = (1.0 - smoothstep(0.08, 0.24, PixelWidth)) * step(0.0, X);
+			float Rib = 1.0 - smoothstep(0.035, 0.12, abs(X - 0.5));
+			float Strand = cos(X * 27.0 + 0.3 * sin(UV.y * 8.0));
+			return Paint * (1.0 + Detail * (0.16 * Rib + 0.065 * Strand));
+		)");
+		for (const auto& Pair : {TPair<FName, UMaterialExpression*>(TEXT("UV"), BladeUV), {TEXT("Paint"), Vertex}})
+		{
+			auto& Pin = Fibers->Inputs.AddDefaulted_GetRef();
+			Pin.InputName = Pair.Key;
+			Pin.Input.Connect(0, Pair.Value);
+		}
+		Editor->ExpressionCollection.AddExpression(BladeUV);
+		Editor->ExpressionCollection.AddExpression(Fibers);
+		Base->A.Connect(0, Fibers);
+		Ambient->A.Connect(0, Fibers);
+		auto* Clock = NewObject<UMaterialExpressionTime>(Material);
+		auto* Preview = NewObject<UMaterialExpressionScalarParameter>(Material);
+		Preview->ParameterName = TEXT("OutdoorWindPreviewTime");
+		Preview->DefaultValue = -1.f;
+		auto* Position = NewObject<UMaterialExpressionWorldPosition>(Material);
+		Position->WorldPositionShaderOffset = WPT_ExcludeAllShaderOffsets;
+		auto* Wind = NewObject<UMaterialExpressionCustom>(Material);
+		Wind->OutputType = CMOT_Float3;
+		Wind->Code = TEXT(R"(
+			float T = Preview >= 0 ? Preview : Clock;
+			float2 Meters = LWCToFloat(P).xy * 0.01;
+			float2 Direction = float2(0.82, 0.57);
+			float Across = dot(Meters, float2(-0.57, 0.82));
+			float Downwind = dot(Meters, Direction);
+			float Pulse = smoothstep(-0.5, 0.95, sin(Downwind * 0.60 - T * 1.56
+				+ 0.55 * sin(Across * 0.40 + 0.35 * T)));
+			float Flutter = sin(Downwind * 3.1 + Across * 2.3 - T * 5.3);
+			float Bend = (1.2 + 12.0 * Pulse + 1.0 * Flutter) * Flex;
+			float Crosswind = 1.8 * sin(Across * 0.95 - T * 2.0) * Flex;
+			return float3(Bend * Direction + Crosswind * float2(-0.57, 0.82), -0.17 * Bend);
+		)");
+		for (const auto& Pair : {TPair<FName, UMaterialExpression*>(TEXT("P"), Position),
+			{TEXT("Clock"), Clock}, {TEXT("Preview"), Preview}, {TEXT("Flex"), Vertex}})
+		{
+			auto& Pin = Wind->Inputs.AddDefaulted_GetRef();
+			Pin.InputName = Pair.Key;
+			Pin.Input.Connect(Pair.Value == Vertex ? 4 : 0, Pair.Value);
+		}
+		for (auto* Expression : TArray<UMaterialExpression*>{Clock, Preview, Position, Wind})
+			Editor->ExpressionCollection.AddExpression(Expression);
+		Editor->WorldPositionOffset.Connect(0, Wind);
+	}
 	Editor->Roughness.Connect(0, Roughness);
 	Editor->Specular.Connect(0, Specular);
 	Material->PostEditChange();

@@ -74,7 +74,7 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 	Camera->PostProcessSettings.bOverride_AutoExposureApplyPhysicalCameraExposure = true;
 	Camera->PostProcessSettings.AutoExposureApplyPhysicalCameraExposure = false;
 	Camera->RegisterComponentWithWorld(World);
-	auto Save = [&](const FString& Name, const FVector& Eye, const FVector& Focus)
+	auto Save = [&](const FString& Name, const FVector& Eye, const FVector& Focus, TArray<FColor>* Captured = nullptr)
 	{
 		++GFrameCounter;
 		Camera->SetWorldLocationAndRotation(Eye, (Focus - Eye).Rotation());
@@ -86,6 +86,7 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 		for (auto& Pixel : Pixels) Pixel.A = 255;
 		TArray64<uint8> PNG;
 		FImageUtils::PNGCompressImageArray(820, 536, Pixels, PNG);
+		if (Captured) *Captured = MoveTemp(Pixels);
 		return FFileHelper::SaveArrayToFile(PNG, *(Output / (Name + TEXT(".png"))));
 	};
 	auto ToWorld = [](const AACELandblockActor& Block, const FVector& Location)
@@ -380,6 +381,51 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 						Camera->CaptureScene();
 						FlushRenderingCommands();
 						if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+						if (FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowWind")))
+						{
+							UMaterialInstanceDynamic* Wind = nullptr;
+							float PreviewTime = 0.f;
+							bool bHasAnchors = false, bHasFlexibleTips = false;
+							for (auto* Mesh : Decoration)
+							{
+								if (!Mesh->ComponentHasTag(TEXT("ACEOutdoorGroundVegetation"))) continue;
+								auto* Base = Mesh->GetMaterial(0);
+								if (!Base || !Base->GetScalarParameterValue(TEXT("OutdoorWindPreviewTime"), PreviewTime)) continue;
+								if (!Wind) Wind = UMaterialInstanceDynamic::Create(Base, Camera);
+								for (int32 Slot = 0; Slot < Mesh->GetNumSections(); ++Slot)
+								{
+									if (const auto* Section = Mesh->GetProcMeshSection(Slot))
+										for (const auto& Vertex : Section->ProcVertexBuffer)
+										{
+											bHasAnchors |= Vertex.Color.A == 0;
+											bHasFlexibleTips |= Vertex.Color.A >= 96;
+										}
+									Mesh->SetMaterial(Slot, Wind);
+								}
+							}
+							if (!TestNotNull(TEXT("Meadow has an animated wind material"), Wind)) return false;
+							TestTrue(TEXT("Meadow meshes have anchored roots and flexible tips"), bHasAnchors && bHasFlexibleTips);
+							Camera->ShowFlags.SetTemporalAA(false);
+							TArray<FColor> First, Later;
+							constexpr int32 Frames = 36;
+							for (int32 Frame = 0; Frame < Frames; ++Frame)
+							{
+								// Set the material clock so capture speed does not affect gust motion.
+								Wind->SetScalarParameterValue(TEXT("OutdoorWindPreviewTime"), Frame / 12.f);
+								if (!TestTrue(TEXT("Captures a grass wind frame"),
+									Save(FString::Printf(TEXT("Meadow-wind-%02d"), Frame), CloseEye, CloseFocus,
+										Frame == 0 ? &First : Frame == Frames / 2 ? &Later : nullptr)))
+									return false;
+							}
+							int32 MovedPixels = 0;
+							for (int32 Index = 0; Index < FMath::Min(First.Num(), Later.Num()); ++Index)
+							{
+								const FColor A = First[Index], B = Later[Index];
+								if (FMath::Abs(int32(A.G) - B.G) > 12) ++MovedPixels;
+							}
+							AddInfo(FString::Printf(TEXT("Meadow wind changed %d visible pixels"), MovedPixels));
+							TestTrue(TEXT("Meadow wind moves visible foliage in the render"), MovedPixels > 600);
+						}
 						for (int32 Pass = 0; Pass < 2; ++Pass)
 						{
 							for (auto* Mesh : Decoration)
