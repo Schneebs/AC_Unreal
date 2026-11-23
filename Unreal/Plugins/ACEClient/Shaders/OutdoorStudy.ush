@@ -27,11 +27,20 @@ float ACEOutdoorBarkHeight(float3 P, float3 N, float Luma)
 float ACEOutdoorCanopyCutout(float Alpha, float3 P, float Amount)
 {
 	if (Amount < 2.5) return Alpha;
-	// Cut a few irregular openings into broad stock cards. Retain their
-	// authored outline and use narrower branch geometry behind openings.
-	float Gaps = ACEOutdoorNoise(P.xy / 56.0 + P.z * float2(.009, -.017));
-	float Edge = ACEOutdoorNoise(P.xy / 18.0 + P.z * float2(-.030, .018));
-	return Alpha * (1.0 - .63 * smoothstep(.69, .93, .72 * Gaps + .28 * Edge));
+	// Separate the stock sheets into small overlapping tufts. The geometric
+	// sprays fill gaps from different angles instead of extending a single card.
+	float3 Patch = frac(P / 4096.0) * 4096.0;
+	float Slice = floor(Patch.z / 43.0);
+	float Rise = frac(Patch.z / 43.0);
+	Rise = Rise * Rise * (3.0 - 2.0 * Rise);
+	float2 Shift = float2(11.71, 6.33);
+	float2 Cell = Patch.xy / 55.0 + Shift * Slice;
+	float Gaps = lerp(ACEOutdoorNoise(Cell), ACEOutdoorNoise(Cell + Shift), Rise);
+	float Edge = ACEOutdoorNoise(Patch.xy / 14.0 + Patch.z * float2(.042, -.027));
+	float Openings = .76 * Gaps + .24 * Edge;
+	// A negative mask discards the open area even on surfaces with a low
+	// inherited alpha cutoff. The original mask still shapes retained tufts.
+	return Openings > .51 ? -1.0 : Alpha * (1.0 - .30 * smoothstep(.39, .51, Openings));
 }
 
 float ACEOutdoorCoverage(float2 World, float4 Region)

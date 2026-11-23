@@ -223,6 +223,7 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 			};
 			TArray<UMaterialInstanceDynamic*> Materials;
 			TArray<UProceduralMeshComponent*> Branches;
+			UMaterialInstanceDynamic* CanopyWind = nullptr;
 			TMap<UInstancedStaticMeshComponent*, int32> StockDraws;
 			for (auto* Instance : TInlineComponentArray<UInstancedStaticMeshComponent*>(Meadow))
 			{
@@ -237,6 +238,7 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 				}
 			}
 			bool bHasSelectedBranches = false;
+			bool bHasFlexibleNeedles = false;
 			for (auto* Mesh : TInlineComponentArray<UProceduralMeshComponent*>(Meadow))
 			{
 				if (!Mesh->ComponentHasTag(TEXT("ACEOutdoorTreeBranches"))) continue;
@@ -244,9 +246,17 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 				bHasSelectedBranches |= FVector::Dist(Mesh->GetComponentLocation(), Trunk) < 7.;
 				TestTrue(TEXT("The new branches and needles are render-only"),
 					Mesh->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
+				if (const auto* Needles = Mesh->GetProcMeshSection(1))
+					for (const auto& Vertex : Needles->ProcVertexBuffer)
+						bHasFlexibleNeedles |= Vertex.Color.A >= 128;
+				if (!CanopyWind && Mesh->GetMaterial(1))
+					CanopyWind = UMaterialInstanceDynamic::Create(Mesh->GetMaterial(1), Camera);
+				if (CanopyWind) Mesh->SetMaterial(1, CanopyWind);
 			}
 			if (!TestTrue(TEXT("The stock A1A3 tree has both refined materials and extra boughs"),
 				Materials.Num() >= 2 && bHasSelectedBranches)) return false;
+			if (!TestTrue(TEXT("The needle clusters can bend in the wind"), CanopyWind && bHasFlexibleNeedles)) return false;
+			CanopyWind->SetScalarParameterValue(TEXT("OutdoorWindPreviewTime"), .75f);
 
 			Sun->SetActorRotation(FRotator(-34., (-Direction + FVector(0., .87, 0.)).Rotation().Yaw, 0.));
 			Sun->GetComponent()->SetIntensity(4.3f);
@@ -279,6 +289,23 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 			}
 			for (const auto& Draw : StockDraws)
 				TestEqual(TEXT("The stock instanced tree stays in place"), Draw.Key->GetInstanceCount(), Draw.Value);
+			if (FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorTreeWindCapture")))
+			{
+				Camera->FOVAngle = Shots[1].FOV;
+				TArray<FColor> Start, Gust;
+				constexpr int32 Frames = 24;
+				for (int32 Frame = 0; Frame < Frames; ++Frame)
+				{
+					CanopyWind->SetScalarParameterValue(TEXT("OutdoorWindPreviewTime"), Frame / 12.f);
+					TestTrue(TEXT("Captures the same canopy in motion"), Save(FString::Printf(TEXT("Tree-Wind-%02d"), Frame),
+						Shots[1].Eye, Shots[1].Focus, Frame == 0 ? &Start : Frame == Frames / 2 ? &Gust : nullptr));
+				}
+				int32 Moved = 0;
+				for (int32 Index = 0; Index < FMath::Min(Start.Num(), Gust.Num()); ++Index)
+					if (FMath::Abs(int32(Start[Index].G) - Gust[Index].G) > 7) ++Moved;
+				AddInfo(FString::Printf(TEXT("A1A3 needle wind changed %d pixels"), Moved));
+				TestTrue(TEXT("Needle motion is visible from a fixed camera"), Moved > 150);
+			}
 			return !HasAnyErrors();
 		}
 		if (bLeafLitter)
