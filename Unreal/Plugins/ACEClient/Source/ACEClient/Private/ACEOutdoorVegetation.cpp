@@ -11,6 +11,7 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "ProceduralMeshComponent.h"
+#include "Sky/ACELegionsSky.h"
 
 #if WITH_EDITORONLY_DATA
 #include "Materials/MaterialExpressionConstant.h"
@@ -52,6 +53,28 @@ namespace
 		TEXT("MeadowStep3"), TEXT("MeadowStep4"), TEXT("MeadowStep5"), TEXT("MeadowStep6"), TEXT("MeadowStep7") };
 	uint64 LastCellAttemptFrame = MAX_uint64;
 	UMaterialInterface* GetCoverMaterial(bool bMeadow);
+	UTexture2D* GetLegionsGrassAtlas();
+
+	const ACELegionsSky::FGrass* LegionsGrass()
+	{
+		static const auto Grass = []() -> TOptional<ACELegionsSky::FGrass>
+		{
+			FString Directory;
+			if (!ACEOutdoorStudy::IsGroundStudy() ||
+				!FParse::Value(FCommandLine::Get(), TEXT("ACEAC2GrassDatDir="), Directory))
+				return {};
+			ACELegionsSky::FGrass Import;
+			if (!ACELegionsSky::ReadGrass(Directory, Import))
+			{
+				UE_LOG(LogTemp, Warning, TEXT("AC2 grass was unavailable. Using AC1 meadow grass."));
+				return {};
+			}
+			UE_LOG(LogTemp, Display, TEXT("Loaded AC2 grass mesh 06000004 and %dx%d atlas 40000008"),
+				Import.Atlas.Width, Import.Atlas.Height);
+			return TOptional<ACELegionsSky::FGrass>(MoveTemp(Import));
+		}();
+		return Grass.IsSet() ? &Grass.GetValue() : nullptr;
+	}
 
 	uint16 TerrainCorner(const FACEBuiltLandblockMesh& Land, int32 X, int32 Y)
 	{
@@ -208,7 +231,7 @@ namespace
 		return Tip;
 	}
 
-	void AddGrassTurf(FCoverMesh& Mesh, FRandomStream& Random, const FVector& Root, const FVector& GroundNormal,
+	void AddGrassTurf(FCoverMesh* Mesh, FRandomStream& Random, const FVector& Root, const FVector& GroundNormal,
 		const FCoverProfile& Profile, int32 Type, double Scale, double Angle, const FLinearColor& Color,
 		float Growth, bool bDetailed)
 	{
@@ -231,20 +254,47 @@ namespace
 			{
 				const bool bTall = Leaf < CurvedLeaves;
 				const double Arch = Random.FRandRange(.29f, .93f);
-				AddMeadowBlade(Mesh, Foot, Direction, GroundNormal,
-					Height * Random.FRandRange(bTall ? .92f : .34f, bTall ? 1.68f : .90f),
-					Width * (bTall ? .81 : .59), BladeColor, Arch, .34 * Arch, bTall ? 4 : 2);
+				const double BladeHeight = Height * Random.FRandRange(bTall ? .92f : .34f, bTall ? 1.68f : .90f);
+				if (Mesh)
+					AddMeadowBlade(*Mesh, Foot, Direction, GroundNormal, BladeHeight,
+						Width * (bTall ? .81 : .59), BladeColor, Arch, .34 * Arch, bTall ? 4 : 2);
 				continue;
 			}
 			const FVector Side = FVector::CrossProduct(GroundNormal, Along);
 			const FVector Tip = Foot + Along * (Height * Random.FRandRange(.48f, 1.10f))
 				+ FVector::UpVector * (Height * Random.FRandRange(.34f, 1.12f));
-			const FVector Normal = (GroundNormal + Along * .21).GetSafeNormal();
-			const int32 I = Mesh.Add(Foot - Side * Width, Normal, BladeColor * .64f);
-			Mesh.Add(Foot + Side * Width, Normal, BladeColor * .77f);
-			Mesh.Add(Tip, Normal, BladeColor * 1.12f, MeadowWindWeight(Height, .84), {}, FVector2D(Foot - Tip));
-			Mesh.Indices.Append({I, I + 2, I + 1});
+			if (Mesh)
+			{
+				const FVector Normal = (GroundNormal + Along * .21).GetSafeNormal();
+				const int32 I = Mesh->Add(Foot - Side * Width, Normal, BladeColor * .64f);
+				Mesh->Add(Foot + Side * Width, Normal, BladeColor * .77f);
+				Mesh->Add(Tip, Normal, BladeColor * 1.12f, MeadowWindWeight(Height, .84), {}, FVector2D(Foot - Tip));
+				Mesh->Indices.Append({I, I + 2, I + 1});
+			}
 		}
+	}
+
+	void AddLegionsTurf(FCoverMesh& Mesh, const ACELegionsSky::FGrass& Grass, const FVector& Root,
+		const FVector& Normal, const FVector& Bend, const FCoverProfile& Profile, const FLinearColor& Tint,
+		double Scale, double Growth)
+	{
+		const FVector Along = FVector::VectorPlaneProject(Bend, Normal).GetSafeNormal();
+		const FVector Side = FVector::CrossProduct(Normal, Along);
+		const double Width = Scale * FMath::Lerp(.10, .15, Growth);
+		const double Height = Profile.Height * Scale * FMath::Lerp(.72, 1.52, Growth);
+		const FLinearColor Color = FMath::Lerp(FLinearColor::White, Tint * 3.1f, .31f);
+		const int32 Start = Mesh.Positions.Num();
+		for (int32 Index = 0; Index < Grass.Vertices.Num(); ++Index)
+		{
+			const FVector& V = Grass.Vertices[Index];
+			const FVector Base = Root + Width * (V.X * Along + V.Y * Side);
+			const FVector P = Base + Normal * (V.Z * Height) - FVector::UpVector * (.018 * Scale);
+			// Channels 2–7 already identify the procedural grass, leaf and earth pigments.
+			const FVector2D UV(8. + Grass.UVs[Index].X, Grass.UVs[Index].Y);
+			Mesh.Add(P, Normal, Color, MeadowWindWeight(1.22 * Height, FMath::Min(V.Z / 1.33, 1.)),
+				UV, FVector2D(Base - P));
+		}
+		for (int32 Index : Grass.Indices) Mesh.Indices.Add(Start + Index);
 	}
 
 	void AddMeadowStem(FCoverMesh& Mesh, FRandomStream& Random, const FVector& Root, const FVector& Bend,
@@ -666,6 +716,8 @@ namespace
 		// and world-space variation retain bare patches between pockets of growth.
 		const bool bGrassCell = IsGrass(GroundTile.Types[0]) || IsGrass(GroundTile.Types[1]) ||
 			IsGrass(GroundTile.Types[2]) || IsGrass(GroundTile.Types[3]);
+		const auto* ImportedGrass = bGrassCell && GetLegionsGrassAtlas() ? LegionsGrass() : nullptr;
+		bool bUsedImportedGrass = false;
 		const int32 CandidateDim = bGrassCell ? (bDetailedGrass ? 90 : 64) : 56;
 		const float CandidateCompensation = FMath::Square(56.f / CandidateDim);
 		for (int32 Y = 0; Y < CandidateDim; ++Y)
@@ -724,7 +776,15 @@ namespace
 					const FLinearColor Grass = FMath::Lerp(FMath::Lerp(Ground, Profile.Tint, .72f),
 						FLinearColor(.31f, .272f, .106f), Dryness * .52f)
 						* FMath::Lerp(.85f, 1.28f, MeadowGrowth);
-					AddGrassTurf(Mesh, Random, Root, GroundNormal, Profile, Type, Scale, Angle, Grass, MeadowGrowth, bDetailedGrass);
+					// Keep the same random stream so the AC1 acceptance grid, including
+					// the bare patches and terrain transitions, matches both styles.
+					AddGrassTurf(ImportedGrass ? nullptr : &Mesh, Random, Root, GroundNormal, Profile, Type,
+						Scale, Angle, Grass, MeadowGrowth, bDetailedGrass);
+					if (ImportedGrass)
+					{
+						AddLegionsTurf(Mesh, *ImportedGrass, Root, GroundNormal, Bend, Profile, Grass, Scale, MeadowGrowth);
+						bUsedImportedGrass = true;
+					}
 					const float Stems = AccentRandom.FRand();
 					const float Flowers = FMath::SmoothStep(.43f, .72f,
 						.5f + FMath::PerlinNoise2D(FVector2D(Px * .38 - 17., Py * .38 + 29.)));
@@ -801,6 +861,7 @@ namespace
 
 		auto* Component = NewObject<UProceduralMeshComponent>(&Block, NAME_None, RF_Transient);
 		Component->ComponentTags.Add(VegetationTag);
+		if (bUsedImportedGrass) Component->ComponentTags.Add(TEXT("ACEAC2Grass"));
 		Component->SetupAttachment(Block.GetRootComponent());
 		Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		Component->SetGenerateOverlapEvents(false);
@@ -985,6 +1046,41 @@ UTexture2D* MakeMeadowSurfaceTexture()
 }
 #endif
 
+UTexture2D* GetLegionsGrassAtlas()
+{
+#if WITH_EDITORONLY_DATA
+	static TWeakObjectPtr<UTexture2D> Cached;
+	if (auto* Atlas = Cached.Get()) return Atlas;
+	const auto* Grass = LegionsGrass();
+	if (!Grass) return nullptr;
+	const auto& Image = Grass->Atlas;
+	auto* Atlas = UTexture2D::CreateTransient(Image.Width, Image.Height, Image.Format);
+	if (!Atlas || !Atlas->GetPlatformData() || Atlas->GetPlatformData()->Mips.IsEmpty()) return nullptr;
+	Atlas->SRGB = true;
+	Atlas->AddressX = TA_Clamp;
+	Atlas->AddressY = TA_Clamp;
+	Atlas->Filter = TF_Trilinear;
+	Atlas->NeverStream = true;
+	auto& Mips = Atlas->GetPlatformData()->Mips;
+	for (int32 Index = 0; Index < Image.Mips.Num(); ++Index)
+	{
+		if (Index > 0) Mips.Add(new FTexture2DMipMap());
+		auto& Mip = Mips[Index];
+		Mip.SizeX = FMath::Max(1, Image.Width >> Index);
+		Mip.SizeY = FMath::Max(1, Image.Height >> Index);
+		const auto& Pixels = Image.Mips[Index];
+		Mip.BulkData.Lock(LOCK_READ_WRITE);
+		FMemory::Memcpy(Mip.BulkData.Realloc(Pixels.Num()), Pixels.GetData(), Pixels.Num());
+		Mip.BulkData.Unlock();
+	}
+	Atlas->UpdateResource();
+	Cached = Atlas;
+	return Atlas;
+#else
+	return nullptr;
+#endif
+}
+
 UMaterialInterface* GetCoverMaterial(bool bMeadow)
 {
 #if WITH_EDITORONLY_DATA
@@ -992,6 +1088,12 @@ UMaterialInterface* GetCoverMaterial(bool bMeadow)
 	auto& Cached = Materials[bMeadow ? 1 : 0];
 	if (UMaterial* Material = Cached.Get()) return Material;
 	auto* Material = NewObject<UMaterial>(GetTransientPackage(), NAME_None, RF_Transient);
+	auto* GrassAtlas = bMeadow ? GetLegionsGrassAtlas() : nullptr;
+	if (GrassAtlas)
+	{
+		Material->BlendMode = BLEND_Masked;
+		Material->OpacityMaskClipValue = .32f;
+	}
 	Material->SetShadingModel(bMeadow ? MSM_TwoSidedFoliage : MSM_DefaultLit);
 	Material->TwoSided = true;
 	Material->bTangentSpaceNormal = false;
@@ -1048,6 +1150,30 @@ UMaterialInterface* GetCoverMaterial(bool bMeadow)
 			auto& Pin = Fibers->Inputs.AddDefaulted_GetRef();
 			Pin.InputName = Pair.Key;
 			Pin.Input.Connect(0, Pair.Value);
+		}
+		if (GrassAtlas)
+		{
+			auto* Atlas = NewObject<UMaterialExpressionTextureObject>(Material);
+			Atlas->Texture = GrassAtlas;
+			Atlas->SamplerType = SAMPLERTYPE_Color;
+			auto& ColorInput = Fibers->Inputs.AddDefaulted_GetRef();
+			ColorInput.InputName = TEXT("Atlas");
+			ColorInput.Input.Connect(0, Atlas);
+			Fibers->Code = FString(TEXT("if (UV.x >= 8.0) return Paint * Texture2DSample(Atlas, AtlasSampler, UV - float2(8,0)).rgb;\n")) +
+				Fibers->Code;
+
+			auto* Opacity = NewObject<UMaterialExpressionCustom>(Material);
+			Opacity->OutputType = CMOT_Float1;
+			Opacity->Code = TEXT("if (UV.x < 8.0) return 1.0; return Texture2DSample(Atlas, AtlasSampler, UV - float2(8,0)).a;");
+			for (const auto& Pair : {TPair<FName, UMaterialExpression*>(TEXT("UV"), BladeUV), {TEXT("Atlas"), Atlas}})
+			{
+				auto& Pin = Opacity->Inputs.AddDefaulted_GetRef();
+				Pin.InputName = Pair.Key;
+				Pin.Input.Connect(0, Pair.Value);
+			}
+			Editor->ExpressionCollection.AddExpression(Atlas);
+			Editor->ExpressionCollection.AddExpression(Opacity);
+			Editor->OpacityMask.Connect(0, Opacity);
 		}
 		Editor->ExpressionCollection.AddExpression(BladeUV);
 		Editor->ExpressionCollection.AddExpression(Grain);
@@ -1129,6 +1255,7 @@ UMaterialInterface* GetCoverMaterial(bool bMeadow)
 	Editor->Roughness.Connect(0, Roughness);
 	Editor->Specular.Connect(0, Specular);
 	Material->PostEditChange();
+	if (GrassAtlas) Material->ForceRecompileForRendering();
 	Cached = Material;
 	return Material;
 #else

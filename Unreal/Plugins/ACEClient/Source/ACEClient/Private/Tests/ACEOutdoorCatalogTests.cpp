@@ -2,6 +2,7 @@
 #include "ACEOutdoorBushStudy.h"
 #include "ACEOutdoorStudy.h"
 #include "ACEOutdoorVegetation.h"
+#include "ACECharacterAppearanceComponent.h"
 #include "ACEDatSubsystem.h"
 #include "ACELandblockActor.h"
 #include "AssetCompilingManager.h"
@@ -62,7 +63,9 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 	auto* Camera = NewObject<USceneCaptureComponent2D>(World->SpawnActor<AActor>());
 	auto* Target = NewObject<UTextureRenderTarget2D>(Camera);
 	const bool bGraphicsComparison = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorGraphicsComparison"));
-	Target->InitAutoFormat(bGraphicsComparison ? 1280 : 820, bGraphicsComparison ? 800 : 536);
+	const bool bGrassWalk = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorGrassWalkCapture"));
+	Target->InitAutoFormat(bGraphicsComparison ? 1280 : bGrassWalk ? 960 : 820,
+		bGraphicsComparison ? 800 : bGrassWalk ? 600 : 536);
 	Camera->TextureTarget = Target;
 	Camera->CaptureSource = SCS_FinalColorLDR;
 	Camera->bCaptureEveryFrame = false;
@@ -99,7 +102,8 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 	const bool bMeadowSoil = bMeadowSubstrate || FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowSoil"));
 	const bool bLeafLitter = bMeadowSoil || FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorLeafLitter"));
 	const bool bTreeCapture = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorTreeCapture"));
-	if (bGraphicsComparison || bTreeCapture || bLeafLitter || FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowVista")))
+	if (bGraphicsComparison || bGrassWalk || bTreeCapture || bLeafLitter ||
+		FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowVista")))
 	{
 		constexpr uint32 MeadowId = ACEOutdoorStudy::TreeStudyBlock;
 		TArray<AACELandblockActor*> Blocks;
@@ -190,11 +194,106 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 			}
 		}
 		AddInfo(FString::Printf(TEXT("A1A3 vista renders %d ground-cover triangles"), CoverTriangles));
-		if (!bGraphicsComparison || ACEOutdoorStudy::IsGroundStudy())
+		if ((!bGraphicsComparison && !bGrassWalk) || ACEOutdoorStudy::IsGroundStudy())
 			TestTrue(TEXT("A1A3 has actual grass geometry"), CoverTriangles > 0);
 		FAssetCompilingManager::Get().FinishAllCompilation();
 		if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
 		World->Tick(LEVELTICK_All, 1.f / 60.f);
+		if (bGrassWalk)
+		{
+			FString AtlasDirectory;
+			const bool bExpectAC2 = FParse::Value(FCommandLine::Get(), TEXT("ACEAC2GrassDatDir="), AtlasDirectory) &&
+				!FParse::Param(FCommandLine::Get(), TEXT("ACEExpectGrassFallback"));
+			int32 ImportedCells = 0;
+			for (auto* Block : Blocks)
+				for (auto* Mesh : TInlineComponentArray<UProceduralMeshComponent*>(Block))
+					ImportedCells += Mesh->ComponentHasTag(TEXT("ACEAC2Grass")) ? 1 : 0;
+			if (!TestEqual(TEXT("Only the requested AC2 run uses imported grass"), ImportedCells > 0, bExpectAC2))
+				return false;
+			AddInfo(FString::Printf(TEXT("A1A3 walk uses AC2 grass in %d cells"), ImportedCells));
+			auto Ground = [&](double X, double Y, FVector& Point)
+			{
+				Point = ToWorld(*Meadow, FVector(X, Y, 0.));
+				float Z = 0.f;
+				if (!Dat->SampleOutdoorGroundZ(Point.X, Point.Y, 100.f, Z)) return false;
+				Point.Z = Z;
+				return true;
+			};
+			FVector Eye, Focus;
+			if (!Ground(57.0, 101.8, Eye) || !Ground(53.5, 107., Focus)) return false;
+			Eye.Z += 157.;
+			Focus.Z += 45.;
+			Sun->SetActorRotation(FRotator(-34., -58., 0.));
+			Fill->SetActorRotation(FRotator(-49., 15., 0.));
+			Fill->GetComponent()->SetIntensity(2.5f);
+			Camera->FOVAngle = 64.f;
+			Camera->ShowFlags.SetTemporalAA(false);
+			Camera->PostProcessSettings.AutoExposureBias = 1.35f;
+
+			auto* Walker = World->SpawnActor<AActor>();
+			auto* BodyRoot = NewObject<USceneComponent>(Walker);
+			Walker->SetRootComponent(BodyRoot);
+			BodyRoot->RegisterComponent();
+			auto* Appearance = NewObject<UACECharacterAppearanceComponent>(Walker);
+			Appearance->RegisterComponent();
+			Appearance->bUseWorldLighting = true;
+			FACEWorldObject Player;
+			Player.SetupId = 0x02000001;
+			Player.MotionTableId = 0x09000001;
+			Player.Position.CellId = MeadowId | 0x15;
+			Player.bIsPlayer = Player.bIsSelf = true;
+			if (!TestTrue(TEXT("Loads the same stock avatar in all modes"), Appearance->ApplyWorldObject(Player, 100.f, false)))
+				return false;
+			Appearance->SetPreviewCapture(true);
+			Appearance->SetPartsCastShadow(true);
+			Appearance->SetComponentTickEnabled(false);
+			FACEPosition Heading;
+			Heading.SetAceFacingFromUnrealDir2D(FVector::RightVector);
+			auto* Trail = World->GetSubsystem<UACEMeadowFootprints>();
+			auto* Wind = Cast<UMaterialInstanceDynamic>(Trail->GetMaterial(nullptr));
+			TestEqual(TEXT("Only enhanced grass has a footprint material"), Wind != nullptr, ACEOutdoorStudy::IsGroundStudy());
+			if (Wind) Wind->GetMaterial()->ForceRecompileForRendering();
+			FAssetCompilingManager::Get().FinishAllCompilation();
+			Camera->SetWorldLocationAndRotation(Eye, (Focus - Eye).Rotation());
+			World->SendAllEndOfFrameUpdates();
+			Camera->CaptureScene();
+			FlushRenderingCommands();
+			if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+			FlushRenderingCommands();
+
+			bool bBent = false, bMovedLimbs = false;
+			FTransform FirstLeg;
+			constexpr float Interval = 1.f / 12.f;
+			for (int32 Frame = 0; Frame < 48; ++Frame)
+			{
+				const double Travel = FMath::Clamp((Frame - 2) * .187, 0., 3.6);
+				FVector Feet;
+				if (!Ground(53.5, 104.95 + Travel, Feet)) return false;
+				const bool bWalking = Frame >= 2 && Travel < 3.6;
+				Walker->SetActorLocationAndRotation(Feet, Heading.ToUnrealQuat());
+				Appearance->SetLocomotionInput(bWalking ? 1.f : 0.f, 0.f, false);
+				++GFrameCounter;
+				World->Tick(LEVELTICK_All, Interval);
+				Appearance->TickComponent(Interval, LEVELTICK_All, nullptr);
+				Trail->Sample(Feet, true, Walker, *Dat);
+				if (Wind)
+				{
+					Wind->SetScalarParameterValue(TEXT("OutdoorWindPreviewTime"), Frame * Interval);
+					FLinearColor Step;
+					if (Wind->GetVectorParameterValue(TEXT("MeadowStep0"), Step)) bBent |= Step.A > .5f;
+				}
+				FTransform Leg;
+				if (Appearance->GetPartCurrentTransform(11, Leg))
+				{
+					if (Frame == 0) FirstLeg = Leg;
+					else bMovedLimbs |= !FirstLeg.Equals(Leg, .01);
+				}
+				if (!Save(FString::Printf(TEXT("Walk-%02d"), Frame), Eye, Focus)) return false;
+			}
+			TestTrue(TEXT("The walker played the stock locomotion animation"), bMovedLimbs);
+			TestEqual(TEXT("A grounded walker affects only enhanced grass"), bBent, Wind != nullptr);
+			return !HasAnyErrors();
+		}
 		if (bGraphicsComparison)
 		{
 			const bool bEnhanced = ACEOutdoorStudy::IsTreeRefinement();

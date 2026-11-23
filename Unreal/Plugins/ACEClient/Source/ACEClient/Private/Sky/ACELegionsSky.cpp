@@ -731,6 +731,54 @@ bool Import(const FString& DirectoryOrFile, const FString& Destination, FString&
 	return ImportArchives(Folder / TEXT("portal.dat"), Folder / TEXT("highres.dat"), Destination, Error);
 }
 
+bool ReadGrass(const FString& Directory, FGrass& Out)
+{
+	// Known Legions ground-frill mesh and its atlas. Bounded parsing is
+	// deliberately limited to this static mesh layout.
+	constexpr uint32 MeshId = 0x06000004u, AtlasId = 0x40000008u;
+	FSource Src;
+	Src.HasPortal = Src.Portal.Open(Directory / TEXT("portal.dat"));
+	if (!Src.HasPortal) return false;
+	Src.HasHigh = Src.High.Open(Directory / TEXT("highres.dat"));
+	FReader Mesh = Src.Get(MeshId);
+	if (Mesh.Word() != MeshId) return false;
+	Mesh.Word(); // Mesh type.
+	if (Mesh.Word() != 1 || Mesh.Word() != 0x31000006u || Mesh.Word() != 0x300102d2u) return false;
+	const int32 Vertices = Mesh.Count(40);
+	if (Vertices != 40) return false;
+	FGrass Grass;
+	double Ground = TNumericLimits<double>::Max();
+	for (int32 Index = 0; Index < Vertices; ++Index)
+	{
+		FReader Vertex{Mesh.Take(77)};
+		const FVector P = Vertex.Vector();
+		Vertex.Take(44); // Normal, packed colors, and two tangent vectors.
+		const float U = Vertex.Float();
+		const float V = Vertex.Float();
+		if (!Vertex.Ok || P.GetAbsMax() > 5. || U < 0.f || U > 1.f || V < 0.f || V > 1.f)
+			return false;
+		Ground = FMath::Min(Ground, P.Z);
+		Grass.Vertices.Add(P);
+		Grass.UVs.Emplace(U, V);
+	}
+	for (auto& P : Grass.Vertices) P.Z -= Ground;
+	Mesh.Take(((4 - Mesh.Pos % 4) % 4) + 40);
+	if (Mesh.Word() != 1) return false; // One mesh draw.
+	Mesh.Take(8); // Index and draw flags.
+	if (Mesh.Word() != 1 || Mesh.Word() != 0 || Mesh.Word() != 60) return false;
+	for (int32 Index = 0; Index < 60; Index += 3)
+	{
+		const int32 A = Mesh.Scalar<uint16>(), B = Mesh.Scalar<uint16>(), C = Mesh.Scalar<uint16>();
+		if (!Mesh.Ok || A >= Vertices || B >= Vertices || C >= Vertices) return false;
+		Grass.Indices.Append({A, C, B});
+	}
+	FBackdrop Images;
+	if (!ReadTexture(Src, AtlasId, Images)) return false;
+	Grass.Atlas = MoveTemp(Images.Images.FindChecked(AtlasId));
+	Out = MoveTemp(Grass);
+	return true;
+}
+
 FString StagedPath(const FString& Destination)
 {
 	return FPaths::GetPath(Destination) / TEXT("Import/Legions.source");
