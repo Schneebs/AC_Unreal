@@ -1515,7 +1515,7 @@ bool AACELandblockActor::TrySpawnOneScenery(UACEDatSubsystem* Dat, const FPendin
 			Hism->MarkRenderStateDirty();
 #if WITH_EDITOR
 			if (ACEOutdoorStudy::RefinesTree(Item.ModelId, LandblockId))
-				ACEOutdoorVegetation::AddTreeBranches(*this, RelXform);
+				ACEOutdoorVegetation::AddTreeBranches(*this, Item.ModelId, RelXform);
 #endif
 			if (ACERuntimeOptions::EnhancedMatchingAssets() && ACEFurniture::IsEligible(Item.ModelId))
 				RefreshMatchingSceneryBatch(*Dat, SceneryMeshKey(Item.ModelId, PlacementId, bCollide), *Hism);

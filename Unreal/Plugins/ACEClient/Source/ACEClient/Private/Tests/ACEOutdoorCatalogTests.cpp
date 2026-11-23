@@ -61,7 +61,8 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 
 	auto* Camera = NewObject<USceneCaptureComponent2D>(World->SpawnActor<AActor>());
 	auto* Target = NewObject<UTextureRenderTarget2D>(Camera);
-	Target->InitAutoFormat(820, 536);
+	const bool bGraphicsComparison = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorGraphicsComparison"));
+	Target->InitAutoFormat(bGraphicsComparison ? 1280 : 820, bGraphicsComparison ? 800 : 536);
 	Camera->TextureTarget = Target;
 	Camera->CaptureSource = SCS_FinalColorLDR;
 	Camera->bCaptureEveryFrame = false;
@@ -85,7 +86,7 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 		if (!Target->GameThread_GetRenderTargetResource()->ReadPixels(Pixels)) return false;
 		for (auto& Pixel : Pixels) Pixel.A = 255;
 		TArray64<uint8> PNG;
-		FImageUtils::PNGCompressImageArray(820, 536, Pixels, PNG);
+		FImageUtils::PNGCompressImageArray(Target->SizeX, Target->SizeY, Pixels, PNG);
 		if (Captured) *Captured = MoveTemp(Pixels);
 		return FFileHelper::SaveArrayToFile(PNG, *(Output / (Name + TEXT(".png"))));
 	};
@@ -98,9 +99,9 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 	const bool bMeadowSoil = bMeadowSubstrate || FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowSoil"));
 	const bool bLeafLitter = bMeadowSoil || FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorLeafLitter"));
 	const bool bTreeCapture = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorTreeCapture"));
-	if (bTreeCapture || bLeafLitter || FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowVista")))
+	if (bGraphicsComparison || bTreeCapture || bLeafLitter || FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorMeadowVista")))
 	{
-		constexpr uint32 MeadowId = 0xA1A30000;
+		constexpr uint32 MeadowId = ACEOutdoorStudy::TreeStudyBlock;
 		TArray<AACELandblockActor*> Blocks;
 		auto LoadBlock = [&](uint32 Id)
 		{
@@ -119,13 +120,13 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 		auto* Meadow = LoadBlock(MeadowId);
 		if (!TestNotNull(TEXT("Loads the stock A1A3 meadow"), Meadow)) return false;
 		for (int32 X = -1; X <= 1; ++X)
-			for (int32 Y = 0; Y <= 1; ++Y)
+			for (int32 Y = bGraphicsComparison ? -1 : 0; Y <= 1; ++Y)
 				if (X || Y)
 					TestNotNull(TEXT("Loads the adjacent stock terrain and scenery"),
 						LoadBlock((uint32(0xA1 + X) << 24) | (uint32(0xA3 + Y) << 16)));
 
-		const FVector VistaEye = ToWorld(*Meadow, FVector(55.43, 100.11, 95.4));
-		const FVector VistaFocus = ToWorld(*Meadow, FVector(78., 153., 92.6));
+		const FVector VistaEye = ToWorld(*Meadow, bGraphicsComparison ? FVector(69., 84., 107.) : FVector(55.43, 100.11, 95.4));
+		const FVector VistaFocus = ToWorld(*Meadow, bGraphicsComparison ? FVector(34., 91., 106.) : FVector(78., 153., 92.6));
 		const FVector DownhillEye = ToWorld(*Meadow, FVector(55.43, 100.11, 94.8));
 		const FVector DownhillFocus = ToWorld(*Meadow, FVector(76., 133., 88.));
 		FVector LitterEye = FVector::ZeroVector, LitterFocus = FVector::ZeroVector;
@@ -189,10 +190,133 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 			}
 		}
 		AddInfo(FString::Printf(TEXT("A1A3 vista renders %d ground-cover triangles"), CoverTriangles));
-		TestTrue(TEXT("A1A3 has actual grass geometry"), CoverTriangles > 0);
+		if (!bGraphicsComparison || ACEOutdoorStudy::IsGroundStudy())
+			TestTrue(TEXT("A1A3 has actual grass geometry"), CoverTriangles > 0);
 		FAssetCompilingManager::Get().FinishAllCompilation();
 		if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
 		World->Tick(LEVELTICK_All, 1.f / 60.f);
+		if (bGraphicsComparison)
+		{
+			const bool bEnhanced = ACEOutdoorStudy::IsTreeRefinement();
+			if (!TestTrue(TEXT("Captures either the full outdoor pass or the stock scene"),
+				bEnhanced == ACEOutdoorStudy::IsGroundStudy() && bEnhanced == ACEOutdoorStudy::IsWaterDepthStudy())) return false;
+
+			int32 ExpectedConifers = 0, RefinedCanopies = 0;
+			UMaterialInstanceDynamic* Wind = nullptr;
+			TSet<uint32> LoadedConiferTypes;
+			for (auto* Block : Blocks)
+			{
+				for (auto* Instances : TInlineComponentArray<UInstancedStaticMeshComponent*>(Block))
+				{
+					const FString Name = Instances->GetName();
+					if (!Name.StartsWith(TEXT("SceneryISM_"))) continue;
+					const uint32 Setup = FCString::Strtoui64(*Name.Mid(11, 8), nullptr, 16);
+					if (!ACEOutdoorStudy::ConiferProfile(Setup)) continue;
+					LoadedConiferTypes.Add(Setup);
+					ExpectedConifers += Instances->GetInstanceCount();
+					if (bEnhanced)
+					{
+						float Study = 0.f;
+						TestTrue(TEXT("The conifer uses the bark and foliage treatment"),
+							Instances->GetMaterial(0) &&
+							Instances->GetMaterial(0)->GetScalarParameterValue(TEXT("OutdoorStudy"), Study) && Study == 3.f);
+					}
+				}
+				for (auto* Mesh : TInlineComponentArray<UProceduralMeshComponent*>(Block))
+				{
+					if (!Mesh->ComponentHasTag(TEXT("ACEOutdoorTreeBranches"))) continue;
+					++RefinedCanopies;
+					const auto* Branch = Mesh->GetProcMeshSection(0);
+					const auto* Needles = Mesh->GetProcMeshSection(1);
+					const auto* Crown = Mesh->GetProcMeshSection(2);
+					TestTrue(TEXT("Each tree adds branches and a full, flexible crown without collision"),
+						Mesh->GetCollisionEnabled() == ECollisionEnabled::NoCollision &&
+						Branch && !Branch->ProcIndexBuffer.IsEmpty() && Needles && !Needles->ProcIndexBuffer.IsEmpty() &&
+						Crown && Crown->ProcVertexBuffer.ContainsByPredicate([](const auto& V) { return V.Color.A >= 128; }));
+					if (!Wind && Mesh->GetMaterial(1))
+					{
+						Wind = UMaterialInstanceDynamic::Create(Mesh->GetMaterial(1), Camera);
+						Wind->SetScalarParameterValue(TEXT("OutdoorWindPreviewTime"), .75f);
+					}
+					if (Wind)
+					{
+						Mesh->SetMaterial(1, Wind);
+						Mesh->SetMaterial(2, Wind);
+					}
+				}
+			}
+			AddInfo(FString::Printf(TEXT("A1A3 hillside: %d stock conifers across %d models; %d enhanced crowns"),
+				ExpectedConifers, LoadedConiferTypes.Num(), RefinedCanopies));
+			TestTrue(TEXT("The region covers several authored conifer models"), LoadedConiferTypes.Num() >= 5);
+			TestEqual(TEXT("A complete display-only canopy for each eligible conifer with the pass enabled"),
+				RefinedCanopies, bEnhanced ? ExpectedConifers : 0);
+			TestTrue(TEXT("The baseline has no procedural grass or branches"), bEnhanced || CoverTriangles == 0);
+			if (auto* Footprints = World->GetSubsystem<UACEMeadowFootprints>())
+				if (auto* Grass = Cast<UMaterialInstanceDynamic>(Footprints->GetMaterial(nullptr)))
+					Grass->SetScalarParameterValue(TEXT("OutdoorWindPreviewTime"), .75f);
+			auto CaptureView = [&](const TCHAR* Name, const FVector& Eye, const FVector& Focus, float Fov)
+			{
+				Camera->FOVAngle = Fov;
+				Camera->SetWorldLocationAndRotation(Eye, (Focus - Eye).Rotation());
+				World->SendAllEndOfFrameUpdates();
+				Camera->CaptureScene();
+				FlushRenderingCommands();
+				if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+				TestTrue(FString::Printf(TEXT("Captures the fixed %s view"), Name), Save(Name, Eye, Focus));
+			};
+			Camera->ShowFlags.SetTemporalAA(false);
+			Camera->PostProcessSettings.AutoExposureBias = 1.65f;
+			const double ViewHeading = (VistaFocus - VistaEye).Rotation().Yaw;
+			Sun->SetActorRotation(FRotator(-34., ViewHeading - 34., 0.));
+			Sun->GetComponent()->SetIntensity(4.25f);
+			Fill->SetActorRotation(FRotator(-46., ViewHeading + 22., 0.));
+			Fill->GetComponent()->SetIntensity(2.45f);
+			CaptureView(TEXT("Hillside"), VistaEye, VistaFocus, 76.f);
+
+			FVector GrassEye = ToWorld(*Meadow, FVector(55.43, 100.11, 95.0));
+			FVector GrassFocus = ToWorld(*Meadow, FVector(54., 108., 92.));
+			float GrassEyeZ = 0.f, GrassFocusZ = 0.f;
+			if (!TestTrue(TEXT("Samples the same stock meadow ground for both grass views"),
+				Dat->SampleOutdoorGroundZ(GrassEye.X, GrassEye.Y, 100.f, GrassEyeZ) &&
+				Dat->SampleOutdoorGroundZ(GrassFocus.X, GrassFocus.Y, 100.f, GrassFocusZ))) return false;
+			GrassEye.Z = GrassEyeZ + 97.;
+			GrassFocus.Z = GrassFocusZ + 25.;
+			for (auto* Block : Blocks) ACEOutdoorVegetation::BuildForView(*Block, *Dat, GrassEye);
+			CaptureView(TEXT("Grass"), GrassEye, GrassFocus, 66.f);
+
+			for (auto* Block : Blocks) Block->Destroy();
+			Blocks.Reset();
+			constexpr uint32 CoastId = ACEOutdoorStudy::WaterDepthBlock;
+			auto* Coast = LoadBlock(CoastId);
+			if (!TestNotNull(TEXT("Loads the same authored shoreline in both modes"), Coast)) return false;
+			for (int32 X = -1; X <= 1; ++X)
+				for (int32 Y = -1; Y <= 1; ++Y)
+					if (X || Y) LoadBlock((uint32(0x10 + X) << 24) | (uint32(0x34 + Y) << 16));
+			Sun->SetActorRotation(FRotator(-43., 34., 0.));
+			Sun->GetComponent()->SetLightColor(FLinearColor::White);
+			Sun->GetComponent()->SetIntensity(4.1f);
+			Fill->SetActorRotation(FRotator(-52., -135., 0.));
+			Fill->GetComponent()->SetLightColor(FLinearColor::White);
+			Fill->GetComponent()->SetIntensity(2.1f);
+			Camera->PostProcessSettings.AutoExposureBias = 1.f;
+			bool bHasWaterMaterial = false;
+			for (auto* Block : Blocks)
+				for (int32 Slot = 0; Slot < Block->TerrainMesh->GetNumMaterials(); ++Slot)
+				{
+					auto* MID = Cast<UMaterialInstanceDynamic>(Block->TerrainMesh->GetMaterial(Slot));
+					float Phase = 0.f;
+					if (MID && MID->GetScalarParameterValue(TEXT("OutdoorWaterPhase"), Phase))
+					{
+						MID->SetScalarParameterValue(TEXT("OutdoorWaterPhase"), .4f);
+						bHasWaterMaterial = true;
+					}
+				}
+			TestEqual(TEXT("Only the enhanced shoreline has the water study material"), bHasWaterMaterial, bEnhanced);
+			FAssetCompilingManager::Get().FinishAllCompilation();
+			CaptureView(TEXT("Shoreline"), ToWorld(*Coast, FVector(79., 175., 11.5)),
+				ToWorld(*Coast, FVector(52., 180., 0.)), 68.f);
+			return !HasAnyErrors();
+		}
 		if (bTreeCapture)
 		{
 			const bool bCrownCapture = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorTreeCrownCapture"));
