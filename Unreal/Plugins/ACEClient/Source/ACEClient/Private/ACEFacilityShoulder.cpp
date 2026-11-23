@@ -172,12 +172,12 @@ TSharedPtr<FFacilityShoulderPreview> FFacilityShoulderPreview::Bind(UProceduralM
 			bool Matches = true;
 			for (int32 I = 0; I < Shell.Vertices.Num() && Matches; ++I) Matches = Draw->ProcVertexBuffer[I].Position == Shell.Vertices[I];
 			if (!Matches) continue;
-			auto Preview = MakeShared<FFacilityShoulderPreview>();
-			Preview->Mesh = &Mesh;
-			Preview->Slot = Slot;
-			Preview->Original = *Draw;
-			DeepBrow.AsVariable()->OnChangedDelegate().AddSP(Preview, &FFacilityShoulderPreview::OnBrowChanged);
-			return Preview;
+			auto ShoulderPreview = MakeShared<FFacilityShoulderPreview>();
+			ShoulderPreview->Mesh = &Mesh;
+			ShoulderPreview->Slot = Slot;
+			ShoulderPreview->Original = *Draw;
+			DeepBrow.AsVariable()->OnChangedDelegate().AddSP(ShoulderPreview, &FFacilityShoulderPreview::OnBrowChanged);
+			return ShoulderPreview;
 		}
 	}
 	return nullptr;

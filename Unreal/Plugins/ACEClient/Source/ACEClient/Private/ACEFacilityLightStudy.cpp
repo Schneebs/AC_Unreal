@@ -701,16 +701,17 @@ FString AACEEnvCellActor::AdjustFacilityLight(EACEFacilityLightAction Action, co
 		{
 			auto* Original = Mesh->GetMaterial(Slot);
 			using Surface = UACEDatSubsystem::EFacilitySurface;
-			auto* Preview = Dat->CreateFacilityLightMaterial(Original, bStone ? Surface::Stone : Surface::Wood, this);
-			if (!Preview) return false;
+			auto* PreviewMaterial = Dat->CreateFacilityLightMaterial(Original, bStone ? Surface::Stone : Surface::Wood, this);
+			if (!PreviewMaterial) return false;
 			if (!bTorch) // The movable white lamp also works with uniform dungeon fill.
-				Preview->SetScalarParameterValue(TEXT("EmissiveStrength"), FMath::Min(.35f, Preview->K2_GetScalarParameterValue(TEXT("EmissiveStrength"))));
+				PreviewMaterial->SetScalarParameterValue(TEXT("EmissiveStrength"),
+					FMath::Min(.35f, PreviewMaterial->K2_GetScalarParameterValue(TEXT("EmissiveStrength"))));
 			auto& Binding = FacilityLightBindings.AddDefaulted_GetRef();
 			Binding.Mesh = Mesh;
 			Binding.Slot = Slot;
 			Binding.Original = Original;
-			Binding.Preview = Preview;
-			Mesh->SetMaterial(Slot, Preview);
+			Binding.Preview = PreviewMaterial;
+			Mesh->SetMaterial(Slot, PreviewMaterial);
 			return true;
 		};
 		bool bBound = Tables->GetNumMaterials() > 0;
