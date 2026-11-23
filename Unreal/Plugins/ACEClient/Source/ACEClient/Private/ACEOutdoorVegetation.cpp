@@ -287,10 +287,10 @@ namespace
 	}
 
 	UProceduralMeshComponent* BuildCell(AACELandblockActor& Block, const FACEBuiltLandblockMesh& Land,
-		const ACEOutdoorVegetation::FGroundTile& Tile, int32 CellX, int32 CellY, bool bDetailedClover)
+		const ACEOutdoorVegetation::FGroundTile& GroundTile, int32 CellX, int32 CellY, bool bDetailedClover)
 	{
-		const FCoverProfile Cover[4] = {CoverProfile(Tile.Types[0]), CoverProfile(Tile.Types[1]),
-			CoverProfile(Tile.Types[2]), CoverProfile(Tile.Types[3])};
+		const FCoverProfile Cover[4] = {CoverProfile(GroundTile.Types[0]), CoverProfile(GroundTile.Types[1]),
+			CoverProfile(GroundTile.Types[2]), CoverProfile(GroundTile.Types[3])};
 		if (Cover[0].Density + Cover[1].Density + Cover[2].Density + Cover[3].Density <= 0.f) return nullptr;
 
 		FCoverMesh Mesh;
@@ -307,8 +307,8 @@ namespace
 		FRandomStream AccentRandom(Random.GetInitialSeed() ^ 0x26eb78a1);
 		// Stratify tuft locations so lush areas fill evenly while the authored blends
 		// and world-space variation retain bare patches between pockets of growth.
-		const bool bGrassCell = IsGrass(Tile.Types[0]) || IsGrass(Tile.Types[1]) ||
-			IsGrass(Tile.Types[2]) || IsGrass(Tile.Types[3]);
+		const bool bGrassCell = IsGrass(GroundTile.Types[0]) || IsGrass(GroundTile.Types[1]) ||
+			IsGrass(GroundTile.Types[2]) || IsGrass(GroundTile.Types[3]);
 		const int32 CandidateDim = bGrassCell ? 90 : 56;
 		const float CandidateCompensation = FMath::Square(56.f / CandidateDim);
 		for (int32 Y = 0; Y < CandidateDim; ++Y)
@@ -321,15 +321,15 @@ namespace
 				const double Px = WorldX + OffsetX, Py = WorldY + OffsetY;
 				const float Growth = float(.52 + .23 * FMath::Sin(Px * .73 + FMath::Sin(Py * .54)) +
 					.19 * FMath::Cos(Py * .58 - FMath::Sin(Px * .32)) + .06 * FMath::Sin((Px + Py) * 1.87));
-				const FVector4f Coverage = Tile.SampleWeights(U, V);
-				const FLinearColor Ground = Tile.SampleColor(U, V);
+				const FVector4f Coverage = GroundTile.SampleWeights(U, V);
+				const FLinearColor Ground = GroundTile.SampleColor(U, V);
 				const float Greenness = (Ground.G - Ground.R) / (.03f + Ground.G + Ground.R);
 				const float GrassPaint = FMath::SmoothStep(-.08f, .15f, Greenness);
 				float Chance = Random.FRand();
 				int32 Layer = INDEX_NONE;
 				for (int32 Index = 0; Index < 4; ++Index)
 				{
-					const int32 Surface = Tile.Types[Index];
+					const int32 Surface = GroundTile.Types[Index];
 					float Probability = GrowthProbability(Surface, Growth);
 					if (IsGrass(Surface))
 					{
@@ -354,7 +354,7 @@ namespace
 				GroundNormal.X *= -1.;
 				const FVector Root(-LocalX * Scale, LocalY * Scale, Elevation * Scale);
 				const FCoverProfile& Profile = Cover[Layer];
-				const int32 Type = Tile.Types[Layer];
+				const int32 Type = GroundTile.Types[Layer];
 				const FLinearColor Color = FMath::Lerp(Ground, Profile.Tint, .28f) * Random.FRandRange(.75f, 1.19f);
 				const double Angle = Random.FRandRange(0.f, float(UE_TWO_PI));
 				const FVector Bend(FMath::Cos(Angle), FMath::Sin(Angle), 0.);
@@ -497,60 +497,60 @@ const ACEOutdoorVegetation::FGroundTile* ACEOutdoorVegetation::FGroundSampler::G
 		TerrainType(A), TerrainType(B), TerrainType(C), TerrainType(D));
 	if (const FGroundTile* Cached = Tiles.Find(Code)) return Cached->ColorWidth > 0 ? Cached : nullptr;
 
-	FGroundTile& Tile = Tiles.Add(Code);
+	FGroundTile& GroundTile = Tiles.Add(Code);
 	FLinearColor Types;
-	if (!Builder.BakeGroundSurfaceWeights(Code, Tile.Weights, Types, TileSize) || Tile.Weights.Num() != TileSize * TileSize)
+	if (!Builder.BakeGroundSurfaceWeights(Code, GroundTile.Weights, Types, TileSize) || GroundTile.Weights.Num() != TileSize * TileSize)
 	{
 		return nullptr;
 	}
-	Tile.Types[0] = int32(Types.R);
-	Tile.Types[1] = int32(Types.G);
-	Tile.Types[2] = int32(Types.B);
-	Tile.Types[3] = int32(Types.A);
+	GroundTile.Types[0] = int32(Types.R);
+	GroundTile.Types[1] = int32(Types.G);
+	GroundTile.Types[2] = int32(Types.B);
+	GroundTile.Types[3] = int32(Types.A);
 	if (const auto* Section = Sections.Find(Code))
 	{
 		const FACEBuiltLandblockSection& Paint = **Section;
-		Tile.ColorWidth = Paint.BakeWidth;
-		Tile.ColorHeight = Paint.BakeHeight;
+		GroundTile.ColorWidth = Paint.BakeWidth;
+		GroundTile.ColorHeight = Paint.BakeHeight;
 		if (!Paint.SharedBake)
 		{
-			Tile.SharedColors = &Paint.BakedPixels;
+			GroundTile.SharedColors = &Paint.BakedPixels;
 		}
 		else if (!Paint.SharedBake->Pixels.IsEmpty())
 		{
-			Tile.SharedColors = &Paint.SharedBake->Pixels;
+			GroundTile.SharedColors = &Paint.SharedBake->Pixels;
 		}
 		else
 		{
 			// A packed 128px mip preserves the stock colors around the clump while
 			// avoiding a full-resolution unpack for each palette in a rock batch.
 			int32 Mip = 0;
-			while (FMath::Max(Tile.ColorWidth, Tile.ColorHeight) > 128 &&
+			while (FMath::Max(GroundTile.ColorWidth, GroundTile.ColorHeight) > 128 &&
 				Paint.SharedBake->UploadMips.IsValidIndex(Mip + 1))
 			{
 				++Mip;
-				Tile.ColorWidth = FMath::Max(1, Tile.ColorWidth / 2);
-				Tile.ColorHeight = FMath::Max(1, Tile.ColorHeight / 2);
+				GroundTile.ColorWidth = FMath::Max(1, GroundTile.ColorWidth / 2);
+				GroundTile.ColorHeight = FMath::Max(1, GroundTile.ColorHeight / 2);
 			}
-			Tile.OwnedColors.SetNumUninitialized(Tile.ColorWidth * Tile.ColorHeight);
-			if (!Paint.SharedBake->CopyMip(Mip, Tile.OwnedColors.GetData(), int64(Tile.OwnedColors.Num()) * sizeof(FColor)))
+			GroundTile.OwnedColors.SetNumUninitialized(GroundTile.ColorWidth * GroundTile.ColorHeight);
+			if (!Paint.SharedBake->CopyMip(Mip, GroundTile.OwnedColors.GetData(), int64(GroundTile.OwnedColors.Num()) * sizeof(FColor)))
 			{
-				Tile.OwnedColors.Reset();
+				GroundTile.OwnedColors.Reset();
 			}
 		}
 	}
 	else
 	{
-		Builder.BakePCode(Code, Tile.OwnedColors, Tile.ColorWidth, Tile.ColorHeight);
+		Builder.BakePCode(Code, GroundTile.OwnedColors, GroundTile.ColorWidth, GroundTile.ColorHeight);
 	}
-	const int32 ColorCount = Tile.SharedColors ? Tile.SharedColors->Num() : Tile.OwnedColors.Num();
-	if (!ColorCount || ColorCount != Tile.ColorWidth * Tile.ColorHeight)
+	const int32 ColorCount = GroundTile.SharedColors ? GroundTile.SharedColors->Num() : GroundTile.OwnedColors.Num();
+	if (!ColorCount || ColorCount != GroundTile.ColorWidth * GroundTile.ColorHeight)
 	{
-		Tile.ColorWidth = 0;
-		Tile.OwnedColors.Reset();
+		GroundTile.ColorWidth = 0;
+		GroundTile.OwnedColors.Reset();
 		return nullptr;
 	}
-	return &Tile;
+	return &GroundTile;
 }
 
 UMaterialInterface* ACEOutdoorVegetation::GetGroundCoverMaterial()
@@ -683,9 +683,9 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 	for (int32 Index = 0; Index < FMath::Min(CellBudget, Pending.Num()); ++Index)
 	{
 		const int32 Key = Pending[Index], X = Key / CellDim, Y = Key % CellDim;
-		const auto* Tile = Sampler.GetTile(X, Y);
+		const auto* GroundTile = Sampler.GetTile(X, Y);
 		const bool bDetailed = WantsDetailedClover(Key, BoundsDistanceSquared(View, X, Y, CellSize));
-		UProceduralMeshComponent* Mesh = Tile ? BuildCell(*Block, *Land, *Tile, X, Y, bDetailed) : nullptr;
+		UProceduralMeshComponent* Mesh = GroundTile ? BuildCell(*Block, *Land, *GroundTile, X, Y, bDetailed) : nullptr;
 		if (const auto* Old = Cells.Find(Key); Old && Old->Mesh.IsValid()) Old->Mesh->DestroyComponent();
 		Cells.Add(Key, {Mesh, bDetailed});
 	}

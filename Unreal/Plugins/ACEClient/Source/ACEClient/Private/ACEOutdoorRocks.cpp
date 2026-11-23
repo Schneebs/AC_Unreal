@@ -64,24 +64,24 @@ void ACEOutdoorRocks::Attach(AACELandblockActor& Block, const FACEBuiltLandblock
 		const float TX = X / FACELandblockMeshBuilder::CellSize;
 		const float TY = Y / FACELandblockMeshBuilder::CellSize;
 		const int32 CellX = int32(TX), CellY = int32(TY);
-		const auto* Tile = Sampler.GetTile(CellX, CellY);
-		if (!Tile) continue;
+		const auto* GroundTile = Sampler.GetTile(CellX, CellY);
+		if (!GroundTile) continue;
 		const float U = TX - CellX, V = TY - CellY;
-		const FVector4f W = Tile->SampleWeights(U, V);
+		const FVector4f W = GroundTile->SampleWeights(U, V);
 		if (W.X + W.Y + W.Z + W.W < .95f) continue; // Keep authored road tread clear.
 		float Choice = Random.FRand();
 		uint32 Type = 0;
 		FStoneProfile Profile{};
 		for (int32 Layer = 0; Layer < 4; ++Layer)
 		{
-			const uint32 CandidateType = Tile->Types[Layer];
+			const uint32 CandidateType = GroundTile->Types[Layer];
 			const FStoneProfile CandidateProfile = StoneProfile(CandidateType);
 			Choice -= W[Layer] * CandidateProfile.Chance;
 			if (Choice < 0.f) { Type = CandidateType; Profile = CandidateProfile; break; }
 		}
 		if (Profile.Chance == 0.f) continue;
 
-		const FLinearColor Paint = Tile->SampleColor(U, V);
+		const FLinearColor Paint = GroundTile->SampleColor(U, V);
 		if ((Type == 0x01 || Type == 0x03 || Type == 0x09 || Type == 0x15) &&
 			Paint.G > 1.22f * Paint.R) continue;
 		if (Type == 0x19 && Paint.R > .10f && Paint.R > 2.f * Paint.B) continue;
