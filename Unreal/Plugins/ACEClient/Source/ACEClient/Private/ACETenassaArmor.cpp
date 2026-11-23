@@ -327,12 +327,13 @@ FIntVector ContourKey(const FVector& P)
 
 using FContourNormals = TMap<FIntVector, TArray<FVector>>;
 
-bool RefineYoroiContour(UProceduralMeshComponent& Mesh, int32 Section, double MaxOffset, const FContourNormals* SkinNormals)
+bool RefineYoroiContour(UProceduralMeshComponent& Mesh, int32 Section, double MaxOffset, const FContourNormals* SkinNormals,
+	int32 Steps = 6, double Scale = 1., bool bVisibleOnly = true)
 {
 	const bool bFace = SkinNormals != nullptr;
 	const auto* Source = Mesh.GetProcMeshSection(Section);
 	if (!Source || !Mesh.IsHighestDetailSection(Section) || Source->bEnableCollision ||
-		Source->ProcIndexBuffer.Num() < 9 || !Source->bSectionVisible) return false;
+		Source->ProcIndexBuffer.Num() < 9 || (bVisibleOnly && !Source->bSectionVisible)) return false;
 
 	FProcMeshSection Guide = *Source;
 	TMap<FIntVector, uint32> PositionIds;
@@ -369,7 +370,7 @@ bool RefineYoroiContour(UProceduralMeshComponent& Mesh, int32 Section, double Ma
 		}
 	}
 
-	const auto Rounded = RefineSection(Guide, 1., 6,
+	const auto Rounded = RefineSection(Guide, Scale, Steps,
 		[&](FVector Flat, FVector2D, const FProcMeshVertex& A, const FProcMeshVertex& B,
 			const FProcMeshVertex& C, double U, double V, double W)
 		{
@@ -405,6 +406,30 @@ int32 ACETenassaArmor::RefineYoroiFace(UProceduralMeshComponent& Mesh, TConstArr
 			Normals.FindOrAdd(ContourKey(V.Position)).AddUnique(V.Normal);
 	int32 Refined = 0;
 	for (int32 Section : Sections) Refined += ::RefineYoroiContour(Mesh, Section, .54, &Normals);
+	return Refined;
+}
+
+int32 ACETenassaArmor::RefineVendorContour(UProceduralMeshComponent& Mesh, TConstArrayView<int32> Sections,
+	bool bHead, float WorldScale)
+{
+	const double Scale = WorldScale / 100.;
+	if (!FMath::IsFinite(Scale) || Scale <= UE_SMALL_NUMBER) return 0;
+
+	FContourNormals Normals;
+	if (bHead)
+	{
+		for (int32 Slot : Sections)
+			for (const auto& Vertex : Mesh.GetProcMeshSection(Slot)->ProcVertexBuffer)
+				Normals.FindOrAdd(ContourKey(Vertex.Position)).AddUnique(Vertex.Normal);
+	}
+
+	int32 Refined = 0;
+	for (int32 Slot : Sections)
+	{
+		// Keep the existing part seams and bone attachments at their authored positions.
+		Refined += ::RefineYoroiContour(Mesh, Slot, Scale * (bHead ? .72 : 1.60),
+			bHead ? &Normals : nullptr, 3, Scale, /*bVisibleOnly*/ false);
+	}
 	return Refined;
 }
 

@@ -246,12 +246,23 @@ bool FACEMarketplaceVendorTest::RunTest(const FString&)
         // material changes in the matched comparisons.
         for (int32 Slot = 0; Slot < RoomMaterials.Num(); ++Slot)
             Room->CellMesh->SetMaterial(Slot, RoomMaterials[Slot]);
-        int32 RefinedFace = 0, RefinedClothing = 0;
+        const bool bMarid = Sample.ClassId == 46425;
+        int32 RefinedFace = 0, RefinedClothing = 0, RoundedHead = 0, RoundedOutfit = 0;
         for (const auto& Draw : Draws)
         {
             const auto* Section = Draw.Mesh->GetProcMeshSection(Draw.Slot);
-            TestTrue(TEXT("Vendor geometry and collision remain in the same draw slot"),
-                Section && Section->ProcIndexBuffer.Num() == Draw.Indices && Section->bEnableCollision == Draw.bCollision);
+            if (!TestNotNull(TEXT("The original vendor draw slot exists"), Section)) continue;
+            TestEqual(TEXT("The vendor keeps its stock collision"), bool(Section->bEnableCollision), Draw.bCollision);
+            const int32 Indices = Section->ProcIndexBuffer.Num();
+            if (Indices != Draw.Indices)
+            {
+                const bool bRefinablePart = Draw.Part == 16 || Draw.Part == 9 || Draw.Part == 10 || Draw.Part == 13;
+                TestTrue(TEXT("Only eligible close draw meshes receive bounded refinement"),
+                    bMarid && bRefinablePart && Draw.Mesh->IsHighestDetailSection(Draw.Slot) &&
+                    !Draw.bCollision && Indices == 9 * Draw.Indices);
+                if (Draw.Part == 16) ++RoundedHead;
+                else ++RoundedOutfit;
+            }
             auto* Material = Draw.Mesh->GetMaterial(Draw.Slot);
             if (Material == Draw.Material) continue;
             UTexture* Paint = nullptr;
@@ -259,6 +270,11 @@ bool FACEMarketplaceVendorTest::RunTest(const FString&)
                 Material && Material->GetTextureParameterValue(TEXT("ACETexture"), Paint) && Draw.Paint && Paint == Draw.Paint);
             if (Draw.Part == 16) ++RefinedFace;
             else ++RefinedClothing;
+        }
+        if (bMarid)
+        {
+            TestTrue(TEXT("Marid has visible rounded head geometry"), RoundedHead > 0);
+            TestTrue(TEXT("Marid has visible rounded outfit geometry"), RoundedOutfit > 0);
         }
         TestTrue(FString::Printf(TEXT("%s can enhance the head and clothing"), Sample.Label), RefinedFace > 0 && RefinedClothing > 0);
         TestEqual(TEXT("The finish does not rebuild appearance or animation"), Appearance->GetAppearanceRevision(), InitialRevision);
@@ -272,7 +288,11 @@ bool FACEMarketplaceVendorTest::RunTest(const FString&)
         }
         SetEnhanced(0.f);
         for (const auto& Draw : Draws)
+        {
             TestTrue(TEXT("Switching off restores the original slot material"), Draw.Mesh->GetMaterial(Draw.Slot) == Draw.Material);
+            const auto* Section = Draw.Mesh->GetProcMeshSection(Draw.Slot);
+            TestTrue(TEXT("Switching off restores the original geometry"), Section && Section->ProcIndexBuffer.Num() == Draw.Indices);
+        }
     }
     return !HasAnyErrors();
 }

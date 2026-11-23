@@ -315,7 +315,7 @@ void UACECharacterAppearanceComponent::RefreshMatchingWearables(bool bEnabled)
 		{
 			for (auto& Original : Part.OriginalSections)
 			{
-				if (!Part.bVendorFinish)
+				if (!Original.Geometry.ProcIndexBuffer.IsEmpty())
 				{
 					if (const auto* Current = Mesh->GetProcMeshSection(Original.Slot))
 						Original.Geometry.bSectionVisible = Current->bSectionVisible;
@@ -333,10 +333,15 @@ void UACECharacterAppearanceComponent::RefreshMatchingWearables(bool bEnabled)
 		if (!Part.OriginalSections.IsEmpty()) continue;
 		if (Part.bVendorFinish)
 		{
-			// All draw LODs share the finish. The animation mesh and query
-			// collision stay on the existing component.
+			// Keep the stock rig and query collision. Only the close draw
+			// receives finer geometry, while all LODs share the same finish.
 			const bool bHead = Pair.Key == MarketplaceVendorHeadPart;
+			const bool bMaridHead = bHead && Part.GfxObjId == 0x01004802u;
+			const bool bMaridBody = Part.GfxObjId != 0 && !bHead;
+			const bool bTorso = Pair.Key == ACETenassaArmor::TorsoPart;
+			const bool bContour = bMaridHead || (bMaridBody && (bTorso || Pair.Key == 10 || Pair.Key == 13));
 			TMap<UMaterialInterface*, UMaterialInstanceDynamic*> Finishes;
+			TArray<int32, TInlineAllocator<8>> ContourSlots;
 			for (int32 Slot = 0; Slot < Mesh->GetNumSections(); ++Slot)
 			{
 				const auto* Section = Mesh->GetProcMeshSection(Slot);
@@ -357,6 +362,16 @@ void UACECharacterAppearanceComponent::RefreshMatchingWearables(bool bEnabled)
 						Finish->SetScalarParameterValue(TEXT("FacilityRoughness"), bHead ? .70f : .79f);
 						Finish->SetScalarParameterValue(TEXT("FacilityCavity"), bHead ? .18f : .53f);
 						Finish->SetScalarParameterValue(TEXT("FacilitySpecular"), bHead ? .24f : .18f);
+						if (bMaridBody)
+						{
+							Finish->SetScalarParameterValue(TEXT("FacilityDoorHardware"), 1.f);
+							Finish->SetScalarParameterValue(TEXT("FacilityFurnitureProfile"), 3.f);
+							Finish->SetScalarParameterValue(TEXT("FacilityReliefCm"), 1.9f);
+							Finish->SetScalarParameterValue(TEXT("FacilityCavity"), .62f);
+							Finish->SetScalarParameterValue(TEXT("FacilitySpecular"), .34f);
+							if (bTorso)
+								Finish->SetScalarParameterValue(TEXT("FacilityFurnitureParallaxCm"), .70f);
+						}
 						Dat->UpdateWorldObjectLighting(Finish, bWorldLightingInterior, bWorldLightingEnclosed);
 						WorldLightingInstances.Add(Finish);
 					}
@@ -366,8 +381,16 @@ void UACECharacterAppearanceComponent::RefreshMatchingWearables(bool bEnabled)
 				Original.Slot = Slot;
 				Original.OriginalMaterial = Source;
 				Original.EnhancedMaterial = Finish;
+				if (bContour && Mesh->IsHighestDetailSection(Slot) &&
+					Section->ProcIndexBuffer.Num() >= 9 && Section->ProcIndexBuffer.Num() <= 900)
+				{
+					Original.Geometry = *Section;
+					ContourSlots.Add(Slot);
+				}
 				Mesh->SetMaterial(Slot, Finish);
 			}
+			if (!ContourSlots.IsEmpty())
+				ACETenassaArmor::RefineVendorContour(*Mesh, ContourSlots, bHead, WorldScale);
 			continue;
 		}
 		for (int32 Slot = 0; Slot < Mesh->GetNumSections(); ++Slot)
@@ -1110,12 +1133,18 @@ bool UACECharacterAppearanceComponent::ApplyWorldObject(const FACEWorldObject& O
 		{
 			// Use the server's equipped parts and face. Bare limbs with no
 			// authored clothing substitution keep their stock finish.
-			if (Built.Parts.IsValidIndex(MarketplaceVendorHeadPart) && !MatchingWearables.Contains(MarketplaceVendorHeadPart))
-				MatchingWearables.FindOrAdd(MarketplaceVendorHeadPart).bVendorFinish = true;
+			const auto TrackVendor = [&](int32 Index)
+			{
+				if (!Built.Parts.IsValidIndex(Index) || MatchingWearables.Contains(Index)) return;
+				auto& Part = MatchingWearables.FindOrAdd(Index);
+				Part.bVendorFinish = true;
+				if (Object.WeenieClassId == 46425)
+					Part.GfxObjId = Built.Parts[Index].GfxObjId;
+			};
+			TrackVendor(MarketplaceVendorHeadPart);
 			for (const auto& Change : Object.Appearance.AnimPartChanges)
-				if (Change.PartIndex < MarketplaceVendorHeadPart && Change.PartId && Built.Parts.IsValidIndex(Change.PartIndex) &&
-					!MatchingWearables.Contains(Change.PartIndex))
-					MatchingWearables.FindOrAdd(Change.PartIndex).bVendorFinish = true;
+				if (Change.PartIndex < MarketplaceVendorHeadPart && Change.PartId)
+					TrackVendor(Change.PartIndex);
 		}
 		if (ACERuntimeOptions::EnhancedMatchingAssets()) RefreshMatchingWearables(true);
 	}
