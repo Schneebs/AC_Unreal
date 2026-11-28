@@ -188,6 +188,10 @@ bool FACEPluginCompanionTest::RunTest(const FString&)
     TestEqual(TEXT("Original character restores persisted state"),P->SavedState->GetObjectField(TEXT("quest"))->GetNumberField(TEXT("count")),12.);
     TestTrue(TEXT("UI restored"),H->ApplyCompanionOutput(*P,Output,Error));
     TestTrue(TEXT("Click selects current nearby object"),H->ClickPluginRow(P->Id,TEXT("target")));TestEqual(TEXT("Game selection updated"),C->GetSelectedObject().Guid,12);
+    auto SelectSelf = J(TEXT(R"({"action":"select"})"));
+    SelectSelf->SetNumberField(TEXT("target"), uint32(Player.Guid));
+    TestTrue(TEXT("Companion selects the current character without a world-position sample"), H->CompanionAction(*P, SelectSelf, Error));
+    TestEqual(TEXT("Self-selection reaches the game session"), C->GetSelectedObject().Guid, Player.Guid);
     Session.WorldObjects.Remove(12);TestFalse(TEXT("Stale click cannot select removed object"),H->ClickPluginRow(P->Id,TEXT("target")));Session.WorldObjects.Add(12,Rat);
     TestFalse(TEXT("Unknown row rejected"),H->ClickPluginRow(P->Id,TEXT("absent")));
     TestTrue(TEXT("Duplicate rows rejected"),!H->ApplyCompanionOutput(*P,J(TEXT(R"({"ui":[{"id":"x","text":"a"},{"id":"x","text":"b"}]})")),Error));
@@ -212,6 +216,14 @@ bool FACEPluginCompanionTest::RunTest(const FString&)
     auto Legacy=ACEVTProfile::CompileCommand(TEXT("/plugin test_tracker from_meta"),Issues);
     TestTrue(TEXT("Saved companion command uses the same adapter"),Issues.IsEmpty()&&Legacy->GetStringField(TEXT("op"))==TEXT("plugin")&&Legacy->GetStringField(TEXT("source_command"))==Compiled->GetStringField(TEXT("source_command")));
     P->Permissions.Add(TEXT("commands"));
+    FACEPluginVM OptionsVM;
+    const FString OptionsScript = TEXT(R"(return function()
+        assert(ucmoptionvalue("EnableCombat",1) == "true" and ucmoptionvalue("EnableCombat",2) == "false")
+        assert(tonumber(ucmoptionvalue("RingDistance",0.25)) == 0.25)
+        assert(ucmoptionvalue("UnknownFixtureOption",1) == nil)
+        return {}
+    end)");
+    if (!OptionsVM.Load(OptionsScript,Error) || !OptionsVM.Step(Empty,Empty,Output,Error)) { AddError(Error); return false; }
     auto Items=H->Find(TEXT("itemtools"));const bool ItemsEnabled=Items&&Items->Enabled;if(Items)Items->Enabled=true;
     for(const TCHAR* Text:{TEXT("/acueucm help"),TEXT("/ucm help"),TEXT("/acueitems stop"),TEXT("/items stop"),TEXT("/it stop")})
     {
@@ -226,6 +238,17 @@ bool FACEPluginCompanionTest::RunTest(const FString&)
     TestTrue(TEXT("UCM queues native plugin command"),MetaVM.Step(H->Snapshot(),MetaProfile,Output,Error));
     if(TestTrue(TEXT("UCM emitted plugin intent"),Output&&Output->GetStringField(TEXT("action"))==TEXT("plugin_command")))H->Execute(*UCM,Output);
     TestTrue(TEXT("Meta command reaches companion inbox"),P->PluginEvents.ContainsByPredicate([](const auto& V){FString Text;V->AsObject()->TryGetStringField(TEXT("text"),Text);return Text==TEXT("from_meta");}));
+    auto StateAction=J(TEXT(R"({"action":"set_meta_state","meta_state":"Restock Supplies"})"));
+    TestFalse(TEXT("Stopped UCM rejects a state change"),H->CompanionAction(*P,StateAction,Error));
+    if (!TestTrue(TEXT("Start UCM for the state transition"),H->Start(TEXT("ucm")))) return false;
+    if (!TestTrue(TEXT("Running UCM accepts the companion state request"),H->CompanionAction(*P,StateAction,Error))) return false;
+    MetaProfile->SetArrayField(TEXT("vt_meta"),{});
+    MetaProfile->SetArrayField(TEXT("ucm_commands"),H->UCMCommands);
+    H->UCMCommands.Reset();
+    if (!TestTrue(TEXT("UCM processes its queued state request"),MetaVM.Step(H->Snapshot(),MetaProfile,Output,Error))) return false;
+    H->Execute(*UCM,Output);
+    TestEqual(TEXT("UCM reports the state requested by the companion"),UCM->MetaState,FString(TEXT("Restock Supplies")));
+    H->Stop(TEXT("ucm"));
     // Restore state-bearing output for the permission checks below.
     VM.Step(Empty,Empty,Output,Error);
     P->Permissions.Remove(TEXT("chat"));P->Permissions.Remove(TEXT("state"));P->Permissions.Remove(TEXT("waypoint"));

@@ -1,5 +1,6 @@
 #include "ACEEnvCellActor.h"
 #include "ACEFacilityFurniture.h"
+#include "ACEFacilityMaterialPilot.h"
 #include "ACEFacilityTorch.h"
 #include "ACERegionSceneryActor.h"
 #include "Dat/ACEDatTextureResolver.h"
@@ -512,7 +513,18 @@ EACEHubFinish AACEEnvCellActor::ClassifyHubSurface(uint32 SurfaceId, bool bCeili
 
 UMaterialInstanceDynamic* UACEDatSubsystem::GetFacilityHubMaterial(UMaterialInterface* Source, EACEHubFinish Finish)
 {
-	const TPair<TWeakObjectPtr<UMaterialInterface>, EACEHubFinish> Key(Source, Finish);
+#if WITH_EDITORONLY_DATA
+	static const bool bPilotRequested = FParse::Param(FCommandLine::Get(), TEXT("ACEFacilityMaterialPilot"));
+#else
+	constexpr bool bPilotRequested = false;
+#endif
+	const EACEHubFinish ScopedFinish = Finish;
+	float PilotProfile = 0.f;
+	if (Finish == ACEFacilityMaterialPilot::Stone) { Finish = EACEHubFinish::ArrivalStone; PilotProfile = 1.f; }
+	else if (Finish == ACEFacilityMaterialPilot::Oak) { Finish = EACEHubFinish::Furniture; PilotProfile = 2.f; }
+	else if (Finish == ACEFacilityMaterialPilot::Iron) { Finish = EACEHubFinish::Door; PilotProfile = 3.f; }
+	const bool bPilot = PilotProfile > 0.f && bPilotRequested && ACERuntimeOptions::EnhancedFacilityHub();
+	const TPair<TWeakObjectPtr<UMaterialInterface>, EACEHubFinish> Key(Source, bPilot ? ScopedFinish : Finish);
 	if (auto* Cached = HubMaterials.Find(Key))
 		if (auto* Material = Cached->Get()) return Material;
 	// Room geometry uses DAT vertex lighting. Placed props use object lighting.
@@ -520,7 +532,9 @@ UMaterialInstanceDynamic* UACEDatSubsystem::GetFacilityHubMaterial(UMaterialInte
 		Finish == EACEHubFinish::BookcaseFace || Finish == EACEHubFinish::GildedTrim || Finish == EACEHubFinish::Shell;
 	const bool bProp = bSharedFurniture || Finish == EACEHubFinish::Tableware || Finish == EACEHubFinish::Furniture || Finish == EACEHubFinish::Barrel || Finish == EACEHubFinish::RoundedBarrel ||
 		Finish == EACEHubFinish::Door || Finish == EACEHubFinish::Lantern || Finish == EACEHubFinish::Chair || Finish == EACEHubFinish::PortalBase;
-	auto* Material = CreateFacilityLightMaterial(Source, bProp ? EFacilitySurface::Wood : EFacilitySurface::Stone, this);
+	auto* Material = bPilot ? ACEFacilityMaterialPilot::CreateMaterial(*this, Source, !bProp) : nullptr;
+	const bool bPilotMaterial = Material != nullptr;
+	if (!Material) Material = CreateFacilityLightMaterial(Source, bProp ? EFacilitySurface::Wood : EFacilitySurface::Stone, this);
 	if (!Material) return nullptr;
 	struct FResponse { float ReliefCm, Roughness, Cavity, Specular; };
 	FResponse Response;
@@ -583,6 +597,8 @@ UMaterialInstanceDynamic* UACEDatSubsystem::GetFacilityHubMaterial(UMaterialInte
 		Material->SetScalarParameterValue(TEXT("FacilityPavingJoints"), 1.f);
 		Material->SetScalarParameterValue(TEXT("FacilityParallaxCm"), 4.0f);
 	}
+	if (bPilotMaterial)
+		Material->SetScalarParameterValue(TEXT("FacilityMaterialPilotProfile"), PilotProfile);
 	HubMaterials.Add(Key, Material);
 	return Material;
 }
@@ -590,6 +606,8 @@ UMaterialInstanceDynamic* UACEDatSubsystem::GetFacilityHubMaterial(UMaterialInte
 void AACEEnvCellActor::TrackHubSlot(UMeshComponent* Mesh, int32 Slot, EACEHubFinish Finish)
 {
 	if (Finish == EACEHubFinish::Original) return;
+	if (Finish == EACEHubFinish::ArrivalStone && uint32(EnvCellId) == FacilityLightCell && Mesh == CellMesh.Get())
+		Finish = ACEFacilityMaterialPilot::Stone;
 	auto* Original = Mesh->GetMaterial(Slot);
 	if (!Original || Original->GetBlendMode() != BLEND_Opaque) return;
 	auto& Binding = HubSlots.AddDefaulted_GetRef();
@@ -608,7 +626,9 @@ void AACEEnvCellActor::TrackHubFurniture(UMeshComponent* Mesh, uint32 SetupId)
 	EACEHubFinish Finish;
 	switch (SetupId)
 	{
-	case 0x0200011Fu: case 0x020070A0u: Finish = EACEHubFinish::Furniture; break;
+	case 0x0200011Fu: case 0x020070A0u:
+		Finish = uint32(EnvCellId) == FacilityLightCell ? ACEFacilityMaterialPilot::Oak : EACEHubFinish::Furniture;
+		break;
 	case 0x020000A5u: Finish = EACEHubFinish::Barrel; break;
 	case ACEFacilityLantern::BowlSetup: Finish = EACEHubFinish::Lantern; break;
 	default: return;

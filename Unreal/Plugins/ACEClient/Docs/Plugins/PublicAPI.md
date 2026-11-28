@@ -972,6 +972,7 @@ retry of destructive or outgoing actions. The inbox is bounded to 64 events and
 384 KiB; consume it each callback. IDs correlate requests; they are not idempotency
 keys. Plugin chat/messages and this inbox are separate bounded streams.
 
+- **inventory_counts** accepts the `count` operation with the `data` permission. Supply 1–16 strings in `names`, up to 128 characters each. Each key in the returned `data` object holds the total stack count of owned items whose names contain that string, ignoring case. A stack can match several keys. Missing items return zero.
 - **profiles**: list, read, save, load, delete. `group` defaults to Default; `name`
   identifies the JSON file. Names/groups use 1-64 letters/digits/underscore/hyphen.
   Save takes `data` or uses the current profile. Read returns data; load also makes

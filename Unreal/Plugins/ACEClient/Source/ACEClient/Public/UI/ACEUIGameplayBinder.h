@@ -327,6 +327,8 @@ public:
 
 public:
 	bool TryHandleModalPopupClick(FVector2D Absolute);
+	void MoveInventoryAmount(int32 Guid, int32 Container, int32 Placement, int32 Amount, bool bAllowMerge = true);
+	int32 GetSelectedItemAmount(int32 Guid) const;
 
 private:
 	enum class EACEUIScrollTarget : uint8
@@ -931,9 +933,7 @@ private:
 	int32 PendingTradeItemGuid = 0, PendingTradeItemAmount = 0, PendingTradeItemPartner = 0;
 	double PendingTradeItemDeadline = 0;
 	bool TryOpenTradeForDraggedItem(const FACEWorldObject& Target, int32 Guid, int32 Amount);
-	int32 GetSelectedItemAmount(int32 Guid) const;
 	void PickupInventoryAmount(int32 Guid, int32 Amount = 0);
-	void MoveInventoryAmount(int32 Guid, int32 Container, int32 Placement, int32 Amount);
 	bool MergeInventoryAmount(int32 Guid, int32 TargetGuid, int32 Amount);
 	bool TryDropInExternalContainer(int32 Guid, int32 Amount, FVector2D Absolute);
 	int32 ResolveInventoryDropPlacement(int32 Guid, int32 Amount, int32 Container, int32 TargetGuid) const;

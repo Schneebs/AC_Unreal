@@ -275,7 +275,7 @@ void UACEUIGameplayBinder::PickupInventoryAmount(int32 Guid, int32 Amount)
 	MoveInventoryAmount(Guid, Client->ResolvePickupContainer(Guid, SelectedPackGuid, Amount), 0, Amount);
 }
 
-void UACEUIGameplayBinder::MoveInventoryAmount(int32 Guid, int32 Container, int32 Placement, int32 Amount)
+void UACEUIGameplayBinder::MoveInventoryAmount(int32 Guid, int32 Container, int32 Placement, int32 Amount, bool bAllowMerge)
 {
 	FACEWorldObject Item;
 	if (!Client || !Container || Amount <= 0 || !Client->GetWorldObject(Guid, Item)) return;
@@ -292,7 +292,9 @@ void UACEUIGameplayBinder::MoveInventoryAmount(int32 Guid, int32 Container, int3
 		return;
 	}
 	Amount = FMath::Min(Amount, FMath::Max(1, Item.StackSize));
-	if(const auto Session=Client->GetSession())
+	const auto Session = Client->GetSession();
+	if (!Session) return;
+	if (bAllowMerge)
 		if(const int32 Target=Session->FindContainerMergeTarget(Guid,Container,Amount))
 			if(MergeInventoryAmount(Guid,Target,Amount))return;
 	// UIElement_ItemList only removes the source's old position for a full move.
@@ -303,7 +305,7 @@ void UACEUIGameplayBinder::MoveInventoryAmount(int32 Guid, int32 Container, int3
 		InventorySelectionSplit.ContainerGuid = Container;
 		Client->SendStackableSplitToContainer(Guid, Container, Placement, Amount);
 	}
-	else Client->SendPutItemInContainer(Guid, Container, Placement);
+	else Session->SendPutItemInContainer(Guid, Container, Placement, bAllowMerge);
 }
 
 bool UACEUIGameplayBinder::MergeInventoryAmount(int32 Guid, int32 TargetGuid, int32 Amount)

@@ -1,4 +1,5 @@
 #include "ACECharacterAppearanceComponent.h"
+#include "ACEFacilityMaterialPilot.h"
 #include "ACEFacilityShoulder.h"
 #include "ACETenassaArmor.h"
 #include "ACEEnvCellActor.h"
@@ -1374,6 +1375,7 @@ void UACECharacterAppearanceComponent::RefreshFacilityDoorFinish(bool bEnabled)
 	const bool bFinish = ACERuntimeOptions::EnhancedMatchingAssets()
 		|| (bEnabled && AACEEnvCellActor::IsFacilityHub(FacilityDoorCell));
 	if (!bFinish && FacilityDoorOriginals.IsEmpty()) return;
+	const auto DoorFinish = FacilityDoorCell == 0x8A020214u ? ACEFacilityMaterialPilot::Iron : EACEHubFinish::Door;
 
 	int32 Index = 0;
 	// The first two parts are the moving leaves. The lintel keeps its stock material.
@@ -1385,7 +1387,7 @@ void UACECharacterAppearanceComponent::RefreshFacilityDoorFinish(bool bEnabled)
 		{
 			if (Index == FacilityDoorOriginals.Num()) FacilityDoorOriginals.Add(Part->GetMaterial(Slot));
 			auto* Original = FacilityDoorOriginals[Index].Get();
-			auto* Finish = bFinish ? Dat->GetFacilityHubMaterial(Original, EACEHubFinish::Door) : nullptr;
+			auto* Finish = bFinish ? Dat->GetFacilityHubMaterial(Original, DoorFinish) : nullptr;
 			if (Finish) Dat->UpdateWorldObjectLighting(Finish, bWorldLightingInterior, bWorldLightingEnclosed);
 			Part->SetMaterial(Slot, Finish ? Finish : Original);
 		}

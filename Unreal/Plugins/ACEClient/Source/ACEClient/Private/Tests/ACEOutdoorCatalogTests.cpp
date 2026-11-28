@@ -86,6 +86,10 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 	auto* Target = NewObject<UTextureRenderTarget2D>(Camera);
 	const bool bGraphicsComparison = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorGraphicsComparison"));
 	const bool bGrassWalk = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorGrassWalkCapture"));
+	const bool bGrassTuning = bGrassWalk && FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorGrassTuningCapture"));
+	const bool bGrassTrail = bGrassWalk && FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorGrassTrailCapture"));
+	const bool bGrassTrailClip = bGrassTrail && FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorGrassTrailClip"));
+	const bool bGrassWear = bGrassTrailClip && FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorGrassWearCapture"));
 	int32 ExpectedStyle = INDEX_NONE;
 	const bool bStyleCapture = FParse::Value(FCommandLine::Get(), TEXT("ACEExpectedVisualStyle="), ExpectedStyle);
 	Target->InitAutoFormat(bGraphicsComparison ? 1280 : bGrassWalk ? 960 : 820,
@@ -331,8 +335,21 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 			auto* Wind = Cast<UMaterialInstanceDynamic>(Trail->GetMaterial(nullptr));
 			TestEqual(TEXT("Only enhanced grass has a footprint material"), Wind != nullptr,
 				ACEOutdoorStudy::IsGroundStudy() || bExpectAC2);
+			if (bGrassTrail && !bGrassWear &&
+				!TestNotNull(TEXT("Trail capture uses the interactive grass material"), Wind)) return false;
 			if (Wind) Wind->GetMaterial()->ForceRecompileForRendering();
 			FAssetCompilingManager::Get().FinishAllCompilation();
+			FVector TrailEye, TrailFocus;
+			TArray<FColor> BeforeTrail, AfterTrail, LingeringTrail, RecoveredTrail;
+			if (bGrassTrail)
+			{
+				if (!Ground(56., 105.65, TrailEye) || !Ground(53.5, 106.75, TrailFocus)) return false;
+				TrailEye.Z += 182.;
+				TrailFocus.Z += 16.;
+				Walker->SetActorHiddenInGame(true);
+				Camera->ShowFlags.SetTemporalAA(false);
+				if (Wind) Wind->SetScalarParameterValue(TEXT("OutdoorWindPreviewTime"), .65f);
+			}
 			Camera->SetWorldLocationAndRotation(Eye, (Focus - Eye).Rotation());
 			World->SendAllEndOfFrameUpdates();
 			Camera->CaptureScene();
@@ -343,13 +360,26 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 			bool bBent = false, bMovedLimbs = false;
 			FTransform FirstLeg;
 			constexpr float Interval = 1.f / 12.f;
-			const int32 FrameCount = bStyleCapture ? 16 : 48;
+			constexpr int32 WalkFrames = 20;
+			const int32 AfterFrame = bGrassWear ? 62 : 22;
+			const int32 LingeringFrame = AfterFrame + 66;
+			const int32 FrameCount = bGrassWear ? 338 : bGrassTrail ? 80 : (bStyleCapture || bGrassTuning ? 16 : 48);
 			for (int32 Frame = 0; Frame < FrameCount; ++Frame)
 			{
-				const double Travel = FMath::Clamp((Frame - 2) * .187, 0., 3.6);
+				const int32 WalkFrame = FMath::Clamp(Frame - 2, 0, 3 * WalkFrames);
+				double Travel = FMath::Clamp((Frame - 2) * .187, 0., 3.6);
+				bool bWalking = Frame >= 2 && Travel < 3.6;
+				bool bReverse = false;
+				if (bGrassWear)
+				{
+					bReverse = WalkFrame >= WalkFrames && WalkFrame < WalkFrames * 2;
+					const double Distance = (WalkFrame % WalkFrames) * (3.6 / WalkFrames);
+					Travel = WalkFrame == 3 * WalkFrames ? 3.6 : bReverse ? 3.6 - Distance : Distance;
+					bWalking = Frame >= 2 && WalkFrame < 3 * WalkFrames;
+					Heading.SetAceFacingFromUnrealDir2D(bReverse ? -FVector::RightVector : FVector::RightVector);
+				}
 				FVector Feet;
 				if (!Ground(53.5, 104.95 + Travel, Feet)) return false;
-				const bool bWalking = Frame >= 2 && Travel < 3.6;
 				Walker->SetActorLocationAndRotation(Feet, Heading.ToUnrealQuat());
 				Appearance->SetLocomotionInput(bWalking ? 1.f : 0.f, 0.f, false);
 				++GFrameCounter;
@@ -358,7 +388,8 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 				Trail->Sample(Feet, true, Walker, *Dat);
 				if (Wind)
 				{
-					Wind->SetScalarParameterValue(TEXT("OutdoorWindPreviewTime"), Frame * Interval);
+					if (!bGrassTrail)
+						Wind->SetScalarParameterValue(TEXT("OutdoorWindPreviewTime"), Frame * Interval);
 					FLinearColor Step;
 					if (Wind->GetVectorParameterValue(TEXT("MeadowStep0"), Step)) bBent |= Step.A > .5f;
 				}
@@ -368,10 +399,54 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 					if (Frame == 0) FirstLeg = Leg;
 					else bMovedLimbs |= !FirstLeg.Equals(Leg, .01);
 				}
+				if (bGrassTrail)
+				{
+					if (bGrassTrailClip && (!bGrassWear || Frame <= AfterFrame ||
+						(Frame <= LingeringFrame ? Frame % 3 == 0 || Frame == LingeringFrame :
+							Frame % 12 == 0 || Frame == FrameCount - 1)))
+					{
+						Walker->SetActorHiddenInGame(false);
+						if (!Save(FString::Printf(TEXT("Trail-Motion-%03d"), Frame), TrailEye, TrailFocus)) return false;
+						Walker->SetActorHiddenInGame(true);
+					}
+					if (Frame == 0 && !Save(TEXT("Trail-Before"), TrailEye, TrailFocus, &BeforeTrail)) return false;
+					if (Frame == AfterFrame && !Save(TEXT("Trail-After"), TrailEye, TrailFocus, &AfterTrail)) return false;
+					if (bGrassWear && Frame == LingeringFrame &&
+						!Save(TEXT("Trail-Lingering"), TrailEye, TrailFocus, &LingeringTrail)) return false;
+					if (Frame == FrameCount - 1 &&
+						!Save(TEXT("Trail-Recovered"), TrailEye, TrailFocus, &RecoveredTrail)) return false;
+					continue;
+				}
 				if (!Save(FString::Printf(TEXT("Walk-%02d"), Frame), Eye, Focus)) return false;
+				if (bGrassTuning && Frame == 13)
+				{
+					FVector CloseEye, CloseFocus;
+					if (!Ground(55.2, 104.6, CloseEye) || !Ground(53.5, 107., CloseFocus)) return false;
+					CloseEye.Z += 52.;
+					CloseFocus.Z += 23.;
+					if (!Save(TEXT("GroundLevel"), CloseEye, CloseFocus)) return false;
+				}
 			}
 			TestTrue(TEXT("The walker played the stock locomotion animation"), bMovedLimbs);
 			TestEqual(TEXT("A grounded walker affects only enhanced grass"), bBent, Wind != nullptr);
+			if (bGrassTrail && Wind)
+			{
+				int32 Flattened = 0, Lingering = 0, Residual = 0;
+				for (int32 Index = 0; Index < FMath::Min3(BeforeTrail.Num(), AfterTrail.Num(), RecoveredTrail.Num()); ++Index)
+				{
+					if (FMath::Abs(int32(BeforeTrail[Index].G) - AfterTrail[Index].G) > 9) ++Flattened;
+					if (LingeringTrail.IsValidIndex(Index) &&
+						FMath::Abs(int32(BeforeTrail[Index].G) - LingeringTrail[Index].G) > 9) ++Lingering;
+					if (FMath::Abs(int32(BeforeTrail[Index].G) - RecoveredTrail[Index].G) > 9) ++Residual;
+				}
+				AddInfo(FString::Printf(TEXT("A1A3 flattened trail: %d changed pixels, %d after recovery"), Flattened, Residual));
+				TestTrue(TEXT("A1A3 trail is visible and recovers"), Flattened > 1000 && Residual < Flattened / 3);
+				if (bGrassWear)
+				{
+					AddInfo(FString::Printf(TEXT("A1A3 repeated trail: %d changed pixels 5.5 seconds after walking"), Lingering));
+					TestTrue(TEXT("Repeated passes outlast a single pass"), Lingering > 1000);
+				}
+			}
 			return !HasAnyErrors();
 		}
 		if (bGraphicsComparison)
@@ -1084,7 +1159,7 @@ bool FACEOutdoorCatalogTest::RunTest(const FString&)
 							Material->GetVectorParameterValue(TEXT("MeadowStep0"), Contact);
 							TestTrue(TEXT("Grounded steps leave a short-lived contact"), Contact.A > .5f);
 							TestTrue(TEXT("Captures flattened grass"), Save(TEXT("Footprints-After"), CloseEye, CloseFocus, &After));
-							for (int32 Frame = 0; Frame < 20; ++Frame) Walk(88., true);
+							for (int32 Frame = 0; Frame < 26; ++Frame) Walk(88., true);
 							Material->GetVectorParameterValue(TEXT("MeadowStep0"), Contact);
 							TestEqual(TEXT("Grass contact expires after recovery"), Contact.A, 0.f);
 							TestTrue(TEXT("Captures recovered grass"), Save(TEXT("Footprints-Recovered"), CloseEye, CloseFocus, &Recovered));

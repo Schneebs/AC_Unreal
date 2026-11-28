@@ -58,6 +58,7 @@ struct FACEClientPlugin
 {
     TSharedPtr<FJsonObject> ProfileLinks, ProfileBaseline;
     FString Id, Name, Version, Description, Directory, Status = TEXT("Stopped"), ProfileName = TEXT("Default");
+    FString HudText;
     TArray<FString> Permissions;
     // Omitted fields preserve the original API; an explicit list is opt-in.
     TSet<FString> SnapshotFields;
@@ -341,6 +342,8 @@ public:
     const TMap<int32, FACEAppraisalInfo>& GetPluginAppraisals() const { return Appraisals; }
     const FACEAppraisalInfo* GetEquipmentAppraisal(const FACEWorldObject& Item) const;
     uint64 DataRevision = 0;
+    static TSharedPtr<FJsonObject> AddObjectProperties(FJsonObject& Row, const FACEWorldObject& Item, const FACEAppraisalInfo* Appraisal);
+    static void AddAppraisedSpellLists(FJsonObject& Row, const FACEAppraisalInfo& Info);
     UFUNCTION() void ObserveAppraisal(const FACEAppraisalInfo& Info);
     void ObserveUseDone(uint32 Error);
     void ObserveItemUse(int32 Source,int32 Target);

@@ -31,6 +31,7 @@
 #include "ProceduralMeshComponent.h"
 #include "RenderingThread.h"
 #include "RenderUtils.h"
+#include "RHICommandList.h"
 #include "StaticMeshResources.h"
 #include "UObject/UObjectIterator.h"
 
@@ -49,6 +50,10 @@ bool FACEFacilityHubRolloutTest::RunTest(const FString&)
     const bool bCapture = FParse::Value(FCommandLine::Get(), TEXT("ACEFacilityCaptureDir="), CaptureFolder)
         && FApp::CanEverRender() && !GUsingNullRHI;
     if (bCapture) IFileManager::Get().MakeDirectory(*CaptureFolder, true);
+    const bool bMaterialComparison = FParse::Param(FCommandLine::Get(), TEXT("ACEFacilityMaterialComparison"));
+    if (bMaterialComparison && !TestTrue(TEXT("Material comparison needs a D3D12 capture target"),
+        bCapture && RHIGetInterfaceType() == ERHIInterfaceType::D3D12)) return false;
+    FString MaterialTimings = TEXT("view,state,sample,gpu_ms,completed_ms\n");
 
     const float Previous = ACERuntimeOptions::Get(TEXT("EnhancedFacilityHub"));
     const float PreviousUniform = ACERuntimeOptions::Get(TEXT("UniformDungeonLighting"));
@@ -415,11 +420,45 @@ bool FACEFacilityHubRolloutTest::RunTest(const FString&)
             }
         }
         Capture->SetWorldLocationAndRotation(Eye, (TargetPoint - Eye).Rotation());
+        if (bMaterialComparison)
+        {
+            // Match the view and lighting and warm the capture renderer before measuring.
+            // GPU timestamps bracket the graphics command stream. The completion time
+            // includes CPU submission and the wait, with image readback outside the samples.
+            FAssetCompilingManager::Get().FinishAllCompilation();
+            constexpr int32 Warmup = 12, Count = 60;
+            for (int32 Frame = -Warmup; Frame < Count; ++Frame)
+            {
+                FRenderQueryRHIRef Begin = RHICreateRenderQuery(RQT_AbsoluteTime);
+                FRenderQueryRHIRef End = RHICreateRenderQuery(RQT_AbsoluteTime);
+                if (!TestTrue(TEXT("D3D12 supports capture timestamps"), Begin.IsValid() && End.IsValid())) return;
+                uint64 BeginUs = 0, EndUs = 0;
+                const double Start = FPlatformTime::Seconds();
+                ENQUEUE_RENDER_COMMAND(FacilityMaterialCaptureBegin)([Begin](FRHICommandListImmediate& RHICmdList)
+                {
+                    RHICmdList.EndRenderQuery(Begin);
+                });
+                Capture->CaptureScene();
+                ENQUEUE_RENDER_COMMAND(FacilityMaterialCaptureEnd)([&](FRHICommandListImmediate& RHICmdList)
+                {
+                    RHICmdList.EndRenderQuery(End);
+                    RHICmdList.SubmitAndBlockUntilGPUIdle();
+                    if (!RHIGetRenderQueryResult(Begin, BeginUs, false) || !RHIGetRenderQueryResult(End, EndUs, false))
+                        EndUs = 0;
+                });
+                FlushRenderingCommands();
+                const double Complete = (FPlatformTime::Seconds() - Start) * 1000.;
+                if (!TestTrue(TEXT("Capture timestamps advance"), EndUs > BeginUs)) return;
+                if (Frame >= 0)
+                    MaterialTimings += FString::Printf(TEXT("%s,%s,%d,%.3f,%.3f\n"), Name, State, Frame,
+                        (EndUs - BeginUs) / 1000., Complete);
+            }
+        }
         TArray<FColor> Pixels;
         TArray<double> Samples;
         // The synchronous readback includes render-thread/GPU completion. It is a
         // reproducible isolated capture cost, not a measurement of gameplay FPS.
-        for (int32 Frame = 0; Frame < 8; ++Frame)
+        for (int32 Frame = 0; Frame < (bMaterialComparison ? 1 : 8); ++Frame)
         {
             World->SendAllEndOfFrameUpdates();
             const double Start = FPlatformTime::Seconds();
@@ -428,9 +467,12 @@ bool FACEFacilityHubRolloutTest::RunTest(const FString&)
             Target->GameThread_GetRenderTargetResource()->ReadPixels(Pixels);
             if (Frame > 0) Samples.Add((FPlatformTime::Seconds() - Start) * 1000.);
         }
-        Samples.Sort();
-        AddInfo(FString::Printf(TEXT("%s %s capture/readback median %.2f ms, range %.2f-%.2f ms, 7 samples after warmup (not gameplay FPS)"),
-            Name, State, Samples[3], Samples[0], Samples[6]));
+        if (!Samples.IsEmpty())
+        {
+            Samples.Sort();
+            AddInfo(FString::Printf(TEXT("%s %s capture/readback median %.2f ms, range %.2f-%.2f ms, 7 samples after warmup (not gameplay FPS)"),
+                Name, State, Samples[3], Samples[0], Samples[6]));
+        }
         if (!TestEqual(TEXT("Capture contains every pixel"), Pixels.Num(), 1000 * 700)) return;
         if (TorchDistance > 0. && AimBelowFlame == 0. && ACERuntimeOptions::EnhancedFacilityHub())
         {
@@ -489,6 +531,51 @@ bool FACEFacilityHubRolloutTest::RunTest(const FString&)
         auto* Lights = World->GetSubsystem<UACEEffectLightSubsystem>();
         Lights->RefreshLights(1.f);
     };
+    if (bMaterialComparison)
+    {
+        // Keep the authored sconces in the exact same enhanced lighting state
+        // for all three finishes. Restore only the subjects for the stock shot.
+        SetEnhanced(true);
+        RefreshLights();
+        const bool bPilot = FParse::Param(FCommandLine::Get(), TEXT("ACEFacilityMaterialPilot"));
+        const bool bStock = FParse::Param(FCommandLine::Get(), TEXT("ACEFacilityMaterialStock"));
+        auto HasProfile = [](const TArray<UMaterialInterface*>& Materials, int32 Expected)
+        {
+            return Materials.ContainsByPredicate([Expected](UMaterialInterface* Mat)
+            {
+                float Profile = 0.f;
+                return Mat && Mat->GetScalarParameterValue(TEXT("FacilityMaterialPilotProfile"), Profile)
+                    && FMath::IsNearlyEqual(Profile, float(Expected));
+            });
+        };
+        if (bStock)
+        {
+            // The table finish can use a rounded draw alongside its stock ISM.
+            Arrival->SetFacilityPropFinish(0x0200011Fu, false);
+            for (int32 Slot = 0; Slot < ArrivalOriginal.Num(); ++Slot)
+                Arrival->CellMesh->SetMaterial(Slot, ArrivalOriginal[Slot]);
+            for (int32 Slot = 0; Slot < TableOriginal.Num(); ++Slot)
+                Table->SetMaterial(Slot, TableOriginal[Slot]);
+            Door->Appearance->RefreshFacilityDoorFinish(false);
+        }
+        bool bPilotOak = false;
+        for (TActorIterator<AActor> It(World); It; ++It)
+        {
+            if (It->GetOwner() != Arrival && *It != Arrival) continue;
+            for (const auto* Mesh : TInlineComponentArray<UMeshComponent*>(*It))
+                bPilotOak |= Mesh->bRenderInMainPass && HasProfile(Mesh->GetMaterials(), 2);
+        }
+        const bool bExpectPilot = bPilot && !bStock;
+        TestEqual(TEXT("Only the new pass uses the pilot wall"), HasProfile(Materials(Arrival), 1), bExpectPilot);
+        TestEqual(TEXT("Only the new pass uses the pilot oak"), bPilotOak, bExpectPilot);
+        TestEqual(TEXT("Only the new pass uses the pilot hardware"), HasProfile(DoorLeaf->GetMaterials(), 3), bExpectPilot);
+        TestTrue(TEXT("Material profiles use the same torch spill"), Arrival->UsesFacilityTorchSpill());
+        const TCHAR* State = bStock ? TEXT("Stock") : bPilot ? TEXT("Pilot") : TEXT("Custom");
+        CaptureRoom(Arrival, TEXT("WallAndTable"), State);
+        CaptureRoom(Arrival, TEXT("Door"), State, 0., nullptr, 0., false, true);
+        return TestTrue(TEXT("Save isolated frame timings"), FFileHelper::SaveStringToFile(MaterialTimings,
+            *(CaptureFolder / FString::Printf(TEXT("Timing-%s.csv"), State))));
+    }
     RefreshLights();
     CaptureRoom(Arrival, TEXT("Arrival"), TEXT("Before"));
     CaptureRoom(Corridor, TEXT("Corridor"), TEXT("Before"));

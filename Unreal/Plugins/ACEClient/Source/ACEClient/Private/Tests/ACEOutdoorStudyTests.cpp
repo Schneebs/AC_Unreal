@@ -46,6 +46,76 @@ bool FACEOutdoorStudyTest::RunTest(const FString&)
 	ON_SCOPE_EXIT { GI->Shutdown(); GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
 	auto* Dat = GI->GetSubsystem<UACEDatSubsystem>();
 	if (!TestTrue(TEXT("Loads stock DATs"), Dat->LoadDatDirectory(Directory))) return false;
+	if (FParse::Param(FCommandLine::Get(), TEXT("ACEWorldWaterTests")))
+	{
+		if (!TestTrue(TEXT("Worldwide contacts require the depth-water option"), ACEOutdoorStudy::IsWaterDepthStudy()))
+			return false;
+		for (const bool bDeep : {false, true})
+		{
+			const FString Label = bDeep ? TEXT("Deep wake") : TEXT("Shallow ripple");
+			bool bEmitted = false;
+			// These landblocks sit outside the 1034 study mask.
+			for (const uint32 Id : {0x0F330000u, 0x12330000u, 0x11320000u, 0x12340000u, 0x0E330000u, 0x0F320000u})
+			{
+				const auto* Land = Dat->GetOrBuildLandblockMesh(Id, 100.f);
+				if (!Land || !Land->bHasTerrain) continue;
+				TOptional<FVector2D> Start;
+				auto Matches = [Land, bDeep](float X, float Y)
+				{
+					const float Depth = FACELandblockMeshBuilder::GetWaterDepthAc(*Land, X, Y);
+					return bDeep ? Depth >= .40f : Depth > 0.f && Depth < .40f;
+				};
+				for (float Y = 1.f; Y < 192.f && !Start; Y += 2.f)
+					for (float X = 1.f; X < 190.f; X += 2.f)
+						if (Matches(X, Y) && Matches(X + 1.f, Y))
+						{
+							Start = FVector2D(X, Y);
+							break;
+						}
+				if (!Start) continue;
+				auto* Remote = World->SpawnActor<AACELandblockActor>();
+				if (!Remote->LoadLandblock(Id, 100.f, true))
+				{
+					Remote->Destroy();
+					continue;
+				}
+				auto* Walker = World->SpawnActor<AActor>();
+				const double Now = World->GetTimeSeconds();
+				for (const double Distance : {0., 1.})
+				{
+					FVector Feet = Remote->GetActorLocation() +
+						FACEPosition::AceVectorToUnreal(FVector(Start->X + Distance, Start->Y, 0.), 100.f);
+					float Ground = 0.f;
+					if (!Dat->SampleOutdoorGroundZ(Feet.X, Feet.Y, 100.f, Ground)) continue;
+					Feet.Z = Ground;
+					FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+					World->Tick(LEVELTICK_All, .25f);
+					Dat->SampleFauxWaterFootsteps(Feet, true, Walker);
+				}
+				for (int32 Slot = 0; Slot < Remote->TerrainMesh->GetNumMaterials(); ++Slot)
+				{
+					const auto* Material = Cast<UMaterialInstanceDynamic>(Remote->TerrainMesh->GetMaterial(Slot));
+					if (!Material) continue;
+					for (const TCHAR* Name : ACEOutdoorStudy::FootstepParameters)
+					{
+						FLinearColor Stamp;
+						if (Material->GetVectorParameterValue(FMaterialParameterInfo(FName(Name)), Stamp) &&
+							Stamp.B > Now + 1. && (Stamp.A >= 1.f) == bDeep)
+							bEmitted = true;
+					}
+				}
+				Walker->Destroy();
+				if (bEmitted)
+				{
+					AddInfo(FString::Printf(TEXT("%s from stock landblock %04X"), *Label, Id >> 16));
+					break;
+				}
+				Remote->Destroy();
+			}
+			TestTrue(*FString::Printf(TEXT("%s reaches a water material outside 1034"), *Label), bEmitted);
+		}
+		return !HasAnyErrors();
+	}
 	if (ACEOutdoorStudy::IsWaterStudy())
 	{
 		const bool bDepthStudy = ACEOutdoorStudy::IsWaterDepthStudy();

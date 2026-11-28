@@ -113,8 +113,25 @@ float3 ACEOutdoorShallowBed(float2 P, float Pixel)
 	return lerp(Sand, lerp(float3(.13, .12, .095), float3(.22, .185, .133), Seed), Stone);
 }
 
+float3 ACEOutdoorContactWake(float2 P, float Time, float4 Step0, float4 Step1, float4 Step2, float4 Step3)
+{
+	float Latest = max(max(Step0.z, Step1.z), max(Step2.z, Step3.z));
+	if (Latest <= 0. || Time + 1. - Latest >= 1.55) return 0.;
+	float3 Rings = 0., Stream = 0.;
+	float4 Steps[4] = {Step0, Step1, Step2, Step3};
+	[loop] for (int Index = 0; Index < 4; ++Index)
+	{
+		float4 Step = Steps[Index];
+		float Age = Time + 1. - Step.z;
+		float2 Delta = P - Step.xy;
+		if (Step.z > 0. && Age >= 0. && Age < 1.55 && dot(Delta, Delta) < 495. * 495.)
+			ACEAccumulateWaterWake(P, Time, Step, Rings, Stream);
+	}
+	return Rings + Stream;
+}
+
 float3 ACEOutdoorWaterColor(float3 Stock, float3 P, float3 View, float Time, float4 Weights, float4 Types,
-	float Amount, float2 Depth)
+	float Amount, float2 Depth, float4 Step0, float4 Step1, float4 Step2, float4 Step3)
 {
 	float Pixel = max(length(ddx(P)), length(ddy(P)));
 	if (Amount <= 0.) return Stock;
@@ -122,7 +139,8 @@ float3 ACEOutdoorWaterColor(float3 Stock, float3 P, float3 View, float Time, flo
 	float2 Cover = ACEOutdoorWaterCoverage(Weights, Ids);
 	if (Cover.x <= 0.) return Stock;
 
-	float2 Slope = ACEOutdoorWaterSlope(P.xy, Time, Pixel, Weights, Ids);
+	float3 Wake = Cover.y > .02 ? ACEOutdoorContactWake(P.xy, Time, Step0, Step1, Step2, Step3) : 0.;
+	float2 Slope = ACEOutdoorWaterSlope(P.xy, Time, Pixel, Weights, Ids) + Wake.xy * .56;
 	float3 N = normalize(float3(-Slope, 1.));
 	float3 V = normalize(View);
 	float Facing = saturate(dot(N, V));
@@ -156,11 +174,11 @@ float3 ACEOutdoorWaterColor(float3 Stock, float3 P, float3 View, float Time, flo
 		float3 Color = lerp(Body, Sky, .045 + Horizon * Profile.Finish.z);
 		Change += Weights[Slot] * (Color - Stock);
 	}
-	return Stock + saturate(Amount) * Change;
+	return Stock + saturate(Amount) * (Change + .14 * Wake.z * smoothstep(.06, .65, Cover.y));
 }
 
 float3 ACEOutdoorWaterNormal(float3 N, float3 P, float Time, float4 Weights, float4 Types,
-	float Amount, float2 Depth)
+	float Amount, float2 Depth, float4 Step0, float4 Step1, float4 Step2, float4 Step3)
 {
 	float Pixel = max(length(ddx(P)), length(ddy(P)));
 	if (Amount <= 0.) return N;
@@ -170,6 +188,8 @@ float3 ACEOutdoorWaterNormal(float3 N, float3 P, float Time, float4 Weights, flo
 	float Interior = ACEOutdoorWaterOpticalDepth(Cover.y, Depth);
 	float SlopeStrength = lerp(.74, 1., saturate(Interior + Cover.x - Cover.y));
 	float2 Slope = ACEOutdoorWaterSlope(P.xy, Time, Pixel, Weights, Ids) * SlopeStrength;
+	if (Cover.y > .02)
+		Slope += ACEOutdoorContactWake(P.xy, Time, Step0, Step1, Step2, Step3).xy * (.56 * Cover.y);
 	// Keep the underlying terrain normal at the bank, especially at road edges.
 	float3 Water = normalize(float3(-Slope / Cover.x, 1.));
 	return normalize(lerp(N, Water, saturate(Amount) * Cover.x));

@@ -1,4 +1,5 @@
 #include "ACEPluginVM.h"
+#include "ACEDatSubsystem.h"
 #include "ACEProfiling.h"
 #include "ACEVTRegex.h"
 #include "ACEVTProfile.h"
@@ -189,23 +190,34 @@ namespace
         }
         return 1;
     }
-    int RegexTest(lua_State* L)
+    int RunRegexTest(lua_State* L, bool ReturnFailure)
     {
         size_t TextBytes=0,PatternBytes=0;const char* Text=luaL_checklstring(L,1,&TextBytes);const char* Pattern=luaL_checklstring(L,2,&PatternBytes);
-        if(TextBytes>16384||PatternBytes>8192)return luaL_error(L,"Regex input exceeds limit");
+        if(TextBytes>16384||PatternBytes>8192||RegexWork>.02)
+        {
+            if(ReturnFailure){lua_pushnil(L);return 1;}
+            return luaL_error(L,"Regex input or work exceeds limit");
+        }
         bool Failed=false,Found=false;
         {
             const double Start=FPlatformTime::Seconds();FString Error;
             Found=ACEVTRegex::Test(UTF8_TO_TCHAR(Pattern),UTF8_TO_TCHAR(Text),Error);
             RegexWork+=FPlatformTime::Seconds()-Start;Failed=!Error.IsEmpty()||RegexWork>.02;
         }
+        if(Failed && ReturnFailure){lua_pushnil(L);return 1;}
         if(Failed)return luaL_error(L,"Regex failed or exceeded per-tick work limit");
         lua_pushboolean(L,Found);return 1;
     }
-    int RegexMatch(lua_State* L)
+    int RegexTest(lua_State* L){return RunRegexTest(L,false);}
+    int TryRegexTest(lua_State* L){return RunRegexTest(L,true);}
+    int RunRegexMatch(lua_State* L, bool WholeMatch)
     {
         size_t TextBytes=0,PatternBytes=0;const char* Text=luaL_checklstring(L,1,&TextBytes);const char* Pattern=luaL_checklstring(L,2,&PatternBytes);
-        if(TextBytes>16384||PatternBytes>8192)return luaL_error(L,"Regex input exceeds limit");
+        if(TextBytes>16384||PatternBytes>8192||(WholeMatch&&RegexWork>.02))
+        {
+            if(WholeMatch){lua_pushnil(L);return 1;}
+            return luaL_error(L,"Regex input exceeds limit");
+        }
         // C++ temporaries are destroyed before raising the Lua longjmp exception.
         bool Failed=false;int Result=0;
         {
@@ -214,7 +226,8 @@ namespace
             RegexWork+=FPlatformTime::Seconds()-Start;Failed=!Error.IsEmpty()||RegexWork>.02;
             if(!Failed)
             {
-                if(!Found)lua_pushnil(L);
+                if(WholeMatch && !Found)lua_pushboolean(L,false);
+                else if(!Found)lua_pushnil(L);
                 else
                 {
                     // JSON's FString keys fold case. Build the capture table
@@ -233,8 +246,13 @@ namespace
                 Result=1;
             }
         }
-        if(Failed)return luaL_error(L,"Regex failed or exceeded per-tick work limit");return Result;
+        if(Failed && WholeMatch){lua_pushnil(L);return 1;}
+        if(Failed)return luaL_error(L,"Regex failed or exceeded per-tick work limit");
+        if(WholeMatch && lua_istable(L,-1))lua_getfield(L,-1,"0");
+        return Result;
     }
+    int RegexMatch(lua_State* L){return RunRegexMatch(L,false);}
+    int TryRegexMatchText(lua_State* L){return RunRegexMatch(L,true);}
     int CompileCommand(lua_State* L)
     {
         size_t Bytes=0;const char* Text=luaL_checklstring(L,1,&Bytes);if(Bytes>4096)return luaL_error(L,"Command exceeds limit");
@@ -243,9 +261,133 @@ namespace
          if(!Failed){lua_pushcfunction(L,PushArgument);lua_pushlightuserdata(L,Command.Get());Failed=lua_pcall(L,1,1,0)!=LUA_OK;}}
         if(Failed)return luaL_error(L,"Generated command has no supported native adapter");return 1;
     }
+    int DatSpellName(lua_State* L)
+    {
+        const auto Id = luaL_checkinteger(L, 1);
+        const auto* Source = static_cast<TWeakObjectPtr<UACEDatSubsystem>*>(lua_touserdata(L, lua_upvalueindex(1)));
+        auto* Dat = Source->Get();
+        FString Name;
+        uint32 Icon = 0;
+        if (!Dat || Id < 0 || Id > MAX_uint32 || !Dat->TryGetSpellInfo(uint32(Id), Name, Icon))
+            lua_pushnil(L);
+        else
+            lua_pushstring(L, TCHAR_TO_UTF8(*Name));
+        return 1;
+    }
+    int DatSpellData(lua_State* L)
+    {
+        const auto Id = luaL_checkinteger(L, 1);
+        const auto* Source = static_cast<TWeakObjectPtr<UACEDatSubsystem>*>(lua_touserdata(L, lua_upvalueindex(1)));
+        auto* Dat = Source->Get();
+        FString Name, Description;
+        uint32 Icon = 0, School = 0, Power = 0, Family = 0, Flags = 0, Caster = 0, Target = 0, Order = 0;
+        double Duration = 0;
+        if (!Dat || Id < 0 || Id > MAX_uint32 || !Dat->TryGetSpellInfo(uint32(Id), Name, Icon))
+        {
+            lua_pushnil(L);
+            return 1;
+        }
+        Dat->TryGetSpellDescription(Id, Description);
+        Dat->TryGetPluginSpellInfo(Id, School, Power, Family, Flags, Duration);
+        Dat->TryGetSpellEffects(Id, Caster, Target);
+        Dat->TryGetSpellDisplayOrder(Id, Order);
+        uint32 Mana = 0;
+        TArray<int32> Formula;
+        Dat->TryGetSpellCosts(Id, Mana, Formula);
+        uint32 Generation = 0, Type = 0, TargetMask = 0;
+        float Speed = 0;
+        Dat->TryGetDecalSpellMetadata(Id, Generation, Speed, Type, TargetMask, Duration);
+        lua_createtable(L, 0, 24);
+        lua_createtable(L, Formula.Num(), 0);
+        for (int32 Index = 0; Index < Formula.Num(); ++Index)
+        {
+            lua_pushinteger(L, Formula[Index]);
+            lua_rawseti(L, -2, Index + 1);
+        }
+        lua_setfield(L, -2, "ComponentIds");
+        auto Number = [L](const char* Key, double Value) { lua_pushnumber(L, Value); lua_setfield(L, -2, Key); };
+        Number("Mana", Mana);
+        Number("TargetMask", TargetMask);
+        Number("Generation", Generation);
+        Number("Speed", Speed);
+        Number("Type", Type);
+        Number("IsOffensive", (Flags & 1u) != 0);
+        Number("IsDebuff", (Flags & 0x10u) != 0);
+        Number("IsUntargetted", (Flags & 8u) != 0);
+        lua_pushstring(L, TCHAR_TO_UTF8(UACEDatSubsystem::SpellSchoolName(School))); lua_setfield(L, -2, "School");
+        lua_pushstring(L, TCHAR_TO_UTF8(*Name)); lua_setfield(L, -2, "Name");
+        lua_pushstring(L, TCHAR_TO_UTF8(*Description)); lua_setfield(L, -2, "Description");
+        Number("Id", Id); Number("IconId", Icon); Number("Difficulty", Power); Number("Duration", Duration);
+        Number("Family", Family); Number("Flags", Flags); Number("CasterEffect", Caster); Number("TargetEffect", Target);
+        Number("SortKey", Order); Number("IsFastWindup", (Flags & 0x4000) != 0);
+        Number("IsFellowship", (Flags & 0x2000) != 0); Number("IsIrresistible", (Flags & 4u) != 0);
+        return 1;
+    }
+    template<bool FullRecord>
+    int DatComponent(lua_State* L)
+    {
+        const auto Id = luaL_checkinteger(L, 1);
+        const auto* Source = static_cast<TWeakObjectPtr<UACEDatSubsystem>*>(lua_touserdata(L, lua_upvalueindex(1)));
+        auto* Dat = Source->Get();
+        const auto* Component = Dat && Id >= 0 && Id <= MAX_uint32 ? Dat->FindSpellComponent(uint32(Id)) : nullptr;
+        if (!Component)
+            lua_pushnil(L);
+        else if constexpr (!FullRecord)
+            lua_pushstring(L, TCHAR_TO_UTF8(*Component->Name));
+        else
+        {
+            lua_createtable(L, 0, 9);
+            auto Number = [L](const char* Key, double Value) { lua_pushnumber(L, Value); lua_setfield(L, -2, Key); };
+            auto Text = [L](const char* Key, const FString& Value) { lua_pushstring(L, TCHAR_TO_UTF8(*Value)); lua_setfield(L, -2, Key); };
+            Number("Id", Component->ComponentId);
+            Number("IconId", Component->IconDid);
+            Number("SortKey", static_cast<int32>(Component->Type));
+            Number("GestureId", static_cast<int32>(Component->GestureId));
+            Number("GestureSpeed", Component->GestureSpeed);
+            Number("BurnRate", Component->BurnRate);
+            Text("Name", Component->Name);
+            Text("Word", Component->Word);
+            static const TCHAR* Types[] = {TEXT("Scarab"), TEXT("Herb"), TEXT("Powder"), TEXT("Potion"), TEXT("Talisman"), TEXT("Taper"), TEXT("Pea")};
+            Text("Type", Component->Category < UE_ARRAY_COUNT(Types) ? Types[Component->Category] : TEXT("Unknown"));
+        }
+        return 1;
+    }
+    int UCMOptionValue(lua_State* L)
+    {
+        const char* RawName = luaL_checkstring(L, 1);
+        const double Value = luaL_checknumber(L, 2);
+        FString Name(UTF8_TO_TCHAR(RawName));
+        if (!FMath::IsFinite(Value) || Name.IsEmpty() || Name.Len() > 128) return 0;
+        for (TCHAR C : Name) if (!FChar::IsAlnum(C)) return 0;
+        const FString Prefix = TEXT("/ucm opt set ") + Name + TEXT(" ");
+        for (const FString& Candidate : { FString(Value == 1 ? TEXT("true") : TEXT("false")), FString::Printf(TEXT("%.17g"), Value) })
+        {
+            TArray<FString> Issues;
+            const auto Command = ACEVTProfile::CompileCommand(Prefix + Candidate, Issues);
+            if (Command && Issues.IsEmpty() && Command->GetStringField(TEXT("op")) == TEXT("option"))
+            {
+                lua_pushstring(L, TCHAR_TO_UTF8(*Candidate));
+                return 1;
+            }
+        }
+        return 0;
+    }
     int Open(lua_State* L)
     {
         luaL_requiref(L, "_G", luaopen_base, 1); lua_pop(L, 1);
+        lua_pushvalue(L, 1);
+        lua_pushcclosure(L, DatSpellName, 1);
+        lua_setglobal(L, "datspellname");
+        lua_pushcfunction(L, UCMOptionValue); lua_setglobal(L, "ucmoptionvalue");
+        lua_pushvalue(L, 1);
+        lua_pushcclosure(L, DatSpellData, 1);
+        lua_setglobal(L, "datspelldata");
+        lua_pushvalue(L, 1);
+        lua_pushcclosure(L, DatComponent<false>, 1);
+        lua_setglobal(L, "datcomponentname");
+        lua_pushvalue(L, 1);
+        lua_pushcclosure(L, DatComponent<true>, 1);
+        lua_setglobal(L, "datcomponentdata");
         luaL_requiref(L, "table", luaopen_table, 1); lua_pop(L, 1);
         luaL_requiref(L, "string", luaopen_string, 1); lua_pop(L, 1);
         luaL_requiref(L, "math", luaopen_math, 1); lua_pop(L, 1);
@@ -262,7 +404,9 @@ namespace
         lua_pushcfunction(L,PlainFind);lua_setfield(L,-2,"findplain");
         lua_pop(L, 1);
         lua_pushcfunction(L,RegexMatch);lua_setglobal(L,"regexmatch");
+        lua_pushcfunction(L,TryRegexMatchText);lua_setglobal(L,"tryregexmatchtext");
         lua_pushcfunction(L,RegexTest);lua_setglobal(L,"regextest");
+        lua_pushcfunction(L,TryRegexTest);lua_setglobal(L,"tryregextest");
         lua_pushcfunction(L,CompileCommand);lua_setglobal(L,"vtcommand"); // Legacy plugin API alias.
         lua_pushcfunction(L,CompileCommand);lua_setglobal(L,"ucmcommand");
         lua_pushcfunction(L,SpellIndex);lua_setglobal(L,"spellindex");
@@ -320,7 +464,7 @@ namespace
     }
 }
 
-FACEPluginVM::FACEPluginVM()
+FACEPluginVM::FACEPluginVM(UACEDatSubsystem* InDat) : Dat(InDat)
 {
     State = lua_newstate([](void* Ud, void* Ptr, size_t Old, size_t New) -> void*
     {
@@ -334,12 +478,13 @@ FACEPluginVM::FACEPluginVM()
     }, this);
 }
 FACEPluginVM::~FACEPluginVM() { if (State) lua_close(State); }
-bool FACEPluginVM::Load(const FString& Source, FString& Error, const FString& Policy)
+bool FACEPluginVM::Load(const FString& Source, FString& Error, const FString& Policy, int32 SourceLimit)
 {
     SpellIndexWork=0;Instructions=0;RegexWork=0;
-    if (!State || Source.Len() > 256 * 1024) { Error = TEXT("Plugin exceeds source/memory limit"); return false; }
+    if (!State || Source.Len() > SourceLimit) { Error = TEXT("Plugin exceeds source/memory limit"); return false; }
     lua_pushcfunction(State, Open);
-    if (lua_pcall(State, 0, 0, 0) != LUA_OK) { Error = LuaError(State); return false; }
+    lua_pushlightuserdata(State, &Dat);
+    if (lua_pcall(State, 1, 0, 0) != LUA_OK) { Error = LuaError(State); return false; }
     lua_sethook(State, Budget, LUA_MASKCOUNT, 1000);
     // One bounded rule evaluator is shared by UCM and Item Tools. Scripts still
     // have no filesystem access; this is an engine-supplied API module.

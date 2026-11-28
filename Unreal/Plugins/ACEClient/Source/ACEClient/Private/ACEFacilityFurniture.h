@@ -13,6 +13,6 @@ namespace ACEFurniture
 	UInstancedStaticMeshComponent* CreateVisual(UACEDatSubsystem& Dat,
 		UInstancedStaticMeshComponent& Stock, float WorldScale, uint32 SetupId, int32 PlacementId = 101);
 	void ApplyFinish(UACEDatSubsystem& Dat, UInstancedStaticMeshComponent& Stock,
-		UInstancedStaticMeshComponent& Visual, uint32 SetupId);
+		UInstancedStaticMeshComponent& Visual, uint32 SetupId, bool bPilotOak = false);
 	FProcMeshSection RoundFacilityPropEdges(const FProcMeshSection& Source, float WorldScale, EACEHubFinish Finish);
 }

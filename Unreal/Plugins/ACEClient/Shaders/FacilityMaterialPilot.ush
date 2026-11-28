@@ -1,0 +1,72 @@
+#ifndef ACE_FACILITY_MATERIAL_PILOT
+#define ACE_FACILITY_MATERIAL_PILOT
+
+float ACEFacilityPilotHash(float2 Cell)
+{
+	float3 Bits = frac(float3(Cell.xyx) * float3(.1031, .1030, .0973));
+	Bits += dot(Bits, Bits.yzx + 33.33);
+	return frac((Bits.x + Bits.y) * Bits.z);
+}
+
+float ACEFacilityPilotNoise(float2 UV, float2 Frequency, float2 Footprint)
+{
+	float2 Grid = frac(UV) * Frequency;
+	float2 Corner = floor(Grid);
+	float2 Blend = frac(Grid);
+	Blend *= Blend * (3.0 - 2.0 * Blend);
+	// Wrap the last lattice cell so a repeating DAT surface has no bump seam.
+	float2 Next = Corner + 1.0;
+	Next -= Frequency * step(Frequency, Next);
+	float Low = lerp(ACEFacilityPilotHash(Corner), ACEFacilityPilotHash(float2(Next.x, Corner.y)), Blend.x);
+	float High = lerp(ACEFacilityPilotHash(float2(Corner.x, Next.y)), ACEFacilityPilotHash(Next), Blend.x);
+	float2 Width = Footprint * Frequency;
+	return (lerp(Low, High, Blend.y) - .5) * (1.0 - smoothstep(.30, .90, max(Width.x, Width.y)));
+}
+
+float ACEFacilityPilotIronMask(float3 Paint)
+{
+	// The hinges and rings are cool and dark on the warm door-leaf atlas.
+	float Tone = sqrt(max(Paint.b, 0.0) / max(Paint.r, .002));
+	return smoothstep(.53, .81, Tone) * smoothstep(.002, .012, Paint.b);
+}
+
+// Height, roughness, neutral cavity multiplier and coverage over the existing finish.
+float4 ACEFacilityPilotSurface(float2 UV, float3 Fine, float3 Broad, float Profile)
+{
+	const float3 Luma = float3(.2126, .7152, .0722);
+	float Value = sqrt(max(dot(Fine, Luma), 1e-6));
+	float Filtered = sqrt(max(dot(Broad, Luma), 1e-6));
+	float Local = clamp((Value - Filtered) / max(.16, Filtered), -.55, .48);
+	float2 Footprint = fwidth(UV);
+
+	if (Profile == 1.0)
+	{
+		float Chips = ACEFacilityPilotNoise(UV, float2(39, 44), Footprint);
+		float Recess = smoothstep(.08, .38, -Local) * smoothstep(.04, .22, Filtered);
+		float Height = .57 * Filtered + .28 * Local - .105 * Recess + .075 * Chips;
+		float Roughness = .79 + .11 * Recess - .06 * Chips;
+		return float4(Height, Roughness, 1.0 - .15 * Recess + .18 * max(Local, 0.0), 1.0);
+	}
+	if (Profile == 2.0)
+	{
+		float Grain = ACEFacilityPilotNoise(UV, float2(7, 83), Footprint);
+		float Worn = smoothstep(.09, .35, Filtered);
+		float Crease = smoothstep(.10, .43, -Local);
+		float Height = .54 * Filtered + .29 * Local + .073 * Grain;
+		float Roughness = .67 - .25 * Worn - .11 * Grain + .10 * Crease;
+		return float4(Height, Roughness, 1.0 - .13 * Crease + .24 * max(Local, 0.0), 1.0);
+	}
+	if (Profile == 3.0)
+	{
+		float Coverage = ACEFacilityPilotIronMask(Fine);
+		float Shoulder = ACEFacilityPilotIronMask(Broad);
+		float Pitting = ACEFacilityPilotNoise(UV, float2(77, 115), Footprint);
+		float Worn = smoothstep(.06, .24, Value) * Coverage;
+		float Height = .32 + .91 * sin(Shoulder * 1.570796) + .15 * Filtered + .039 * Pitting;
+		float Roughness = .69 - .38 * Worn + .06 * Pitting;
+		return float4(Height, Roughness, .91 + .34 * Worn, Coverage);
+	}
+	return float4(0.0, 1.0, 1.0, 0.0);
+}
+
+#endif

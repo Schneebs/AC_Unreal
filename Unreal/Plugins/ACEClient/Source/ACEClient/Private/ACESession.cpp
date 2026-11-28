@@ -2013,6 +2013,9 @@ void FACESession::UpsertWorldObject(const FACEWorldObject& Object, bool bForceRe
 	ObjectVisibilityDeadlines.Remove(Object.Guid);
 	FACEWorldObject Merged = Object;
 	const FACEWorldObject* Existing = WorldObjects.Find(Object.Guid);
+	// ViewContents can arrive before the first description identifies the root as a corpse.
+	if (!Existing && Merged.IsCorpse() && OpenExternalContainerGuid == Merged.Guid)
+		Merged.bCorpseOpenedByPlayer = true;
 	const bool bWasInventory = Existing && (HasPlayerInventoryState(*Existing)
 		|| (PlayerGuid && Existing->ParentGuid == PlayerGuid));
 	const bool bSameInstance = Existing && (Existing->bPhysicsDescriptionPending
@@ -2043,6 +2046,7 @@ void FACESession::UpsertWorldObject(const FACEWorldObject& Object, bool bForceRe
 				& (ACEObjectDescFlag::Attackable | ACEObjectDescFlag::Vendor | ACEObjectDescFlag::Corpse)) == 0;
 		if (bSameWeenieRole)
 		{
+			Merged.bCorpseOpenedByPlayer = Existing->bCorpseOpenedByPlayer;
 			if (Merged.ItemCurrentMana == -1) Merged.ItemCurrentMana = Existing->ItemCurrentMana;
 			if (Merged.ItemMaximumMana == -1) Merged.ItemMaximumMana = Existing->ItemMaximumMana;
 		}
@@ -4446,6 +4450,15 @@ void FACESession::HandlePrivateUpdatePropertyInt64(FACEBinaryReader& Reader, boo
 	const int32 Key = static_cast<int32>(Reader.ReadUInt32());
 	const int64 Value = static_cast<int64>(Reader.ReadUInt64());
 	if (Guid != PlayerGuid) return;
+	if (!bPublic && (Key == 2 || Key == 6))
+	{
+		const int64 Previous = PlayerVitals.QualityInt64s.FindRef(Key);
+		if (Value > Previous)
+		{
+			double& Earned = Key == 2 ? PlayerVitals.ExperienceEarned : PlayerVitals.LuminanceEarned;
+			Earned += double(Value) - double(Previous);
+		}
+	}
 	PlayerVitals.QualityInt64s.Add(Key, Value);
 	if (Key == 1) PlayerVitals.TotalExperience = Value;
 	else if (Key == 2) PlayerVitals.AvailableExperience = Value;
@@ -5035,7 +5048,7 @@ int32 FACESession::FindContainerMergeTarget(int32 ItemGuid, int32 ContainerGuid,
 	return 0;
 }
 
-void FACESession::SendPutItemInContainer(int32 ItemGuid, int32 ContainerGuid, int32 Placement)
+void FACESession::SendPutItemInContainer(int32 ItemGuid, int32 ContainerGuid, int32 Placement, bool bAllowMerge)
 {
 	if (State != EACESessionState::InWorld || ItemGuid == 0 || ContainerGuid == 0)
 	{
@@ -5064,8 +5077,12 @@ void FACESession::SendPutItemInContainer(int32 ItemGuid, int32 ContainerGuid, in
 			Placement = 0;
 		}
 		const int32 Amount=FMath::Max(1,Item->StackSize);
-		if(const int32 MergeTo=FindContainerMergeTarget(ItemGuid,ContainerGuid,Amount))
-		{SendStackableMerge(ItemGuid,MergeTo,Amount);return;}
+		if (bAllowMerge)
+			if (const int32 MergeTo = FindContainerMergeTarget(ItemGuid, ContainerGuid, Amount))
+			{
+				SendStackableMerge(ItemGuid, MergeTo, Amount);
+				return;
+			}
 		int32 Count = 0;
 		for (const auto& Pair : WorldObjects)
 		{
@@ -6693,6 +6710,8 @@ void FACESession::HandleViewContents(FACEBinaryReader& Reader)
 			ClearContainerContents(Previous);
 		}
 		OpenExternalContainerGuid = RootGuid;
+		if (auto* Corpse = WorldObjects.Find(RootGuid); Corpse && Corpse->IsCorpse())
+			Corpse->bCorpseOpenedByPlayer = true;
 		OnViewContentsExternal.Broadcast(RootGuid);
 	}
 }

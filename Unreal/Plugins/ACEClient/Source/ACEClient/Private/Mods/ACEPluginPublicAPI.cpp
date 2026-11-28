@@ -1,8 +1,12 @@
 #include "Mods/ACEPluginSubsystem.h"
 #include "Mods/ACEPluginColor.h"
+#include "ACEDatSubsystem.h"
 #include "ACEClientSubsystem.h"
 #include "ACEPlayerController.h"
+#include "IPAddress.h"
 #include "ACESession.h"
+#include "GameFramework/Pawn.h"
+#include "Policies/CondensedJsonPrintPolicy.h"
 #include "ACEVTProfile.h"
 #include "Engine/GameInstance.h"
 #include "HAL/FileManager.h"
@@ -66,9 +70,9 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
     const bool DataAllowed=!P.Companion||P.Permissions.Contains(TEXT("data"));
     // Character-only observers should never build inventory, spell tables,
     // navigation visibility, or vendor transaction data just to discard it.
-    static const TSet<FString> Lightweight={TEXT("char_strings"),TEXT("char_ints"),TEXT("char_quads"),TEXT("char_doubles"),TEXT("char_bools"),
+    static const TSet<FString> Lightweight={TEXT("character_enchantments"),TEXT("attributes"),TEXT("char_strings"),TEXT("char_ints"),TEXT("char_quads"),TEXT("char_doubles"),TEXT("char_bools"),
         TEXT("inventory"),TEXT("inventory_revision"),TEXT("appraisal_revision"),TEXT("window_chrome_hidden"),TEXT("level"),TEXT("character_name"),TEXT("action_serial"),TEXT("action_error"),TEXT("last_spell"),TEXT("last_spell_confirmed"),
-        TEXT("profile_name"),TEXT("waiting_action"),TEXT("log"),TEXT("panel"),TEXT("activity_failure"),TEXT("capabilities"),TEXT("automation_owner"),TEXT("action_events"),
+        TEXT("profile_name"),TEXT("waiting_action"),TEXT("log"),TEXT("panel"),TEXT("activity_failure"),TEXT("capabilities"),TEXT("automation_owner"),TEXT("ucm_running"),TEXT("ucm_meta"),TEXT("ucm_meta_state"),TEXT("action_events"),
         TEXT("inventory_failure_serial"),TEXT("inventory_failure_item"),TEXT("inventory_failure_error"),
         TEXT("objects"),TEXT("objects_truncated"),TEXT("selection"),TEXT("tracked_targets"),TEXT("target_effects")};
     bool FullData=!P.SelectiveSnapshot;
@@ -101,6 +105,37 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
             Result->SetNumberField(TEXT("inventory_failure_error"),Session->GetInventoryFailureError());
         }
     }
+    if(DataAllowed && P.SelectiveSnapshot && P.WantsSnapshotField(TEXT("character_enchantments")))
+    {
+        auto* Client=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
+        auto* Dat=GetGameInstance()->GetSubsystem<UACEDatSubsystem>();
+        const double Now=FPlatformTime::Seconds();
+        TArray<TSharedPtr<FJsonValue>> Rows;
+        for(const auto& Effect:Client->GetActiveEnchantments(true))
+        {
+            auto Row=MakeShared<FJsonObject>();
+            Row->SetNumberField(TEXT("id"),Effect.SpellId);
+            Row->SetBoolField(TEXT("cooldown"),Effect.bCooldown);
+            Row->SetNumberField(TEXT("remaining"),Effect.Duration<0?-1.:FMath::Max(0.,Effect.Duration+Effect.StartTime-(Now-Effect.ReceivedAt)));
+            FString Name;uint32 Icon=0;
+            if(Dat && Dat->TryGetSpellInfo(Effect.SpellId,Name,Icon))Row->SetStringField(TEXT("name"),Name);
+            Rows.Add(MakeShared<FJsonValueObject>(Row));
+        }
+        Result->SetArrayField(TEXT("character_enchantments"),Rows);
+    }
+    if(DataAllowed && P.WantsSnapshotField(TEXT("attributes")))
+    {
+        const auto& Vitals=GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->GetPlayerVitalsView();
+        auto Attributes=MakeShared<FJsonObject>();
+        for(int32 Id=1;Id<=6;++Id)
+        {
+            auto Row=MakeShared<FJsonObject>();
+            Row->SetNumberField(TEXT("base"),Vitals.GetAttributeBase(Id));
+            Row->SetNumberField(TEXT("current"),Vitals.GetAttributeCurrent(Id));
+            Attributes->SetObjectField(FString::FromInt(Id),Row);
+        }
+        Result->SetObjectField(TEXT("attributes"),Attributes);
+    }
     if(DataAllowed && P.WantsSnapshotField(TEXT("character_name")))
         if(auto Session=GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->GetSession())Result->SetStringField(TEXT("character_name"),Session->GetPlayerName());
     // Preserve the extended position (global coordinates) and merge observer data.
@@ -118,6 +153,16 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
     if(P.ActivityFailure){Result->SetObjectField(TEXT("activity_failure"),P.ActivityFailure);P.ActivityFailure.Reset();}
     auto Capabilities=MakeShared<FJsonObject>();for(const auto& Permission:P.Permissions)Capabilities->SetBoolField(Permission,true);
     Result->SetObjectField(TEXT("capabilities"),Capabilities);
+    if(P.WantsSnapshotField(TEXT("ucm_running")) || P.WantsSnapshotField(TEXT("ucm_meta")) || P.WantsSnapshotField(TEXT("ucm_meta_state")))
+    {
+        const auto UCM=Find(TEXT("ucm"));
+        Result->SetBoolField(TEXT("ucm_running"),UCM && UCM->Running);
+        FString Meta;
+        if(UCM && UCM->ProfileLinks)UCM->ProfileLinks->TryGetStringField(TEXT("Metas"),Meta);
+        Meta.RemoveFromEnd(TEXT(".met"),ESearchCase::CaseSensitive);
+        Result->SetStringField(TEXT("ucm_meta"),Meta);
+        Result->SetStringField(TEXT("ucm_meta_state"),UCM && !UCM->MetaState.IsEmpty()?UCM->MetaState:TEXT("Default"));
+    }
     auto Owner=PolicyPlugin();Result->SetStringField(TEXT("automation_owner"),Owner&&Owner->Running?Owner->Id:FString());
     if(P.SelectiveSnapshot)
     {
@@ -305,10 +350,41 @@ bool UACEPluginSubsystem::ApplyPluginServices(FACEClientPlugin& P,const TSharedP
         auto R=V->AsObject();auto Reply=MakeShared<FJsonObject>();const FString Service=S(R,TEXT("service")),Op=S(R,TEXT("operation")),Key=S(R,TEXT("name"));
         Reply->SetStringField(TEXT("type"),TEXT("result"));Reply->SetStringField(TEXT("id"),S(R,TEXT("id")));bool Ok=false;FString Failure;
         const FString Permission=Service==TEXT("sound")?TEXT("sound"):Service==TEXT("content")?TEXT("admin_content"):Service==TEXT("profiles")||Service==TEXT("import")?TEXT("profiles"):
-            Service==TEXT("waypoint")?TEXT("waypoint"):Service==TEXT("route")?TEXT("navigation"):
+            Service==TEXT("inventory_counts")?TEXT("data"):Service==TEXT("waypoint")?TEXT("waypoint"):Service==TEXT("route")?TEXT("navigation"):
             Service==TEXT("force_buff")?TEXT("cast"):(Service==TEXT("window")||Service==TEXT("notice"))?TEXT("ui"):Service==TEXT("policy")?TEXT("commands"):Service==TEXT("chat")?TEXT("say"):FString();
         if(Limited)Failure=TEXT("Service rate limit; retry after 0.5 seconds");
         else if(!Permission.IsEmpty()&&!P.Permissions.Contains(Permission))Failure=TEXT("Missing permission: ")+Permission;
+        else if(Service==TEXT("inventory_counts") && Op==TEXT("count"))
+        {
+            const TArray<TSharedPtr<FJsonValue>>* Names=nullptr;
+            TMap<FString,int64> Counts;
+            if(!R->TryGetArrayField(TEXT("names"),Names) || Names->IsEmpty() || Names->Num()>16)
+                Failure=TEXT("Expected 1 to 16 item names");
+            else for(const auto& Value:*Names)
+            {
+                FString Name;
+                if(!Value.IsValid() || Value->Type!=EJson::String || !Value->TryGetString(Name) || Name.TrimStartAndEnd().IsEmpty() || Name.Len()>128)
+                { Failure=TEXT("Invalid item name"); break; }
+                Counts.Add(Name,0);
+            }
+            auto Session=GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->GetSession();
+            if(!Session)Failure=TEXT("Inventory unavailable");
+            if(Failure.IsEmpty())
+            {
+                for(const auto& Pair:Session->GetWorldObjects())
+                {
+                    const auto& Item=Pair.Value;
+                    if(!IsOwnedPluginItem(Item))continue;
+                    for(auto& Count:Counts)
+                        if(Item.Name.Contains(Count.Key,ESearchCase::IgnoreCase))
+                            Count.Value+=FMath::Max(1,Item.StackSize);
+                }
+                auto Data=MakeShared<FJsonObject>();
+                for(const auto& Count:Counts)Data->SetNumberField(Count.Key,double(Count.Value));
+                Reply->SetObjectField(TEXT("data"),Data);
+                Ok=true;
+            }
+        }
         else if(Service==TEXT("content"))Ok=ContentService(P,R,Reply,Failure);
         else if(Service==TEXT("sound"))Ok=SoundService(P,R,Reply,Failure);
         else if(Service==TEXT("profiles"))

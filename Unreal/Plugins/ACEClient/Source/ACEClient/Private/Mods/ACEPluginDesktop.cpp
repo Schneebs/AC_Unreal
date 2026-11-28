@@ -174,6 +174,19 @@ void SACEPluginDesktop::Construct(const FArguments& Args)
     SetClipping(EWidgetClipping::ClipToBounds);
     ChildSlot[SAssignNew(Canvas,SConstraintCanvas)];
     if(ManagerOnly){Toggle(TEXT("__manager"));return;}
+    Canvas->AddSlot().Anchors(FAnchors(0.5f, 0.f)).Alignment(FVector2D(0.5f, 0.f))
+        .Offset(FMargin(0, 8, 0, 0)).AutoSize(true)
+        [SNew(STextBlock).Visibility(EVisibility::HitTestInvisible)
+            .ShadowOffset(FVector2D(1, 1)).ShadowColorAndOpacity(FLinearColor::Black)
+            .Text_Lambda([H=Host]()
+            {
+                TArray<FString> Lines;
+                if (H.IsValid())
+                    for (const auto& Plugin : H->Plugins)
+                        if (Plugin->Enabled && Plugin->Running && !Plugin->HudText.IsEmpty())
+                            Lines.Add(Plugin->HudText);
+                return FText::FromString(FString::Join(Lines, TEXT("\n")));
+            })];
     FWindow Bar;
     Bar.Position=Host->GetPluginWindowPosition(BarId,FVector2D(8,80));Bar.Size=FVector2D(38,120);Bar.PluginBar=true;
     Bar.Widget=SNew(SPluginFrame)

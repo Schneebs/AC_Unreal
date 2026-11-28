@@ -35,7 +35,14 @@ bool FACEEquipmentAssessmentCacheTest::RunTest(const FString&)
     Session.WorldObjects.Add(W.Guid,W);
     FACEAppraisalInfo A;A.ObjectGuid=W.Guid;A.bSuccess=true;A.IntProperties={{45,2},{179,16},{107,500},{108,1000},{273,13},{274,9007},{275,5500}};
     A.FloatProperties={{152,2.5}};A.StringProperties.Add(16,TEXT("Loot-only information"));A.SpellIds.Add(6046);
+    A.SpellBookEntries = {6046, static_cast<int32>(0x80000000u | 2931u)};
+    A.SpellIds.Add(2931);
     H->ObserveAppraisal(A);
+    const auto Fresh = H->PluginItemSnapshot(W)->AsObject();
+    const auto& Inherent = Fresh->GetArrayField(TEXT("inherent_spell_ids"));
+    const auto& Active = Fresh->GetArrayField(TEXT("active_spell_ids"));
+    TestTrue(TEXT("Inherent list includes only the item's own spell"), Inherent.Num() == 1 && Inherent[0]->AsNumber() == 6046);
+    TestTrue(TEXT("Active list strips the appraisal enchantment bit"), Active.Num() == 1 && Active[0]->AsNumber() == 2931);
     TestTrue(TEXT("Fresh equipment is identified"),H->PluginItemSnapshot(W)->AsObject()->GetBoolField(TEXT("identified")));
     H->ObserveTargetCreated(W);
     auto Snapshot=H->PluginItemSnapshot(W)->AsObject();

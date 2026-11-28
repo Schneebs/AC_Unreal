@@ -94,6 +94,83 @@ bool UACEPluginSubsystem::IsOwnedPluginItem(const FACEWorldObject& Item) const
     return Player && (C->IsOwnedInventoryItem(Item) || Item.WielderId==Player
         || (Item.CurrentWieldedLocation && Item.ParentGuid==Player));
 }
+TSharedPtr<FJsonObject> UACEPluginSubsystem::AddObjectProperties(FJsonObject& J, const FACEWorldObject& Item, const FACEAppraisalInfo* A)
+{
+    auto Ints=MakeShared<FJsonObject>(),Floats=MakeShared<FJsonObject>(),Strings=MakeShared<FJsonObject>();
+    Ints->SetNumberField(TEXT("19"),Item.Value);Ints->SetNumberField(TEXT("5"),Item.Burden);Ints->SetNumberField(TEXT("131"),Item.MaterialType);
+    // VT stores the singular wire name independently from the stack label.
+    Strings->SetStringField(TEXT("1"),Item.Name);
+    Strings->SetStringField(TEXT("184549376"),Item.PluralName);
+    Ints->SetNumberField(TEXT("10"),Item.CurrentWieldedLocation);
+    Ints->SetNumberField(TEXT("91"),Item.MaxStructure);Ints->SetNumberField(TEXT("92"),Item.Structure);
+    Ints->SetNumberField(TEXT("95"),Item.RadarBlipColor);Ints->SetNumberField(TEXT("133"),Item.RadarBehavior);
+    // Public description aliases used by Decal; these are not server property IDs.
+    // VT g6.e stores the packed icon/overlay/underlay indices from PublicWeenieDesc.
+    // Our parser adds the texture DID prefix for rendering. Remove it only for
+    // these aliases (e.g. a level-4 overlay is 27703, not 0x06006C37). Keep all
+    // 24 index bits for custom DATs, and leave the native/rendering IDs intact.
+    auto IconIndex=[](int32 Id){return uint32(Id)&0x00ffffffu;};
+    const TPair<int64,int64> PublicInts[]={{218103808,Item.WeenieClassId},{218103809,IconIndex(Item.IconId)},{218103810,uint32(Item.ContainerId)},{218103811,uint32(Item.Position.CellId)>>16},{218103812,Item.ItemsCapacity},{218103813,Item.ContainersCapacity},{218103814,FMath::Max(1,Item.StackSize)},{218103815,Item.MaxStackSize},{218103816,Item.SpellDID},{218103818,uint32(Item.WielderId)},{218103819,Item.CurrentWieldedLocation},{218103821,Item.ClothingPriority},{218103822,Item.ValidLocations},{218103823,Item.CombatUse},{218103824,Item.UiEffects},{218103825,Item.AmmoType},{218103826,Item.ItemUseable},{218103834,uint32(Item.ItemType)},{218103835,uint32(Item.ObjectDescriptionFlags)},{218103849,IconIndex(Item.IconOverlayId)},{218103850,IconIndex(Item.IconUnderlayId)}};
+    for(const auto& Pair:PublicInts)Ints->SetNumberField(FString::Printf(TEXT("%lld"),Pair.Key),Pair.Value);
+    const TPair<int32,int64> ExtraInts[]={{218103817,Item.PlacementPosition},{218103820,uint32(Item.MonarchGuid)},
+        {218103827,uint32(Item.HouseOwnerId)},{218103828,Item.HookType},
+        {218103832,int32(Item.CreateFlags1)},{218103833,int32(Item.CreateFlags2)},
+        {218103843,uint32(Item.TargetType)},{218103846,Item.PublicPhysicsScript},{218103847,int32(Item.PhysicsDataFlags)},
+        {218103851,uint32(Item.WielderId)},{218103854,uint32(Item.HouseOwnerId)}};
+    for(const auto& Pair:ExtraInts)Ints->SetNumberField(FString::FromInt(Pair.Key),Pair.Value);
+    Floats->SetNumberField(TEXT("167772168"),Item.UseRadius);
+    Floats->SetNumberField(TEXT("280"),Item.CooldownDuration);
+    if(Item.SalvageWorkmanship>=0)Floats->SetNumberField(TEXT("167772169"),Item.SalvageWorkmanship);
+    if(A&&A->bSuccess)
+    {
+        for(const auto& Prop:A->IntProperties)Ints->SetNumberField(FString::FromInt(Prop.Key),Prop.Value);
+        for(const auto& Prop:A->FloatProperties)Floats->SetNumberField(FString::FromInt(Prop.Key),Prop.Value);
+        for(const auto& Prop:A->StringProperties)Strings->SetStringField(FString::FromInt(Prop.Key),Prop.Value.Left(1024));
+        if(A->bHasWeaponProfile)
+        {
+            Ints->SetNumberField(TEXT("218103839"),A->WeaponTime);Ints->SetNumberField(TEXT("218103840"),A->WeaponSkill);
+            Ints->SetNumberField(TEXT("218103841"),A->DamageType);Ints->SetNumberField(TEXT("218103842"),A->Damage);
+            Floats->SetNumberField(TEXT("167772171"),A->DamageVariance);Floats->SetNumberField(TEXT("167772172"),A->WeaponOffense);
+            Floats->SetNumberField(TEXT("167772173"),A->WeaponMaxVelocity);Floats->SetNumberField(TEXT("167772174"),A->WeaponDamageMod);
+        }
+        Ints->SetNumberField(TEXT("218103838"),A->SpellIds.Num());
+        // Decal order differs from the wire: Slash/Pierce/Bludgeon/Acid/Electric/Fire/Cold.
+        static const int32 ArmorOrder[]={0,1,2,5,7,4,3};
+        for(int Index=0;Index<UE_ARRAY_COUNT(ArmorOrder);++Index)if(A->ArmorResistances.IsValidIndex(ArmorOrder[Index]))
+            Floats->SetNumberField(FString::FromInt(167772160+Index),A->ArmorResistances[ArmorOrder[Index]]);
+        if(A->bHasCreatureHealth)
+        {
+            Ints->SetNumberField(TEXT("226492416"),A->CreatureProfileFlags);
+            Ints->SetNumberField(TEXT("226492417"),A->Health);Ints->SetNumberField(TEXT("226492418"),A->MaxHealth);
+            if(A->bHasCreatureAttributes)
+            {
+                const int32 Stats[]={A->Strength,A->Endurance,A->Quickness,A->Coordination,A->Focus,A->Self,A->Stamina,A->Mana,A->MaxStamina,A->MaxMana};
+                for(int I=0;I<UE_ARRAY_COUNT(Stats);++I)Ints->SetNumberField(FString::FromInt(226492419+I),Stats[I]);
+            }
+            if(A->CreatureProfileFlags&1){Ints->SetNumberField(TEXT("226492429"),A->AttributeHighlights);Ints->SetNumberField(TEXT("226492430"),A->AttributeColors);}
+        }
+        auto Bools = MakeShared<FJsonObject>();
+        for (const auto& Prop : A->BoolProperties)
+            Bools->SetBoolField(FString::FromInt(Prop.Key), Prop.Value);
+        J.SetObjectField(TEXT("bool_properties"), Bools);
+    }
+    J.SetObjectField(TEXT("int_properties"),Ints);J.SetObjectField(TEXT("float_properties"),Floats);J.SetObjectField(TEXT("string_properties"),Strings);
+    return Ints;
+}
+
+void UACEPluginSubsystem::AddAppraisedSpellLists(FJsonObject& Row, const FACEAppraisalInfo& Info)
+{
+    TArray<TSharedPtr<FJsonValue>> Inherent, Active;
+    const auto& Entries = Info.SpellBookEntries.IsEmpty() ? Info.SpellIds : Info.SpellBookEntries;
+    for (uint32 Entry : Entries)
+    {
+        auto& List = (Entry & 0x80000000u) ? Active : Inherent;
+        List.Add(MakeShared<FJsonValueNumber>(Entry & 0x7fffffffu));
+    }
+    Row.SetArrayField(TEXT("inherent_spell_ids"), Inherent);
+    Row.SetArrayField(TEXT("active_spell_ids"), Active);
+}
+
 void UACEPluginSubsystem::ObserveAppraisal(const FACEAppraisalInfo& Info)
 {
     // OnAppraisalObserved runs before the client consumes the background-request
@@ -776,65 +853,15 @@ TSharedPtr<FJsonValue> UACEPluginSubsystem::PluginItemSnapshot(const FACEWorldOb
     J->SetBoolField(TEXT("healing_kit"),(Item.ObjectDescriptionFlags&0x10000)!=0); // Retail Healer descriptor.
     const auto* A=Appraisals.Find(Item.Guid);J->SetBoolField(TEXT("identified"),A&&A->bSuccess);
     J->SetBoolField(TEXT("pet_device"),ACEPetDevice::IsSummoningDevice(A));
-    auto Ints=MakeShared<FJsonObject>(),Floats=MakeShared<FJsonObject>(),Strings=MakeShared<FJsonObject>();
-    Ints->SetNumberField(TEXT("19"),Item.Value);Ints->SetNumberField(TEXT("5"),Item.Burden);Ints->SetNumberField(TEXT("131"),Item.MaterialType);
-    // VT stores the singular wire name independently from the stack label.
-    Strings->SetStringField(TEXT("1"),Item.Name);
-    Strings->SetStringField(TEXT("184549376"),Item.PluralName);
-    Ints->SetNumberField(TEXT("10"),Item.CurrentWieldedLocation);
-    Ints->SetNumberField(TEXT("91"),Item.MaxStructure);Ints->SetNumberField(TEXT("92"),Item.Structure);
-    Ints->SetNumberField(TEXT("95"),Item.RadarBlipColor);Ints->SetNumberField(TEXT("133"),Item.RadarBehavior);
-    // Public description aliases used by Decal; these are not server property IDs.
-    // VT g6.e stores the packed icon/overlay/underlay indices from PublicWeenieDesc.
-    // Our parser adds the texture DID prefix for rendering. Remove it only for
-    // these aliases (e.g. a level-4 overlay is 27703, not 0x06006C37). Keep all
-    // 24 index bits for custom DATs, and leave the native/rendering IDs intact.
-    auto IconIndex=[](int32 Id){return uint32(Id)&0x00ffffffu;};
-    const TPair<int64,int64> PublicInts[]={{218103808,Item.WeenieClassId},{218103809,IconIndex(Item.IconId)},{218103810,uint32(Item.ContainerId)},{218103811,uint32(Item.Position.CellId)>>16},{218103812,Item.ItemsCapacity},{218103813,Item.ContainersCapacity},{218103814,FMath::Max(1,Item.StackSize)},{218103815,Item.MaxStackSize},{218103816,Item.SpellDID},{218103818,uint32(Item.WielderId)},{218103819,Item.CurrentWieldedLocation},{218103821,Item.ClothingPriority},{218103822,Item.ValidLocations},{218103823,Item.CombatUse},{218103824,Item.UiEffects},{218103825,Item.AmmoType},{218103826,Item.ItemUseable},{218103834,uint32(Item.ItemType)},{218103835,uint32(Item.ObjectDescriptionFlags)},{218103849,IconIndex(Item.IconOverlayId)},{218103850,IconIndex(Item.IconUnderlayId)}};
-    for(const auto& Pair:PublicInts)Ints->SetNumberField(FString::Printf(TEXT("%lld"),Pair.Key),Pair.Value);
-    const TPair<int32,int64> ExtraInts[]={{218103817,Item.PlacementPosition},{218103820,uint32(Item.MonarchGuid)},
-        {218103827,uint32(Item.HouseOwnerId)},{218103828,Item.HookType},
-        {218103832,int32(Item.CreateFlags1)},{218103833,int32(Item.CreateFlags2)},
-        {218103843,uint32(Item.TargetType)},{218103846,Item.PublicPhysicsScript},{218103847,int32(Item.PhysicsDataFlags)},
-        {218103851,uint32(Item.WielderId)},{218103854,uint32(Item.HouseOwnerId)}};
-    for(const auto& Pair:ExtraInts)Ints->SetNumberField(FString::FromInt(Pair.Key),Pair.Value);
-    Floats->SetNumberField(TEXT("167772168"),Item.UseRadius);
-    Floats->SetNumberField(TEXT("280"),Item.CooldownDuration);
-    if(Item.SalvageWorkmanship>=0)Floats->SetNumberField(TEXT("167772169"),Item.SalvageWorkmanship);
-    if(A&&A->bSuccess)
+    auto Ints = AddObjectProperties(*J, Item, A);
+    if (A && A->bSuccess)
     {
-        for(const auto& Prop:A->IntProperties)Ints->SetNumberField(FString::FromInt(Prop.Key),Prop.Value);
-        for(const auto& Prop:A->FloatProperties)Floats->SetNumberField(FString::FromInt(Prop.Key),Prop.Value);
-        for(const auto& Prop:A->StringProperties)Strings->SetStringField(FString::FromInt(Prop.Key),Prop.Value.Left(1024));
-        if(A->bHasWeaponProfile)
-        {
-            Ints->SetNumberField(TEXT("218103839"),A->WeaponTime);Ints->SetNumberField(TEXT("218103840"),A->WeaponSkill);
-            Ints->SetNumberField(TEXT("218103841"),A->DamageType);Ints->SetNumberField(TEXT("218103842"),A->Damage);
-            Floats->SetNumberField(TEXT("167772171"),A->DamageVariance);Floats->SetNumberField(TEXT("167772172"),A->WeaponOffense);
-            Floats->SetNumberField(TEXT("167772173"),A->WeaponMaxVelocity);Floats->SetNumberField(TEXT("167772174"),A->WeaponDamageMod);
-        }
-        Ints->SetNumberField(TEXT("218103838"),A->SpellIds.Num());
-        // Decal order differs from the wire: Slash/Pierce/Bludgeon/Acid/Electric/Fire/Cold.
-        static const int32 ArmorOrder[]={0,1,2,5,7,4,3};
-        for(int Index=0;Index<UE_ARRAY_COUNT(ArmorOrder);++Index)if(A->ArmorResistances.IsValidIndex(ArmorOrder[Index]))
-            Floats->SetNumberField(FString::FromInt(167772160+Index),A->ArmorResistances[ArmorOrder[Index]]);
-        if(A->bHasCreatureHealth)
-        {
-            Ints->SetNumberField(TEXT("226492416"),A->CreatureProfileFlags);
-            Ints->SetNumberField(TEXT("226492417"),A->Health);Ints->SetNumberField(TEXT("226492418"),A->MaxHealth);
-            if(A->bHasCreatureAttributes)
-            {
-                const int32 Stats[]={A->Strength,A->Endurance,A->Quickness,A->Coordination,A->Focus,A->Self,A->Stamina,A->Mana,A->MaxStamina,A->MaxMana};
-                for(int I=0;I<UE_ARRAY_COUNT(Stats);++I)Ints->SetNumberField(FString::FromInt(226492419+I),Stats[I]);
-            }
-            if(A->CreatureProfileFlags&1){Ints->SetNumberField(TEXT("226492429"),A->AttributeHighlights);Ints->SetNumberField(TEXT("226492430"),A->AttributeColors);}
-        }
+        AddAppraisedSpellLists(*J, *A);
         TArray<TSharedPtr<FJsonValue>> SpellNames,SpellIds;
         for(int32 Id:A->SpellIds){SpellIds.Add(MakeShared<FJsonValueNumber>(Id));FString Name;uint32 Icon=0;if(Dat->TryGetSpellInfo(uint32(Id),Name,Icon))SpellNames.Add(MakeShared<FJsonValueString>(Name));}
         J->SetArrayField(TEXT("spell_names"),SpellNames);
         J->SetArrayField(TEXT("spell_ids"),SpellIds);
     }
-    J->SetObjectField(TEXT("int_properties"),Ints);J->SetObjectField(TEXT("float_properties"),Floats);J->SetObjectField(TEXT("string_properties"),Strings);
 
     if(A&&A->bSuccess)
     {
@@ -1040,6 +1067,8 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     auto Free=[&](int32 Id,int32 Capacity){return Capacity==-1?MAX_int32:FMath::Max(0,Capacity-PackCounts.FindRef(Id));};
     int FreeSlots=Free(C->GetPlayerGuid(),PlayerObject.ItemsCapacity!=0?PlayerObject.ItemsCapacity:102);
     Out->SetNumberField(TEXT("main_pack_slots"),FreeSlots);
+    Out->SetNumberField(TEXT("main_pack_item_count"),PackCounts.FindRef(C->GetPlayerGuid()));
+    if(PlayerObject.Guid)Out->SetNumberField(TEXT("free_container_slots"),PlayerObject.ContainersCapacity-Packs.Num());
     const auto OfferedPacks=C->GetTradeSelfItems();
     for(const auto& Pack:Packs)if(!OfferedPacks.Contains(Pack.Guid))
         FreeSlots=int32(FMath::Min(int64(MAX_int32),int64(FreeSlots)+Free(Pack.Guid,Pack.ItemsCapacity)));
@@ -1065,6 +1094,10 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     {
         if(OfferedPacks.Contains(Pack.Guid))continue;
         auto Bag=MakeShared<FJsonObject>();Bag->SetNumberField(TEXT("id"),uint32(Pack.Guid));
+        Bag->SetNumberField(TEXT("item_count"),PackCounts.FindRef(Pack.Guid));
+        TArray<int32> ChildPacks;
+        if(Pack.ContainersCapacity>0)Session->GetContainerPackGuids(Pack.Guid,ChildPacks);
+        Bag->SetNumberField(TEXT("free_container_slots"),Pack.ContainersCapacity-ChildPacks.Num());
         Bag->SetNumberField(TEXT("free"),Free(Pack.Guid,Pack.ItemsCapacity));PackJson.Add(MakeShared<FJsonValueObject>(Bag));
     }
     Out->SetArrayField(TEXT("packs"),PackJson);

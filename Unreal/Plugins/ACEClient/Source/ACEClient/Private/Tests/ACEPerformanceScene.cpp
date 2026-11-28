@@ -6,6 +6,10 @@
 #include "ACEPlaySessionRedirect.h"
 #include "ACERenderAudit.h"
 #include "ACEFrameDiagnostics.h"
+#include "ACEEnvCellActor.h"
+#include "ACEOutdoorStudy.h"
+#include "ACERuntimeOptions.h"
+#include "ACESkyDomeActor.h"
 #include "ACETerrainPresenterComponent.h"
 #include "Dat/ACEEnvCellMeshBuilder.h"
 #include "ACELandblockActor.h"
@@ -14,6 +18,7 @@
 #include "ACECreatureFixtures.h"
 #include "ACEWaspLagLink.h"
 #include "ACEInputBindings.h"
+#include "Sky/ACELegionsSky.h"
 #include "UI/ACEUIGameplayBinder.h"
 #include "GameFramework/PlayerInput.h"
 #include "Camera/CameraActor.h"
@@ -22,15 +27,20 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Framework/Application/SlateApplication.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformFileManager.h"
+#include "HAL/PlatformMisc.h"
+#include "Materials/Material.h"
 #include "Misc/CommandLine.h"
 #include "Misc/App.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "ProfilingDebugging/TraceAuxiliary.h"
+#include "ProceduralMeshComponent.h"
 #include "UnrealClient.h"
 #include "Dat/ACEWorldTextureMipProvider.h"
 #include "UObject/UObjectIterator.h"
@@ -80,15 +90,54 @@ public:
    return;
   }
   const FString Scene=Args.Num()?Args[0]:TEXT("outdoor");
-  if(Scene!=TEXT("outdoor") && Scene!=TEXT("indoor") && Scene!=TEXT("effects") && Scene!=TEXT("caul") && Scene!=TEXT("swarm") && Scene!=TEXT("wasps") && Scene!=TEXT("frozen") && Scene!=TEXT("frozen-tuskers") && Scene!=TEXT("glenden") && Scene!=TEXT("facility"))return;
+  if(Scene!=TEXT("outdoor") && Scene!=TEXT("a1a3") && Scene!=TEXT("indoor") && Scene!=TEXT("effects") && Scene!=TEXT("caul") && Scene!=TEXT("swarm") && Scene!=TEXT("wasps") && Scene!=TEXT("frozen") && Scene!=TEXT("frozen-tuskers") && Scene!=TEXT("glenden") && Scene!=TEXT("facility"))return;
+  FString LegionsSource,NextStyle,UserDirectory;
+  const bool bLinkLegions=FParse::Value(FCommandLine::Get(),TEXT("ACEPerfLinkLegions="),LegionsSource);
+  const bool bSaveStyle=FParse::Value(FCommandLine::Get(),TEXT("ACEPerfNextVisualStyle="),NextStyle);
+  using ACERuntimeOptions::EVisualStyle;
+  TOptional<EVisualStyle> NextVisualStyle;
+  if(bLinkLegions || bSaveStyle)
+  {
+   if(!FParse::Value(FCommandLine::Get(),TEXT("UserDir="),UserDirectory) || UserDirectory.IsEmpty())
+   {
+    UE_LOG(LogTemp,Error,TEXT("ACE PerfScene style changes require an isolated -UserDir."));
+    FPlatformMisc::RequestExitWithStatus(false,1);return;
+   }
+   if(bSaveStyle)
+   {
+    for(auto Style:{EVisualStyle::AC1,EVisualStyle::AC2,EVisualStyle::Custom})
+     if(NextStyle.Equals(StyleName(Style),ESearchCase::IgnoreCase))NextVisualStyle=Style;
+    if(!NextVisualStyle.IsSet())
+    {
+     UE_LOG(LogTemp,Error,TEXT("ACE PerfScene invalid next visual style: %s."),*NextStyle);
+     FPlatformMisc::RequestExitWithStatus(false,1);return;
+    }
+   }
+   if(bLinkLegions)
+   {
+    FString Error;
+    if(!ACELegionsSky::Import(LegionsSource,ACELegionsSky::CachePath(),Error))
+    {
+     UE_LOG(LogTemp,Error,TEXT("ACE PerfScene Legions import failed: %s"),*Error);
+     FPlatformMisc::RequestExitWithStatus(false,1);return;
+    }
+    ACERuntimeOptions::SaveLegionsDirectory(LegionsSource);
+    UE_LOG(LogTemp,Display,TEXT("ACE PerfScene linked Legions: source=\"%s\" sky_cache=\"%s\""),
+     *ACERuntimeOptions::SavedLegionsDirectory(),*ACELegionsSky::CachePath());
+   }
+  }
   UE_LOG(LogTemp,Display,TEXT("ACE PerfScene preparing %s"),*Scene);
   // The login path intentionally defers cell DAT indexing. This offline setup
   // phase is outside the timed sample and needs both databases immediately.
   if(!Dat->LoadDatDirectory(Dat->GetDatDirectory()))return;
-  auto Run=MakeShared<FACEPerformanceScene>();Run->World=World;Run->Scene=Scene;
+  auto Run=MakeShared<FACEPerformanceScene>();Run->World=World;Run->Scene=Scene;Run->NextVisualStyle=NextVisualStyle;
   Run->bControlResolution=FParse::Value(FCommandLine::Get(),TEXT("ACEPerfResolution="),Run->PerfResolution)
    || FParse::Param(FCommandLine::Get(),TEXT("ACEPerfCleanView"));
   FACEPosition Spawn;Spawn.CellId=0x7D640001;Spawn.Location=FVector(100,100,0);
+  if(Scene==TEXT("a1a3"))
+  {
+   Spawn.CellId=0xA1A30015;Spawn.Location=FVector(55.433460,100.106689,93.484421);
+  }
   // Dense authored ambient particles at the landblock captured on Quest.
   if(Scene==TEXT("caul"))Spawn.CellId=0x09050001;
   if(Scene==TEXT("frozen") || Scene==TEXT("frozen-tuskers"))
@@ -181,7 +230,15 @@ public:
   // A static camera benchmark has no walking input. Keep the reported cell
   // while the asynchronous dungeon loads instead of predicting a fall in it.
   if(Scene==TEXT("wasps") || Scene==TEXT("glenden") || Scene==TEXT("facility"))PC->bSyncPossessedPawn=false;
-  int32 Count=(Scene==TEXT("frozen") || Scene==TEXT("facility"))?0:Scene==TEXT("frozen-tuskers")?12:Scene==TEXT("swarm")?64:(Scene==TEXT("indoor") || Scene==TEXT("glenden"))?8:32;
+  int32 Count=(Scene==TEXT("frozen") || Scene==TEXT("facility") || Scene==TEXT("a1a3"))?0:Scene==TEXT("frozen-tuskers")?12:Scene==TEXT("swarm")?64:(Scene==TEXT("indoor") || Scene==TEXT("glenden"))?8:32;
+  if(Scene==TEXT("a1a3"))
+  {
+   Run->bPlayerMotion=true;
+   Run->PlayerOrigin=Spawn.ToUnrealLocation(100);
+   Run->RouteCSV=TEXT("elapsed_s,wall_ms,waypoint,airborne,cell,ace_x,ace_y,ace_z\n");
+  }
+  if(Scene==TEXT("facility"))
+   Run->RouteCSV=TEXT("elapsed_s,wall_ms,phase,cell,ace_x,ace_y,ace_z\n");
   Run->bCrowdMotion=FParse::Param(FCommandLine::Get(),TEXT("ACEPerfCrowdMotion"));
   if(Scene==TEXT("wasps") || (Scene==TEXT("glenden") && Run->bCrowdMotion))
   {
@@ -287,6 +344,81 @@ public:
    Run->CastingSeconds>0?Run->CastingSeconds:Run->Wasps.IsEmpty()?30.f:60.f);
  }
 private:
+ static const TCHAR* StyleName(ACERuntimeOptions::EVisualStyle Style)
+ {
+  using ACERuntimeOptions::EVisualStyle;
+  switch(Style)
+  {
+   case EVisualStyle::AC1: return TEXT("AC1");
+   case EVisualStyle::AC2: return TEXT("AC2");
+   case EVisualStyle::Custom: return TEXT("Custom");
+  }
+  return TEXT("Unknown");
+ }
+ void LogVisualState(const TCHAR* Phase) const
+ {
+  using namespace ACERuntimeOptions;
+  const auto* Dat=World->GetGameInstance()->GetSubsystem<UACEDatSubsystem>();
+  UE_LOG(LogTemp,Display,TEXT("ACE PerfScene %s %s: active_style=%s saved_style=%s dat=\"%s\" legions_grass_dat=\"%s\" legions_sky_requested=%d enhanced_ground_requested=%d editor_ground_available=%d enhanced_hub=%d matching_assets=%d"),
+   *Scene,Phase,StyleName(ActiveVisualStyle()),StyleName(SavedVisualStyle()),*Dat->GetDatDirectory(),
+   *ActiveLegionsGrassDirectory(),LegionsSky(),ACEOutdoorStudy::IsGroundStudy(),WITH_EDITOR,EnhancedFacilityHub(),EnhancedMatchingAssets());
+  if(Scene==TEXT("a1a3"))
+  {
+   int32 GrassMeshes=0,ImportedMeshes=0,AtlasWidth=0,AtlasHeight=0,ImportedSkyMeshes=0;
+   double FootprintRadiusSquared=0;
+   FString GrassMaterial;
+   for(TActorIterator<AACELandblockActor> Block(World.Get());Block;++Block)
+   {
+    if(uint32(Block->LandblockId)!=ACEOutdoorStudy::TreeStudyBlock || Block->IsHidden())continue;
+    for(const auto* Mesh:TInlineComponentArray<UProceduralMeshComponent*>(*Block))
+    {
+     if(!Mesh->IsRegistered() || !Mesh->IsVisible() || !Mesh->ComponentHasTag(TEXT("ACEOutdoorGroundVegetation")))continue;
+     ++GrassMeshes;
+     const bool bImported=Mesh->ComponentHasTag(TEXT("ACEAC2Grass"));
+     ImportedMeshes+=bImported;
+     const auto* Material=Mesh->GetMaterial(0);
+     if(!Material)continue;
+     if(const auto* Base=Material->GetMaterial())GrassMaterial=Base->GetName();
+     UTexture* Atlas=nullptr;
+     if(bImported && Material->GetTextureParameterValue(TEXT("LegionsGrassAtlas"),Atlas,true))
+      if(const auto* Texture=Cast<UTexture2D>(Atlas))
+      {AtlasWidth=Texture->GetSizeX();AtlasHeight=Texture->GetSizeY();}
+     FLinearColor Bounds;
+     if(Material->GetVectorParameterValue(TEXT("MeadowFootprintBounds"),Bounds))
+      FootprintRadiusSquared=FMath::Max(FootprintRadiusSquared,double(Bounds.B));
+    }
+   }
+   for(TActorIterator<AACESkyDomeActor> Sky(World.Get());Sky;++Sky)
+   {
+    if(Sky->IsHidden())continue;
+    for(const auto* Mesh:TInlineComponentArray<UProceduralMeshComponent*>(*Sky))
+    {
+     const auto* Material=Mesh->IsRegistered() && Mesh->IsVisible()?Mesh->GetMaterial(0):nullptr;
+     const auto* Base=Material?Material->GetMaterial():nullptr;
+     ImportedSkyMeshes+=Base && Base->GetName().StartsWith(TEXT("M_ACELegionsSky"));
+    }
+   }
+   UE_LOG(LogTemp,Display,TEXT("ACE PerfScene a1a3 %s: visible_grass_meshes=%d imported_grass_meshes=%d grass_atlas=%dx%d grass_material=%s footprint_radius_squared_cm=%.1f visible_imported_sky_meshes=%d"),
+    Phase,GrassMeshes,ImportedMeshes,AtlasWidth,AtlasHeight,*GrassMaterial,FootprintRadiusSquared,ImportedSkyMeshes);
+  }
+  else
+  {
+   int32 VisibleRooms=0,TorchSpillRooms=0,FinishedWallSlots=0;
+   for(TActorIterator<AACEEnvCellActor> Room(World.Get());Room;++Room)
+    if(AACEEnvCellActor::IsFacilityHub(uint32(Room->EnvCellId)) && !Room->IsHidden())
+    {
+     ++VisibleRooms;
+     TorchSpillRooms+=Room->UsesFacilityTorchSpill();
+     if(const auto* Mesh=Room->CellMesh.Get();Mesh && Mesh->IsVisible())
+      for(const auto* Material:Mesh->GetMaterials())
+       if(Material && Material->GetMaterial()->GetName().StartsWith(TEXT("M_ACEFacilityLight_Stone")))
+        ++FinishedWallSlots;
+    }
+   UE_LOG(LogTemp,Display,TEXT("ACE PerfScene facility %s: visible_rooms=%d torch_spill_rooms=%d finished_stone_slots=%d"),
+    Phase,VisibleRooms,TorchSpillRooms,FinishedWallSlots);
+  }
+ }
+
  void LogResources(const TCHAR* Phase) const
  {
   int32 Providers=0;int64 RetainedBytes=0,AllocatedBytes=0;
@@ -306,6 +438,7 @@ private:
  TWeakObjectPtr<ACameraActor> Camera;
  FVector CameraOrigin=FVector::ZeroVector;
  FString Scene,Directory;
+ TOptional<ACERuntimeOptions::EVisualStyle> NextVisualStyle;
  FString PerfResolution=TEXT("1920x1080");
  bool bControlResolution=false;
  double StartTime=0;
@@ -339,6 +472,8 @@ private:
  int32 JumpCount=0,AirborneFrames=0,MovementFrames=0,MotionTarget=0,VolleyCount=0;
  double TravelCm=0,MaxHeightCm=0;
  FString MovementCSV=TEXT("elapsed_s,wall_ms,phase,airborne,x_cm,y_cm,z_cm\n");
+ FString RouteCSV;
+ int32 WaypointsReached=0,OutsideBlockFrames=0;
  TSharedPtr<FACESession> LagSession;
  TUniquePtr<FACEWaspLagLink> LagLink;
  FDelegateHandle LagPositionHandle,LagMotionHandle;
@@ -402,15 +537,27 @@ private:
   if(!bPlayerMotion || Elapsed<15)return;
   auto* PC=Cast<AACEPlayerController>(World->GetFirstPlayerController());
   APawn* Pawn=PC?PC->GetPawn():nullptr;if(!Pawn)return;
-  // Wait for the room to load, then use the real keyboard/controller path.
-  // Never teleport the pawn along a curve: collision, jumping and landing are
-  // part of the workload. The small circuit stays in the reported wasp room.
+  const bool bMeadow=Scene==TEXT("a1a3");
+  if(bMeadow && PC->IsWorldTransitionActive())return;
+  // Use the regular keyboard/controller path so terrain contacts and vegetation
+  // updates see the moving pawn. The wasp circuit also exercises charged jumps.
   PC->bSyncPossessedPawn=true;
   const FVector At=Pawn->GetActorLocation();
-  if(!bMotionStarted){bMotionStarted=true;PreviousPlayerPosition=At;}
-  static const FVector Offsets[]={FVector(0,-110,0),FVector(130,-110,0),FVector(130,110,0),FVector(0,110,0)};
+  if(!bMotionStarted)
+  {
+   if(bMeadow && ACEInputBindings::IsTextEntryFocused())FSlateApplication::Get().ClearKeyboardFocus(EFocusCause::SetDirectly);
+   bMotionStarted=true;PreviousPlayerPosition=At;
+  }
+  static const FVector RoomOffsets[]={FVector(0,-110,0),FVector(130,-110,0),FVector(130,110,0),FVector(0,110,0)};
+  static const FVector MeadowOffsets[]={FVector(0,750,0),FVector(700,750,0),FVector(700,-150,0),FVector::ZeroVector};
+  const FVector* Offsets=bMeadow ? MeadowOffsets : RoomOffsets;
   FVector To=PlayerOrigin+Offsets[MotionTarget]-At;To.Z=0;
-  if(To.Size()<45){MotionTarget=(MotionTarget+1)%UE_ARRAY_COUNT(Offsets);To=PlayerOrigin+Offsets[MotionTarget]-At;To.Z=0;}
+  if(To.Size()<(bMeadow ? 85 : 45))
+  {
+   MotionTarget=(MotionTarget+1)%UE_ARRAY_COUNT(RoomOffsets);
+   if(bSampling)++WaypointsReached;
+   To=PlayerOrigin+Offsets[MotionTarget]-At;To.Z=0;
+  }
   // AC faces local +Y, unlike Unreal's conventional actor +X forward.
   const FVector Facing=Pawn->GetActorQuat().RotateVector(FVector::YAxisVector);
   const double Angle=FMath::FindDeltaAngleDegrees(Facing.Rotation().Yaw,To.Rotation().Yaw);
@@ -418,11 +565,14 @@ private:
   if(Angle>8)Keys.Add(EKeys::D);else if(Angle<-8)Keys.Add(EKeys::A);
   if(FMath::Abs(Angle)<65)Keys.Add(EKeys::W);
   else if(FMath::Abs(Angle)<110)Keys.Add(Angle>0?EKeys::E:EKeys::Q);
-  // Alternate short and fully charged jumps; keep turning/strafe inputs held
-  // in the air, just as a player circling through a packed room would.
-  const double Cycle=FMath::Fmod(Elapsed-15,2.4);
-  const double Charge=(int32((Elapsed-15)/2.4)%2)?1.0:.35;
-  if(Cycle<Charge)Keys.Add(EKeys::SpaceBar);
+  if(bMeadow)Keys.Add(EKeys::LeftShift);
+  else
+  {
+   // Alternate short and fully charged jumps while circling through the room.
+   const double Cycle=FMath::Fmod(Elapsed-15,2.4);
+   const double Charge=(int32((Elapsed-15)/2.4)%2)?1.0:.35;
+   if(Cycle<Charge)Keys.Add(EKeys::SpaceBar);
+  }
   SetMovementKeys(PC,Keys);
   const bool Airborne=PC->IsJumpAirborne();
   if(bSampling)
@@ -432,6 +582,14 @@ private:
    MaxHeightCm=FMath::Max(MaxHeightCm,At.Z-PlayerOrigin.Z-90.75);
    const FVector Local=At-PlayerOrigin;
    MovementCSV+=FString::Printf(TEXT("%.6f,%.6f,%d,%d,%.3f,%.3f,%.3f\n"),Elapsed,Ms,WaspPhase,Airborne,Local.X,Local.Y,Local.Z);
+   if(bMeadow)
+   {
+    FACEPosition Position;Position.CellId=0xA1A30015;
+    Position.SetLocationFromUnreal(At);
+    OutsideBlockFrames+=(uint32(Position.CellId)&0xFFFF0000u)!=ACEOutdoorStudy::TreeStudyBlock;
+    RouteCSV+=FString::Printf(TEXT("%.6f,%.6f,%d,%d,%08X,%.4f,%.4f,%.4f\n"),
+     Elapsed,Ms,MotionTarget,Airborne,uint32(Position.CellId),Position.Location.X,Position.Location.Y,Position.Location.Z);
+   }
   }
   PreviousPlayerPosition=At;bWasAirborne=Airborne;
  }
@@ -564,6 +722,9 @@ private:
    }
   }
   Session->PlayerPosition=Position;Client->OnPositionUpdate.Broadcast(Session->PlayerGuid,Position);
+  if(bSampling)
+   RouteCSV+=FString::Printf(TEXT("%.6f,%.6f,%.3f,%08X,%.4f,%.4f,%.4f\n"),
+    Elapsed,Ms,Phase,uint32(Position.CellId),Position.Location.X,Position.Location.Y,Position.Location.Z);
   const double Yaw=Phase>=6&&Phase<10?(Phase-6)*90:Phase>=10&&Phase<16?180:0;
   const FVector Forward=FACEPosition::AceVectorToUnreal(FRotator(0,Yaw,0).RotateVector(FVector(0,1,0)),1);
   Camera->SetActorLocation(Position.ToUnrealLocation(100)-Forward*250+FVector(0,0,190));
@@ -673,6 +834,7 @@ private:
   {
    bWarmupCapture=true;Directory=FPaths::ProjectSavedDir()/TEXT("Performance")/Scene;
    IFileManager::Get().MakeDirectory(*Directory,true);
+   if(!RouteCSV.IsEmpty())LogVisualState(TEXT("warmup"));
    // Screenshot readback/encoding is diagnostic work, not gameplay. It can
    // stall for seconds on a first ES3.1 capture, so finish it before sampling.
    if(!FParse::Param(FCommandLine::Get(),TEXT("ACEPerfNoCapture")))
@@ -712,12 +874,29 @@ private:
    if(!Wasps.IsEmpty())WaspFrames[WaspPhase].Add(Ms);
   }
   if(!bSampling || Now-SampleStartTime<(CastingSeconds>0?CastingSeconds:Wasps.IsEmpty()?30:60))return true;
+  bool bRouteValid=true;
+  if(!RouteCSV.IsEmpty())
+  {
+   FFileHelper::SaveStringToFile(RouteCSV,*(Directory/TEXT("route.csv")));
+   LogVisualState(TEXT("sample_end"));
+   if(Scene==TEXT("a1a3"))
+   {
+    bRouteValid=WaypointsReached>=4 && OutsideBlockFrames==0;
+    UE_LOG(LogTemp,Display,TEXT("ACE PerfScene a1a3 route: waypoints=%d outside_block_frames=%d grounded_frames=%d"),
+     WaypointsReached,OutsideBlockFrames,MovementFrames-AirborneFrames);
+    if(!bRouteValid)
+     UE_LOG(LogTemp,Error,TEXT("ACE PerfScene a1a3 did not complete a circuit within the intended landblock."));
+   }
+  }
   if(bPlayerMotion)
   {
    SetMovementKeys(Cast<AACEPlayerController>(PC),{});
    FFileHelper::SaveStringToFile(MovementCSV,*(Directory/TEXT("movement.csv")));
-   const FString Motion=FString::Printf(TEXT("{\"wasps\":%d,\"volleys\":%d,\"projectiles\":%d,\"jumps\":%d,\"airborne_frames\":%d,\"frames\":%d,\"travel_m\":%.3f,\"max_jump_height_cm\":%.3f}"),
-    Wasps.Num(),VolleyCount,VolleyCount*VolleyWasps*3,JumpCount,AirborneFrames,MovementFrames,TravelCm/100,MaxHeightCm);
+   const FString Motion=Scene==TEXT("a1a3") ?
+    FString::Printf(TEXT("{\"waypoints\":%d,\"outside_block_frames\":%d,\"grounded_frames\":%d,\"airborne_frames\":%d,\"frames\":%d,\"travel_m\":%.3f}"),
+     WaypointsReached,OutsideBlockFrames,MovementFrames-AirborneFrames,AirborneFrames,MovementFrames,TravelCm/100) :
+    FString::Printf(TEXT("{\"wasps\":%d,\"volleys\":%d,\"projectiles\":%d,\"jumps\":%d,\"airborne_frames\":%d,\"frames\":%d,\"travel_m\":%.3f,\"max_jump_height_cm\":%.3f}"),
+     Wasps.Num(),VolleyCount,VolleyCount*VolleyWasps*3,JumpCount,AirborneFrames,MovementFrames,TravelCm/100,MaxHeightCm);
    FFileHelper::SaveStringToFile(Motion,*(Directory/TEXT("movement-summary.json")));
    UE_LOG(LogTemp,Display,TEXT("ACE PerfScene movement %s"),*Motion);
   }
@@ -765,12 +944,19 @@ private:
    Comparison+=TEXT("]");FFileHelper::SaveStringToFile(Comparison,*(Directory/TEXT("crowd-comparison.json")));
   }
   UE_LOG(LogTemp,Display,TEXT("ACE PerfScene result %s"),*Summary);
+  if(!bRouteValid){FPlatformMisc::RequestExitWithStatus(false,1);return false;}
+  if(NextVisualStyle.IsSet())
+  {
+   ACERuntimeOptions::SaveVisualStyle(NextVisualStyle.GetValue());
+   UE_LOG(LogTemp,Display,TEXT("ACE PerfScene next launch: active_style=%s saved_style=%s"),
+    StyleName(ACERuntimeOptions::ActiveVisualStyle()),StyleName(ACERuntimeOptions::SavedVisualStyle()));
+  }
   if(FParse::Param(FCommandLine::Get(),TEXT("ACEPerfQuit")))GEngine->Exec(World.Get(),TEXT("Quit"));
   return false;
  }
 };
 static FAutoConsoleCommandWithWorldAndArgs GACEPerfScene(TEXT("ace.PerfScene"),
- TEXT("Disconnected development benchmark: outdoor, indoor, glenden (dungeon camera sweep), facility (Hub stairs/room replay), effects, caul, swarm, wasps (idle/cast/stop/death), frozen or frozen-tuskers (spawn/death/corpse cycles). Writes Saved/Performance after 75 seconds (wasps: 105). -ACEPerfCleanView hides HUD; -ACEPerfResolution=WxH overrides 1920x1080. Wasps: -ACEPerfPlayerMotion exercises keyboard movement/jumps, -ACEPerfWaspCount=32 (1-128), -ACEPerfVolleyInterval=3 (.5-3 seconds), -ACEPerfVolleyWasps limits each staggered volley, -ACEPerfCastingSeconds runs sustained casts instead of phases. -ACEPerfCombatChat floods combat messages; -ACEPerfConfigPanel opens Options."),
+ TEXT("Disconnected development benchmark: outdoor, a1a3 (meadow walking circuit), indoor, glenden (dungeon camera sweep), facility (Hub stairs/room replay), effects, caul, swarm, wasps (idle/cast/stop/death), frozen or frozen-tuskers (spawn/death/corpse cycles). Writes Saved/Performance after 75 seconds (wasps: 105). -ACEPerfCleanView hides HUD; -ACEPerfResolution=WxH overrides 1920x1080. With isolated -UserDir, -ACEPerfLinkLegions=<folder> imports sky and remembers the grass source; -ACEPerfNextVisualStyle=AC1|AC2|Custom saves a style for the next launch. Wasps: -ACEPerfPlayerMotion exercises keyboard movement/jumps, -ACEPerfWaspCount=32 (1-128), -ACEPerfVolleyInterval=3 (.5-3 seconds), -ACEPerfVolleyWasps limits each staggered volley, -ACEPerfCastingSeconds runs sustained casts instead of phases. -ACEPerfCombatChat floods combat messages; -ACEPerfConfigPanel opens Options."),
  FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&FACEPerformanceScene::Start));
 #endif
 

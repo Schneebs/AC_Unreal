@@ -1,4 +1,5 @@
 #include "ACEFacilityFurniture.h"
+#include "ACEFacilityMaterialPilot.h"
 #include "ACEDatSubsystem.h"
 #include "ACEEnvCellActor.h"
 #include "ACERuntimeOptions.h"
@@ -936,7 +937,7 @@ UInstancedStaticMeshComponent* ACEFurniture::CreateVisual(UACEDatSubsystem& Dat,
 }
 
 void ACEFurniture::ApplyFinish(UACEDatSubsystem& Dat, UInstancedStaticMeshComponent& Stock,
-	UInstancedStaticMeshComponent& Visual, uint32 SetupId)
+	UInstancedStaticMeshComponent& Visual, uint32 SetupId, bool bPilotOak)
 {
 	SetupId = FurnitureProfileSetup(SetupId);
 	for (int32 Slot = 0; Slot < Stock.GetNumMaterials(); ++Slot)
@@ -954,7 +955,7 @@ void ACEFurniture::ApplyFinish(UACEDatSubsystem& Dat, UInstancedStaticMeshCompon
 			// Keep the stock satin lining and medallion on their shared atlas.
 			Finish = UsesFurniturePaint(Dat, Source, 0x0800027Eu) ? EACEHubFinish::Original : EACEHubFinish::GildedTrim;
 		}
-		else if (SetupId == OakTableSetup) Finish = EACEHubFinish::Furniture;
+		else if (SetupId == OakTableSetup) Finish = bPilotOak ? ACEFacilityMaterialPilot::Oak : EACEHubFinish::Furniture;
 		else if (SetupId == ShellChestSetup) Finish = EACEHubFinish::Shell;
 		else if (SetupId == BenchSetup) Finish = EACEHubFinish::BenchWood;
 		else if (IsMarketplaceSign(SetupId)) Finish = EACEHubFinish::GildedTrim;
@@ -1010,7 +1011,8 @@ void AACEEnvCellActor::RefreshFurnitureVisual(UACEDatSubsystem& Dat, uint32 Setu
 	if (!Visual) return;
 	if (bEnhance)
 	{
-		ACEFurniture::ApplyFinish(Dat, Stock, *Visual, SetupId);
+		const bool bPilotOak = uint32(EnvCellId) == FacilityLightCell && SetupId == OakTableSetup;
+		ACEFurniture::ApplyFinish(Dat, Stock, *Visual, SetupId, bPilotOak);
 		for (int32 Instance = Visual->GetInstanceCount(); Instance < Stock.GetInstanceCount(); ++Instance)
 		{
 			FTransform Placement;

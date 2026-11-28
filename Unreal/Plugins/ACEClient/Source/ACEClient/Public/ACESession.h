@@ -456,7 +456,7 @@ public:
 	void SendEmote(const FString& EmoteText);
 
 	/** GameAction PutItemInContainer (0x0019) — drag & drop into a pack (Placement = slot index). */
-	void SendPutItemInContainer(int32 ItemGuid, int32 ContainerGuid, int32 Placement);
+	void SendPutItemInContainer(int32 ItemGuid, int32 ContainerGuid, int32 Placement, bool bAllowMerge = true);
 	/** Retail auto-merge: first destination stack that can hold the entire selected amount. */
 	int32 FindContainerMergeTarget(int32 ItemGuid, int32 ContainerGuid, int32 Amount) const;
 

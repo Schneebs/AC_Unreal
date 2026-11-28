@@ -2,6 +2,7 @@
 #include "Misc/AutomationTest.h"
 #include "ACETestDatDirectory.h"
 #include "Misc/FileHelper.h"
+#include "Misc/CommandLine.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "Interfaces/IPluginManager.h"
@@ -41,6 +42,51 @@ namespace
     TSharedPtr<FJsonObject> ParseAPI(const TCHAR* Text)
     {TSharedPtr<FJsonObject> O;FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text),O);return O;}
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEUtilityBeltBundleTest,"ACE.Plugins.UtilityBeltBundle",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::ProductFilter)
+bool FACEUtilityBeltBundleTest::RunTest(const FString&)
+{
+    FString Path;
+    if(!FParse::Value(FCommandLine::Get(),TEXT("UtilityBeltScript="),Path))
+    {
+        AddInfo(TEXT("External UtilityBelt bundle test skipped. Supply -UtilityBeltScript=<main.lua> to run it."));
+        return true;
+    }
+    FString Source,Error;
+    if(!TestTrue(TEXT("Read supplied UtilityBelt bundle"),FFileHelper::LoadFileToString(Source,*Path)))return false;
+    FACEPluginVM VM;
+    if(!VM.Load(Source,Error,FString(),FACEPluginVM::CompanionSourceLimit)){AddError(Error);return false;}
+    auto Snapshot=ParseAPI(TEXT(R"({"time":10,"unix_time":1700000000,"player":42,"server":"Fixture","character_name":"Fixture","state":{"ub_settings":{}}})"));
+    Snapshot->SetArrayField(TEXT("inventory"), {
+        MakeShared<FJsonValueObject>(ParseAPI(TEXT(R"({"id":83,"name":"Pyreal Scarab","max_stack":100,"count":7})"))),
+        MakeShared<FJsonValueObject>(ParseAPI(TEXT(R"({"id":84,"name":"Copper Scarab","count":1})")))
+    });
+    Snapshot->SetNumberField(TEXT("selected"), 82);
+    Snapshot->SetObjectField(TEXT("selection"), ParseAPI(TEXT(R"({"id":82,"int_properties":{"4":12}})")));
+    auto Event=MakeShared<FJsonObject>();
+    Event->SetStringField(TEXT("type"),TEXT("command"));
+    Event->SetStringField(TEXT("text"),TEXT("/ub mexec $d=dictcreate[key,7];listcreate[getregexmatch[`ab12ab34`,`ab([0-9]+)`],getregexmatch[`abc`,`XYZ`],dictgetitem[$d,key],getitemcountininventorybynamerx[`^(pyreal|copper) scarab$`],wobjectgetintprop[wobjectgetselection[],4.5],enlightenmentmaterials[148,152]]"));
+    Snapshot->SetArrayField(TEXT("events"),{MakeShared<FJsonValueObject>(Event)});
+    auto Profile=MakeShared<FJsonObject>();
+    for(int Tick=0;Tick<4;++Tick)
+    {
+        TSharedPtr<FJsonObject> Output;
+        if(!VM.Step(Snapshot,Profile,Output,Error)){AddError(Error);return false;}
+        const TArray<TSharedPtr<FJsonValue>>* Requests=nullptr;
+        if(Output && Output->TryGetArrayField(TEXT("requests"),Requests))
+            for(const auto& Request:*Requests)
+            {
+                const auto Row=Request->AsObject();
+                FString Service,Text;
+                if(Row && Row->TryGetStringField(TEXT("service"),Service) && Service==TEXT("notice")
+                    && Row->TryGetStringField(TEXT("text"),Text) && Text.Contains(TEXT("[List] [ab12, 0, 7, 8, 12, 289]")))return true;
+            }
+        Snapshot->SetArrayField(TEXT("events"),{});
+        Snapshot->SetNumberField(TEXT("time"),11+Tick);
+    }
+    AddError(TEXT("UtilityBelt did not emit the expected /ub mexec result"));
+    return false;
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEPluginPublicAPITest,"ACE.Plugins.PublicAPI",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
 bool FACEPluginPublicAPITest::RunTest(const FString&)
@@ -69,6 +115,26 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
     TestTrue(TEXT("Custom ID owns native policy data"),H->PolicyPlugin()==P);H->RefreshAutomationData();
     C->OnChatMessage.Broadcast(TEXT("Quest message"),TEXT(""),ACEChatMessageType::System);
     auto Snapshot=H->PublicSnapshot(*P);
+    {
+        Session.WorldObjects[Player.Guid].ContainersCapacity=7;
+        FACEWorldObject Pack;Pack.Guid=810001;Pack.ContainerId=Player.Guid;Pack.ItemsCapacity=24;Pack.ContainersCapacity=2;
+        FACEWorldObject Focus;Focus.Guid=810002;Focus.ContainerId=Player.Guid;Focus.ObjectDescriptionFlags=ACEObjectDescFlag::RequiresPackSlot;
+        FACEWorldObject Inner;Inner.Guid=810003;Inner.ContainerId=Pack.Guid;Inner.ItemsCapacity=10;
+        Session.WorldObjects.Add(Pack.Guid,Pack);Session.WorldObjects.Add(Focus.Guid,Focus);Session.WorldObjects.Add(Inner.Guid,Inner);
+        const auto WithPacks=H->PublicSnapshot(*P);
+        TestEqual(TEXT("A top-level pack and focus each occupy a side slot"),WithPacks->GetNumberField(TEXT("free_container_slots")),5.);
+        bool FoundPack=false;
+        for(const auto& Entry:WithPacks->GetArrayField(TEXT("packs")))
+        {
+            const auto Bag=Entry->AsObject();
+            if(Bag->GetNumberField(TEXT("id"))!=Pack.Guid)continue;
+            FoundPack=true;
+            TestEqual(TEXT("A nested pack consumes a slot in its parent"),Bag->GetNumberField(TEXT("free_container_slots")),1.);
+        }
+        TestTrue(TEXT("Carried pack publishes its side-slot count"),FoundPack);
+        Session.WorldObjects.Remove(Inner.Guid);Session.WorldObjects.Remove(Focus.Guid);Session.WorldObjects.Remove(Pack.Guid);
+        Session.WorldObjects[Player.Guid].ContainersCapacity=Player.ContainersCapacity;
+    }
     {
         TGuardValue<TArray<FACEActiveEnchantment>> RestoreEffects(Session.ActiveEnchantments,{});
         FACEBinaryWriter Cooldown;
@@ -183,6 +249,15 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
         TestEqual(TEXT("Extra window mask and case-insensitive conjunction work"),int32(H->FilterPluginChatWindows(TEXT("Bonus active"),TEXT(""),6)),16);
         TestEqual(TEXT("Partial exact matches do not hide other lines"),int32(H->FilterPluginChatWindows(TEXT("Bonus active tomorrow"),TEXT(""),6)),0);
         H->ApplyPublicOutput(*P,ParseAPI(TEXT(R"({"chat_filters":[]})")),Error);
+    }
+    {
+        const FString Body=TEXT("return function() return {} end");
+        const FString AtLimit=Body+FString::ChrN(FACEPluginVM::CompanionSourceLimit-Body.Len(),TEXT(' '));
+        FString LoadError;
+        FACEPluginVM Companion,Standard,TooLarge;
+        TestTrue(TEXT("512 KiB companion loads"),Companion.Load(AtLimit,LoadError,FString(),FACEPluginVM::CompanionSourceLimit));
+        TestFalse(TEXT("Standard VM retains 256 KiB limit"),Standard.Load(AtLimit,LoadError));
+        TestFalse(TEXT("Oversize companion rejected"),TooLarge.Load(AtLimit+TEXT(" "),LoadError,FString(),FACEPluginVM::CompanionSourceLimit));
     }
     FACEPluginVM Presentation;
     {
@@ -359,6 +434,32 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
     H->Stop(P->Id);H->Start(P->Id);TestEqual(TEXT("Automation state restored"),P->SavedState->GetNumberField(TEXT("kills")),12.);
     H->ApplyPublicOutput(*P,UI,Error);
     auto Request=[&](const TCHAR* Text){P->NextService=0;return H->ApplyPublicOutput(*P,ParseAPI(Text),Error);};
+    {
+        TGuardValue<decltype(P->Permissions)> RestorePermissions(P->Permissions,P->Permissions);
+        P->Permissions.Remove(TEXT("data"));
+        constexpr auto CountRequest=TEXT(R"({"requests":[{"id":"counts","service":"inventory_counts","operation":"count","names":["medallion","part of a medallion","absent"]}]})");
+        Request(CountRequest);
+        TestFalse(TEXT("Inventory count requires data permission"),P->PluginEvents.Last()->AsObject()->GetBoolField(TEXT("ok")));
+        P->Permissions.Add(TEXT("data"));
+        FACEWorldObject Stack;
+        const double InitialPackCount=H->PublicSnapshot(*P)->GetNumberField(TEXT("main_pack_item_count"));
+        Stack.Guid=800001;Stack.ContainerId=Session.PlayerGuid;Stack.Name=TEXT("Part of a Medallion");Stack.StackSize=7;
+        Session.WorldObjects.Add(Stack.Guid,Stack);
+        FACEWorldObject Nearby=Stack;Nearby.Guid=800002;Nearby.ContainerId=0;
+        Session.WorldObjects.Add(Nearby.Guid,Nearby);
+        TestEqual(TEXT("A carried stack occupies one slot and a ground stack occupies none"),
+            H->PublicSnapshot(*P)->GetNumberField(TEXT("main_pack_item_count")),InitialPackCount+1.);
+        Request(CountRequest);
+        const auto Reply=P->PluginEvents.Last()->AsObject();
+        if(TestTrue(TEXT("Material count request succeeds"),Reply->GetBoolField(TEXT("ok"))))
+        {
+            const auto Counts=Reply->GetObjectField(TEXT("data"));
+            TestEqual(TEXT("Only owned stack contributes to medallion count"),Counts->GetNumberField(TEXT("medallion")),7.);
+            TestEqual(TEXT("Part also matches specific query"),Counts->GetNumberField(TEXT("part of a medallion")),7.);
+            TestEqual(TEXT("Absent material returns zero"),Counts->GetNumberField(TEXT("absent")),0.);
+        }
+        Session.WorldObjects.Remove(Stack.Guid);Session.WorldObjects.Remove(Nearby.Guid);
+    }
     {
         auto* Chat=NewObject<UACEUIGameplayBinder>(GI);Chat->Client=C;
         Chat->Canvas=NewObject<UACEUICanvasWidget>(GI);Chat->Canvas->WidgetTree=NewObject<UWidgetTree>(Chat->Canvas);

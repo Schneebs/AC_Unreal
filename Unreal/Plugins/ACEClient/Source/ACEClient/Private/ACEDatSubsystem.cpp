@@ -1,4 +1,5 @@
 #include "ACEDatSubsystem.h"
+#include "ACEFacilityMaterialPilot.h"
 #include "ACEOutdoorBushStudy.h"
 #include "ACEOutdoorStudy.h"
 #include "ACERuntimeOptions.h"
@@ -145,7 +146,9 @@ namespace
 		LegionsSkyAdd,
 		FacilityStone,
 		FacilityWood,
-		FacilityArmor
+		FacilityArmor,
+		FacilityPilotStone,
+		FacilityPilotWood
 	};
 
 	template<typename SurfaceType> bool IsDatPortalFillSurface(const SurfaceType& Decoded)
@@ -596,8 +599,18 @@ namespace
 		return Make(false);
 	}
 
+	bool IsWaterContactPalette(uint32 PCode)
+	{
+		for (int32 Shift = 0; Shift < 20; Shift += 5)
+		{
+			const uint32 Type = (PCode >> Shift) & 31u;
+			if (Type >= 0x10 && Type <= 0x14) return true;
+		}
+		return false;
+	}
+
 	UMaterialExpression* WireOutdoorGround(UMaterial* Material, UMaterialEditorOnlyData* Editor,
-		UMaterialExpression* Paint, UMaterialExpression* Roughness, UMaterialExpression* Specular)
+		UMaterialExpression* Paint, UMaterialExpression* Roughness, UMaterialExpression* Specular, bool bGroundStudy)
 	{
 		auto* Amount = NewObject<UMaterialExpressionScalarParameter>(Material);
 		Amount->ParameterName = TEXT("OutdoorGroundStudy");
@@ -625,6 +638,18 @@ namespace
 		Position->WorldPositionShaderOffset = WPT_ExcludeAllShaderOffsets;
 		auto* View = NewObject<UMaterialExpressionCameraVectorWS>(Material);
 		auto* Clock = NewObject<UMaterialExpressionTime>(Material);
+		TArray<UMaterialExpressionVectorParameter*, TInlineAllocator<4>> WaterContacts;
+		if (ACEOutdoorStudy::IsWaterDepthStudy())
+		{
+			for (const TCHAR* Name : ACEOutdoorStudy::FootstepParameters)
+			{
+				auto* Contact = NewObject<UMaterialExpressionVectorParameter>(Material);
+				Contact->ParameterName = Name;
+				Contact->DefaultValue = FLinearColor::Transparent;
+				Editor->ExpressionCollection.AddExpression(Contact);
+				WaterContacts.Add(Contact);
+			}
+		}
 		UMaterialExpression* Normal = Editor->Normal.Expression;
 		if (!Normal)
 		{
@@ -633,7 +658,7 @@ namespace
 		}
 		for (auto* Expression : TArray<UMaterialExpression*>{Amount, Soil, Substrate, Types, Weights, UV, Position, View, Clock})
 			Editor->ExpressionCollection.AddExpression(Expression);
-		auto Make = [&](ECustomMaterialOutputType Type, const TCHAR* Code)
+		auto Make = [&](ECustomMaterialOutputType Type, const TCHAR* Code, bool bWaterMotion = false)
 		{
 			auto* Node = NewObject<UMaterialExpressionCustom>(Material);
 			Node->OutputType = Type;
@@ -649,23 +674,38 @@ namespace
 				Pin.Input.Connect(Entry.Value == Types ? 5 : 0, Entry.Value);
 			}
 			Node->Code = TEXT("float4 W=Texture2DSample(Control,ControlSampler,UV); float2 Depth=float2(0,0); ");
+			Node->Code += bGroundStudy ? TEXT("float GroundAmount=Amount; ") : TEXT("float GroundAmount=0.; ");
+			if (bWaterMotion)
+			{
+				for (int32 Index = 0; Index < UE_ARRAY_COUNT(ACEOutdoorStudy::FootstepParameters); ++Index)
+				{
+					const TCHAR* Name = ACEOutdoorStudy::FootstepParameters[Index];
+					if (WaterContacts.IsValidIndex(Index))
+					{
+						auto& Pin = Node->Inputs.AddDefaulted_GetRef();
+						Pin.InputName = Name;
+						Pin.Input.Connect(5, WaterContacts[Index]);
+					}
+					else Node->Code += FString::Printf(TEXT("float4 %s=0; "), Name);
+				}
+			}
 			Node->Code += Code;
 			Editor->ExpressionCollection.AddExpression(Node);
 			return Node;
 		};
 		Material->bTangentSpaceNormal = false;
 		Editor->Normal.Connect(0, Make(CMOT_Float3,
-			TEXT("float3 Bed=ACEOutdoorGroundNormal(P,N,V,W,Types,Amount,Soil,Substrate); ")
-			TEXT("return ACEOutdoorWaterNormal(Bed,P,Clock,W,Types,Amount,Depth);")));
+			TEXT("float3 Bed=ACEOutdoorGroundNormal(P,N,V,W,Types,GroundAmount,Soil,Substrate); ")
+			TEXT("return ACEOutdoorWaterNormal(Bed,P,Clock,W,Types,Amount,Depth,WaterFootstep0,WaterFootstep1,WaterFootstep2,WaterFootstep3);"), true));
 		Editor->Roughness.Connect(0, Make(CMOT_Float1,
-			TEXT("float2 Ground=ACEOutdoorGroundSurface(float2(Rough,Spec),W,Types,Amount); ")
+			TEXT("float2 Ground=ACEOutdoorGroundSurface(float2(Rough,Spec),W,Types,GroundAmount); ")
 			TEXT("return ACEOutdoorWaterSurface(Ground,W,Types,Amount,Depth).x;")));
 		Editor->Specular.Connect(0, Make(CMOT_Float1,
-			TEXT("float2 Ground=ACEOutdoorGroundSurface(float2(Rough,Spec),W,Types,Amount); ")
+			TEXT("float2 Ground=ACEOutdoorGroundSurface(float2(Rough,Spec),W,Types,GroundAmount); ")
 			TEXT("return ACEOutdoorWaterSurface(Ground,W,Types,Amount,Depth).y;")));
 		return Make(CMOT_Float3,
-			TEXT("float3 Ground=ACEOutdoorGroundColor(Paint,P,N,V,W,Types,Amount,Soil,Substrate); ")
-			TEXT("return ACEOutdoorWaterColor(Ground,P,V,Clock,W,Types,Amount,Depth);"));
+			TEXT("float3 Ground=ACEOutdoorGroundColor(Paint,P,N,V,W,Types,GroundAmount,Soil,Substrate); ")
+			TEXT("return ACEOutdoorWaterColor(Ground,P,V,Clock,W,Types,Amount,Depth,WaterFootstep0,WaterFootstep1,WaterFootstep2,WaterFootstep3);"), true);
 	}
 #endif
 		void WireRetailDistanceFog(UMaterial* Mat, UMaterialEditorOnlyData* EditorOnly,
@@ -822,10 +862,11 @@ namespace
 		// (opaque day-dome → translucent × A=0 → black sky).
 		const bool bLegionsSky=Kind==EACEAceMaterialKind::LegionsSkyAlpha || Kind==EACEAceMaterialKind::LegionsSkyAdd;
 		const bool bArmor = Kind == EACEAceMaterialKind::FacilityArmor;
-		const bool bFacilityStudy = bArmor || Kind == EACEAceMaterialKind::FacilityStone || Kind == EACEAceMaterialKind::FacilityWood;
+		const bool bFacilityPilot = Kind == EACEAceMaterialKind::FacilityPilotStone || Kind == EACEAceMaterialKind::FacilityPilotWood;
+		const bool bFacilityStudy = bArmor || bFacilityPilot || Kind == EACEAceMaterialKind::FacilityStone || Kind == EACEAceMaterialKind::FacilityWood;
 		if (bFacilityStudy)
 		{
-			bStaticVertexLighting = Kind == EACEAceMaterialKind::FacilityStone;
+			bStaticVertexLighting = Kind == EACEAceMaterialKind::FacilityStone || Kind == EACEAceMaterialKind::FacilityPilotStone;
 			bWorldLit = true;
 			Kind = EACEAceMaterialKind::Opaque;
 		}
@@ -1677,6 +1718,34 @@ namespace
 				Sample->Coordinates.Expression = Parallax;
 			}
 			UMaterialExpressionCustom* PavingJoint = nullptr;
+			UMaterialExpressionCustom* PilotResponse = nullptr;
+			if (bFacilityPilot)
+			{
+				auto* Broad = NewObject<UMaterialExpressionTextureSampleParameter2D>(Mat);
+				Broad->ParameterName = Sample->ParameterName;
+				Broad->Texture = Sample->Texture;
+				Broad->SamplerType = Sample->SamplerType;
+				Broad->Coordinates = Sample->Coordinates;
+				Broad->MipValueMode = TMVM_MipBias;
+				Broad->ConstMipValue = 2;
+				EditorOnly->ExpressionCollection.AddExpression(Broad);
+
+				PilotResponse = NewObject<UMaterialExpressionCustom>(Mat);
+				PilotResponse->OutputType = CMOT_Float4;
+				for (const auto& Pin : {TPair<const TCHAR*, UMaterialExpression*>(TEXT("Fine"), Sample),
+					{TEXT("Broad"), Broad}, {TEXT("Profile"), Scalar(TEXT("FacilityMaterialPilotProfile"), 0.f)}})
+				{
+					auto& Input = PilotResponse->Inputs.AddDefaulted_GetRef();
+					Input.InputName = Pin.Key;
+					Input.Input.Expression = Pin.Value;
+				}
+				auto& UV = PilotResponse->Inputs.AddDefaulted_GetRef();
+				UV.InputName = TEXT("UV");
+				UV.Input = Sample->Coordinates;
+				PilotResponse->IncludeFilePaths.Add(TEXT("/ACERetail/FacilityMaterialPilot.ush"));
+				PilotResponse->Code = TEXT("return ACEFacilityPilotSurface(UV, Fine.rgb, Broad.rgb, Profile);");
+				EditorOnly->ExpressionCollection.AddExpression(PilotResponse);
+			}
 			if (bStaticVertexLighting)
 			{
 				PavingJoint = NewObject<UMaterialExpressionCustom>(Mat);
@@ -1764,6 +1833,12 @@ namespace
 				Bump->Inputs.Add(Joint);
 				Bump->Code += TEXT("H-=1.5*Joint;\n");
 			}
+			if (PilotResponse)
+			{
+				auto& Pilot = Bump->Inputs.AddDefaulted_GetRef();
+				Pilot.InputName = TEXT("Pilot"); Pilot.Input.Expression = PilotResponse;
+				Bump->Code += TEXT("H=lerp(H,Pilot.x,Pilot.w);\n");
+			}
 			Bump->Code += TEXT("float3 S=(A*ddx(H)+B*ddy(H))*Strength*sign(D)/max(abs(D),1e-7);\n");
 			Bump->Code += bArmor ? TEXT("return normalize(N-S/max(1.0,length(S)/0.60));") : TEXT("return normalize(N-S/max(1.0,length(S)/0.85));");
 			EditorOnly->ExpressionCollection.AddExpression(Bump);
@@ -1785,6 +1860,22 @@ namespace
 					TEXT("if (Profile==3) return lerp(.87,.64,ACEShellMask(Paint.rgb)); return BaseRoughness;");
 				EditorOnly->ExpressionCollection.AddExpression(Finish);
 				EditorOnly->Roughness.Expression = Finish;
+			}
+			if (PilotResponse)
+			{
+				auto BlendResponse = [&](UMaterialExpression* Base, const TCHAR* Code)
+				{
+					auto* Response = NewObject<UMaterialExpressionCustom>(Mat);
+					Response->OutputType = CMOT_Float1;
+					FCustomInput Original; Original.InputName = TEXT("Original"); Original.Input.Expression = Base;
+					FCustomInput Pilot; Pilot.InputName = TEXT("Pilot"); Pilot.Input.Expression = PilotResponse;
+					Response->Inputs = {Original, Pilot};
+					Response->Code = Code;
+					EditorOnly->ExpressionCollection.AddExpression(Response);
+					return Response;
+				};
+				EditorOnly->Roughness.Expression = BlendResponse(EditorOnly->Roughness.Expression,
+					TEXT("return lerp(Original,Pilot.y,Pilot.w);"));
 			}
 			if (bArmor)
 			{
@@ -1875,6 +1966,17 @@ namespace
 						TEXT("if (Profile==1) factor*=1-.25*ACEBookcaseRecess(SurfaceUV,Fine.rgb); ")
 						TEXT("if (Profile==2) factor=lerp(1,factor,ACEGildingMask(Fine.rgb)); ")
 						TEXT("if (Profile==3) factor*=1+.30*ACEShellMask(Fine.rgb); return factor;");
+				}
+				if (PilotResponse)
+				{
+					auto* PilotContrast = NewObject<UMaterialExpressionCustom>(Mat);
+					PilotContrast->OutputType = CMOT_Float1;
+					FCustomInput Original; Original.InputName = TEXT("Original"); Original.Input.Expression = Contrast;
+					FCustomInput Pilot; Pilot.InputName = TEXT("Pilot"); Pilot.Input.Expression = PilotResponse;
+					PilotContrast->Inputs = {Original, Pilot};
+					PilotContrast->Code = TEXT("return lerp(Original,Pilot.z,Pilot.w);");
+					EditorOnly->ExpressionCollection.AddExpression(Contrast);
+					Contrast = PilotContrast;
 				}
 				EditorOnly->ExpressionCollection.AddExpression(Contrast);
 				auto WithContrast = [&](UMaterialExpression* RGB)
@@ -1973,10 +2075,16 @@ void UACEDatSubsystem::SetFarSceneryFadeRadius(UWorld* World, float RadiusCm, bo
 				Instance->SetVectorParameterValue(TEXT("FarSceneryLimits"), FLinearColor(FMath::Max(RadiusCm, 0.f), bEnabled ? 1.f : 0.f, Anchor.X, Anchor.Y));
 }
 
-static UMaterial* FacilityMaterialParent(UACEDatSubsystem::EFacilitySurface Surface, bool bTwoSided)
+static UMaterial* FacilityMaterialParent(UACEDatSubsystem::EFacilitySurface Surface, bool bTwoSided, bool bPilot = false)
 {
 	using F = UACEDatSubsystem::EFacilitySurface;
 	const bool bStone = Surface == F::Stone, bArmor = Surface == F::Armor;
+	if (bPilot)
+	{
+		const FString Name = FString::Printf(TEXT("M_ACEFacilityPilot_%s_%d"), bStone ? TEXT("Stone") : TEXT("Wood"), int(bTwoSided));
+		return CreateAceOverlayMaterial(*Name, bStone ? EACEAceMaterialKind::FacilityPilotStone : EACEAceMaterialKind::FacilityPilotWood,
+			false, false, false, false, bTwoSided);
+	}
 	const FString Name = FString::Printf(TEXT("M_ACEFacilityLight_%s_%d"), bArmor ? TEXT("Armor") : bStone ? TEXT("Stone") : TEXT("Wood"), int(bTwoSided));
 	return CreateAceOverlayMaterial(*Name, bArmor ? EACEAceMaterialKind::FacilityArmor : bStone ? EACEAceMaterialKind::FacilityStone : EACEAceMaterialKind::FacilityWood,
 		false, false, false, false, bTwoSided);
@@ -2142,24 +2250,24 @@ void UACEDatSubsystem::SampleFauxWaterFootsteps(const FVector& Feet, bool bGroun
 	const bool bDepthStudy = ACEOutdoorStudy::IsWaterDepthStudy();
 	const int32 Size = ACEOutdoorStudy::WaterMaskSize * (bDepthStudy ? 3 : 1);
 	UWorld* World = GetWorld();
-	if (!ACEOutdoorStudy::IsWaterStudy() || FauxWaterMask.Num() != Size * Size || !World)
+	if (!ACEOutdoorStudy::IsWaterStudy() || !World)
 		return;
 
-	const auto Region = ACEOutdoorStudy::Region(ACEOutdoorStudy::WaterBlock());
-	const double Width = bDepthStudy ? 57600. : 19200.;
-	const FVector2D UV((Region.R - Feet.X) / Width + .5, (Feet.Y - Region.G) / Width + .5);
 	auto IsWet = [&]
 	{
+		if (FauxWaterMask.Num() != Size * Size) return false;
+		const auto Region = ACEOutdoorStudy::Region(ACEOutdoorStudy::WaterBlock());
+		constexpr double Width = 19200.;
+		const FVector2D UV((Region.R - Feet.X) / Width + .5, (Feet.Y - Region.G) / Width + .5);
 		if (UV.X < 0. || UV.X >= 1. || UV.Y < 0. || UV.Y >= 1.) return false;
 		const double X = FMath::Clamp(UV.X * Size - .5, 0., double(Size - 1));
 		const double Y = FMath::Clamp(UV.Y * Size - .5, 0., double(Size - 1));
 		const int32 X0 = FMath::FloorToInt(X), Y0 = FMath::FloorToInt(Y);
 		const int32 X1 = FMath::Min(X0 + 1, Size - 1), Y1 = FMath::Min(Y0 + 1, Size - 1);
 		return FMath::BiLerp(double(FauxWaterMask[Y0 * Size + X0]), double(FauxWaterMask[Y0 * Size + X1]),
-			double(FauxWaterMask[Y1 * Size + X0]), double(FauxWaterMask[Y1 * Size + X1]), X - X0, Y - Y0) <
-			(bDepthStudy ? 56. : 42.);
+			double(FauxWaterMask[Y1 * Size + X0]), double(FauxWaterMask[Y1 * Size + X1]), X - X0, Y - Y0) < 42.;
 	};
-	if (!bGrounded || !IsWet())
+	if (!bGrounded || (!bDepthStudy && !IsWet()))
 	{
 		bHasWaterSample = false;
 		return;
@@ -2181,17 +2289,39 @@ void UACEDatSubsystem::SampleFauxWaterFootsteps(const FVector& Feet, bool bGroun
 		LastWaterStep = Feet;
 		return;
 	}
-	const float SurfaceAboveFeet = bDepthStudy
-		? GetOutdoorWaterDepthCm(Feet.X, Feet.Y, 100.f) : 0.f;
-	if (bDepthStudy && SurfaceAboveFeet <= 0.f) return;
-	const bool bWadingWake = SurfaceAboveFeet >= 40.f;
 	const FVector Travel = Feet - LastWaterStep;
 	const double Interval = Now - LastWaterStepTime;
+	if (Travel.SizeSquared2D() < FMath::Square(30.) || Interval < .10) return;
+
+	float WaterDepth = 0.f;
+	double SurfaceZ = Feet.Z;
+	if (bDepthStudy)
+	{
+		// Movement samples only the landblock already loaded under the player.
+		constexpr float Scale = 100.f;
+		constexpr float Span = FACELandblockMeshBuilder::LandblockSize;
+		const FVector2D Global(-Feet.X / Scale, Feet.Y / Scale);
+		const int32 X = FMath::FloorToInt(Global.X / Span), Y = FMath::FloorToInt(Global.Y / Span);
+		const auto* Land = X >= 0 && X < 256 && Y >= 0 && Y < 256 ?
+			FindLandblockMesh((uint32(X) << 24) | (uint32(Y) << 16)) : nullptr;
+		const FVector2D Local = Global - FVector2D(X * Span, Y * Span);
+		float SurfaceAc = 0.f;
+		if (Land && Land->bHasTerrain)
+			WaterDepth = FACELandblockMeshBuilder::GetWaterDepthAc(*Land, Local.X, Local.Y) * Scale;
+		if (WaterDepth <= 0.f || !FACELandblockMeshBuilder::SampleHeightAc(*Land, Local.X, Local.Y, SurfaceAc) ||
+			FMath::Abs(Feet.Z - (SurfaceAc * Scale - WaterDepth)) > 32.)
+		{
+			LastWaterStep = Feet;
+			return;
+		}
+		SurfaceZ = SurfaceAc * Scale;
+	}
+	const bool bWadingWake = WaterDepth >= 40.f;
 	if (Travel.SizeSquared2D() < FMath::Square(bWadingWake ? 30. : 68.) || Interval < (bWadingWake ? .10 : .23))
 		return;
 
 	LastWaterStep = Feet;
-	const FVector Surface(Feet.X, Feet.Y, Feet.Z + SurfaceAboveFeet);
+	const FVector Surface(Feet.X, Feet.Y, SurfaceZ);
 	FHitResult Ground;
 	FCollisionQueryParams Query(SCENE_QUERY_STAT(FauxWaterFootstep), true, Walker);
 	if (!World->LineTraceSingleByChannel(Ground, Surface + FVector(0., 0., 16.),
@@ -2215,8 +2345,11 @@ void UACEDatSubsystem::SampleFauxWaterFootsteps(const FVector& Feet, bool bGroun
 	NextWaterStep = (NextWaterStep + 1) % Count;
 	LastWaterStepTime = Now;
 	for (const auto& Pair : LandMaterialCache)
+	{
+		if (bDepthStudy && !IsWaterContactPalette(Pair.Key)) continue;
 		if (auto* MID = Pair.Value.Get())
 			MID->SetVectorParameterValue(Parameter, Stage);
+	}
 }
 #endif
 
@@ -3174,8 +3307,8 @@ UMaterialInterface* UACEDatSubsystem::EnsureAceLandMaterialBase()
 	LandBaseMul->A.OutputIndex = 0;
 	LandBaseMul->B.Expression = LandLitFrac;
 	UMaterialExpression* LandColor = Sample;
-	if (bGroundStudy)
-		LandColor = WireOutdoorGround(Mat, EditorOnly, LandColor, Rough, Spec);
+	if (bGroundStudy || ACEOutdoorStudy::IsWaterDepthStudy())
+		LandColor = WireOutdoorGround(Mat, EditorOnly, LandColor, Rough, Spec, bGroundStudy);
 	if (bOutdoorStudy)
 	{
 		const bool bDepthStudy = ACEOutdoorStudy::IsWaterDepthStudy();
@@ -5357,13 +5490,14 @@ UMaterialInterface* UACEDatSubsystem::GetUniformInteriorMaterial(UMaterialInterf
 	return Material;
 }
 
-UMaterialInstanceDynamic* UACEDatSubsystem::CreateFacilityLightMaterial(UMaterialInterface* Source, EFacilitySurface Surface, UObject* Outer)
+static UMaterialInstanceDynamic* CreateFacilityLightMaterialInternal(UMaterialInterface* Source,
+	UACEDatSubsystem::EFacilitySurface Surface, UObject* Outer, bool bPilot)
 {
 	if (!Source || Source->GetBlendMode() != BLEND_Opaque) return nullptr;
 	UTexture* Artwork = nullptr;
 	if (!Source->GetTextureParameterValue(TEXT("ACETexture"), Artwork) || !Artwork) return nullptr;
-	const bool bArmor = Surface == EFacilitySurface::Armor;
-	auto* Parent = FacilityMaterialParent(Surface,Source->IsTwoSided());
+	const bool bArmor = Surface == UACEDatSubsystem::EFacilitySurface::Armor;
+	auto* Parent = FacilityMaterialParent(Surface, Source->IsTwoSided(), bPilot);
 	if (!Parent) return nullptr;
 	auto* Material = UMaterialInstanceDynamic::Create(Parent, Outer);
 	Material->CopyMaterialUniformParameters(Source);
@@ -5374,6 +5508,17 @@ UMaterialInstanceDynamic* UACEDatSubsystem::CreateFacilityLightMaterial(UMateria
 		Material->SetScalarParameterValue(TEXT("FacilitySpecular"), .24f);
 	}
 	return Material;
+}
+
+UMaterialInstanceDynamic* UACEDatSubsystem::CreateFacilityLightMaterial(UMaterialInterface* Source, EFacilitySurface Surface, UObject* Outer)
+{
+	return CreateFacilityLightMaterialInternal(Source, Surface, Outer, false);
+}
+
+UMaterialInstanceDynamic* ACEFacilityMaterialPilot::CreateMaterial(UACEDatSubsystem& Dat, UMaterialInterface* Source, bool bStone)
+{
+	using Surface = UACEDatSubsystem::EFacilitySurface;
+	return CreateFacilityLightMaterialInternal(Source, bStone ? Surface::Stone : Surface::Wood, &Dat, true);
 }
 
 UMaterialInterface* UACEDatSubsystem::GetDungeonObjectMaterial(UMaterialInterface* Source)
@@ -5450,7 +5595,8 @@ UMaterialInterface* UACEDatSubsystem::GetOrCreateLandMaterial(uint32 PCode, cons
 	MID->SetTextureParameterValue(TEXT("ACETexture"), Tex);
 	MID->SetScalarParameterValue(TEXT("LandDepthBias"), 0.f);
 #if WITH_EDITOR
-	if (ACEOutdoorStudy::IsGroundStudy() && LandBuilder)
+	if (LandBuilder && (ACEOutdoorStudy::IsGroundStudy() ||
+		(ACEOutdoorStudy::IsWaterDepthStudy() && IsWaterContactPalette(PCode))))
 	{
 		constexpr int32 Size = 64;
 		TArray<FColor> Weights;
@@ -5474,8 +5620,9 @@ UMaterialInterface* UACEDatSubsystem::GetOrCreateLandMaterial(uint32 PCode, cons
 			}
 		}
 	}
-	for (int32 Step = 0; Step < WaterSteps.Num(); ++Step)
-		MID->SetVectorParameterValue(FName(ACEOutdoorStudy::FootstepParameters[Step]), WaterSteps[Step]);
+	if (!ACEOutdoorStudy::IsWaterDepthStudy() || IsWaterContactPalette(PCode))
+		for (int32 Step = 0; Step < WaterSteps.Num(); ++Step)
+			MID->SetVectorParameterValue(FName(ACEOutdoorStudy::FootstepParameters[Step]), WaterSteps[Step]);
 #endif
 	ApplyDistanceFogToMid(MID);
 	ApplyOutdoorPortalLandClipToMid(MID);
@@ -10024,8 +10171,9 @@ bool UACEDatSubsystem::EnsureSpellTableLoaded()
 		Entry.Power = Cur.ReadU32(bOk);
 		Cur.ReadF32(bOk);
 		Entry.FormulaVersion = Cur.ReadU32(bOk);
-		Cur.ReadF32(bOk);
+		Entry.SpellSpeed = Cur.ReadF32(bOk);
 		const uint32 MetaSpellType = Cur.ReadU32(bOk);
+		Entry.MetaSpellType = MetaSpellType;
 		Entry.bProjectile = MetaSpellType == 2 || MetaSpellType == 10 || MetaSpellType == 15;
 		Cur.ReadU32(bOk);
 		if (MetaSpellType == 1u || MetaSpellType == 12u) // Enchantment / FellowEnchantment
@@ -10038,26 +10186,35 @@ bool UACEDatSubsystem::EnsureSpellTableLoaded()
 		}
 		else if (MetaSpellType == 7u) // PortalSummon
 		{
-			double PortalLifetime = 0.0;
-			bOk = bOk && Cur.Read(PortalLifetime);
+			bOk = bOk && Cur.Read(Entry.PortalLifetime);
 		}
 		uint32 Formula[8];
 		for (auto& Component : Formula) Component = Cur.ReadU32(bOk);
 		// CompositeSpellIcon uses the formula's first component, not spell
 		// difficulty (item and special spells can have unrelated difficulty).
-		auto FormulaHash = [](const FString& Text)
+		auto FormulaHash = [](const FString& Text, bool bDecal)
 		{
 			uint32 Hash = 0;
 			// ReadObfuscatedString preserves each decoded DAT byte as a TCHAR.
 			for (TCHAR C : Text)
 			{
-				Hash = (Hash << 4) + static_cast<int8>(static_cast<uint8>(C));
+				const uint8 Byte = static_cast<uint8>(C);
+				Hash = (Hash << 4) + (bDecal ? int32(Byte) : int32(static_cast<int8>(Byte)));
 				const uint32 High = Hash & 0xF0000000u;
 				if (High) Hash = (Hash ^ (High >> 24)) & 0x0FFFFFFFu;
 			}
 			return Hash;
 		};
-		const uint32 FormulaKey = FormulaHash(Entry.Name) % 0x12107680u + FormulaHash(Entry.Description) % 0xBEADCF45u;
+		auto KeyFor = [&](bool bDecal)
+		{
+			return FormulaHash(Entry.Name, bDecal) % 0x12107680u + FormulaHash(Entry.Description, bDecal) % 0xBEADCF45u;
+		};
+		const uint32 FormulaKey = KeyFor(false);
+		const uint32 DecalKey = KeyFor(true);
+		// Decal's SpellComponentIDs.Add visits all eight slots and exposes the signed difference.
+		for (uint32 Component : Formula)
+			if (Component && Component != DecalKey)
+				Entry.DecalComponentIds.Add(static_cast<int32>(Component - DecalKey));
 		for (auto& Component : Formula)
 			if (Component) { Component -= FormulaKey; if (Component > 198) Component &= 0xFF; }
 		for (uint32 Component : Formula) { if (!Component) break; Entry.Formula.Add(Component); }
@@ -10077,8 +10234,8 @@ bool UACEDatSubsystem::EnsureSpellTableLoaded()
 				|| (Talisman >= 0x3C && Talisman <= 0x3E) || Talisman == 0xBE ? 16u
 				: Talisman == 0x39 ? 560015u : Talisman == 0x3B ? 268500992u : 0u;
 		}
-		Cur.ReadU32(bOk); // CasterEffect
-		Cur.ReadU32(bOk); // TargetEffect
+		Entry.CasterEffect = Cur.ReadU32(bOk);
+		Entry.TargetEffect = Cur.ReadU32(bOk);
 		Cur.ReadU32(bOk); // FizzleEffect
 		{
 			double RecoveryInterval = 0.0;
@@ -10119,6 +10276,40 @@ bool UACEDatSubsystem::IsPluginSingleTargetOffensiveSpell(uint32 SpellId)
         && !E->Formula.IsEmpty() && E->Formula[0]!=110;
 }
 
+bool UACEDatSubsystem::TryGetDecalSpellMetadata(uint32 SpellId, uint32& Generation, float& Speed, uint32& Type, uint32& TargetMask, double& Duration)
+{
+	EnsureSpellTableLoaded();
+	const auto* Spell = SpellInfoCache.Find(SpellId);
+	if (!Spell) return false;
+	Generation = Spell->FormulaVersion;
+	Speed = Spell->SpellSpeed;
+	Type = Spell->MetaSpellType;
+	TargetMask = Spell->NonComponentTargetType;
+	Duration = Type == 7 ? Spell->PortalLifetime : (Type == 1 || Type == 12 ? Spell->Duration : -1.0);
+	return true;
+}
+
+bool UACEDatSubsystem::TryGetSpellCosts(uint32 SpellId, uint32& OutBaseMana, TArray<int32>& OutFormula)
+{
+	EnsureSpellTableLoaded();
+	OutBaseMana = 0;
+	OutFormula.Reset();
+	const auto* Spell = SpellInfoCache.Find(SpellId);
+	if (!Spell) return false;
+	OutBaseMana = Spell->BaseMana;
+	OutFormula = Spell->DecalComponentIds;
+	return true;
+}
+
+bool UACEDatSubsystem::TryGetSpellEffects(uint32 SpellId, uint32& OutCasterEffect, uint32& OutTargetEffect)
+{
+	EnsureSpellTableLoaded();
+	const auto* Spell = SpellInfoCache.Find(SpellId);
+	OutCasterEffect = Spell ? Spell->CasterEffect : 0;
+	OutTargetEffect = Spell ? Spell->TargetEffect : 0;
+	return Spell != nullptr;
+}
+
 bool UACEDatSubsystem::TryGetSpellInfo(uint32 SpellId, FString& OutName, uint32& OutIconDid)
 {
 	OutName.Reset();
@@ -10149,13 +10340,18 @@ bool UACEDatSubsystem::TryGetSpellDescription(uint32 SpellId, FString& OutDescri
     return false;
 }
 
+const TCHAR* UACEDatSubsystem::SpellSchoolName(uint32 School)
+{
+	static const TCHAR* Schools[] = {TEXT("Unknown"), TEXT("War Magic"), TEXT("Life Magic"), TEXT("Item Enchantment"), TEXT("Creature Enchantment"), TEXT("Void Magic")};
+	return School < UE_ARRAY_COUNT(Schools) ? Schools[School] : Schools[0];
+}
+
 bool UACEDatSubsystem::TryGetSpellExamination(uint32 SpellId, FString& OutDetails)
 {
 	OutDetails.Reset(); EnsureSpellTableLoaded();
 	const auto* Spell = SpellInfoCache.Find(SpellId);
 	if (!Spell) return false;
-	static const TCHAR* Schools[] = {TEXT("Unknown"), TEXT("War Magic"), TEXT("Life Magic"), TEXT("Item Enchantment"), TEXT("Creature Enchantment"), TEXT("Void Magic")};
-	OutDetails = FString::Printf(TEXT("%s\nDifficulty: %u\nBase mana: %u"), Schools[FMath::Min(Spell->School, 5u)], Spell->Power, Spell->BaseMana);
+	OutDetails = FString::Printf(TEXT("%s\nDifficulty: %u\nBase mana: %u"), SpellSchoolName(Spell->School), Spell->Power, Spell->BaseMana);
 	if (Spell->Bitfield & 8u) OutDetails += TEXT("\nTarget: Self");
 	else if (Spell->BaseRange > 0.f) OutDetails += FString::Printf(TEXT("\nRange: %.1f m + %.3f m per skill point"), Spell->BaseRange, Spell->RangeMod);
 	if (Spell->Duration > 0.0) OutDetails += FString::Printf(TEXT("\nBase duration: %.0f seconds"), Spell->Duration);
@@ -10331,11 +10527,11 @@ bool UACEDatSubsystem::EnsureSpellComponentTableLoaded()
 		Info.Category = Cur.ReadU32(bOk);
 		Info.IconDid = Cur.ReadU32(bOk);
 		Info.Type = Cur.ReadU32(bOk);
-		Cur.ReadU32(bOk); // Gesture
-		Cur.ReadF32(bOk); // Time
-		Cur.ReadObfuscatedString(bOk); // spell word Text
+		Info.GestureId = Cur.ReadU32(bOk);
+		Info.GestureSpeed = Cur.ReadF32(bOk);
+		Info.Word = Cur.ReadObfuscatedString(bOk);
 		Cur.AlignBoundary();
-		Cur.ReadF32(bOk); // CDM
+		Info.BurnRate = Cur.ReadF32(bOk);
 		if (!bOk)
 		{
 			break;
@@ -10354,6 +10550,8 @@ bool UACEDatSubsystem::EnsureSpellComponentTableLoaded()
 		}
 		return A.Name < B.Name;
 	});
+	for (int32 Index = 0; Index < SpellComponentCache.Num(); ++Index)
+		SpellComponentIndices.Add(SpellComponentCache[Index].ComponentId, Index);
 	UE_LOG(LogTemp, Log, TEXT("ACEDat: SpellComponentTable loaded (%d components, %d mapped wcids)"),
 		SpellComponentCache.Num(), ComponentToWcid.Num());
 	return SpellComponentCache.Num() > 0;
@@ -10363,6 +10561,13 @@ const TArray<FACESpellComponentInfo>& UACEDatSubsystem::GetSpellComponents()
 {
 	EnsureSpellComponentTableLoaded();
 	return SpellComponentCache;
+}
+
+const FACESpellComponentInfo* UACEDatSubsystem::FindSpellComponent(uint32 ComponentId)
+{
+	EnsureSpellComponentTableLoaded();
+	const int32* Index = SpellComponentIndices.Find(ComponentId);
+	return Index ? &SpellComponentCache[*Index] : nullptr;
 }
 
 bool UACEDatSubsystem::EnsureContractTableLoaded()

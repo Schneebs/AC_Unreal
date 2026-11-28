@@ -112,6 +112,8 @@ private:
 		FVector2D Position = FVector2D::ZeroVector;
 		double Heading = 0.;
 		double Time = -1.;
+		int32 Passes = 1;
+		double RecoveryDeadline() const { return Time + 4.4 + 5.5 * (Passes - 1); }
 	};
-	FStep Steps[8];
+	FStep Steps[16];
 };
