@@ -2,6 +2,7 @@
 #include "ACEOutdoorStudy.h"
 #include "ACEOutdoorVegetation.h"
 #include "ACEDatSubsystem.h"
+#include "ACEOutdoorBoulders.h"
 #include "ACEFacilityFurniture.h"
 #include "ACERuntimeOptions.h"
 #include "ACEClientSubsystem.h"
@@ -1042,7 +1043,8 @@ void AACELandblockActor::RefreshMatchingScenery()
 	if (!Dat) return;
 	for (const auto& Pair : SceneryHisms)
 	{
-		if (Pair.Value && ACEFurniture::IsEligible(uint32(Pair.Key >> 32)))
+		const uint32 Setup = uint32(Pair.Key >> 32);
+		if (Pair.Value && (ACEFurniture::IsEligible(Setup) || ACEOutdoorBoulders::IsBoulder(Setup)))
 			RefreshMatchingSceneryBatch(*Dat, Pair.Key, *Pair.Value);
 	}
 }
@@ -1050,13 +1052,15 @@ void AACELandblockActor::RefreshMatchingScenery()
 void AACELandblockActor::RefreshMatchingSceneryBatch(
 	UACEDatSubsystem& Dat, uint64 MeshKey, UInstancedStaticMeshComponent& Stock)
 {
-	const bool bEnabled = ACERuntimeOptions::EnhancedMatchingAssets();
-	auto* Visual = MatchingSceneryVisuals.FindRef(MeshKey).Get();
 	const uint32 Setup = uint32(MeshKey >> 32);
+	const bool bBoulder = ACEOutdoorBoulders::IsBoulder(Setup);
+	const bool bEnabled = bBoulder ? ACEOutdoorBoulders::IsEnabled() : ACERuntimeOptions::EnhancedMatchingAssets();
+	auto* Visual = MatchingSceneryVisuals.FindRef(MeshKey).Get();
 	if (bEnabled && !Visual)
 	{
 		const int32 PlacementId = int32(MeshKey & 0x7FFFFFFFu);
-		Visual = ACEFurniture::CreateVisual(Dat, Stock, WorldScale, Setup, PlacementId);
+		Visual = bBoulder ? ACEOutdoorBoulders::CreateVisual(Dat, Stock, WorldScale, Setup, PlacementId) :
+			ACEFurniture::CreateVisual(Dat, Stock, WorldScale, Setup, PlacementId);
 		if (Visual)
 		{
 			// Keep the outdoor shadow budget and collision on the authored batch.
@@ -1064,7 +1068,7 @@ void AACELandblockActor::RefreshMatchingSceneryBatch(
 			Visual->SetHiddenInGame(Stock.bHiddenInGame);
 			Visual->bNeverDistanceCull = Stock.bNeverDistanceCull;
 			Visual->SetCullDistances(Stock.InstanceStartCullDistance, Stock.InstanceEndCullDistance);
-			ACEFurniture::ApplyFinish(Dat, Stock, *Visual, Setup);
+			if (!bBoulder) ACEFurniture::ApplyFinish(Dat, Stock, *Visual, Setup);
 			Visual->RegisterComponent();
 			MatchingSceneryVisuals.Add(MeshKey, Visual);
 		}
@@ -1532,7 +1536,8 @@ bool AACELandblockActor::TrySpawnOneScenery(UACEDatSubsystem* Dat, const FPendin
 			if (ACEOutdoorStudy::RefinesTree(Item.ModelId, LandblockId))
 				ACEOutdoorVegetation::AddTreeBranches(*this, Item.ModelId, RelXform);
 #endif
-			if (ACERuntimeOptions::EnhancedMatchingAssets() && ACEFurniture::IsEligible(Item.ModelId))
+			if ((ACERuntimeOptions::EnhancedMatchingAssets() && ACEFurniture::IsEligible(Item.ModelId)) ||
+				(ACEOutdoorBoulders::IsEnabled() && ACEOutdoorBoulders::IsBoulder(Item.ModelId)))
 				RefreshMatchingSceneryBatch(*Dat, SceneryMeshKey(Item.ModelId, PlacementId, bCollide), *Hism);
 			return true;
 		}

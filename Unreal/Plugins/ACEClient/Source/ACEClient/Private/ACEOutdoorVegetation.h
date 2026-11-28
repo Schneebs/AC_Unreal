@@ -62,17 +62,25 @@ public:
 	UACEOutdoorVegetationComponent();
 	void SetDat(UACEDatSubsystem& InDat);
 	void UpdateForView(const FVector& ViewerWorld, int32 CellBudget);
+	/** Takes a cell mesh built on a worker and uploaded by the shared budgeted queue. */
+	void AdoptCellMeshes(int32 Key, TArrayView<const TWeakObjectPtr<UProceduralMeshComponent>> Meshes,
+		bool bGrass, bool bDetailedGrass, bool bDetailedClover);
+	/** Drops a worker build the queue discarded, so the cell can be requested again. */
+	void ForgetCellBuild(int32 Key);
 
 protected:
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction) override;
+	virtual void OnUnregister() override;
 
 private:
 	struct FStreamedCell
 	{
-		TWeakObjectPtr<UProceduralMeshComponent> Mesh;
+		/** Streamed cells arrive in several pieces; synchronous builds use one mesh. */
+		TArray<TWeakObjectPtr<UProceduralMeshComponent>, TInlineAllocator<4>> Meshes;
 		bool bGrass = false;
 		bool bDetailedGrass = false;
 		bool bDetailedClover = false;
+		void DestroyMeshes();
 	};
 
 	UPROPERTY(Transient)
@@ -80,6 +88,8 @@ private:
 
 	TWeakObjectPtr<UACEDatSubsystem> Dat;
 	TMap<int32, FStreamedCell> Cells;
+	/** Cells with a worker build or upload outstanding. */
+	TSet<int32> InFlight;
 	TOptional<FVector> LastSettledView;
 	bool bBuiltRockBatch = false;
 };

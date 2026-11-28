@@ -7,6 +7,7 @@
 #include "ACEOutdoorStudy.h"
 #include "ACEVisualStyle.h"
 #include "Async/Async.h"
+#include "Containers/Ticker.h"
 #include "Engine/World.h"
 #include "Engine/Texture2D.h"
 #include "GameFramework/PlayerController.h"
@@ -64,7 +65,109 @@ namespace
 		TEXT("MeadowStep12"), TEXT("MeadowStep13"), TEXT("MeadowStep14"), TEXT("MeadowStep15") };
 	constexpr int32 InstantFootprintCount = 8;
 	uint64 LastCellAttemptFrame = MAX_uint64;
-	bool bGroundCoverBuildInFlight = false;
+	// Live Custom grass builds cells on worker threads. Two builds normally run
+	// at once; arrival after a teleport or login briefly allows more so the
+	// visible foreground fills with coarse cover first.
+	constexpr int32 GroundCoverBuildSlots = 2;
+	constexpr int32 ArrivalGroundCoverBuildSlots = 5;
+	constexpr double ArrivalFillSeconds = 4.;
+	constexpr double ArrivalJumpMeters = 30.;
+	constexpr double LookAheadSeconds = 1.6;
+	constexpr double LookAheadMaxMeters = 40.;
+	constexpr double TurnBufferMeters = 12.;
+	int32 GroundCoverBuildsInFlight = 0;
+
+	/** Viewer motion shared by every landblock's streamer, in AC meters. */
+	struct FGrassViewMotion
+	{
+		FVector Position = FVector::ZeroVector;
+		FVector Velocity = FVector::ZeroVector;
+		FVector Forward = FVector::ForwardVector;
+		double Time = -1.;
+		double ArrivalUntil = 0.;
+		uint64 Frame = MAX_uint64;
+		bool bWasInTransition = false;
+
+		bool IsArriving(double Now) const { return Now < ArrivalUntil; }
+		void Update(const FVector& CameraWorld, const FRotator& Rotation, float WorldScale, bool bInTransition, double Now)
+		{
+			if (Frame == GFrameCounter || WorldScale <= 0.f) return;
+			Frame = GFrameCounter;
+			const FVector Meters = CameraWorld / WorldScale;
+			Forward = Rotation.Vector().GetSafeNormal2D();
+			const double Seconds = Now - Time;
+			if (Time < 0. || bInTransition || bWasInTransition || Seconds > 2. ||
+				FVector::Dist2D(Meters, Position) > ArrivalJumpMeters)
+			{
+				// First view, a teleport or the end of a portal transition.
+				Velocity = FVector::ZeroVector;
+				ArrivalUntil = Now + ArrivalFillSeconds;
+			}
+			else if (Seconds > 1.e-3)
+			{
+				const FVector Sample = (Meters - Position) / Seconds;
+				Velocity = FMath::Lerp(Velocity, FVector(Sample.X, Sample.Y, 0.), FMath::Min(1., Seconds * 6.));
+			}
+			Position = Meters;
+			Time = Now;
+			bWasInTransition = bInTransition;
+		}
+	} GrassViewMotion;
+
+	/** Each landblock bids its best waiting cell; only the best bid world-wide may start a build. */
+	struct FGrassBid
+	{
+		const void* Owner = nullptr;
+		double Score = 0.;
+		double Time = 0.;
+	};
+	TArray<FGrassBid, TInlineAllocator<32>> GrassBids;
+
+	bool PlaceGrassBid(const void* Owner, double Score, double Now)
+	{
+		bool bBest = true;
+		bool bFound = false;
+		for (int32 Index = GrassBids.Num() - 1; Index >= 0; --Index)
+		{
+			FGrassBid& Bid = GrassBids[Index];
+			if (Bid.Owner == Owner)
+			{
+				Bid.Score = Score;
+				Bid.Time = Now;
+				bFound = true;
+				continue;
+			}
+			// Components tick every 50 ms; an older bid belongs to one that stopped streaming.
+			if (Now - Bid.Time > .25)
+			{
+				GrassBids.RemoveAtSwap(Index);
+				continue;
+			}
+			bBest &= Score <= Bid.Score;
+		}
+		if (!bFound) GrassBids.Add({Owner, Score, Now});
+		return bBest;
+	}
+
+	void ClearGrassBid(const void* Owner)
+	{
+		GrassBids.RemoveAllSwap([Owner](const FGrassBid& Bid) { return Bid.Owner == Owner; });
+	}
+
+	/** How often the viewer stood in or beside a grass cell that had nothing drawn yet. */
+	struct FGrassStreamStats
+	{
+		int32 Samples = 0;
+		int32 LateSamples = 0;
+		int32 Uploads = 0;
+		int32 DeferredUpgrades = 0;
+		double UploadSeconds = 0.;
+		double MaxUploadSeconds = 0.;
+		double SectionSeconds = 0.;
+		double RegisterSeconds = 0.;
+		int64 UploadVertices = 0;
+		double NextReport = 0.;
+	} GrassStats;
 	UMaterialInterface* GetCoverMaterial(bool bMeadow);
 	UTexture2D* GetLegionsGrassAtlas();
 	UMaterialInterface* GetLegionsGrassMaterial();
@@ -1346,28 +1449,33 @@ namespace
 		}
 	}
 
-	UProceduralMeshComponent* AttachCellCover(AACELandblockActor& Block, const FGeneratedGroundCover& Cover, bool bImportedOnly)
+	UProceduralMeshComponent* NewCoverComponent(AACELandblockActor& Block, bool bGrassCell, bool bDistantGrass,
+		bool bUsedImportedGrass, bool bImportedOnly)
 	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_UploadGrassCell);
-		const FCoverMesh& Mesh = Cover.Mesh;
-		if (Mesh.Indices.IsEmpty()) return nullptr;
-		const bool bGrassCell = Cover.bGrassCell;
-
 		auto* Component = NewObject<UProceduralMeshComponent>(&Block, NAME_None, RF_Transient);
 		Component->ComponentTags.Add(VegetationTag);
-		if (Cover.bUsedImportedGrass) Component->ComponentTags.Add(TEXT("ACEAC2Grass"));
+		if (bUsedImportedGrass) Component->ComponentTags.Add(TEXT("ACEAC2Grass"));
 		Component->SetupAttachment(Block.GetRootComponent());
 		Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		Component->SetGenerateOverlapEvents(false);
 		Component->SetCanEverAffectNavigation(false);
 		Component->SetCastShadow(false);
-		const double GrassCull = Cover.bDistantGrass ? DistantGrassReleaseDistance : GrassReleaseDistance;
+		const double GrassCull = bDistantGrass ? DistantGrassReleaseDistance : GrassReleaseDistance;
 		Component->SetCullDistance((bGrassCell ? GrassCull + CellSize : 58.) * Block.WorldScale);
-		auto* Material = bImportedOnly ? GetLegionsGrassMaterial() : GetCoverMaterial(bGrassCell && !Cover.bDistantGrass);
-		if (bGrassCell && !Cover.bDistantGrass)
+		auto* Material = bImportedOnly ? GetLegionsGrassMaterial() : GetCoverMaterial(bGrassCell && !bDistantGrass);
+		if (bGrassCell && !bDistantGrass)
 			if (auto* Footprints = Block.GetWorld()->GetSubsystem<UACEMeadowFootprints>())
 				Material = Footprints->GetMaterial(Material);
 		Component->SetMaterial(0, Material);
+		return Component;
+	}
+
+	UProceduralMeshComponent* AttachCellCover(AACELandblockActor& Block, const FGeneratedGroundCover& Cover, bool bImportedOnly)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_UploadGrassCell);
+		const FCoverMesh& Mesh = Cover.Mesh;
+		if (Mesh.Indices.IsEmpty()) return nullptr;
+		auto* Component = NewCoverComponent(Block, Cover.bGrassCell, Cover.bDistantGrass, Cover.bUsedImportedGrass, bImportedOnly);
 		Component->CreateMeshSection_LinearColor(0, Mesh.Positions, Mesh.Indices, Mesh.Normals, Mesh.UVs, Mesh.RootOffsets,
 			{}, {}, Mesh.Colors, {}, false, false);
 		for (int32 Kind = 0; Kind < UE_ARRAY_COUNT(Cover.Meadow); ++Kind)
@@ -1379,6 +1487,99 @@ namespace
 				Plants.UVs, Plants.RootOffsets, {}, {}, Plants.Colors, {}, false, false);
 		}
 		Component->RegisterComponent();
+		return Component;
+	}
+
+	// Registering a procedural mesh copies every vertex into its render proxy on
+	// the game thread (about 0.14 ms per thousand vertices here). Streamed cells
+	// arrive in pieces of this size so one piece fits a frame's upload budget.
+	constexpr int32 GrassPieceVertices = 12000;
+
+	/** A streamed cell converted on the worker into render-ready pieces that share one material. */
+	struct FCellPieces
+	{
+		TArray<FProcMeshSection> Pieces;
+		bool bGrassCell = false;
+		bool bUsedImportedGrass = false;
+		bool bDistantGrass = false;
+		// Game thread only: pieces uploaded so far, and whether the build was dropped.
+		TArray<TWeakObjectPtr<UProceduralMeshComponent>, TInlineAllocator<8>> Built;
+		bool bAbandoned = false;
+	};
+
+	void MakeCellPieces(const FGeneratedGroundCover& Cover, FCellPieces& Out)
+	{
+		Out.bGrassCell = Cover.bGrassCell;
+		Out.bUsedImportedGrass = Cover.bUsedImportedGrass;
+		Out.bDistantGrass = Cover.bDistantGrass;
+		if (Cover.Mesh.Indices.IsEmpty()) return;
+		TArray<int32> Remap;
+		TArray<int32> Touched;
+		FProcMeshSection* Piece = nullptr;
+		const FCoverMesh* Sources[] = {&Cover.Mesh, &Cover.Meadow[0], &Cover.Meadow[1], &Cover.Meadow[2]};
+		static_assert(UE_ARRAY_COUNT(Sources) == 1 + UE_ARRAY_COUNT(Cover.Meadow));
+		for (const FCoverMesh* Source : Sources)
+		{
+			const int32 Count = Source->Positions.Num();
+			if (Source->Indices.IsEmpty() || Count == 0) continue;
+			const bool bNormals = Source->Normals.Num() == Count, bUVs = Source->UVs.Num() == Count;
+			const bool bRoots = Source->RootOffsets.Num() == Count, bColors = Source->Colors.Num() == Count;
+			Remap.Init(INDEX_NONE, Count);
+			Touched.Reset();
+			for (int32 Index = 0; Index + 2 < Source->Indices.Num(); Index += 3)
+			{
+				int32 Added = 0;
+				for (int32 Corner = 0; Corner < 3; ++Corner)
+				{
+					const int32 Vertex = Source->Indices[Index + Corner];
+					if (!Remap.IsValidIndex(Vertex))
+					{
+						Added = -1;
+						break;
+					}
+					Added += Remap[Vertex] == INDEX_NONE;
+				}
+				if (Added < 0) continue;
+				if (!Piece || Piece->ProcVertexBuffer.Num() + Added > GrassPieceVertices)
+				{
+					for (int32 Vertex : Touched) Remap[Vertex] = INDEX_NONE;
+					Touched.Reset();
+					Piece = &Out.Pieces.AddDefaulted_GetRef();
+					Piece->ProcVertexBuffer.Reserve(GrassPieceVertices);
+					Piece->ProcIndexBuffer.Reserve(GrassPieceVertices * 2);
+				}
+				for (int32 Corner = 0; Corner < 3; ++Corner)
+				{
+					const int32 Vertex = Source->Indices[Index + Corner];
+					if (Remap[Vertex] == INDEX_NONE)
+					{
+						Remap[Vertex] = Piece->ProcVertexBuffer.Num();
+						Touched.Add(Vertex);
+						FProcMeshVertex& Point = Piece->ProcVertexBuffer.AddDefaulted_GetRef();
+						Point.Position = Source->Positions[Vertex];
+						Point.Normal = bNormals ? Source->Normals[Vertex] : FVector::UpVector;
+						Point.UV0 = bUVs ? Source->UVs[Vertex] : FVector2D::ZeroVector;
+						Point.UV1 = bRoots ? Source->RootOffsets[Vertex] : FVector2D::ZeroVector;
+						Point.Color = bColors ? Source->Colors[Vertex].ToFColor(false) : FColor::White;
+						Piece->SectionLocalBox += Point.Position;
+					}
+					Piece->ProcIndexBuffer.Add(uint32(Remap[Vertex]));
+				}
+			}
+		}
+	}
+
+	UProceduralMeshComponent* AttachCellPiece(AACELandblockActor& Block, const FCellPieces& Cell, const FProcMeshSection& Piece)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_UploadGrassPiece);
+		auto* Component = NewCoverComponent(Block, Cell.bGrassCell, Cell.bDistantGrass, Cell.bUsedImportedGrass, false);
+		const double SectionStart = FPlatformTime::Seconds();
+		Component->SetProcMeshSection(0, Piece);
+		const double RegisterStart = FPlatformTime::Seconds();
+		Component->RegisterComponent();
+		GrassStats.SectionSeconds += RegisterStart - SectionStart;
+		GrassStats.RegisterSeconds += FPlatformTime::Seconds() - RegisterStart;
+		GrassStats.UploadVertices += Piece.ProcVertexBuffer.Num();
 		return Component;
 	}
 
@@ -1406,6 +1607,159 @@ namespace
 		const double DX = View.X - FMath::Clamp(View.X, X * Size, (X + 1) * Size);
 		const double DY = View.Y - FMath::Clamp(View.Y, Y * Size, (Y + 1) * Size);
 		return DX * DX + DY * DY;
+	}
+
+	/** World position in a landblock's cell frame (AC meters, stock X reversed). */
+	FVector ViewInBlock(const AACELandblockActor& Block, const FVector& World)
+	{
+		const FVector Local = Block.GetActorTransform().InverseTransformPosition(World) / Block.WorldScale;
+		return FVector(-Local.X, Local.Y, Local.Z);
+	}
+
+	/** A finished worker build waiting for its game-thread upload. */
+	struct FGrassUpload
+	{
+		TWeakObjectPtr<UACEOutdoorVegetationComponent> Detail;
+		TSharedPtr<FCellPieces> Cell;
+		int32 Piece = 0;
+		int32 Key = 0;
+		int32 X = 0;
+		int32 Y = 0;
+		bool bGrass = false;
+		bool bDetailedGrass = false;
+		bool bDetailedClover = false;
+		/** Replaces a cell that already shows cover, so it can wait for a quiet frame. */
+		bool bUpgrade = false;
+		double Queued = 0.;
+	};
+	TArray<FGrassUpload> GrassUploads;
+	// Cells with uploads outstanding (each may hold several pieces).
+	constexpr int32 MaxQueuedGrassCells = 6;
+
+	int32 QueuedGrassCells()
+	{
+		TSet<const FCellPieces*, DefaultKeyFuncs<const FCellPieces*>, TInlineSetAllocator<16>> Cells;
+		for (const auto& Upload : GrassUploads) Cells.Add(Upload.Cell.Get());
+		return Cells.Num();
+	}
+
+	void AbandonGrassCell(FGrassUpload& Upload)
+	{
+		FCellPieces& Cell = *Upload.Cell;
+		if (Cell.bAbandoned) return;
+		Cell.bAbandoned = true;
+		for (const auto& Built : Cell.Built)
+			if (UProceduralMeshComponent* Mesh = Built.Get()) Mesh->DestroyComponent();
+		Cell.Built.Reset();
+		if (auto* Detail = Upload.Detail.Get()) Detail->ForgetCellBuild(Upload.Key);
+	}
+	constexpr double GrassUploadBudgetSeconds = .002;
+	constexpr double MaxUpgradeWaitSeconds = .5;
+
+	void ReportGrassStream(double Now)
+	{
+		if (Now < GrassStats.NextReport) return;
+		const bool bFirst = GrassStats.NextReport == 0.;
+		GrassStats.NextReport = Now + 15.;
+		if (bFirst || (GrassStats.Samples == 0 && GrassStats.Uploads == 0)) return;
+		UE_LOG(LogTemp, Display,
+			TEXT("ACE grass stream: late %.1f%% (%d/%d moving samples), %d uploads avg %.2f ms max %.2f ms (sections %.2f, register %.2f, %lld verts avg), %d upgrades deferred, %d building, %d queued"),
+			GrassStats.Samples ? 100. * GrassStats.LateSamples / GrassStats.Samples : 0., GrassStats.LateSamples, GrassStats.Samples,
+			GrassStats.Uploads, GrassStats.Uploads ? 1000. * GrassStats.UploadSeconds / GrassStats.Uploads : 0.,
+			1000. * GrassStats.MaxUploadSeconds,
+			GrassStats.Uploads ? 1000. * GrassStats.SectionSeconds / GrassStats.Uploads : 0.,
+			GrassStats.Uploads ? 1000. * GrassStats.RegisterSeconds / GrassStats.Uploads : 0.,
+			GrassStats.Uploads ? GrassStats.UploadVertices / GrassStats.Uploads : 0ll, GrassStats.DeferredUpgrades, GroundCoverBuildsInFlight, GrassUploads.Num());
+		const double NextReport = GrassStats.NextReport;
+		GrassStats = {};
+		GrassStats.NextReport = NextReport;
+	}
+
+	/**
+	 * Uploads finished cells within a small per-frame budget. New coverage goes
+	 * first, nearest first. Detail upgrades wait while frames are slow because
+	 * the cell keeps its coarse cover in the meantime.
+	 */
+	bool DrainGrassUploads(float DeltaTime)
+	{
+		const double Now = FPlatformTime::Seconds();
+		ReportGrassStream(Now);
+		if (GrassUploads.IsEmpty()) return true;
+		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_DrainGrassUploads);
+		const bool bSlowFrame = DeltaTime > 1.f / 32.f;
+		bool bDeferred = false;
+		int32 Uploaded = 0;
+		while (!GrassUploads.IsEmpty())
+		{
+			int32 Best = INDEX_NONE;
+			double BestScore = TNumericLimits<double>::Max();
+			for (int32 Index = GrassUploads.Num() - 1; Index >= 0; --Index)
+			{
+				const FGrassUpload& Upload = GrassUploads[Index];
+				auto* Detail = Upload.Detail.Get();
+				auto* Owner = Detail ? Cast<AACELandblockActor>(Detail->GetOwner()) : nullptr;
+				const double Distance = Owner && Owner->WorldScale > 0.f && Detail->IsComponentTickEnabled() ?
+					BoundsDistanceSquared(ViewInBlock(*Owner, GrassViewMotion.Position * Owner->WorldScale), Upload.X, Upload.Y, CellSize) :
+					TNumericLimits<double>::Max();
+				const double ReleaseDistance = Upload.bDetailedGrass ? StreamedGrassDetailReleaseDistance :
+					Upload.bGrass ? DistantGrassReleaseDistance : CellReleaseDistance;
+				if (Upload.Cell->bAbandoned || Distance > FMath::Square(ReleaseDistance))
+				{
+					// The viewer moved away or the landblock went inactive.
+					AbandonGrassCell(GrassUploads[Index]);
+					GrassUploads.RemoveAtSwap(Index);
+					continue;
+				}
+				if (Upload.bUpgrade && bSlowFrame && Now - Upload.Queued < MaxUpgradeWaitSeconds)
+				{
+					bDeferred = true;
+					continue;
+				}
+				// Finish a cell already partly on screen before starting the next one.
+				const double Score = Distance + (Upload.bUpgrade ? 1.e7 : 0.) - (Upload.Cell->Built.IsEmpty() ? 0. : 1.e8);
+				if (Score < BestScore)
+				{
+					BestScore = Score;
+					Best = Index;
+				}
+			}
+			if (Best == INDEX_NONE) break;
+			FGrassUpload Upload = MoveTemp(GrassUploads[Best]);
+			GrassUploads.RemoveAtSwap(Best);
+			auto* Detail = Upload.Detail.Get();
+			auto* Owner = Cast<AACELandblockActor>(Detail->GetOwner());
+			const double Start = FPlatformTime::Seconds();
+			FCellPieces& Cell = *Upload.Cell;
+			Cell.Built.Add(AttachCellPiece(*Owner, Cell, Cell.Pieces[Upload.Piece]));
+			// The old cover stays until every piece of its replacement is drawn.
+			if (Cell.Built.Num() == Cell.Pieces.Num())
+				Detail->AdoptCellMeshes(Upload.Key, Cell.Built, Upload.bGrass, Upload.bDetailedGrass, Upload.bDetailedClover);
+			const double Elapsed = FPlatformTime::Seconds() - Start;
+			++Uploaded;
+			++GrassStats.Uploads;
+			GrassStats.UploadSeconds += Elapsed;
+			GrassStats.MaxUploadSeconds = FMath::Max(GrassStats.MaxUploadSeconds, Elapsed);
+			if (bSlowFrame || FPlatformTime::Seconds() - Now >= GrassUploadBudgetSeconds) break;
+		}
+		GrassStats.DeferredUpgrades += bDeferred && Uploaded == 0;
+		return true;
+	}
+
+	void QueueGrassUpload(const FGrassUpload& Upload)
+	{
+		static const FTSTicker::FDelegateHandle Drain =
+			FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&DrainGrassUploads));
+		if (Upload.Cell->Pieces.IsEmpty())
+		{
+			if (auto* Detail = Upload.Detail.Get())
+				Detail->AdoptCellMeshes(Upload.Key, {}, Upload.bGrass, Upload.bDetailedGrass, Upload.bDetailedClover);
+			return;
+		}
+		for (int32 Piece = 0; Piece < Upload.Cell->Pieces.Num(); ++Piece)
+		{
+			FGrassUpload& Entry = GrassUploads.Add_GetRef(Upload);
+			Entry.Piece = Piece;
+		}
 	}
 }
 
@@ -1964,11 +2318,47 @@ void UACEOutdoorVegetationComponent::TickComponent(float DeltaTime, ELevelTick T
 	Super::TickComponent(DeltaTime, TickType, TickFunction);
 	const APlayerController* Controller = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
 	if (!Controller || !Controller->IsLocalController() || !Controller->GetPawn()) return;
-	if (const auto* Player = Cast<AACEPlayerController>(Controller); Player && Player->IsWorldTransitionActive()) return;
+	const auto* Player = Cast<AACEPlayerController>(Controller);
+	const bool bTransition = Player && Player->IsWorldTransitionActive();
 	FVector Camera;
 	FRotator Rotation;
 	Controller->GetPlayerViewPoint(Camera, Rotation);
+	if (const auto* Block = Cast<AACELandblockActor>(GetOwner()))
+		GrassViewMotion.Update(Camera, Rotation, Block->WorldScale, bTransition, FPlatformTime::Seconds());
+	if (bTransition) return;
 	UpdateForView(Camera, 1);
+}
+
+void UACEOutdoorVegetationComponent::OnUnregister()
+{
+	ClearGrassBid(this);
+	Super::OnUnregister();
+}
+
+void UACEOutdoorVegetationComponent::FStreamedCell::DestroyMeshes()
+{
+	for (const auto& Mesh : Meshes)
+		if (UProceduralMeshComponent* Component = Mesh.Get()) Component->DestroyComponent();
+	Meshes.Reset();
+}
+
+void UACEOutdoorVegetationComponent::AdoptCellMeshes(int32 Key, TArrayView<const TWeakObjectPtr<UProceduralMeshComponent>> Meshes,
+	bool bGrass, bool bDetailedGrass, bool bDetailedClover)
+{
+	InFlight.Remove(Key);
+	if (auto* Old = Cells.Find(Key)) Old->DestroyMeshes();
+	FStreamedCell& Cell = Cells.Add(Key);
+	Cell.Meshes.Append(Meshes.GetData(), Meshes.Num());
+	Cell.bGrass = bGrass;
+	Cell.bDetailedGrass = bDetailedGrass;
+	Cell.bDetailedClover = bDetailedClover;
+	LastSettledView.Reset();
+}
+
+void UACEOutdoorVegetationComponent::ForgetCellBuild(int32 Key)
+{
+	InFlight.Remove(Key);
+	LastSettledView.Reset();
 }
 
 void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, int32 CellBudget)
@@ -1976,8 +2366,7 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 	auto* Block = Cast<AACELandblockActor>(GetOwner());
 	auto* DatSubsystem = Dat.Get();
 	if (!Block || !DatSubsystem || Block->WorldScale <= 0.f) return;
-	const FVector Local = Block->GetActorTransform().InverseTransformPosition(ViewerWorld) / Block->WorldScale;
-	const FVector View(-Local.X, Local.Y, Local.Z);
+	const FVector View = ViewInBlock(*Block, ViewerWorld);
 	const bool bCapture = CellBudget > 1;
 	if (!bCapture && LastSettledView.IsSet() && FVector::DistSquared2D(View, LastSettledView.GetValue()) < FMath::Square(.35)) return;
 	const bool bCustomGround = WITH_EDITOR && ACEOutdoorStudy::IsGroundStudy();
@@ -1995,15 +2384,34 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 		const int32 X = It.Key() / CellDim, Y = It.Key() % CellDim;
 		const double ReleaseDistance = It.Value().bGrass ? GrassKeepDistance : CellReleaseDistance;
 		if (BoundsDistanceSquared(View, X, Y, CellSize) <= FMath::Square(ReleaseDistance)) continue;
-		if (UProceduralMeshComponent* Mesh = It.Value().Mesh.Get()) Mesh->DestroyComponent();
+		It.Value().DestroyMeshes();
 		It.RemoveCurrent();
 	}
 	const double BlockDistance = BoundsDistanceSquared(View, 0, 0, BlockSize);
-	if (BlockDistance > FMath::Square(LoadDistance)) return;
-	if (CellBudget == 1 && LastCellAttemptFrame == GFrameCounter) return;
+	if (BlockDistance > FMath::Square(LoadDistance))
+	{
+		ClearGrassBid(this);
+		return;
+	}
 	if (!GroundCoverMaterial) GroundCoverMaterial = bCustomGround ? GetCoverMaterial(true) : GetLegionsGrassMaterial();
 	const auto* Land = DatSubsystem->FindLandblockMesh(Block->LandblockId);
 	if (!Land || !Land->bHasHeights || !Land->bHasTerrain) return;
+
+	const double Now = FPlatformTime::Seconds();
+	const bool bArriving = bAsyncCover && GrassViewMotion.IsArriving(Now);
+	// Rank cells by the nearer of the viewer and where the viewer is heading,
+	// and hold back cells behind the camera beyond a small turning buffer.
+	const FVector LeadMeters = (GrassViewMotion.Velocity * LookAheadSeconds).GetClampedToMaxSize2D(LookAheadMaxMeters);
+	const FVector Ahead = ViewInBlock(*Block, ViewerWorld + LeadMeters * Block->WorldScale);
+	const FVector2D Facing = FVector2D(ViewInBlock(*Block, ViewerWorld + GrassViewMotion.Forward * Block->WorldScale) - View).GetSafeNormal();
+	const auto Priority = [&](int32 X, int32 Y, double Distance)
+	{
+		if (!bAsyncCover) return Distance;
+		double Score = FMath::Min(Distance, BoundsDistanceSquared(Ahead, X, Y, CellSize));
+		const FVector2D ToCell = FVector2D((X + .5) * CellSize - View.X, (Y + .5) * CellSize - View.Y).GetSafeNormal();
+		if (Distance > FMath::Square(TurnBufferMeters) && FVector2D::DotProduct(ToCell, Facing) < -.25) Score *= 2.25;
+		return Score;
+	};
 
 	const auto WantsDetailedGrass = [bAsyncCover](const FStreamedCell* Cell, double Distance)
 	{
@@ -2024,8 +2432,10 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 		bool bGrass;
 		bool bDetailedGrass;
 		bool bDetailedClover;
+		bool bUpgrade;
 	};
 	TArray<FPendingCell, TInlineAllocator<16>> Pending;
+	bool bLateHere = false;
 	for (int32 X = 0; X < CellDim; ++X)
 	{
 		for (int32 Y = 0; Y < CellDim; ++Y)
@@ -2037,23 +2447,45 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 			const bool bGrass = Cell ? Cell->bGrass : HasGrassCorners(*Land, X, Y);
 			if (!bGrass && (!bCustomGround || Distance > FMath::Square(CellLoadDistance) || !HasCoverCorners(*Land, X, Y)))
 				continue;
+			bLateHere |= bAsyncCover && bGrass && !Cell && Distance <= FMath::Square(3.);
+			if (InFlight.Contains(Key)) continue;
 			// Put cheap cover in new cells before promoting them to the near mesh.
-			const bool bDetailedGrass = bGrass && (Cell || !bAsyncCover) &&
+			// While arriving, every cell gets coarse cover before any is refined.
+			const bool bDetailedGrass = bGrass && (Cell || !bAsyncCover) && !(bArriving && Cell && !Cell->bDetailedGrass) &&
 				(bCustomGround || UseLegacyLegionsGrassScale()) && WantsDetailedGrass(Cell, Distance);
 			// Keep clover at the detailed grass tier for live Custom grass. Crossing
 			// the clover-only radius no longer regenerates the entire cell.
 			const bool bDetailedClover = bCustomGround && bDetailedGrass &&
 				(bAsyncCover || WantsDetailedClover(Cell, Distance));
 			if (!Cell || Cell->bDetailedGrass != bDetailedGrass || Cell->bDetailedClover != bDetailedClover)
-				Pending.Add({Key, Distance + (bAsyncCover && bDetailedGrass ? FMath::Square(34.) : 0.),
-					bGrass, bDetailedGrass, bDetailedClover});
+				Pending.Add({Key, Priority(X, Y, Distance) + (bAsyncCover && bDetailedGrass ? FMath::Square(34.) : 0.),
+					bGrass, bDetailedGrass, bDetailedClover, Cell != nullptr});
 		}
 	}
-	if (Pending.IsEmpty() || (!bAsyncCover && Pending.Num() <= CellBudget)) LastSettledView = View;
+	if (bAsyncCover && BlockDistance <= 0. && GrassViewMotion.Velocity.SizeSquared2D() > 1.)
+	{
+		++GrassStats.Samples;
+		GrassStats.LateSamples += bLateHere;
+	}
+	if (Pending.IsEmpty()) ClearGrassBid(this);
+	if ((Pending.IsEmpty() && InFlight.IsEmpty()) || (!bAsyncCover && Pending.Num() <= CellBudget)) LastSettledView = View;
 	const bool bBuildRocks = bCustomGround && !bBuiltRockBatch && (!bAsyncCover || !Cells.IsEmpty() || Pending.IsEmpty()) &&
 		BlockDistance <= FMath::Square(CellLoadDistance);
 	if (Pending.IsEmpty() && !bBuildRocks) return;
-	if (bAsyncCover && bGroundCoverBuildInFlight && !bBuildRocks) return;
+	Pending.Sort([](const FPendingCell& A, const FPendingCell& B)
+	{
+		return A.Distance < B.Distance;
+	});
+	int32 DispatchBudget = CellBudget;
+	if (bAsyncCover && !bBuildRocks)
+	{
+		const int32 Slots = (bArriving ? ArrivalGroundCoverBuildSlots : GroundCoverBuildSlots) - GroundCoverBuildsInFlight;
+		// Bid even when no slot is free so the next free slot goes to the best cell.
+		const bool bBest = PlaceGrassBid(this, Pending[0].Distance, Now);
+		if (!bBest || Slots <= 0 || QueuedGrassCells() >= MaxQueuedGrassCells) return;
+		DispatchBudget = FMath::Min(Slots, bArriving ? 3 : 1);
+	}
+	if (CellBudget == 1 && LastCellAttemptFrame == GFrameCounter) return;
 	if (CellBudget == 1) LastCellAttemptFrame = GFrameCounter;
 	ACEOutdoorVegetation::FGroundSampler Sampler(*DatSubsystem, *Land);
 	if (bBuildRocks)
@@ -2067,11 +2499,7 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 		// Space the one-time debris batch apart from grass streaming work.
 		if (bAsyncCover) return;
 	}
-	Pending.Sort([](const FPendingCell& A, const FPendingCell& B)
-	{
-		return A.Distance < B.Distance;
-	});
-	for (int32 Index = 0; Index < FMath::Min(CellBudget, Pending.Num()); ++Index)
+	for (int32 Index = 0; Index < FMath::Min(DispatchBudget, Pending.Num()); ++Index)
 	{
 		const FPendingCell& Next = Pending[Index];
 		const int32 Key = Next.Key, X = Key / CellDim, Y = Key % CellDim;
@@ -2090,7 +2518,8 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 			FMemory::Memcpy(Heightfield.Terrain, Land->Terrain, sizeof(Heightfield.Terrain));
 			FMemory::Memcpy(Heightfield.CellWaterType, Land->CellWaterType, sizeof(Heightfield.CellWaterType));
 			const double Scale = Block->WorldScale;
-			bGroundCoverBuildInFlight = true;
+			++GroundCoverBuildsInFlight;
+			InFlight.Add(Key);
 			LastSettledView.Reset();
 			const TWeakObjectPtr<UACEOutdoorVegetationComponent> WeakDetail(this);
 			AsyncTask(ENamedThreads::AnyBackgroundThreadNormalTask,
@@ -2099,28 +2528,13 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 					FGeneratedGroundCover Cover;
 					GenerateCellCover(Cover, Heightfield, GroundSnapshot, X, Y, Scale,
 						Next.bDetailedGrass, Next.bDetailedClover, nullptr, false, true);
-					AsyncTask(ENamedThreads::GameThread, [WeakDetail, Cover = MoveTemp(Cover), Next, X, Y]() mutable
+					TSharedPtr<FCellPieces> Cell = MakeShared<FCellPieces>();
+					MakeCellPieces(Cover, *Cell);
+					AsyncTask(ENamedThreads::GameThread, [WeakDetail, Cell = MoveTemp(Cell), Next, X, Y]() mutable
 					{
-						bGroundCoverBuildInFlight = false;
-						auto* Detail = WeakDetail.Get();
-						auto* Owner = Detail ? Cast<AACELandblockActor>(Detail->GetOwner()) : nullptr;
-						auto* World = Owner ? Owner->GetWorld() : nullptr;
-						auto* Controller = World ? World->GetFirstPlayerController() : nullptr;
-						if (!Controller || !Controller->IsLocalController() || !Controller->GetPawn() ||
-							!Detail->IsComponentTickEnabled() || Owner->WorldScale <= 0.f) return;
-						if (const auto* Player = Cast<AACEPlayerController>(Controller); Player && Player->IsWorldTransitionActive()) return;
-						FVector Camera;
-						FRotator Rotation;
-						Controller->GetPlayerViewPoint(Camera, Rotation);
-						const FVector Position = Owner->GetActorTransform().InverseTransformPosition(Camera) / Owner->WorldScale;
-						const double Distance = BoundsDistanceSquared(FVector(-Position.X, Position.Y, Position.Z), X, Y, CellSize);
-						const double ReleaseDistance = Next.bDetailedGrass ? StreamedGrassDetailReleaseDistance :
-							Next.bGrass ? DistantGrassLoadDistance : CellLoadDistance;
-						if (Distance > FMath::Square(ReleaseDistance)) return;
-						LastCellAttemptFrame = GFrameCounter;
-						UProceduralMeshComponent* Mesh = AttachCellCover(*Owner, Cover, false);
-						if (const auto* Old = Detail->Cells.Find(Next.Key); Old && Old->Mesh.IsValid()) Old->Mesh->DestroyComponent();
-						Detail->Cells.Add(Next.Key, {Mesh, Next.bGrass, Next.bDetailedGrass, Next.bDetailedClover});
+						--GroundCoverBuildsInFlight;
+						QueueGrassUpload({WeakDetail, MoveTemp(Cell), 0, Next.Key, X, Y, Next.bGrass,
+							Next.bDetailedGrass, Next.bDetailedClover, Next.bUpgrade, FPlatformTime::Seconds()});
 					});
 				});
 			continue;
@@ -2129,9 +2543,9 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 		if (GroundTile)
 			GenerateCellCover(Cover, *Land, *GroundTile, X, Y, Block->WorldScale,
 				Next.bDetailedGrass, Next.bDetailedClover, ImportedGrass, !bCustomGround);
-		UProceduralMeshComponent* Mesh = AttachCellCover(*Block, Cover, !bCustomGround);
-		if (const auto* Old = Cells.Find(Key); Old && Old->Mesh.IsValid()) Old->Mesh->DestroyComponent();
-		Cells.Add(Key, {Mesh, Next.bGrass, Next.bDetailedGrass, Next.bDetailedClover});
+		const TWeakObjectPtr<UProceduralMeshComponent> Mesh = AttachCellCover(*Block, Cover, !bCustomGround);
+		AdoptCellMeshes(Key, Mesh.IsValid() ? TArrayView<const TWeakObjectPtr<UProceduralMeshComponent>>(&Mesh, 1) :
+			TArrayView<const TWeakObjectPtr<UProceduralMeshComponent>>(), Next.bGrass, Next.bDetailedGrass, Next.bDetailedClover);
 	}
 }
 
