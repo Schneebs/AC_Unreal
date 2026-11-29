@@ -11,6 +11,8 @@ void FACESession::HandleVRCasting(FACEBinaryReader& R)
 	// Same-cast packets advance monotonically: windup -> recoil -> ready.
 	if (Sequence==VRCastSequence && (Phase==1 || VRCastPhase==0)) return;
 	VRCastSequence=Sequence; VRCastEpoch=Epoch; VRCastPhase=Phase;
+	if (Phase==1) { if (!IsPlayerCasting()) BeginPlayerCast(); }
+	else PlayerCastDeadline=0.;
 	VRCastDuration=Duration; VRCastReadyAt=FPlatformTime::Seconds()+Remaining;
 	if (VRAimCastSequence==Sequence) VRAimUntil=Phase==1 ? VRCastReadyAt+2. : 0.;
 }
@@ -276,6 +278,7 @@ bool FACESession::SendVRCombat(uint32 Kind, uint32 Cell, int32 Weapon, int32 Sub
 	// has landed. The controller refreshes this after resolving each movement step.
 	FlushAutonomousPosition(bAutoPosContact, true);
 	SendGameAction(0xF7D0, W.GetData(), ACEQueue::WeenieQueue);
+	if (Kind==1) BeginPlayerCast();
 	return true;
 }
 

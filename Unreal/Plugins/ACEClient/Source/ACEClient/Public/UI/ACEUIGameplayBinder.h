@@ -159,6 +159,8 @@ public:
 	void ToggleCombatModeHotkey();
 	void PlayEmoteHotkey(uint32 MotionCommand, bool bHoldPose);
 
+	int32 GetChatDraftWindow() const;
+	bool PasteChatDraft(const FString& Text);
 	void FocusChatEntry();
 	void ToggleChatEntryFocus();
 	bool IsChatTextEntryFocused() const;
@@ -327,6 +329,11 @@ public:
 
 public:
 	bool TryHandleModalPopupClick(FVector2D Absolute);
+	int32 GetSelectedItemAmount(int32 Guid) const;
+    bool StageMetaVendorItem(int32 Vendor,int32 Guid,const FString& Name,int32 Template,int32 Count);
+    bool CheckoutMetaVendor(int32 Vendor);
+
+	void MoveInventoryAmount(int32 Guid, int32 Container, int32 Placement, int32 Amount, bool bAutoMerge = true);
 
 private:
 	enum class EACEUIScrollTarget : uint8
@@ -933,9 +940,7 @@ private:
 	int32 PendingTradeItemGuid = 0, PendingTradeItemAmount = 0, PendingTradeItemPartner = 0;
 	double PendingTradeItemDeadline = 0;
 	bool TryOpenTradeForDraggedItem(const FACEWorldObject& Target, int32 Guid, int32 Amount);
-	int32 GetSelectedItemAmount(int32 Guid) const;
 	void PickupInventoryAmount(int32 Guid, int32 Amount = 0);
-	void MoveInventoryAmount(int32 Guid, int32 Container, int32 Placement, int32 Amount, bool bAutoMerge = true);
 	bool MergeInventoryAmount(int32 Guid, int32 TargetGuid, int32 Amount);
 	bool TryDropInExternalContainer(int32 Guid, int32 Amount, FVector2D Absolute);
 	int32 ResolveInventoryDropPlacement(int32 Guid, int32 Amount, int32 Container, int32 TargetGuid) const;

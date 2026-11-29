@@ -3,6 +3,7 @@
 #include "ACEPlayerController.h"
 #include "ACESession.h"
 #include "ACEDatSubsystem.h"
+#include "ACEVTObjectClass.h"
 #include "UI/ACEAppraisalFormatting.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -111,10 +112,13 @@ void UACEPluginSubsystem::AddTargetDetails(const TSharedPtr<FJsonObject>& Out)
         const auto* Object=Session->GetWorldObjects().Find(Id);if(!Object)continue;
         const auto& O=*Object;auto Row=MakeShared<FJsonObject>(),Vitals=MakeShared<FJsonObject>();
         Row->SetNumberField(TEXT("id"),uint32(Id));Row->SetStringField(TEXT("name"),O.Name.Left(256));
+        Row->SetNumberField(TEXT("object_class"),ACEVTObjectClass::Classify(O));
         Row->SetNumberField(TEXT("wcid"),O.WeenieClassId);Row->SetStringField(TEXT("object_type"),ACEPluginWorldPlate::ObjectType(O));
         Row->SetNumberField(TEXT("item_type"),uint32(O.ItemType));Row->SetBoolField(TEXT("dead"),O.bDying||DefeatedTargets.Contains(Id));
         Row->SetBoolField(TEXT("monster"),O.IsAttackable()&&!O.bIsPlayer&&!O.PetOwnerId&&(O.ItemType&ACEItemType::Creature));
         const auto* A=SameSession?Appraisals.Find(Id):nullptr;
+        Row->SetBoolField(TEXT("identified"),A && A->bSuccess);
+        AddObjectProperties(*Row, O, A);
         auto Vital=[&](const TCHAR* Key,int32 Current,int32 Max)
         {
             if(Current<0 || Max<=0 || Current>Max)return;
@@ -123,6 +127,7 @@ void UACEPluginSubsystem::AddTargetDetails(const TSharedPtr<FJsonObject>& Out)
         };
         if(A)
         {
+            if (A->bSuccess) AddAppraisedSpellLists(*Row, *A);
             Row->SetNumberField(TEXT("assessment_age"),FMath::Max(0.,Now-TargetAppraisalTimes.FindRef(Id)));
             if(A->Level>0)Row->SetNumberField(TEXT("level"),A->Level);
             if(const auto* Type=A->IntProperties.Find(9007))Row->SetNumberField(TEXT("weenie_type"),*Type);

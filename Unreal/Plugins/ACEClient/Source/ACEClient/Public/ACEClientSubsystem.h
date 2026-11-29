@@ -9,6 +9,13 @@
 
 class FACESession;
 
+struct FACEPluginChatItemLink
+{
+    FString Scope,Name,Notice,Server;
+    int32 Guid=0,WCID=0,Merchant=0,Player=0,Begin=0;
+    TWeakPtr<FACESession> Session;
+};
+
 struct FACEBufferedChatMessage
 {
 	FString Text, Sender;
@@ -16,6 +23,7 @@ struct FACEBufferedChatMessage
 	int32 FilterType = INDEX_NONE;
 	uint8 ForcedWindows = 0;
 	TOptional<FLinearColor> Color;
+    TOptional<FACEPluginChatItemLink> ItemLink;
 };
 
 struct FACEInventoryPickup
@@ -173,7 +181,20 @@ public:
 
 	// Retain server messages received before the gameplay HUD exists (world entry).
 	const TArray<FACEBufferedChatMessage>& GetChatHistory() const { return ChatHistory; }
-	void ReceiveChatMessage(const FString& Text, const FString& Sender, int32 Type, int32 FilterType = INDEX_NONE, uint8 ForcedWindows = 0, TOptional<FLinearColor> Color = {});
+	void ReceiveChatMessage(const FString& Text, const FString& Sender, int32 Type, int32 FilterType = INDEX_NONE, uint8 ForcedWindows = 0, TOptional<FLinearColor> Color = {}, TOptional<FACEPluginChatItemLink> ItemLink = {});
+    bool ResolveChatItemLink(const FACEPluginChatItemLink& Link) const;
+    TOptional<FACEPluginChatItemLink> CurrentChatItemLink;
+    struct FItemInfoEvent
+    {
+        uint32 Serial=0;
+        int32 Guid=0,WCID=0,Player=0;
+        FString Detail;
+        TWeakPtr<FACESession> Session;
+    };
+    FItemInfoEvent LastItemClick,LastLootItem;
+    int32 CurrentItemButton=0;
+    void RecordItemClick(int32 Guid,int32 Button);
+
 	uint8 CurrentChatWindows = 0;
 	TOptional<FLinearColor> CurrentChatColor;
 	TArray<FACEBufferedChatMessage> ChatHistory;

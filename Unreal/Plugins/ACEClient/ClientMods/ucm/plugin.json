@@ -13,6 +13,9 @@
     "loot",
     "say",
     "fellowship",
+    "train_skills",
+    "character_select",
+    "client_quit",
     "confirm"
   ],
   "settings": [

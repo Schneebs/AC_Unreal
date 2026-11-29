@@ -213,6 +213,19 @@ void SACEPluginDesktop::Construct(const FArguments& Args)
     SetClipping(EWidgetClipping::ClipToBounds);
     ChildSlot[SAssignNew(Canvas,SConstraintCanvas)];
     if(ManagerOnly){Toggle(TEXT("__manager"));return;}
+    Canvas->AddSlot().Anchors(FAnchors(0.5f, 0.f)).Alignment(FVector2D(0.5f, 0.f))
+        .Offset(FMargin(0, 8, 0, 0)).AutoSize(true)
+        [SNew(STextBlock).Visibility(EVisibility::HitTestInvisible)
+            .ShadowOffset(FVector2D(1, 1)).ShadowColorAndOpacity(FLinearColor::Black)
+            .Text_Lambda([H=Host]()
+            {
+                TArray<FString> Lines;
+                if (H.IsValid())
+                    for (const auto& Plugin : H->Plugins)
+                        if (Plugin->Enabled && Plugin->Running && !Plugin->HudText.IsEmpty())
+                            Lines.Add(Plugin->HudText);
+                return FText::FromString(FString::Join(Lines, TEXT("\n")));
+            })];
     FWindow Bar;
     Bar.Position=Host->GetPluginWindowPosition(BarId,FVector2D(8,80));Bar.Size=FVector2D(38,120);Bar.PluginBar=true;
     Bar.Widget=SNew(SPluginFrame)
@@ -288,6 +301,7 @@ void SACEPluginDesktop::Layout(FWindow& W)
 void SACEPluginDesktop::Tick(const FGeometry& G,double Time,float Delta)
 {
     SCompoundWidget::Tick(G,Time,Delta);
+    if(!ManagerOnly)SyncMetaViews();
     const bool Constrain=ACERuntimeOptions::Get(TEXT("ConstrainUIWindows"))>.5f;
     const bool BoundsChanged=Constrain!=ConstrainWindows||!G.GetLocalSize().Equals(ViewSize);
     ConstrainWindows=Constrain;ViewSize=G.GetLocalSize();
@@ -319,6 +333,147 @@ void SACEPluginDesktop::Move(const FString& Id,FVector2D Delta,bool Save)
         Layout(*W);if(Save&&Host.IsValid())Host->SavePluginWindowPosition(Id,W->Position);
     }
 }
+void UACEPluginSubsystem::SendMetaViewEvent(const FString& Type,const FString& View,const FString& Control,int32 ControlIndex,const FString& OwnerId)
+{
+    for(auto& P:Plugins)if(P->Id==OwnerId&&P->Running)
+    {
+        bool Current=false;
+        for(const auto& Entry:P->MetaViews)
+        {
+            const auto Definition=Entry->AsObject();
+            FString Name;bool Visible=true;
+            Definition->TryGetBoolField(TEXT("visible"),Visible);
+            if(!Visible||!Definition->TryGetStringField(TEXT("name"),Name)||Name!=View)continue;
+            if(Type==TEXT("meta_view_close")){Current=true;break;}
+            const TArray<TSharedPtr<FJsonValue>>* Controls=nullptr;
+            if(Type!=TEXT("meta_view_click")||!Definition->TryGetArrayField(TEXT("controls"),Controls))break;
+            if(ControlIndex>=1 && ControlIndex<=Controls->Num())
+            {
+                const auto Node=(*Controls)[ControlIndex-1]->AsObject();
+                FString Key,Kind;bool Shown=true;
+                Node->TryGetBoolField(TEXT("visible"),Shown);
+                if(Shown&&Node->TryGetStringField(TEXT("name"),Key)&&Key.Equals(Control,ESearchCase::CaseSensitive)&&
+                    Node->TryGetStringField(TEXT("type"),Kind)&&Kind.Equals(TEXT("button"),ESearchCase::IgnoreCase))
+                {Current=true;break;}
+            }
+            break;
+        }
+        if(!Current)return;
+        auto Event=MakeShared<FJsonObject>();
+        Event->SetStringField(TEXT("type"),Type);
+        Event->SetStringField(TEXT("view"),View);
+        Event->SetStringField(TEXT("control"),Control);
+        if(Type==TEXT("meta_view_click"))Event->SetNumberField(TEXT("control_index"),ControlIndex);
+        QueuePluginEvent(*P,Event);
+        break;
+    }
+}
+
+void SACEPluginDesktop::SyncMetaViews()
+{
+    SyncOwnedViews(TEXT("ucm"),TEXT("__ucm_view."),SeenMetaRevision,MetaOwner);
+    SyncOwnedViews(TEXT("utilitybelt"),TEXT("__ub_view."),SeenMiniRevision,MiniOwner);
+}
+void SACEPluginDesktop::SyncOwnedViews(const FString& OwnerId,const FString& Prefix,uint64& SeenRevision,TWeakPtr<FACEClientPlugin>& PreviousOwner)
+{
+    if(!Host.IsValid())return;
+    TSharedPtr<FACEClientPlugin> Owner;
+    for(auto& P:Host->Plugins)if(P->Id==OwnerId&&P->Running){Owner=P;break;}
+    const uint64 Revision=Owner?Owner->MetaViewRevision:0;
+    if(PreviousOwner.Pin()==Owner && SeenRevision==Revision)return;
+    PreviousOwner=Owner;
+    SeenRevision=Revision;
+    TSet<FString> ActiveViews;
+    auto ReadText=[](const TSharedPtr<FJsonObject>& Obj,const TCHAR* Key)
+    {FString Text;Obj->TryGetStringField(Key,Text);return Text;};
+    auto Number=[](const TSharedPtr<FJsonObject>& Obj,const TCHAR* Key,double Default)
+    {double V=Default;Obj->TryGetNumberField(Key,V);return FMath::Clamp(V,-4096.,4096.);};
+    auto Visible=[](const TSharedPtr<FJsonObject>& Obj)
+    {bool Show=true;Obj->TryGetBoolField(TEXT("visible"),Show);return Show;};
+    if(Owner)for(const auto& Entry:Owner->MetaViews)
+    {
+        const auto View=Entry->AsObject();
+        if(!Visible(View))continue;
+        const FString Name=ReadText(View,TEXT("name")),Id=Prefix+Name;
+        ActiveViews.Add(Id);
+        if(auto* Existing=Windows.Find(Id))
+        {
+            if(Existing->MetaDefinition && FJsonValue::CompareEqual(*Existing->MetaDefinition,*Entry))continue;
+            if(OwnerId==TEXT("utilitybelt") && Existing->MetaDefinition && !View->HasField(TEXT("reset_position")))
+            {
+                const auto Previous=Existing->MetaDefinition->AsObject();
+                const auto& NewControls=View->GetArrayField(TEXT("controls"));
+                if(ReadText(View,TEXT("page"))==ReadText(Previous,TEXT("page")) &&
+                    NewControls.Num()==Previous->GetArrayField(TEXT("controls")).Num() && Existing->Open)
+                {
+                    for(const auto& Label:Existing->MetaLabels)
+                        if(NewControls.IsValidIndex(Label.Key))Label.Value->SetText(FText::FromString(ReadText(NewControls[Label.Key]->AsObject(),TEXT("text"))));
+                    Existing->MetaDefinition=Entry;
+                    continue;
+                }
+            }
+            Canvas->RemoveSlot(Existing->Widget.ToSharedRef());
+            Windows.Remove(Id);
+        }
+        const FString Title=ReadText(View,TEXT("title"));
+        auto Body=SNew(SConstraintCanvas);
+        const TArray<TSharedPtr<FJsonValue>>* Controls=nullptr;
+        if(!View->TryGetArrayField(TEXT("controls"),Controls))continue;
+        FWindow W;
+        for(int32 Index=0;Index<Controls->Num();++Index)
+        {
+            const auto Control=(*Controls)[Index]->AsObject();
+            if(!Visible(Control))continue;
+            const FString Kind=ReadText(Control,TEXT("type")).ToLower();
+            const FString Key=ReadText(Control,TEXT("name"));
+            const FText Text=FText::FromString(ReadText(Control,TEXT("text")));
+            TSharedPtr<SWidget> Child;
+            if(Kind==TEXT("button") && OwnerId==TEXT("utilitybelt"))
+                Child=SNew(SButton).Tag(FName(*FString::Printf(TEXT("MetaControl.%d"),Index+1)))
+                    .ContentPadding(FMargin(0)).HAlign(HAlign_Center).VAlign(VAlign_Center)
+                    .OnClicked_Lambda([H=Host,Name,Key,Index,OwnerId]()
+                    {if(H.IsValid())H->SendMetaViewEvent(TEXT("meta_view_click"),Name,Key,Index+1,OwnerId);return FReply::Handled();})
+                    [SNew(STextBlock).Text(Text).Font(FCoreStyle::GetDefaultFontStyle("Regular",8))];
+            else if(Kind==TEXT("button"))Child=SNew(SButton).Tag(FName(*FString::Printf(TEXT("MetaControl.%d"),Index+1))).Text(Text).OnClicked_Lambda([H=Host,Name,Key,Index,OwnerId]()
+            {if(H.IsValid())H->SendMetaViewEvent(TEXT("meta_view_click"),Name,Key,Index+1,OwnerId);return FReply::Handled();});
+            else if(Kind==TEXT("label")||Kind==TEXT("statictext"))
+            {
+                auto Label=SNew(STextBlock).Text(Text);
+                if(OwnerId==TEXT("utilitybelt"))Label->SetFont(FCoreStyle::GetDefaultFontStyle("Regular",8));
+                Child=Label;
+                if(OwnerId==TEXT("utilitybelt"))W.MetaLabels.Add(Index,Label);
+            }
+            else continue;
+            Body->AddSlot().Alignment(FVector2D::ZeroVector).Offset(FMargin(Number(Control,TEXT("left"),0),
+                Number(Control,TEXT("top"),0),Number(Control,TEXT("width"),80),Number(Control,TEXT("height"),22)))[Child.ToSharedRef()];
+        }
+        W.MetaDefinition=Entry;
+        W.Id=Id;
+        W.Position=Host->GetPluginWindowPosition(Id,OwnerId==TEXT("utilitybelt")?FVector2D(Number(View,TEXT("left"),100),Number(View,TEXT("top"),100)):FVector2D(100,100));
+        W.Size=Host->GetPluginWindowPosition(SizeKey(Id),FVector2D(Number(View,TEXT("width"),300)+8,Number(View,TEXT("height"),180)+30));
+        if(OwnerId==TEXT("utilitybelt") && View->HasField(TEXT("reset_position")) && View->GetBoolField(TEXT("reset_position")))
+        {
+            W.Position=FVector2D(100,100);
+            W.Size=FVector2D(Number(View,TEXT("width"),300)+8,Number(View,TEXT("height"),180)+30);
+            Host->SavePluginWindowPosition(Id,W.Position);
+            Host->SavePluginWindowPosition(SizeKey(Id),W.Size);
+        }
+        W.Widget=SNew(SPluginFrame).Host(Host.Get()).WindowId(Id).Title(Title.IsEmpty()?Name:Title)
+            .CanManipulate([]{return true;}).Move([this,Id](FVector2D D,bool Save){Move(Id,D,Save);})
+            .Resize([this,Id](FVector2D D,bool Save){Resize(Id,D,Save);})
+            .Raise([this,Id]{Raise(Id);}).Close([this,Id,Name,OwnerId]{Hide(Id,false);if(Host.IsValid())Host->SendMetaViewEvent(TEXT("meta_view_close"),Name,FString(),0,OwnerId);})[Body];
+        Canvas->AddSlot().Expose(W.Slot).Alignment(FVector2D::ZeroVector).ZOrder(++TopOrder)[W.Widget.ToSharedRef()];
+        Layout(W);
+        Windows.Add(Id,MoveTemp(W));
+    }
+    for(auto It=Windows.CreateIterator();It;++It)
+    {
+        if(!It.Key().StartsWith(Prefix)||ActiveViews.Contains(It.Key()))continue;
+        Canvas->RemoveSlot(It.Value().Widget.ToSharedRef());
+        It.RemoveCurrent();
+    }
+}
+
 void SACEPluginDesktop::SaveOverlayLayout()
 {
     if(!Host.IsValid())return;

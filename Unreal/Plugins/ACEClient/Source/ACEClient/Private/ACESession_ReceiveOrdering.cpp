@@ -81,6 +81,10 @@ bool FACESession::AcceptPropertyStamp(const TArray<uint8>& Message)
 	int32 ValueBytes = 4;
 	switch (Opcode)
 	{
+	case ACEOpcode::PublicRemoveDataID: Public = true; [[fallthrough]];
+	case ACEOpcode::PrivateRemoveDataID: Family = ACEOpcode::PrivateUpdatePropertyDataID; ValueBytes = 0; break;
+	case ACEOpcode::PublicRemoveInstanceId: Public = true; [[fallthrough]];
+	case ACEOpcode::PrivateRemoveInstanceId: Family = ACEOpcode::PrivateUpdateInstanceId; ValueBytes = 0; break;
 	case ACEOpcode::PublicRemovePropertyInt: Public = true; [[fallthrough]];
 	case ACEOpcode::PrivateRemovePropertyInt: Family = ACEOpcode::PrivateUpdatePropertyInt; ValueBytes = 0; break;
 	case ACEOpcode::PublicRemovePropertyInt64: Public = true; [[fallthrough]];

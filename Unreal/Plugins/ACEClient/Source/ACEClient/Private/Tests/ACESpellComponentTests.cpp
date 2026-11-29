@@ -5,6 +5,7 @@
 #include "Engine/GameInstance.h"
 #include "Components/TextBlock.h"
 #include "ACEDatSubsystem.h"
+#include "Mods/ACEPluginVM.h"
 #include "ACEClientSubsystem.h"
 #include "ACESession.h"
 #include "Mods/ACEPluginSubsystem.h"
@@ -26,6 +27,67 @@ bool FACERetailSpellComponentsTest::RunTest(const FString&)
     ON_SCOPE_EXIT { GI->Shutdown(); };
     auto* Dat = GI->GetSubsystem<UACEDatSubsystem>();
     if (!Dat->LoadDatDirectory(ACETestDatDirectory()) || !Dat->EnsureSpellTableLoaded()) return false;
+    {
+        const auto* Component = Dat->FindSpellComponent(188);
+        if (!TestNotNull(TEXT("Installed DAT includes component 188"), Component)) return false;
+        TestEqual(TEXT("Retail component 188 name"), Component->Name, FString(TEXT("Prismatic Taper")));
+        TestEqual(TEXT("Retail prismatic taper category"), Component->Category, 5u);
+        TestEqual(TEXT("Retail prismatic taper burn rate"), Component->BurnRate, 1.f);
+        TestEqual(TEXT("Retail prismatic taper gesture retains its unsigned high bit"), Component->GestureId, 0x80000000u);
+        FACEPluginVM VM(Dat);
+        FString Error;
+        const FString Script = TEXT(R"(return function()
+            local c = datcomponentdata(188)
+            assert(c.Id == 188 and c.Name == datcomponentname(188))
+            assert(datcomponentdata(4294967295) == nil and datcomponentname(4294967295) == nil)
+            assert(datspellname(4294967295) == nil)
+            local spell = datspelldata(1)
+            local formula = {}
+            for index, component in ipairs(spell.ComponentIds) do
+                assert(datcomponentname(component))
+                formula[index] = tostring(component)
+            end
+            assert(datspelldata(1).School == "Creature Enchantment")
+            for _, id in ipairs({1, 6, 37}) do
+                local d = datspelldata(id)
+                for name, mask in pairs({IsUntargetted=8, IsIrresistible=4, IsOffensive=1, IsDebuff=16}) do
+                    assert(d[name] == ((math.floor(d.Flags / mask) % 2)))
+                end
+                assert(type(d.Generation) == "number" and type(d.Speed) == "number" and type(d.Type) == "number")
+            end
+            return { name = c.Name, word = c.Word, rate = c.BurnRate, speed = c.GestureSpeed,
+                gesture = c.GestureId, icon = c.IconId, sort = c.SortKey, componentType = c.Type,
+                spellName = datspellname(1), mana = spell.Mana, formula = table.concat(formula, ",") }
+        end)");
+        TSharedPtr<FJsonObject> Result;
+        auto Empty = MakeShared<FJsonObject>();
+        if (!VM.Load(Script, Error) || !VM.Step(Empty, Empty, Result, Error) || !Result)
+        {
+            AddError(TEXT("DAT component query failed: ") + Error);
+            return false;
+        }
+        TestEqual(TEXT("Lua component name"), Result->GetStringField(TEXT("name")), Component->Name);
+        TestEqual(TEXT("Lua incantation word"), Result->GetStringField(TEXT("word")), Component->Word);
+        TestEqual(TEXT("Lua burn rate"), Result->GetNumberField(TEXT("rate")), double(Component->BurnRate));
+        TestEqual(TEXT("Lua gesture speed"), Result->GetNumberField(TEXT("speed")), double(Component->GestureSpeed));
+        TestEqual(TEXT("Lua exposes Decal's signed gesture ID"), Result->GetNumberField(TEXT("gesture")), -2147483648.0);
+        TestEqual(TEXT("Lua icon DID"), Result->GetNumberField(TEXT("icon")), double(Component->IconDid));
+        TestEqual(TEXT("Lua component sort key"), Result->GetNumberField(TEXT("sort")), double(static_cast<int32>(Component->Type)));
+        TestEqual(TEXT("Lua reports the prismatic taper component type"), Result->GetStringField(TEXT("componentType")), FString(TEXT("Taper")));
+        FString SpellName;
+        uint32 SpellIcon = 0;
+        if (!TestTrue(TEXT("Installed DAT contains spell 1"), Dat->TryGetSpellInfo(1, SpellName, SpellIcon))) return false;
+        TestEqual(TEXT("Lua resolves the installed spell name"), Result->GetStringField(TEXT("spellName")), SpellName);
+        uint32 Mana = 0;
+        TArray<int32> Formula;
+        if (!TestTrue(TEXT("Installed spell has cost data"), Dat->TryGetSpellCosts(1, Mana, Formula))) return false;
+        if (!TestTrue(TEXT("Installed spell has components"), !Formula.IsEmpty())) return false;
+        TArray<FString> ComponentIds;
+        for (int32 Id : Formula) ComponentIds.Add(FString::FromInt(Id));
+        TestEqual(TEXT("Lua preserves formula order and repeated components"),
+            Result->GetStringField(TEXT("formula")), FString::Join(ComponentIds, TEXT(",")));
+        TestEqual(TEXT("Lua reports installed mana cost"), Result->GetNumberField(TEXT("mana")), double(Mana));
+    }
     auto* Client = GI->GetSubsystem<UACEClientSubsystem>();
     Client->Session = MakeShared<FACESession>();
     auto& Session = *Client->Session;

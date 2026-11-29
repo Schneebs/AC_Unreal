@@ -51,6 +51,21 @@ bool FACERetailSpellLevelTest::RunTest(const FString&)
             TestEqual(TEXT("Book level follows the formula even when difficulty disagrees"),Level,ExpectedLevels[PowerLevel]);
         }
     }
+    auto AddComparable=[Dat](uint32 Id,uint32 First,uint32 Flags,uint32 Type,uint32 Target)
+    {
+        auto& Entry=Dat->SpellInfoCache.Add(Id);
+        Entry.Category=17;Entry.School=1;Entry.Formula={First};Entry.Bitfield=Flags;
+        Entry.MetaSpellType=Type;Entry.NonComponentTargetType=Target;
+    };
+    AddComparable(100,193,0,1,7);AddComparable(101,1,2,1,7);
+    AddComparable(102,110,0x4080,1,7);AddComparable(103,6,0,1,7);
+    AddComparable(104,112,0,1,8);AddComparable(105,1,4,1,7);
+    AddComparable(106,1,0,6,7);AddComparable(107,193,0,6,7);
+    const TArray<uint32> Comparable={101,102,103,100};
+    TestTrue(TEXT("Retail families group masked PK/fast/research flags and order equal-tier spells by original DAT order"),Dat->GetComparableSpells(100)==Comparable);
+    TestTrue(TEXT("A second family member reuses identical order"),Dat->GetComparableSpells(102)==Comparable);
+    TestTrue(TEXT("Portal spells remain individual destinations"),Dat->GetComparableSpells(106)==TArray<uint32>({106}));
+    TestTrue(TEXT("Unknown spell has no comparables"),Dat->GetComparableSpells(999).IsEmpty());
     for(uint32 Missing:{0u,999u})
     {
         uint32 School=99,Level=99;

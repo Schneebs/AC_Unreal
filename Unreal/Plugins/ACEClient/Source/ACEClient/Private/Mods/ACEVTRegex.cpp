@@ -305,13 +305,13 @@ int32 ValidationCacheEntriesForTests()
 #endif
 }
 #endif
-bool Match(const FString& Pattern,const FString& Text,ACEVTRegex::FCaptures& Captures,FString& Error)
+bool Match(const FString& Pattern,const FString& Text,ACEVTRegex::FCaptures& Captures,FString& Error,bool IncludeUnmatched)
 {
     Captures.Empty();Error.Empty();if(Text.Len()>4096){Error=TEXT("Regex input exceeds 4096 characters");return false;}
 #if UE_ENABLE_ICU
     TSharedPtr<const ACEVTRegexAdvanced::FProgram> Advanced;
     FString Normalized;auto* Regex=CachedClone(Pattern,Error,&Normalized,&Advanced);
-    if(Advanced)return ACEVTRegexAdvanced::Match(*Advanced,Text,&Captures,Error);
+    if(Advanced)return ACEVTRegexAdvanced::Match(*Advanced,Text,&Captures,Error,IncludeUnmatched);
     if(!Regex)return false;
     const auto Utf16=StringCast<UTF16CHAR>(*Text,Text.Len());UErrorCode Status=U_ZERO_ERROR;
     uregex_setText(Regex,reinterpret_cast<const UChar*>(Utf16.Get()),Utf16.Length(),&Status);
@@ -326,6 +326,7 @@ bool Match(const FString& Pattern,const FString& Text,ACEVTRegex::FCaptures& Cap
         {
             const int Group=Order[I],Start=uregex_start(Regex,Group,&Status),End=uregex_end(Regex,Group,&Status);
             if(Start>=0&&End>=Start){const auto Value=StringCast<TCHAR>(Utf16.Get()+Start,End-Start);const FString Result(Value.Length(),Value.Get());Captures.Add(FString::FromInt(I),Result);if(const auto* Name=Names.Find(Group))Captures.Add(*Name,Result);}
+            else if(IncludeUnmatched){Captures.Add(FString::FromInt(I),FString());if(const auto* Name=Names.Find(Group))Captures.Add(*Name,FString());}
         }
     }
     uregex_close(Regex);

@@ -87,6 +87,7 @@ class ACECLIENT_API AACEPlayerController : public APlayerController
 public:
     float GetJumpChargeFraction() const { return bJumpCharging ? FMath::Clamp(JumpChargeExtent,0.f,1.f) : 0.f; }
     bool IsChargingJump() const { return bJumpCharging; }
+    void TapMetaW();
     void SetPluginAttackPower(float Power);
     void ShowPluginAttack(int32 Target, uint32 Height, float Power);
 	AACEPlayerController();
@@ -329,6 +330,8 @@ protected:
 	// Held input predating server Reading must not reclaim control every frame.
 	uint64 ReadingMovementSequence = 0;
 	uint64 MovementKeySequence = 0;
+	uint64 MetaForwardTapSequence = 0;
+	float ReadKeyboardForward(uint64 Generation, uint64 Tap);
 	// A locally issued movement command still needs its release while Use is busy.
 	bool bManualMovementCommandSent = false;
 	void ReclaimManualMovement();

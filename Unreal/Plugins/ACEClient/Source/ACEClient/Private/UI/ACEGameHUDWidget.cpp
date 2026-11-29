@@ -1,4 +1,5 @@
 #include "UI/ACEGameHUDWidget.h"
+#include "Mods/ACEPluginSubsystem.h"
 #include "ACERuntimeOptions.h"
 #include "ACERetailChat.h"
 #include "UI/ACERadarColors.h"
@@ -4309,6 +4310,9 @@ void UACEGameHUDWidget::SendChatText()
 	}
 	if (Client)
 	{
+        if (auto* GI=GetGameInstance())
+            if (auto* Plugins=GI->GetSubsystem<UACEPluginSubsystem>(); Plugins && Plugins->InterceptManualChat(Message))
+            { FSlateApplication::Get().SetAllUserFocusToGameViewport(); return; }
 		// Match Mag-nus OnChatCommand: leading / is rewritten to @ for CommandManager.
 		FString Out = Message;
 		if (Out.StartsWith(TEXT("/")))

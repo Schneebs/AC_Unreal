@@ -8,9 +8,13 @@
 #include "ACETypes.h"
 #include "Mods/ACEUCMLog.h"
 #include "Mods/ACELedger.h"
+#include "Mods/ACERetailMotion.h"
 #include "Mods/ACEPluginLocalService.h"
 #include "Mods/ACEPluginWorldPlate.h"
 #include "Mods/ACEPluginTerrain.h"
+#include "Mods/ACEPluginLoginQueue.h"
+#include "Mods/ACEVoidRaresTrainer.h"
+#include "Mods/ACEQuestScript.h"
 #include "ACEPluginSubsystem.generated.h"
 
 class FACEPluginVM;
@@ -26,6 +30,13 @@ struct FACEWaypointLandmark
     FString Name, Type;
     TOptional<FVector2D> TravelExit;
 };
+struct FACEPluginRouteStyle
+{
+    bool Active=false, Lines=true, Current=true, ScaleCurrent=true;
+    uint32 LineColor=0, CurrentColor=0;
+    double OffsetMeters=.05;
+    bool operator==(const FACEPluginRouteStyle&) const = default;
+};
 struct FACEPluginRouteSegment { FVector Start,End; FLinearColor Color; float Thickness; };
 struct FACEPluginMarker { int32 Id=0; FString Shape; FLinearColor Color; bool World=true, Map=true; };
 namespace ACEPluginChatLimits
@@ -40,6 +51,7 @@ struct FACEPluginChatEvent
     TSharedPtr<FJsonValue> Value;
 };
 
+struct FACEPluginChatAlias { FString Id, Pattern; bool Eat=false; };
 struct FACEPluginChatFilter
 {
     FString Id, Contains, Prefix, Exact, Sender, SenderType, Pattern, Action=TEXT("hide");
@@ -60,6 +72,7 @@ struct FACEClientPlugin
     TSharedPtr<FJsonObject> ProfileLinks, ProfileBaseline;
     FString Id, Name, Version, Description, Directory, Status = TEXT("Stopped"), ProfileName = TEXT("Default");
     bool bBundledUCM = false;
+    FString HudText;
     TArray<FString> Permissions;
     // Omitted fields preserve the original API; an explicit list is opt-in.
     TSet<FString> SnapshotFields;
@@ -84,6 +97,10 @@ struct FACEClientPlugin
     uint32 CombatTransitionRevision = 0, AttackCancelRevision = 0;
     bool WaitingAttackCancel = false, CombatTransitionRequested = false;
     bool Enabled = false;
+    TArray<TSharedPtr<FJsonValue>> MetaViews;
+    TMap<FString,TSharedPtr<FJsonObject>> GearObservations;
+    TSharedPtr<FJsonObject> GearBaselinePreview;
+    uint64 MetaViewRevision = 0;
     bool Running = false;
     bool LocalService = false, LocalServiceStopped = false;
     bool Companion = false, CompanionStopped = false, StateDirty = false;
@@ -95,6 +112,10 @@ struct FACEClientPlugin
         return Manifest && Manifest->TryGetStringField(TEXT("native_panel"),Panel) && Panel==TEXT("combat_controls");
     }
     bool HasPresentation() const { return Companion || Api>=2; }
+    TWeakPtr<class FACESession> ProfessorSession;
+    int32 ProfessorPlayer=0,ProfessorTarget=0;
+    int64 ProfessorToken=0;
+    double ProfessorUntil=0;
     double NextService = 0;
     TArray<TSharedPtr<FJsonValue>> LogEntries;
     FString StatePath, CompanionError;
@@ -103,8 +124,10 @@ struct FACEClientPlugin
     TArray<FACEPluginMarker> Markers;
     TArray<FACEPluginWorldPlate> WorldPlates;
     FACEPluginTerrain Terrain;
+    FACEPluginRouteStyle RouteStyle;
     uint32 WorldPlateRevision=0;
     uint64 ChatCursor=0;
+    TArray<FACEPluginChatAlias> ChatAliases;
     TArray<FACEPluginChatFilter> ChatFilters;
     bool ChatHistory=true, SelectiveChat=false;
     TArray<FACEPluginChatFilter> ChatSubscriptions;
@@ -131,6 +154,8 @@ struct FACEClientPlugin
     FString LoggedActivity, LoggedRouteStatus;
     TArray<FString> ClientChannels;
     FString ClientChannelEpoch, ClientChannelError;
+    double PortalNavigationUntil = 0;
+    uint16 PortalNavigationSequence = 0;
     double ClientMessageWindow=0;
     int32 ClientMessageCount=0;
 };
@@ -168,6 +193,7 @@ class ACECLIENT_API UACEPluginSubsystem : public UGameInstanceSubsystem
     friend class FACEItemToolsTest;
     friend class FACEAutoCraftTest;
     friend class FACEUCMProfileStorageTest;
+    friend class FACEMetaHelperItemsTest;
     friend class FACEUCMRouteSaveEndToEndTest;
     friend class FACEUCMLootLatencyTest;
     friend class FACEUCMLootNotificationTest;
@@ -209,6 +235,7 @@ public:
     FString Notice;
     FString SupplyNotice;
     bool Start(const FString& Id);
+    bool InterceptManualChat(const FString& Text);
     bool RunPluginCommand(const FString& Arguments);
     bool ClickPluginRow(const FString& Id, const FString& RowId);
     bool ChangePluginControl(const FString& Id, const FString& ControlId, const TSharedPtr<FJsonValue>& Value);
@@ -249,22 +276,31 @@ public:
     TSharedPtr<FJsonObject> ImportedUCMProfiles(const FString& Source) const;
     bool RememberUCMImport(const FString& Source, const TSharedPtr<FJsonObject>& Links);
     bool ReuseUCMImport(const FString& Source);
+    TSharedPtr<FJsonObject> ConvertSessionProfile(const FString& Path,TArray<FString>& Issues) const;
     TSharedPtr<FJsonObject> InspectLegacyProfile(const FString& Path);
     bool SaveLegacyLoot(const FString& Name,const TSharedPtr<FJsonObject>& Document);
     bool ImportLegacyProfile(const FString& Path,const FString& Name);
     bool SaveImportedProfile(const FString& Name,const TSharedPtr<FJsonObject>& Profile,const FString& Source);
+    FACEPluginLoginQueue LoginQueue;
+    bool EditLoginQueue(const FString& Args);
+    FACEVoidRaresTrainer VoidRaresTrainer;
+    FACEQuestScript QuestScript;
+    bool bScriptQuitRequested=false;
+    void RequestScriptQuit();
     bool RunUCMCommand(const FString& Arguments);
     FString GetProfileFolder() const;
     bool SetProfileFolder(const FString& Folder);
     TArray<FString> GetProfileFiles(const FString& Extension) const;
     bool SelectProfileFile(const FString& Filename);
     bool ClearProfileFile(const FString& Extension);
+    bool UseClassicLootFile(const FString& Opened,FString& Error);
     bool SaveLootProfile(const FString& Name);
     bool LoadLootProfile(const FString& Name);
     FString ProfileJson(const FString& Id) const;
     FString UserDirectory() const;
     TSharedRef<SWidget> MakePanel(const FString& PluginId = FString());
     bool OpenPluginWindow(const FString& Id);
+    void SendMetaViewEvent(const FString& Type,const FString& View,const FString& Control,int32 ControlIndex=0,const FString& OwnerId=TEXT("ucm"));
     void CloseDesktopPluginManager(bool Remember = true);
     void TogglePluginWindow(const FString& Id);
     bool IsPluginWindowOpen(const FString& Id) const;
@@ -368,6 +404,8 @@ public:
     const TMap<int32, FACEAppraisalInfo>& GetPluginAppraisals() const { return Appraisals; }
     const FACEAppraisalInfo* GetEquipmentAppraisal(const FACEWorldObject& Item) const;
     uint64 DataRevision = 0;
+    static TSharedPtr<FJsonObject> AddObjectProperties(FJsonObject& Row, const FACEWorldObject& Item, const FACEAppraisalInfo* Appraisal);
+    static void AddAppraisedSpellLists(FJsonObject& Row, const FACEAppraisalInfo& Info);
     UFUNCTION() void ObserveAppraisal(const FACEAppraisalInfo& Info);
     void ObserveUseDone(uint32 Error);
     void ObserveItemUse(int32 Source,int32 Target);
@@ -391,6 +429,7 @@ public:
     uint32 LootMatchSerial=0;
     double LootMatchRevision=-1;
     bool HasClearCombatSight(const FACEWorldObject& Target) const;
+    TFunction<bool(uint32,int32,int32,double,double)> MakeProjectileQuery() const;
     /** Plugin inspection/buffing includes both carried and equipped gear. */
     bool IsOwnedPluginItem(const FACEWorldObject& Item) const;
     bool ExecuteInventory(FACEClientPlugin& P, const TSharedPtr<FJsonObject>& Intent, const FString& Action);
@@ -399,7 +438,8 @@ public:
     bool PrepareCombatAction(FACEClientPlugin& P, const TSharedPtr<FJsonObject>& Intent, int32 Mode);
     void UpdateCombatTransition(FACEClientPlugin& P);
     void DrawRoute();
-    bool IsDrivingMovement() const { return !MovementOwner.IsEmpty()||!FastCastOwner.IsEmpty()||!OptionalCastOwner.IsEmpty(); }
+    FACERetailMotion RetailMotion;
+    bool IsDrivingMovement() const { return (RetailMotion.Wanted()&63)|| !MovementOwner.IsEmpty()||!FastCastOwner.IsEmpty()||!OptionalCastOwner.IsEmpty(); }
     bool IsFastBuffMovementActive() const { return !FastCastOwner.IsEmpty() && FastCastStarted; }
     void ObservePlayerTell(const FString& Text,const FString& Sender,int32 SenderId);
     TArray<TSharedPtr<FJsonValue>> BuffCommands() const;
@@ -412,7 +452,9 @@ public:
     bool RequestForceBuff(const FString& Owner=TEXT("ucm"));
     void CancelForceBuff(const FString& Owner=TEXT("ucm"));
     bool IsForceBuffRequested() const { return ForceBuffRequest!=0; }
+    FString PerformFellowshipAction(const FString& Op, const FString& Name, int32 TargetId, bool bShareXP);
     bool SetUCMFollowSelected(bool Enabled,const FString& Owner=TEXT("ucm"));
+    bool SetUCMFollowTarget(bool Enabled, int32 Guid, const FString& Owner=TEXT("ucm"));
     bool IsUCMFollowEnabled(const FString& Owner=TEXT("ucm")) const;
     FString UCMCurrentStatus(const FString& Owner=TEXT("ucm")) const;
     TSharedPtr<FACEClientPlugin> CompactPolicy(const FString& Owner) const;
@@ -425,6 +467,7 @@ public:
     void ApplyMovement(AACEPlayerController* Controller, float& Forward, float& Right, float& Turn,
         bool Manual, bool Blocked, bool VR, const FVector& Facing, float MaxFrameTravel = 0.f);
 private:
+    bool SelectValidatedUCMSection(const FString& Section,const FString& Name,const FString& ValidatedFilename);
     bool SaveProfileData(const FString& Id, const FString& Name, TSharedPtr<FJsonObject> Profile, bool bStopRunning);
     void UpdateLedgers();
     bool UpdateLedgerCharacter();
@@ -455,7 +498,7 @@ private:
     double ClientBusSendWindow=0;
     int32 ClientBusSendCount=0;
     FTSTicker::FDelegateHandle ClientBusTicker;
-    bool StartCompanion(FACEClientPlugin& Plugin);
+    bool StartCompanion(FACEClientPlugin& Plugin, bool bReload = false);
     void TickCompanions();
     int32 NextCompanionIndex = 0;
     void UpdateCompanionChatContext();
@@ -466,6 +509,7 @@ private:
     int32 PluginChatTextBytes=0;
     uint64 PluginChatSerial=0, PluginChatContextStartSerial=0;
     void StopCompanion(FACEClientPlugin& Plugin, const FString& Reason);
+    bool ApplyMetaPVarEdits(FACEClientPlugin& Belt,const TArray<TSharedPtr<FJsonValue>>& Rows,FString& Error);
     void FlushPluginState(FACEClientPlugin& Plugin);
     TSharedPtr<FJsonObject> CompanionSnapshot(FACEClientPlugin& Plugin);
     // A synchronous observer pass shares read-only native data, never Lua
@@ -545,7 +589,9 @@ private:
     void LogUCMEvent(const FACEClientPlugin& Plugin, const FString& Message,
         EACEUCMLogLevel Level = EACEUCMLogLevel::Info, const TSharedPtr<FJsonObject>& Intent = nullptr);
     void LogUCMIntent(FACEClientPlugin& Plugin, const TSharedPtr<FJsonObject>& Intent);
+    static bool VideoPatchRequested(const TSharedPtr<FJsonObject>& State,bool Focused);
     void UpdateWorldRendering();
+    void ApplyWorldRendering(UGameViewportClient* Viewport,bool Suspend);
     void RestoreWorldRendering();
     TWeakObjectPtr<UGameViewportClient> SuspendedWorldViewport;
     bool PreviousWorldRenderingDisabled=false;
@@ -632,6 +678,7 @@ private:
     struct FLootedCorpse { FACEPosition Position; double LastSeen=0; };
     TMap<int32, FLootedCorpse> LootedCorpses;
     TMap<int32, double> AppraisalRequests;
+    bool bCachedInventoryTruncated=false;
     TArray<TSharedPtr<FJsonValue>> CachedInventory;
     TSharedPtr<FJsonValue> CachedInventoryArray;
     TMap<int32,int32> CachedInventoryIndices;

@@ -146,16 +146,22 @@ local function rule_match(rule,item,s,scan)
    elseif value<lo or (hi>0 and value>hi) then return false end
   end
  end
- local conditions=rule.conditions or {}
+ local conditions=rule.condition_refs or rule.conditions or {}
+ local pool=rule.condition_refs and rule.condition_pool
  local any=rule.conditions_mode=='any';local unknown=scan.unknown or false;local matched=scan.matched or false
  -- Evaluate cheap properties first. OR can resolve true despite an unknown
  -- alternative; AND can resolve false. Preserve that state across work-budget yields.
  for phase=scan.phase or 1,2 do
  for index=scan.condition or 1,#conditions do
-  local c=conditions[index];local expensive=c.field=='spells' or c.field=='string'
+  local c=conditions[index]
+  if rule.condition_refs then
+   c=pool and pool[c]
+   if type(c)~='table' then error('Invalid compact loot condition reference') end
+  end
+  local expensive=c.field=='spells' or c.field=='string'
   if expensive==(phase==2) then
   if not workavailable() then scan.phase=phase;scan.condition=index;scan.unknown=unknown;scan.matched=matched;return 'pending' end
-  local match=condition_match(conditions[index],item,s,scan)
+  local match=condition_match(c,item,s,scan)
   if match=='pending' then scan.phase=phase;scan.condition=index;scan.unknown=unknown;scan.matched=matched;return 'pending'
   elseif match==false and not any then return false
   elseif match==true and any then matched=true;break

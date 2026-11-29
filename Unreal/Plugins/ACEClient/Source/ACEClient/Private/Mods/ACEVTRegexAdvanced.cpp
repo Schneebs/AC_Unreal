@@ -552,7 +552,7 @@ public:
         Text.Reserve(FMath::Max(1,Text.Num()));Atoms.SetNumZeroed(Program.Atoms.Num());
     }
     ~FMatcher(){for(auto* A:Atoms)if(A)uregex_close(A);}
-    bool Find(ACEVTRegex::FCaptures* Captures)
+    bool Find(ACEVTRegex::FCaptures* Captures,bool IncludeUnmatched)
     {
         Deadline=FPlatformTime::Seconds()+0.002;
         for(int Start=0;Start<=Text.Num()&&Work();++Start)
@@ -566,7 +566,9 @@ public:
                 auto Value=[&](int Begin,int End){auto S=StringCast<TCHAR>(reinterpret_cast<const UTF16CHAR*>(Text.GetData()+Begin),End-Begin);return FString(S.Length(),S.Get());};
                 Captures->Add(TEXT("0"),Value(Start,State.Pos));
                 for(int G:Program.Groups)if(State.Top[G]>=0){const FRecord& R=Records[State.Top[G]];Captures->Add(FString::FromInt(G),Value(R.Start,R.End));}
+                else if(IncludeUnmatched)Captures->Add(FString::FromInt(G),FString());
                 for(const auto& Pair:Program.Names)if(State.Top[Pair.Value]>=0){const FRecord& R=Records[State.Top[Pair.Value]];Captures->Add(Pair.Key,Value(R.Start,R.End));}
+                else if(IncludeUnmatched)Captures->Add(Pair.Key,FString());
             }
             return true;
         }
@@ -575,10 +577,10 @@ public:
 };
 }
 TSharedPtr<const FProgram> Compile(const FString& Pattern,FString& Error){return FParser(Pattern,Error).Parse();}
-bool Match(const FProgram& Program,const FString& Text,ACEVTRegex::FCaptures* Captures,FString& Error){return FMatcher(Program,Text,Error).Find(Captures);}
+bool Match(const FProgram& Program,const FString& Text,ACEVTRegex::FCaptures* Captures,FString& Error,bool IncludeUnmatched){return FMatcher(Program,Text,Error).Find(Captures,IncludeUnmatched);}
 #else
 struct FProgram {};
 TSharedPtr<const FProgram> Compile(const FString&,FString& Error){Error=TEXT("This build lacks ICU regex support");return nullptr;}
-bool Match(const FProgram&,const FString&,ACEVTRegex::FCaptures*,FString& Error){Error=TEXT("This build lacks ICU regex support");return false;}
+bool Match(const FProgram&,const FString&,ACEVTRegex::FCaptures*,FString& Error,bool){Error=TEXT("This build lacks ICU regex support");return false;}
 #endif
 }

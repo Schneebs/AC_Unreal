@@ -3,12 +3,14 @@
 #include "Misc/CommandLine.h"
 #include "ACETestDatDirectory.h"
 #include "Misc/FileHelper.h"
+#include "Misc/CommandLine.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "Interfaces/IPluginManager.h"
 #include "Mods/ACEPluginSubsystem.h"
 #include "Mods/ACEPluginCatalog.h"
 #include "Mods/ACEPluginVM.h"
+#include "Mods/ACEVTProfile.h"
 #include "Mods/ACEPluginPresentation.h"
 #include "Mods/ACEPluginDesktop.h"
 #include "Mods/ACEPluginStyle.h"
@@ -46,10 +48,195 @@ namespace
     TSharedPtr<FJsonObject> ParseAPI(const TCHAR* Text)
     {TSharedPtr<FJsonObject> O;FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text),O);return O;}
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEUtilityBeltBundleTest,"ACE.Plugins.UtilityBeltBundle",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::ProductFilter)
+bool FACEUtilityBeltBundleTest::RunTest(const FString&)
+{
+    FString Path;
+    if(!FParse::Value(FCommandLine::Get(),TEXT("UtilityBeltScript="),Path))
+    {
+        AddInfo(TEXT("External UtilityBelt bundle test skipped. Supply -UtilityBeltScript=<main.lua> to run it."));
+        return true;
+    }
+    FString Source,Error;
+    if(!TestTrue(TEXT("Read supplied UtilityBelt bundle"),FFileHelper::LoadFileToString(Source,*Path)))return false;
+    FACEPluginVM VM;
+    if(!VM.Load(Source,Error,FString(),FACEPluginVM::CompanionSourceLimit)){AddError(Error);return false;}
+    auto Snapshot=ParseAPI(TEXT(R"({"time":10,"unix_time":1700000000,"player":42,"server":"Fixture","character_name":"Fixture","state":{"ub_settings":{}}})"));
+    Snapshot->SetArrayField(TEXT("inventory"), {
+        MakeShared<FJsonValueObject>(ParseAPI(TEXT(R"({"id":83,"name":"Pyreal Scarab","max_stack":100,"count":7})"))),
+        MakeShared<FJsonValueObject>(ParseAPI(TEXT(R"({"id":84,"name":"Copper Scarab","count":1})")))
+    });
+    Snapshot->SetNumberField(TEXT("selected"), 82);
+    Snapshot->SetObjectField(TEXT("selection"), ParseAPI(TEXT(R"({"id":82,"int_properties":{"4":12}})")));
+    auto Event=MakeShared<FJsonObject>();
+    Event->SetStringField(TEXT("type"),TEXT("command"));
+    Event->SetStringField(TEXT("text"),TEXT("/ub mexec $d=dictcreate[key,7];listcreate[getregexmatch[`ab12ab34`,`ab([0-9]+)`],getregexmatch[`abc`,`XYZ`],dictgetitem[$d,key],getitemcountininventorybynamerx[`^(pyreal|copper) scarab$`],wobjectgetintprop[wobjectgetselection[],4.5],enlightenmentmaterials[148,152]]"));
+    Snapshot->SetArrayField(TEXT("events"),{MakeShared<FJsonValueObject>(Event)});
+    auto Profile=MakeShared<FJsonObject>();
+    bool bExpressionPassed=false;
+    for(int Tick=0;Tick<8;++Tick)
+    {
+        TSharedPtr<FJsonObject> Output;
+        if(!VM.Step(Snapshot,Profile,Output,Error)){AddError(Error);return false;}
+        Snapshot->SetArrayField(TEXT("events"),{});
+        if(bExpressionPassed && Output && Output->HasField(TEXT("action")) && Output->GetStringField(TEXT("action"))==TEXT("command")
+            && Output->GetStringField(TEXT("text"))==TEXT("/acueucm opt set EnableCombat false"))return true;
+        const TArray<TSharedPtr<FJsonValue>>* Requests=nullptr;
+        if(Output && Output->TryGetArrayField(TEXT("requests"),Requests))
+            for(const auto& Request:*Requests)
+            {
+                const auto Row=Request->AsObject();
+                FString Service,Text;
+                if(Row && Row->TryGetStringField(TEXT("service"),Service) && Service==TEXT("notice")
+                    && Row->TryGetStringField(TEXT("text"),Text) && Text.Contains(TEXT("[List] [ab12, 0, 7, 8, 12, 289]")))
+                {
+                    bExpressionPassed=true;
+                    Event->SetStringField(TEXT("text"),TEXT("/ub mexec vtsetsetting[EnableCombat,`2`]"));
+                    Snapshot->SetArrayField(TEXT("events"),{MakeShared<FJsonValueObject>(Event)});
+                }
+            }
+        Snapshot->SetNumberField(TEXT("time"),11+Tick);
+    }
+    AddError(bExpressionPassed ? TEXT("UtilityBelt did not emit the expected UCM settings command") : TEXT("UtilityBelt did not emit the expected /ub mexec result"));
+    return false;
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEPluginPublicAPITest,"ACE.Plugins.PublicAPI",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
 bool FACEPluginPublicAPITest::RunTest(const FString&)
 {
+    {
+        FACEPluginVM Decoder;
+        FString DecodeError;
+        TSharedPtr<FJsonObject> Decoded;
+        auto Input=MakeShared<FJsonObject>();
+        if(!Decoder.Load(TEXT("return function(s) return {meta_views=s.clear and {} or {{name='Craft',controls={}}},route_style={active=true}} end"),DecodeError)
+            ||!Decoder.Step(Input,MakeShared<FJsonObject>(),Decoded,DecodeError)||!Decoded)
+        {AddError(DecodeError);return false;}
+        const TArray<TSharedPtr<FJsonValue>> *Views=nullptr,*Controls=nullptr;
+        const TSharedPtr<FJsonObject>* Style=nullptr;
+        if(!TestTrue(TEXT("Lua meta view with no controls survives decoding"),Decoded->TryGetArrayField(TEXT("meta_views"),Views)
+            && Views->Num()==1 && (*Views)[0]->AsObject()->TryGetArrayField(TEXT("controls"),Controls)&&Controls->IsEmpty()))return false;
+        TestTrue(TEXT("Lua route style reaches the host"),Decoded->TryGetObjectField(TEXT("route_style"),Style)&&(*Style)->GetBoolField(TEXT("active")));
+        FACEPluginVM FullRegistry;
+        const FString MaxViews=TEXT(R"(return function()
+            local views={}
+            for i=1,8 do
+                local controls={}
+                for j=1,64 do
+                    controls[j]={name='button'..j,type='button',text=string.rep('x',256),visible=true,left=j,top=1,width=2,height=3}
+                end
+                views[i]={name='view'..i,title='Example',width=300,height=260,visible=true,controls=controls}
+            end
+            return {meta_views=views}
+        end)");
+        if(!FullRegistry.Load(MaxViews,DecodeError)||!FullRegistry.Step(Input,MakeShared<FJsonObject>(),Decoded,DecodeError)||!Decoded)
+        {AddError(DecodeError);return false;}
+        TestTrue(TEXT("All eight full retail windows survive Lua decoding"),Decoded->TryGetArrayField(TEXT("meta_views"),Views)&&Views->Num()==8
+            && Views->Last()->AsObject()->TryGetArrayField(TEXT("controls"),Controls)&&Controls->Num()==64);
+        Input->SetBoolField(TEXT("clear"),true);
+        if(!Decoder.Step(Input,MakeShared<FJsonObject>(),Decoded,DecodeError)||!Decoded){AddError(DecodeError);return false;}
+        TestTrue(TEXT("Closing last view yields an empty array"),Decoded->TryGetArrayField(TEXT("meta_views"),Views)&&Views->IsEmpty());
+    }
+    if(FParse::Param(FCommandLine::Get(),TEXT("UtilityBeltTabsOnly")))
+    {
+        FString Path,Source,Error;
+        if(!FParse::Value(FCommandLine::Get(),TEXT("UtilityBeltScript="),Path) || !FFileHelper::LoadFileToString(Source,*Path))
+        {AddError(TEXT("Supply a readable -UtilityBeltScript=<absolute main.lua>"));return false;}
+        FACEPluginVM Bundle;
+        if(!Bundle.Load(Source,Error,FString(),FACEPluginVM::CompanionSourceLimit)){AddError(Error);return false;}
+
+        // Event-only controls need no network session, world, DAT files or renderer.
+        // ClickPluginRow resolves the actual controls in the last accepted panel.
+        auto* Instance=NewObject<UGameInstance>(GEngine);
+        auto* Host=NewObject<UACEPluginSubsystem>(Instance);
+        auto Plugin=MakeShared<FACEClientPlugin>();Plugin->Id=TEXT("utilitybelt");Plugin->Api=2;
+        Plugin->Enabled=true;Plugin->Running=true;Plugin->Companion=true;Plugin->Permissions.Add(TEXT("ui"));
+        Host->Plugins.Add(Plugin);
+        const auto Input=ParseAPI(TEXT(R"({"time":20,"unix_time":1700000000,"player":42,"character_name":"Tabs Fixture","server":"InfiniteLeaftide","character_events":true,"capabilities":{"chat_file_log":true,"chat_aliases":true},"state":{"ub_settings":{"ChatLogger":{"Rules":[{"Types":[3],"MessageFilter":""}]}}},"inventory":[],"objects":[]})"));
+        TArray<TSharedPtr<FJsonValue>> Messages;
+        for(int32 I=1;I<=12;++I)
+        {
+            auto M=MakeShared<FJsonObject>();M->SetNumberField(TEXT("serial"),I);M->SetNumberField(TEXT("chat_type"),3);
+            M->SetStringField(TEXT("sender_type"),TEXT("player"));M->SetStringField(TEXT("text"),FString::Printf(TEXT("Fixture tell %02d"),I));
+            Messages.Add(MakeShared<FJsonValueObject>(M));
+        }
+        Input->SetArrayField(TEXT("chat_events"),Messages);
+        const auto Profile=MakeShared<FJsonObject>();
+        int32 TickNumber=0,PeakControls=0;
+        auto Step=[&](const TCHAR* Button,const TCHAR* Expected,const TCHAR* ExpectedMessage=nullptr)
+        {
+            if(*Button && !Host->ClickPluginRow(Plugin->Id,Button))
+            {AddError(FString::Printf(TEXT("No active native button %s in the previous panel"),Button));return false;}
+            if(*Button && (Plugin->PluginEvents.Num()!=1 || Plugin->PluginEvents[0]->AsObject()->GetStringField(TEXT("type"))!=TEXT("click")
+                ||Plugin->PluginEvents[0]->AsObject()->GetStringField(TEXT("id"))!=Button))
+            {AddError(FString::Printf(TEXT("Native button did not queue its click: %s"),Button));return false;}
+            Input->SetArrayField(TEXT("events"),Plugin->PluginEvents);
+            Plugin->PluginEvents.Reset();
+            Input->SetNumberField(TEXT("time"),20.+2.*TickNumber++);
+            TSharedPtr<FJsonObject> Out;
+            if(!Bundle.Step(Input,Profile,Out,Error) || !Out)
+            {AddError(FString::Printf(TEXT("Bundle step %s failed: %s"),Button,*Error));return false;}
+            Input->SetArrayField(TEXT("chat_events"),{});
+            const TSharedPtr<FJsonObject>* Saved=nullptr;
+            if(Out->TryGetObjectField(TEXT("state"),Saved))Input->SetObjectField(TEXT("state"),*Saved);
+            const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+            if(!Out->TryGetArrayField(TEXT("ui"),Rows)||Rows->Num()>128||!Host->ValidatePluginUI(*Rows,Error))
+            {AddError(FString::Printf(TEXT("Host rejected UI for %s: %s"),Button,*Error));return false;}
+            Plugin->PanelRows=*Rows;
+            int32 Count=0;bool Found=false,MessageFound=!ExpectedMessage;
+            TFunction<void(const TArray<TSharedPtr<FJsonValue>>&,bool)> Visit;
+            Visit=[&](const TArray<TSharedPtr<FJsonValue>>& Children,bool InPage)
+            {
+                for(const auto& Value:Children)
+                {
+                    ++Count;
+                    const auto Row=Value->AsObject();
+                    const FString Id=Row->GetStringField(TEXT("id"));
+                    Found|=InPage&&Id==Expected;
+                    if(InPage && ExpectedMessage && Id==Expected)
+                    {
+                        FString Text;
+                        MessageFound=Row->TryGetStringField(TEXT("text"),Text) && Text.Contains(ExpectedMessage);
+                    }
+                    const TArray<TSharedPtr<FJsonValue>>* Nested=nullptr;
+                    if(Row->TryGetArrayField(TEXT("children"),Nested))Visit(*Nested,InPage||Id==TEXT("ub_page"));
+                }
+            };
+            Visit(*Rows,false);PeakControls=FMath::Max(PeakControls,Count);
+            if(!Found || !MessageFound)
+            {AddError(FString::Printf(TEXT("Click %s did not render expected page content %s %s"),Button,Expected,ExpectedMessage?ExpectedMessage:TEXT("")));return false;}
+            AddInfo(FString::Printf(TEXT("%s: %d controls; expected page content %s"),*Button?Button:TEXT("Initial panel"),Count,Expected));
+            return true;
+        };
+        if(!Step(TEXT(""),TEXT("ub_main_note")))return false;
+        const TPair<const TCHAR*,const TCHAR*> UB[]={
+            {TEXT("ub_t_Main"),TEXT("ub_main_note")},{TEXT("ub_t_Settings"),TEXT("ub_tool")},{TEXT("ub_t_Quests"),TEXT("ub_qt_tabs")},
+            {TEXT("ub_t_AutoTinker"),TEXT("ub_tink_calculators")},{TEXT("ub_t_Aliases"),TEXT("ub_alias_pattern")},{TEXT("ub_t_Events"),TEXT("ub_ge_kind")},
+            {TEXT("ub_t_ChatLog"),TEXT("ub_log_history")},{TEXT("ub_t_Import"),TEXT("ub_retail_import")},{TEXT("ub_t_Player"),TEXT("ub_player_kind_int")},
+            {TEXT("ub_t_PackSorter"),TEXT("ub_ps_open")}};
+        for(const auto& Tab:UB)
+        {
+            if(!Step(Tab.Key,Tab.Value))return false;
+            if(FCString::Strcmp(Tab.Key,TEXT("ub_t_ChatLog"))==0)
+            {
+                if(!Step(TEXT("ub_log_history_next"),TEXT("ub_log_msg_9"),TEXT("Fixture tell 04"))
+                    ||!Step(TEXT("ub_log_history_prev"),TEXT("ub_log_msg_1"),TEXT("Fixture tell 12")))return false;
+            }
+        }
+        if(!Step(TEXT("ub_grp_ILT"),TEXT("ub_opt_Leaftide.AutoClapEnabled")))return false;
+        const TPair<const TCHAR*,const TCHAR*> ILT[]={
+            {TEXT("ub_i_Main"),TEXT("ub_opt_Leaftide.AutoClapEnabled")},{TEXT("ub_i_QB"),TEXT("ub_qb_filter")},{TEXT("ub_i_Bank"),TEXT("ub_bank_title")},
+            {TEXT("ub_i_Trans"),TEXT("ub_tx_filters")},{TEXT("ub_i_XPCalc"),TEXT("ub_xp_level")},{TEXT("ub_i_Augs"),TEXT("ub_aug_head")},
+            {TEXT("ub_i_Enl"),TEXT("ub_enl_inputs")},{TEXT("ub_i_Pets"),TEXT("ub_pet_kinds")},{TEXT("ub_i_Tracking"),TEXT("ub_track_edit")},
+            {TEXT("ub_i_Split"),TEXT("ub_ltimb_target")},{TEXT("ub_i_Jewelry"),TEXT("ub_ltimb_materials")}};
+        for(const auto& Tab:ILT)if(!Step(Tab.Key,Tab.Value))return false;
+        if(!Step(TEXT("ub_grp_UB"),UB[UE_ARRAY_COUNT(UB)-1].Value))return false;
+        AddInfo(FString::Printf(TEXT("Verified all %d tabs and populated history paging; peak %d/256 controls"),
+            int32(UE_ARRAY_COUNT(UB)+UE_ARRAY_COUNT(ILT)),PeakControls));
+        return true;
+    }
+
     const auto Init=UWorld::InitializationValues().AllowAudioPlayback(false).RequiresHitProxies(false).CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
     auto* W=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Init);
     auto& Context=GEngine->CreateNewWorldContext(EWorldType::Game);auto* GI=NewObject<UGameInstance>(GEngine);W->SetGameInstance(GI);
@@ -76,6 +263,212 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
     C->OnChatMessage.Broadcast(TEXT("Quest message"),TEXT(""),ACEChatMessageType::System);
     auto Snapshot=H->PublicSnapshot(*P);
     {
+        TGuardValue<int64> RestoreXP(Session.PlayerVitals.AvailableExperience, 5000000001LL);
+        TGuardValue<int32> RestoreRanks(Session.PlayerVitals.StrengthRanks, 12);
+        TGuardValue<int32> RestoreHealth(Session.PlayerVitals.HealthRanks, 7);
+        TGuardValue<int32> RestoreStrengthSpent(Session.PlayerVitals.StrengthXpSpent, 2500);
+        TGuardValue<int32> RestoreHealthSpent(Session.PlayerVitals.HealthXpSpent, 750);
+        TGuardValue<decltype(Session.PlayerVitals.Skills)> RestoreSkills(Session.PlayerVitals.Skills, {});
+        auto& Skill = Session.PlayerVitals.Skills.AddDefaulted_GetRef();
+        Skill.SkillId = 34;
+        Skill.AdvancementClass = 3;
+        Skill.Ranks = 2;
+        Skill.XpSpent = 59;
+        FACEClientPlugin Reader;
+        Reader.Api = 2;
+        Reader.Companion = true;
+        Reader.SelectiveSnapshot = true;
+        Reader.Profile = MakeShared<FJsonObject>();
+        Reader.Permissions = {TEXT("data")};
+        Reader.SnapshotFields = {TEXT("xp_training")};
+        const auto Data = H->PublicSnapshot(Reader)->GetObjectField(TEXT("xp_training"));
+        TestEqual(TEXT("XP planning retains balances above uint32"), Data->GetNumberField(TEXT("available")), 5000000001.);
+        TestEqual(TEXT("XP planning reads attribute purchases"), Data->GetObjectField(TEXT("attributes"))->GetNumberField(TEXT("1")), 12.);
+        TestEqual(TEXT("XP planning reads vital purchases"), Data->GetObjectField(TEXT("vitals"))->GetNumberField(TEXT("Health")), 7.);
+        TestEqual(TEXT("Partial attribute XP remains observable"), Data->GetObjectField(TEXT("attribute_spent"))->GetNumberField(TEXT("1")), 2500.);
+        TestEqual(TEXT("Partial vital XP remains observable"), Data->GetObjectField(TEXT("vital_spent"))->GetNumberField(TEXT("Health")), 750.);
+        const auto SkillData = Data->GetObjectField(TEXT("skills"))->GetObjectField(TEXT("34"));
+        TestEqual(TEXT("Skill balance includes partial rank XP"), SkillData->GetNumberField(TEXT("spent")), 59.);
+        TestEqual(TEXT("Partial purchase retains skill ranks"), SkillData->GetNumberField(TEXT("ranks")), 2.);
+        TestEqual(TEXT("Partial purchase retains training class"), SkillData->GetNumberField(TEXT("training")), 3.);
+        Reader.Enabled = Reader.Running = true;
+        Reader.Player = Session.PlayerGuid;
+        Reader.Server = Session.ServerName;
+        auto Spend = [&](const TCHAR* Target, double Id, double Amount, double ExpectedSpent)
+        {
+            auto Request = MakeShared<FJsonObject>();
+            Request->SetStringField(TEXT("action"), TEXT("spend_xp"));
+            Request->SetStringField(TEXT("target"), Target);
+            Request->SetNumberField(TEXT("id"), Id);
+            Request->SetNumberField(TEXT("amount"), Amount);
+            Request->SetNumberField(TEXT("expected_spent"), ExpectedSpent);
+            FString SpendError;
+            return H->CompanionAction(Reader, Request, SpendError);
+        };
+        TestFalse(TEXT("XP data permission grants no spending access"), Spend(TEXT("attribute"), 1, 10, 2500));
+        Reader.Permissions.Add(TEXT("spend_xp"));
+        TestFalse(TEXT("XP request checks the prior investment"), Spend(TEXT("attribute"), 1, 10, 2499));
+        TestFalse(TEXT("XP request rejects fractional amounts"), Spend(TEXT("attribute"), 1, 10.5, 2500));
+        TestFalse(TEXT("XP request rejects an invalid vital"), Spend(TEXT("vital"), 2, 10, 750));
+        TestTrue(TEXT("Attribute request accepts the observed investment"), Spend(TEXT("attribute"), 1, 10, 2500));
+        TestTrue(TEXT("Vital request accepts the observed investment"), Spend(TEXT("vital"), 1, 10, 750));
+        TestTrue(TEXT("Specialized skill request accepts the observed investment"), Spend(TEXT("skill"), 34, 10, 59));
+        Skill.AdvancementClass = 1;
+        TestFalse(TEXT("Untrained skill rejects XP"), Spend(TEXT("skill"), 34, 10, 59));
+        Session.PlayerVitals.AvailableExperience = 9;
+        TestFalse(TEXT("XP request rejects an amount above the balance"), Spend(TEXT("attribute"), 1, 10, 2500));
+    }
+    {
+        const auto UCM = H->Find(TEXT("ucm"));
+        if (!TestTrue(TEXT("Built-in UCM is available for settings reads"), UCM.IsValid())) return false;
+        TGuardValue<TSharedPtr<FJsonObject>> RestoreProfile(UCM->Profile, MakeShared<FJsonObject>());
+        UCM->Profile->SetNumberField(TEXT("radius"), 60);
+        UCM->Profile->SetNumberField(TEXT("health_threshold"), 0);
+        UCM->Profile->SetBoolField(TEXT("autostack"), true);
+        UCM->Profile->SetStringField(TEXT("protection_custom"), TEXT("AF"));
+        FACEClientPlugin Reader;
+        Reader.Api = 2;
+        Reader.Companion = true;
+        Reader.SelectiveSnapshot = true;
+        Reader.Profile = MakeShared<FJsonObject>();
+        Reader.SnapshotFields = {TEXT("ucm_vt_settings")};
+        Reader.Permissions = {TEXT("data")};
+        const auto Settings = H->PublicSnapshot(Reader)->GetObjectField(TEXT("ucm_vt_settings"));
+        TestEqual(TEXT("VT attack range uses retail distance units"), Settings->GetNumberField(TEXT("attackdistance")), 0.25);
+        TestEqual(TEXT("VT recharge threshold retains explicit zero"), Settings->GetNumberField(TEXT("recharge-norm-hitp")), 0.);
+        TestTrue(TEXT("VT auto-stack reads the profile override"), Settings->GetBoolField(TEXT("autostack")));
+        TestEqual(TEXT("VT custom protection retains its selection"), Settings->GetStringField(TEXT("buffprofile-prots")), FString(TEXT("AF")));
+        TestEqual(TEXT("VT unset approach range uses UCM default"), Settings->GetNumberField(TEXT("approachdistance")), 0.25);
+        UCM->Profile->SetNumberField(TEXT("skill_margin"), 19);
+        const auto Inherited = H->PublicSnapshot(Reader)->GetObjectField(TEXT("ucm_vt_settings"));
+        TestEqual(TEXT("Missing buff override inherits hunt margin"), Inherited->GetNumberField(TEXT("spelldiffexcessthreshold-buff")), 19.);
+        for (const auto& Pair : Settings->Values)
+        {
+            // Start fresh for each name: retail aliases can share a UCM key.
+            UCM->Profile = MakeShared<FJsonObject>();
+            const auto Before = H->PublicSnapshot(Reader)->GetObjectField(TEXT("ucm_vt_settings"))->TryGetField(Pair.Key);
+            TArray<FString> Candidates;
+            if (Before->Type == EJson::Boolean) Candidates.Add(Before->AsBool() ? TEXT("false") : TEXT("true"));
+            else if (Before->Type == EJson::String) Candidates.Add(TEXT("AF"));
+            else Candidates = {TEXT("3"), TEXT("2"), TEXT("0.25"), TEXT("0.125"), TEXT("1"), TEXT("0")};
+            bool Verified = false;
+            for (const FString& Value : Candidates)
+            {
+                if (Before->Type == EJson::Number && Before->AsNumber() == FCString::Atod(*Value)) continue;
+                TArray<FString> Issues;
+                const auto Command = ACEVTProfile::CompileCommand(FString(TEXT("/ucm opt set ")) + FString(Pair.Key) + TEXT(" ") + Value, Issues);
+                if (!Command || !Issues.IsEmpty() || !Command->HasField(TEXT("key")) || !Command->HasField(TEXT("value"))) continue;
+                UCM->Profile->SetField(Command->GetStringField(TEXT("key")), Command->TryGetField(TEXT("value")));
+                const auto After = H->PublicSnapshot(Reader)->GetObjectField(TEXT("ucm_vt_settings"))->TryGetField(Pair.Key);
+                Verified = After->Type == Before->Type &&
+                    (After->Type == EJson::Boolean ? After->AsBool() == (Value == TEXT("true")) :
+                     After->Type == EJson::String ? After->AsString() == Value :
+                     FMath::IsNearlyEqual(After->AsNumber(), FCString::Atod(*Value)));
+                break;
+            }
+            TestTrue(FString(TEXT("VT option write/read round trip: ")) + Pair.Key, Verified);
+        }
+        for (const FString School : {TEXT("life"), TEXT("item"), TEXT("creature")})
+        {
+            const FString Name = TEXT("buffwithuntrained-") + School;
+            UCM->Profile = MakeShared<FJsonObject>();
+            TestFalse(Name + TEXT(" has no implicit character level cap"), H->PublicSnapshot(Reader)->GetObjectField(TEXT("ucm_vt_settings"))->HasField(Name));
+            TArray<FString> Issues;
+            const auto Command = ACEVTProfile::CompileCommand(TEXT("/ucm opt set ") + Name + TEXT(" 0"), Issues);
+            if (!TestTrue(Name + TEXT(" accepts zero"), Command.IsValid() && Issues.IsEmpty() && Command->HasField(TEXT("key")))) continue;
+            UCM->Profile->SetField(Command->GetStringField(TEXT("key")), Command->TryGetField(TEXT("value")));
+            const auto Values = H->PublicSnapshot(Reader)->GetObjectField(TEXT("ucm_vt_settings"));
+            double Level = -1;
+            TestTrue(Name + TEXT(" returns explicit zero"), Values->TryGetNumberField(Name, Level) && Level == 0);
+        }
+        Reader.Permissions.Reset();
+        TestFalse(TEXT("Reading VT settings requires data permission"), H->PublicSnapshot(Reader)->HasField(TEXT("ucm_vt_settings")));
+    }
+    {
+        TGuardValue<FACEFellowshipInfo> RestoreFellowship(Session.Fellowship, FACEFellowshipInfo{});
+        Session.Fellowship.bValid = true;
+        Session.Fellowship.bShareXP = false;
+        Session.Fellowship.bEvenShare = true;
+        FACEFellowshipMember Member;
+        Member.Guid = Session.PlayerGuid;
+        Member.Level = 275;
+        Session.Fellowship.Members.Add(Member);
+        FACEClientPlugin Observer;
+        Observer.Api = 2;
+        Observer.Companion = true;
+        Observer.SelectiveSnapshot = true;
+        Observer.Permissions = {TEXT("data")};
+        Observer.Profile = MakeShared<FJsonObject>();
+        Observer.SnapshotFields = {TEXT("fellowship")};
+        const auto Party = H->PublicSnapshot(Observer)->GetObjectField(TEXT("fellowship"));
+        TestFalse(TEXT("Companion reads disabled fellowship XP sharing"), Party->GetBoolField(TEXT("share_xp")));
+        TestTrue(TEXT("Companion reads even XP splitting independently"), Party->GetBoolField(TEXT("even_split")));
+        Observer.Enabled = Observer.Running = true;
+        Observer.Player = Session.PlayerGuid;
+        Observer.Server = Session.ServerName;
+        {
+            TGuardValue<uint32> RestoreOptions(Session.CharacterOptions1, 0x00000004u);
+            const auto OptionRequest = ParseAPI(TEXT(R"({"action":"player_option","option":0,"enabled":true})"));
+            FString OptionError;
+            TestFalse(TEXT("Roster observer cannot change player options"), H->CompanionAction(Observer, OptionRequest, OptionError));
+            TestEqual(TEXT("Denied option preserves all flags"), Session.GetCharacterOptions1(), 0x00000004u);
+            Observer.Permissions.Add(TEXT("player_options"));
+            TestTrue(TEXT("Granted option request reaches the session"), H->CompanionAction(Observer, OptionRequest, OptionError));
+            TestEqual(TEXT("Enabling auto-repeat preserves unrelated flags"), Session.GetCharacterOptions1(), 0x00000006u);
+            OptionRequest->SetBoolField(TEXT("enabled"), false);
+            TestTrue(TEXT("Granted option can be disabled"), H->CompanionAction(Observer, OptionRequest, OptionError));
+            TestEqual(TEXT("Disabling auto-repeat clears only its bit"), Session.GetCharacterOptions1(), 0x00000004u);
+            OptionRequest->SetNumberField(TEXT("option"), 53);
+            TestFalse(TEXT("Reserved option cannot be sent"), H->CompanionAction(Observer, OptionRequest, OptionError));
+            OptionRequest->SetNumberField(TEXT("option"), 0.5);
+            TestFalse(TEXT("Fractional option cannot be sent"), H->CompanionAction(Observer, OptionRequest, OptionError));
+            OptionRequest->SetNumberField(TEXT("option"), 0);
+            OptionRequest->SetStringField(TEXT("enabled"), TEXT("true"));
+            TestFalse(TEXT("Text cannot substitute for a boolean option"), H->CompanionAction(Observer, OptionRequest, OptionError));
+            OptionRequest->RemoveField(TEXT("enabled"));
+            TestFalse(TEXT("Missing option value cannot clear a flag"), H->CompanionAction(Observer, OptionRequest, OptionError));
+        }
+        const auto Open = ParseAPI(TEXT(R"({"action":"fellowship","operation":"open"})"));
+        FString FellowshipError;
+        TestFalse(TEXT("Reading the roster does not grant fellowship management"), H->CompanionAction(Observer, Open, FellowshipError));
+        TestTrue(TEXT("Missing fellowship grant is identified"), FellowshipError.Contains(TEXT("not permitted")));
+        Observer.Permissions.Add(TEXT("fellowship"));
+        Session.Fellowship.LeaderGuid = 123;
+        TestFalse(TEXT("Fellowship grant alone cannot change openness"), H->CompanionAction(Observer, Open, FellowshipError));
+        TestEqual(TEXT("Nonleader receives a leadership error"), FellowshipError, FString(TEXT("Fellowship leader permission is required")));
+        Session.Fellowship.LeaderGuid = Session.PlayerGuid;
+        Session.Fellowship.bLocked = true;
+        Session.Fellowship.bOpen = false;
+        TestFalse(TEXT("Companion cannot open a locked fellowship"), H->CompanionAction(Observer, Open, FellowshipError));
+        TestEqual(TEXT("Locked fellowship is reported"), FellowshipError, FString(TEXT("Fellowship is locked")));
+        Session.Fellowship.bLocked = false;
+        TestTrue(TEXT("Leader can request an open fellowship"), H->CompanionAction(Observer, Open, FellowshipError));
+        TestFalse(TEXT("Accepted companion request waits for server state"), Session.Fellowship.bOpen);
+        const auto& Members = Party->GetArrayField(TEXT("members"));
+        if (TestEqual(TEXT("Companion receives fellowship roster"), Members.Num(), 1))
+            TestEqual(TEXT("Companion reads fellowship member level"), Members[0]->AsObject()->GetNumberField(TEXT("level")), 275.);
+    }
+    {
+        Session.WorldObjects[Player.Guid].ContainersCapacity=7;
+        FACEWorldObject Pack;Pack.Guid=810001;Pack.ContainerId=Player.Guid;Pack.ItemsCapacity=24;Pack.ContainersCapacity=2;
+        FACEWorldObject Focus;Focus.Guid=810002;Focus.ContainerId=Player.Guid;Focus.ObjectDescriptionFlags=ACEObjectDescFlag::RequiresPackSlot;
+        FACEWorldObject Inner;Inner.Guid=810003;Inner.ContainerId=Pack.Guid;Inner.ItemsCapacity=10;
+        Session.WorldObjects.Add(Pack.Guid,Pack);Session.WorldObjects.Add(Focus.Guid,Focus);Session.WorldObjects.Add(Inner.Guid,Inner);
+        const auto WithPacks=H->PublicSnapshot(*P);
+        TestEqual(TEXT("A top-level pack and focus each occupy a side slot"),WithPacks->GetNumberField(TEXT("free_container_slots")),5.);
+        bool FoundPack=false;
+        for(const auto& Entry:WithPacks->GetArrayField(TEXT("packs")))
+        {
+            const auto Bag=Entry->AsObject();
+            if(Bag->GetNumberField(TEXT("id"))!=Pack.Guid)continue;
+            FoundPack=true;
+            TestEqual(TEXT("A nested pack consumes a slot in its parent"),Bag->GetNumberField(TEXT("free_container_slots")),1.);
+        }
+        TestTrue(TEXT("Carried pack publishes its side-slot count"),FoundPack);
+        Session.WorldObjects.Remove(Inner.Guid);Session.WorldObjects.Remove(Focus.Guid);Session.WorldObjects.Remove(Pack.Guid);
+        Session.WorldObjects[Player.Guid].ContainersCapacity=Player.ContainersCapacity;
+    }
+    {
         TGuardValue<TArray<FACEActiveEnchantment>> RestoreEffects(Session.ActiveEnchantments,{});
         FACEBinaryWriter Cooldown;
         Cooldown.WriteUInt16(0x8000+213);Cooldown.WriteUInt16(1);Cooldown.WriteUInt16(0);Cooldown.WriteUInt16(0);
@@ -91,6 +484,80 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
         Observer.Profile=MakeShared<FJsonObject>(); // Discovery supplies this for installed companions.
         Observer.Permissions={TEXT("data")};Observer.SnapshotFields={TEXT("cooldowns")};
         const auto Selective=H->PublicSnapshot(Observer);
+        {
+            if(!TestTrue(TEXT("Load retail spell metadata for enchantment polarity"),GI->GetSubsystem<UACEDatSubsystem>()->LoadDatDirectory(ACETestDatDirectory())))return false;
+            TGuardValue<TArray<FACEActiveEnchantment>> RestoreRegistry(Session.ActiveEnchantments,Session.ActiveEnchantments);
+            for(int32 SpellId:{2,3,32760})
+            {
+                FACEActiveEnchantment Effect{};Effect.SpellId=SpellId;Effect.Duration=-1;
+                Session.ActiveEnchantments.Add(Effect);
+            }
+            Observer.SnapshotFields={TEXT("character_enchantments")};
+            const auto Effects=H->PublicSnapshot(Observer)->GetArrayField(TEXT("character_enchantments"));
+            if(!TestEqual(TEXT("UtilityBelt receives the cooldown and all three spell rows"),Effects.Num(),4))return false;
+            for(const auto& Entry:Effects)
+            {
+                const auto Row=Entry->AsObject();
+                const int32 Id=int32(Row->GetNumberField(TEXT("id")));
+                if(Id==2 || Id==3)
+                {
+                    bool Beneficial=false;
+                    TestTrue(TEXT("Strength Self and Weakness Other have known DAT polarity"),
+                        Row->TryGetBoolField(TEXT("beneficial"),Beneficial) && Beneficial==(Id==2));
+                    TestEqual(TEXT("Both spells use creature enchantment"),Row->GetNumberField(TEXT("school")),4.);
+                }
+                else TestFalse(TEXT("Cooldown and unknown spell have no inferred polarity"),Row->HasField(TEXT("beneficial")));
+            }
+            Observer.SnapshotFields={TEXT("cooldowns")};
+        }
+        FString BundlePath;
+        if (FParse::Value(FCommandLine::Get(), TEXT("UtilityBeltScript="), BundlePath))
+        {
+            FString ManifestText;
+            TSharedPtr<FJsonObject> Manifest;
+            const FString Path = FPaths::GetPath(BundlePath) / TEXT("plugin.json");
+            if (!TestTrue(TEXT("Load packaged UtilityBelt manifest"), FFileHelper::LoadFileToString(ManifestText,*Path)
+                && FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(ManifestText),Manifest))) return false;
+            Observer.SnapshotFields.Reset();
+            for (const auto& Field : Manifest->GetArrayField(TEXT("snapshot_fields"))) Observer.SnapshotFields.Add(Field->AsString());
+            FACEPosition Sanctuary;
+            Sanctuary.CellId = int32(0xFF000001u);
+            Sanctuary.Location = FVector(2,3,4);
+            Session.PlayerPositionQualities.Add(4,Sanctuary);
+            Session.PlayerDataIds.Add(8,0xFEDCBA98u);
+            Session.PlayerInstanceIds.Add(11,0x89ABCDEFu);
+            Session.WorldObjects[Rat.Guid].bHasServerPhysicsDescription=true;
+            Session.WorldObjects[Player.Guid].bPhysicsDescriptionPending=true;
+            Session.WorldObjects[Player.Guid].bHasServerPhysicsDescription=true;
+            const auto Packaged = H->PublicSnapshot(Observer);
+            const TSharedPtr<FJsonObject>* PhysicsIds=nullptr;
+            TestTrue(TEXT("UtilityBelt distinguishes live physics from retained world records"),
+                Packaged->TryGetObjectField(TEXT("physics_object_ids"),PhysicsIds) &&
+                (*PhysicsIds)->HasField(FString::FromInt(Rat.Guid)) &&
+                !(*PhysicsIds)->HasField(FString::FromInt(Player.Guid)));
+            Session.WorldObjects[Player.Guid]=Player;
+            Session.WorldObjects[Rat.Guid]=Rat;
+            const TSharedPtr<FJsonObject>* DataIds = nullptr;
+            const TSharedPtr<FJsonObject>* InstanceIds = nullptr;
+            TestTrue(TEXT("Installed UtilityBelt receives unsigned character IDs"),
+                Packaged->TryGetObjectField(TEXT("char_dids"),DataIds) &&
+                Packaged->TryGetObjectField(TEXT("char_iids"),InstanceIds) &&
+                (*DataIds)->GetNumberField(TEXT("8")) == double(0xFEDCBA98u) &&
+                (*InstanceIds)->GetNumberField(TEXT("11")) == double(0x89ABCDEFu));
+            Session.PlayerDataIds.Remove(8);
+            Session.PlayerInstanceIds.Remove(11);
+            const TSharedPtr<FJsonObject>* Positions = nullptr;
+            const TSharedPtr<FJsonObject>* Saved = nullptr;
+            TestTrue(TEXT("Installed UtilityBelt receives unsigned sanctuary landcell and coordinates"),
+                Packaged->TryGetObjectField(TEXT("char_positions"),Positions) &&
+                (*Positions)->TryGetObjectField(TEXT("4"),Saved) &&
+                (*Saved)->GetNumberField(TEXT("cell")) == double(0xFF000001u) &&
+                (*Saved)->GetNumberField(TEXT("y")) == 3.);
+            Session.PlayerPositionQualities.Remove(4);
+            double Sequence = -1;
+            TestTrue(TEXT("Packaged companion receives the session teleport sequence"),
+                Packaged->TryGetNumberField(TEXT("teleport_sequence"),Sequence) && Sequence == C->GetTeleportSeq());
+        }
         for(const auto& State:{Native,Public,Selective})
         {
             double Seconds=0.;
@@ -117,6 +584,13 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
         TestFalse(TEXT("Character observer never builds full gameplay data"),Batch.Data.IsValid());
         TestTrue(TEXT("Correlated completion history is available to lightweight readers"),Small->HasTypedField<EJson::Array>(TEXT("action_events")));
         TestTrue(TEXT("Inventory failure correlation is lightweight"),Small->HasField(TEXT("inventory_failure_serial"))&&Small->HasField(TEXT("inventory_failure_item"))&&Small->HasField(TEXT("inventory_failure_error")));
+        const uint32 BeforeRefusal=Session.GetInventoryFailureSerial();
+        FACEBinaryWriter RejectedGive;RejectedGive.WriteUInt32(0xC00007A1u);RejectedGive.WriteUInt32(17);
+        FACEBinaryReader RefusalReader(RejectedGive.GetData());Session.HandleInventoryServerSaveFailed(RefusalReader);
+        const auto Refusal=H->PublicSnapshot(Observer);
+        TestEqual(TEXT("Server rejection advances companion receipt serial"),Refusal->GetNumberField(TEXT("inventory_failure_serial")),double(BeforeRefusal+1));
+        TestEqual(TEXT("Companion receives the unsigned rejected item ID"),Refusal->GetNumberField(TEXT("inventory_failure_item")),double(0xC00007A1u));
+        TestEqual(TEXT("Companion receives the server rejection code"),Refusal->GetNumberField(TEXT("inventory_failure_error")),17.);
         TestFalse(TEXT("Unused inventory never crosses into Lua"),Small->HasField(TEXT("inventory")));
         TestFalse(TEXT("Unused nearby objects never cross into Lua"),Small->HasField(TEXT("objects")));
         TestTrue(TEXT("Events and capability envelope survive field selection"),Small->HasField(TEXT("events"))&&Small->HasField(TEXT("capabilities")));
@@ -136,6 +610,31 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
         Observer.SnapshotFields={TEXT("char_ints"),TEXT("action_serial"),TEXT("action_events"),TEXT("hunt_ledger"),TEXT("supply_ledger")};
         Observer.Permissions.Reset();const auto Restricted=H->PublicSnapshot(Observer);
         TestFalse(TEXT("Field requests cannot grant data permission"),Restricted->HasField(TEXT("char_ints"))||Restricted->HasField(TEXT("action_serial"))||Restricted->HasField(TEXT("action_events"))||Restricted->HasField(TEXT("supply_ledger"))||Restricted->HasField(TEXT("hunt_ledger")));
+    }
+    {
+        FACEClientPlugin Observer;Observer.Api=2;Observer.Companion=true;Observer.SelectiveSnapshot=true;
+        Observer.Permissions={TEXT("data")};
+        Observer.SnapshotFields={TEXT("inventory"),TEXT("inventory_truncated")};
+        const int32 Existing=H->PublicSnapshot(Observer)->GetArrayField(TEXT("inventory")).Num();
+        TArray<int32> Added;
+        for(int32 Index=Existing;Index<1025;++Index)
+        {
+            FACEWorldObject Item;Item.Guid=910000+Index;Item.Name=TEXT("Inventory boundary fixture");Item.ContainerId=Session.PlayerGuid;
+            if(!TestFalse(TEXT("Fixture ID is unused"),Session.WorldObjects.Contains(Item.Guid)))return false;
+            Session.WorldObjects.Add(Item.Guid,Item);Added.Add(Item.Guid);
+            if(Index>=1023)
+            {
+                ++Session.InventoryDataRevision;
+                const auto Result=H->PublicSnapshot(Observer);
+                TestEqual(TEXT("Public inventory is capped at 1024 rows"),Result->GetArrayField(TEXT("inventory")).Num(),1024);
+                TestTrue(TEXT("Host reports truncation only when an owned row was omitted"),
+                    Result->HasTypedField<EJson::Boolean>(TEXT("inventory_truncated")) &&
+                    Result->GetBoolField(TEXT("inventory_truncated"))==(Index==1024));
+            }
+        }
+        for(int32 Id:Added)Session.WorldObjects.Remove(Id);
+        ++Session.InventoryDataRevision;
+        TestFalse(TEXT("Truncation resets after inventory shrinks"),H->PublicSnapshot(Observer)->GetBoolField(TEXT("inventory_truncated")));
     }
     for(const TCHAR* Field:{TEXT("inventory"),TEXT("spells"),TEXT("skills"),TEXT("targets"),TEXT("corpses"),TEXT("vendor_stock"),TEXT("fellowship"),TEXT("it_objects"),TEXT("packs"),TEXT("chat_events"),TEXT("events"),TEXT("capabilities")})TestTrue(FString(TEXT("Public snapshot includes "))+Field,Snapshot->HasField(Field));
     TestEqual(TEXT("Chat independent of UCM"),Snapshot->GetArrayField(TEXT("chat_events")).Num(),1);
@@ -198,6 +697,24 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
         TestEqual(TEXT("Extra window mask and case-insensitive conjunction work"),int32(H->FilterPluginChatWindows(TEXT("Bonus active"),TEXT(""),6)),16);
         TestEqual(TEXT("Partial exact matches do not hide other lines"),int32(H->FilterPluginChatWindows(TEXT("Bonus active tomorrow"),TEXT(""),6)),0);
         H->ApplyPublicOutput(*P,ParseAPI(TEXT(R"({"chat_filters":[]})")),Error);
+    }
+    {
+        const FString Body=TEXT("return function() return {} end");
+        const FString AtLimit=Body+FString::ChrN(FACEPluginVM::CompanionSourceLimit-Body.Len(),TEXT(' '));
+        FString LoadError;
+        FString ShippedPolicy;
+        const auto PolicyPath=IPluginManager::Get().FindPlugin(TEXT("ACEClient"))->GetBaseDir()/TEXT("ClientMods/ucm/main.lua");
+        if(!FFileHelper::LoadFileToString(ShippedPolicy,*PolicyPath)){AddError(TEXT("Missing shipped UCM policy"));return false;}
+        FACEPluginVM BuiltIn,Modified;
+        TestTrue(TEXT("Current bundled UCM loads through the standard policy entry point"),BuiltIn.Load(ShippedPolicy,LoadError));
+        FString Changed=ShippedPolicy+TEXT("\n-- customized policy");
+        if(Changed.Len()<=FACEPluginVM::StandardSourceLimit)
+            Changed+=FString::ChrN(FACEPluginVM::StandardSourceLimit+1-Changed.Len(),TEXT(' '));
+        TestFalse(TEXT("Customized oversized UCM uses the standard limit"),Modified.Load(Changed,LoadError));
+        FACEPluginVM Companion,Standard,TooLarge;
+        TestTrue(TEXT("1 MiB companion loads"),Companion.Load(AtLimit,LoadError,FString(),FACEPluginVM::CompanionSourceLimit));
+        TestFalse(TEXT("Standard VM retains 256 KiB limit"),Standard.Load(AtLimit,LoadError));
+        TestFalse(TEXT("Oversize companion rejected"),TooLarge.Load(AtLimit+TEXT(" "),LoadError,FString(),FACEPluginVM::CompanionSourceLimit));
     }
     FACEPluginVM Presentation;
     {
@@ -486,14 +1003,231 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
     TestTrue(TEXT("Public navigation sets a standalone HUD target"),P->PluginEvents.Last()->AsObject()->GetBoolField(TEXT("ok"))&&H->ShouldShowWaypointArrow());
     H->ClearWaypoint();
     {
+        FACEClientPlugin BarPlugin;
+        BarPlugin.Id=TEXT("utilitybelt");BarPlugin.Enabled=true;BarPlugin.Running=true;BarPlugin.Player=Session.PlayerGuid;BarPlugin.VMSession=C->GetSession();
+        TGuardValue<decltype(Session.SpellBars)> OriginalBars(Session.SpellBars,Session.SpellBars);
+        Session.SpellBars.SetNum(8);Session.SpellBars[0]={10,20,30,0};Session.SpellBars[1]={50,0};
+        auto BarRequest=[&](const TCHAR* Fields)
+        {
+            BarPlugin.NextService=0;BarPlugin.PluginEvents.Reset();
+            auto Input=ParseAPI(*FString::Printf(TEXT(R"({"requests":[{"id":"spell","service":"spell_tabs",%s}]})"),Fields));
+            H->ApplyPublicOutput(BarPlugin,Input,Error);
+            return !BarPlugin.PluginEvents.IsEmpty() && BarPlugin.PluginEvents.Last()->AsObject()->GetBoolField(TEXT("ok"));
+        };
+        TestFalse(TEXT("Reading favorites needs data permission"),BarRequest(TEXT(R"("operation":"read")")));
+        BarPlugin.Permissions.Add(TEXT("data"));
+        if(TestTrue(TEXT("Read all eight favorite bars"),BarRequest(TEXT(R"("operation":"read")"))))
+        {
+            const auto Read=BarPlugin.PluginEvents.Last()->AsObject()->GetObjectField(TEXT("tabs"));
+            TestEqual(TEXT("Return no zero padding"),Read->GetArrayField(TEXT("1")).Num(),3);
+            TestEqual(TEXT("Include all eight bars"),Read->Values.Num(),8);
+        }
+        const TCHAR* Reorder=TEXT(R"("operation":"replace","expected":{"1":"10,20,30"},"desired":{"1":"20,10,30"})");
+        TestFalse(TEXT("Editing favorites requires commands"),BarRequest(Reorder));
+        BarPlugin.Permissions.Add(TEXT("commands"));
+        TestTrue(TEXT("Persist reordered existing favorites"),BarRequest(Reorder));
+        TestTrue(TEXT("Exact new favorite order"),Session.GetSpellBar(0)[0]==20 && Session.GetSpellBar(0)[1]==10 && Session.GetSpellBar(0)[2]==30);
+        TestFalse(TEXT("Stale replacement cannot replay"),BarRequest(Reorder));
+        TestFalse(TEXT("Partial stale clears refuse all changes"),BarRequest(TEXT(R"("operation":"clear","expected":{"1":"20,10,30","2":"999"})")));
+        TestTrue(TEXT("Failure preserves both bars"),Session.GetSpellBar(0).Contains(30)&&Session.GetSpellBar(1).Contains(50));
+        TestTrue(TEXT("Clear only selected bar"),BarRequest(TEXT(R"("operation":"clear","expected":{"2":"50"})")));
+        TestTrue(TEXT("Clear does not touch unrelated favorites"),Session.GetSpellBar(0).Contains(30)&&!Session.GetSpellBar(1).Contains(50));
+        BarPlugin.Player++;
+        TestFalse(TEXT("Refuse previous character session"),BarRequest(TEXT(R"("operation":"read")")));
+    }
+    {
+        FACEClientPlugin ProfessorPlugin;
+        ProfessorPlugin.Id=TEXT("utilitybelt");ProfessorPlugin.Enabled=true;ProfessorPlugin.Running=true;
+        ProfessorPlugin.Player=Session.PlayerGuid;ProfessorPlugin.VMSession=C->GetSession();
+        ProfessorPlugin.Permissions.Add(TEXT("say"));
+        FACEWorldObject Tutor=Rat;Tutor.Guid=60770;Tutor.Name=TEXT("Professor of Life Magic");Tutor.ObjectDescriptionFlags=0;
+        Session.WorldObjects.Add(Tutor.Guid,Tutor);
+        auto ProfessorRequest=[&](const TCHAR* Operation)
+        {
+            ProfessorPlugin.NextService=0;ProfessorPlugin.NextCommand=0;ProfessorPlugin.PluginEvents.Reset();
+            auto Input=ParseAPI(*FString::Printf(TEXT(R"({"requests":[{"id":"prof","service":"chat","operation":"%s","school":"Life","level":"2","target":60770,"transaction":4,"context":88}]})"),Operation));
+            H->ApplyPublicOutput(ProfessorPlugin,Input,Error);
+            return !ProfessorPlugin.PluginEvents.IsEmpty() && ProfessorPlugin.PluginEvents.Last()->AsObject()->GetBoolField(TEXT("ok"));
+        };
+        TestFalse(TEXT("Professor direct talk requires commands permission"),ProfessorRequest(TEXT("professor_tell")));
+        ProfessorPlugin.Permissions.Add(TEXT("commands"));
+        TestFalse(TEXT("No teaching confirmation before a tell"),ProfessorRequest(TEXT("professor_confirm")));
+        TestTrue(TEXT("Direct tell targets named nearby NPC"),ProfessorRequest(TEXT("professor_tell")));
+        Session.Confirmations.Add({7,88,TEXT("Unrelated prompt")});
+        TestFalse(TEXT("Unrelated confirmation ignored"),ProfessorRequest(TEXT("professor_confirm")));
+        Session.Confirmations.Last().Prompt=TEXT("I can teach you Life Magic");
+        TestTrue(TEXT("Teaching dialog accepted once"),ProfessorRequest(TEXT("professor_confirm")));
+        TestFalse(TEXT("Consumed transaction refuses repeat"),ProfessorRequest(TEXT("professor_confirm")));
+        Session.Confirmations.RemoveAll([](const FACEConfirmation& D){return D.Context==88;});
+        Session.WorldObjects.Remove(Tutor.Guid);
+        TestFalse(TEXT("Missing tutor refused"),ProfessorRequest(TEXT("professor_tell")));
+    }
+
+    {
+        TGuardValue<decltype(P->Permissions)> RestorePermissions(P->Permissions,P->Permissions);
+        P->Permissions.AddUnique(TEXT("data"));P->Permissions.AddUnique(TEXT("ui"));
+        TGuardValue<bool> RestoreCompanion(P->Companion,true);
+        FACEWorldObject Gear;Gear.Guid=60041;Gear.Name=TEXT("Fixture Ring");Gear.WeenieClassId=154;Gear.ContainerId=Player.Guid;
+        Session.WorldObjects.Add(Gear.Guid,Gear);
+        Request(TEXT(R"({"requests":[{"id":"link","service":"notice","operation":"show","text":"Sell Fixture Ring now","item_link":{"scope":"owned","prefix":"Sell ","name":"Fixture Ring","id":60041,"wcid":154}}]})"));
+        const auto& History=C->GetChatHistory();
+        if(!TestTrue(TEXT("Plugin item link buffered for HUD reconstruction"),!History.IsEmpty() && History.Last().ItemLink.IsSet()))return false;
+        const auto Link=History.Last().ItemLink.GetValue();
+        TestEqual(TEXT("Literal display span includes plugin prefix"),Link.Notice.Mid(Link.Begin,Link.Name.Len()),Gear.Name);
+        TestTrue(TEXT("Owned identity still selectable"),C->ResolveChatItemLink(Link));
+        C->ReceiveChatMessage(Link.Notice,FString(),ACEChatMessageType::Broadcast);
+        TestFalse(TEXT("Identical ordinary incoming text cannot gain a link"),History.Last().ItemLink.IsSet());
+        Session.WorldObjects[Gear.Guid].WeenieClassId++;
+        TestFalse(TEXT("Reused GUID with changed WCID rejected"),C->ResolveChatItemLink(Link));
+        Session.WorldObjects.Remove(Gear.Guid);
+        TestFalse(TEXT("Removed item is not clickable on replay"),C->ResolveChatItemLink(Link));
+    }
+    {
+        FACEWorldObject Essence;
+        Essence.Name=TEXT("Reedshark Essence (2)");
+        FACEAppraisalInfo Appraisal;
+        Appraisal.bSuccess=true;
+        const FString Breeding=TEXT("Sex: Female\nGrowth: Adult\n* Damage: +2 [1]");
+        Appraisal.StringProperties.Add(16,FString::ChrN(1200,TEXT('x'))+TEXT("\n")+Breeding);
+        FJsonObject Row;
+        H->AddObjectProperties(Row,Essence,&Appraisal);
+        TestEqual(TEXT("Essence preserves complete trailing breeding lines"),Row.GetStringField(TEXT("pet_breeding_text")),Breeding);
+        TestEqual(TEXT("Generic description still uses its original limit"),Row.GetObjectField(TEXT("string_properties"))->GetStringField(TEXT("16")).Len(),1024);
+    }
+    {
+        TGuardValue<decltype(P->Permissions)> RestorePermissions(P->Permissions,P->Permissions);
+        P->Permissions.Add(TEXT("profiles"));
+        const FString Library=H->UserDirectory()/TEXT("Profiles")/P->Id/TEXT("Library/LargeFixture");
+        IFileManager::Get().MakeDirectory(*Library,true);
+        for(int Index=0;Index<257;++Index)
+        {
+            const FString Filename=FString::Printf(TEXT("profile%03d.json"),Index);
+            if(!FFileHelper::SaveStringToFile(TEXT("{}"),*(Library/Filename)))return false;
+        }
+        Request(TEXT(R"({"requests":[{"id":"beyond","service":"profiles","operation":"list","group":"LargeFixture","name":"profile256"}]})"));
+        const auto Result=P->PluginEvents.Last()->AsObject();
+        TestTrue(TEXT("Exact shared profile exists beyond list cap"),Result->GetBoolField(TEXT("exists")));
+        TestEqual(TEXT("Profile list remains bounded"),Result->GetArrayField(TEXT("names")).Num(),256);
+        Request(TEXT(R"({"requests":[{"id":"absent","service":"profiles","operation":"list","group":"LargeFixture","name":"missing"}]})"));
+        TestFalse(TEXT("Missing shared profile is reported"),P->PluginEvents.Last()->AsObject()->GetBoolField(TEXT("exists")));
+    }
+    {
+        TGuardValue<decltype(P->Permissions)> RestorePermissions(P->Permissions,P->Permissions);
+        const TCHAR* Append=TEXT(R"({"requests":[{"id":"chat","service":"log","operation":"append_chat","lines":["one","two"]}]})");
+        P->Permissions.Add(TEXT("chat"));
+        P->Permissions.Add(TEXT("state"));
+        Request(Append);
+        if(!TestTrue(TEXT("Chat batch appended"),P->PluginEvents.Last()->AsObject()->GetBoolField(TEXT("ok"))))return false;
+        Request(TEXT(R"({"requests":[{"id":"bad","service":"log","operation":"append_chat","lines":["partial","invalid\nline"]}]})"));
+        TestFalse(TEXT("Reject multiline batch"),P->PluginEvents.Last()->AsObject()->GetBoolField(TEXT("ok")));
+        P->Permissions.Remove(TEXT("state"));
+        Request(Append);
+        TestFalse(TEXT("Missing state permission rejects append"),P->PluginEvents.Last()->AsObject()->GetBoolField(TEXT("ok")));
+        FString Logged;
+        const FString File=H->UserDirectory()/TEXT("Logs")/P->Id/FPaths::GetBaseFilename(P->StatePath)/TEXT("chat.txt");
+        TestTrue(TEXT("Character log exists"),FFileHelper::LoadFileToString(Logged,*File));
+        TestEqual(TEXT("Rejected batches preserve prior contents"),Logged,FString(TEXT("one") LINE_TERMINATOR TEXT("two") LINE_TERMINATOR));
+    }
+    {
+        const auto UCM=H->Find(TEXT("ucm"));
+        if(!TestTrue(TEXT("UCM exists for meta control requests"),UCM.IsValid()))return false;
+        TGuardValue<bool> Enabled(UCM->Enabled,true),Running(UCM->Running,true);
+        TGuardValue<decltype(UCM->MetaViews)> Views(UCM->MetaViews,{});
+        TGuardValue<decltype(UCM->PluginEvents)> Events(UCM->PluginEvents,{});
+        TGuardValue<decltype(P->Permissions)> Permissions(P->Permissions,P->Permissions);
+        TGuardValue<decltype(P->SnapshotFields)> Fields(P->SnapshotFields,P->SnapshotFields);
+        P->SnapshotFields.Add(TEXT("ucm_meta_views"));
+        P->Permissions.Add(TEXT("ui"));
+        auto Duplicate=ParseAPI(TEXT(R"({"meta_views":[{"name":"View","title":"Window","controls":[{"name":"go","type":"button","text":"Run","control_index":1,"private_action":"secret"},{"name":"go","type":"button","text":"Second","control_index":2}]}]})"));
+        if(!TestTrue(TEXT("Duplicate retail names with distinct source positions are valid"),H->ApplyPublicOutput(*UCM,Duplicate,Error)))return false;
+        auto Invalid=ParseAPI(TEXT(R"({"meta_views":[{"name":"View","controls":[{"name":"go","control_index":1},{"name":"go","control_index":1}]}]})"));
+        TestFalse(TEXT("A control cannot claim another button's source position"),H->ApplyPublicOutput(*UCM,Invalid,Error));
+
+        auto MetaViewSnapshot=H->PublicSnapshot(*P);
+        const auto Entries=MetaViewSnapshot->GetArrayField(TEXT("ucm_meta_views"));
+        if(!TestEqual(TEXT("Visible shared meta view count"),Entries.Num(),1))return false;
+        const auto Button=Entries[0]->AsObject()->GetArrayField(TEXT("controls"))[0]->AsObject();
+        TestFalse(TEXT("Snapshot excludes executable metadata"),Button->HasField(TEXT("private_action")));
+        const TCHAR* Change=TEXT(R"({"requests":[{"id":"edit","service":"meta_view_control","operation":"label","view":"View","control":"go","value":"Ready"}]})");
+        Request(Change);
+        if(!TestTrue(TEXT("Named label change accepted"),P->PluginEvents.Last()->AsObject()->GetBoolField(TEXT("ok"))))return false;
+        TestEqual(TEXT("UCM alone receives meta edit"),UCM->PluginEvents.Last()->AsObject()->GetStringField(TEXT("type")),FString(TEXT("meta_view_edit")));
+        TestEqual(TEXT("Edit value retained"),UCM->PluginEvents.Last()->AsObject()->GetStringField(TEXT("value")),FString(TEXT("Ready")));
+        Request(TEXT(R"({"requests":[{"id":"bad","service":"meta_view_control","operation":"visible","view":"View","control":"go","value":"false"}]})"));
+        TestFalse(TEXT("Visibility must be boolean"),P->PluginEvents.Last()->AsObject()->GetBoolField(TEXT("ok")));
+        Request(TEXT(R"({"requests":[{"id":"stale","service":"meta_view_control","operation":"visible","view":"view","control":"go","value":true}]})"));
+        TestFalse(TEXT("Stale or differently cased target rejected"),P->PluginEvents.Last()->AsObject()->GetBoolField(TEXT("ok")));
+        P->Permissions.Remove(TEXT("ui"));Request(Change);
+        TestFalse(TEXT("UI permission required for control edits"),P->PluginEvents.Last()->AsObject()->GetBoolField(TEXT("ok")));
+        TestFalse(TEXT("UI permission required for view snapshot"),H->PublicSnapshot(*P)->HasField(TEXT("ucm_meta_views")));
+        TestEqual(TEXT("Rejected edits do not reach UCM"),UCM->PluginEvents.Num(),1);
+    }
+    {
+        const auto UCM=H->Find(TEXT("ucm"));
+        if(!TestTrue(TEXT("UCM exists for active loot profile requests"),UCM.IsValid()))return false;
+        TGuardValue<decltype(UCM->Profile)> RestoreProfile(UCM->Profile,MakeShared<FJsonObject>());
+        TGuardValue<decltype(P->Permissions)> RestorePermissions(P->Permissions,P->Permissions);
+        P->Permissions.Add(TEXT("profiles"));
+        TArray<TSharedPtr<FJsonValue>> Rules;
+        for(int32 Index=0;Index<9;++Index)
+        {
+            auto Rule=MakeShared<FJsonObject>();
+            Rule->SetStringField(TEXT("label"),FString::FromInt(Index));
+            Rules.Add(MakeShared<FJsonValueObject>(Rule));
+        }
+        UCM->Profile->SetArrayField(TEXT("loot_rules"),Rules);
+        Request(TEXT(R"({"requests":[{"id":"first","service":"import","operation":"active_loot_rules"}]})"));
+        const auto First=P->PluginEvents.Last()->AsObject();
+        if(!TestTrue(TEXT("First loot page succeeds"),First->GetBoolField(TEXT("ok"))))return false;
+        const auto Data=First->GetObjectField(TEXT("data"));
+        TestEqual(TEXT("Loot page has eight rules"),Data->GetArrayField(TEXT("loot_rules")).Num(),8);
+        const FString Next=FString::Printf(TEXT(R"({"requests":[{"id":"next","service":"import","operation":"active_loot_rules","offset":8,"revision":"%s"}]})"),*Data->GetStringField(TEXT("revision")));
+        Request(*Next);
+        const auto Second=P->PluginEvents.Last()->AsObject();
+        if(!TestTrue(TEXT("Same revision permits continuation"),Second->GetBoolField(TEXT("ok"))))return false;
+        const auto& Tail=Second->GetObjectField(TEXT("data"))->GetArrayField(TEXT("loot_rules"));
+        if(!TestEqual(TEXT("Last page has one rule"),Tail.Num(),1))return false;
+        TestEqual(TEXT("Last rule retains profile order"),Tail[0]->AsObject()->GetStringField(TEXT("label")),FString(TEXT("8")));
+        Rules[0]->AsObject()->SetStringField(TEXT("label"),TEXT("Edited"));
+        Request(*Next);
+        TestFalse(TEXT("An in-place edit invalidates an outstanding page revision"),P->PluginEvents.Last()->AsObject()->GetBoolField(TEXT("ok")));
+    }
+    {
+        TGuardValue<decltype(P->Permissions)> RestorePermissions(P->Permissions,P->Permissions);
+        P->Permissions.Remove(TEXT("data"));
+        constexpr auto CountRequest=TEXT(R"({"requests":[{"id":"counts","service":"inventory_counts","operation":"count","names":["medallion","part of a medallion","absent"]}]})");
+        Request(CountRequest);
+        TestFalse(TEXT("Inventory count requires data permission"),P->PluginEvents.Last()->AsObject()->GetBoolField(TEXT("ok")));
+        P->Permissions.Add(TEXT("data"));
+        FACEWorldObject Stack;
+        const double InitialPackCount=H->PublicSnapshot(*P)->GetNumberField(TEXT("main_pack_item_count"));
+        Stack.Guid=800001;Stack.ContainerId=Session.PlayerGuid;Stack.Name=TEXT("Part of a Medallion");Stack.StackSize=7;
+        Session.WorldObjects.Add(Stack.Guid,Stack);
+        FACEWorldObject Nearby=Stack;Nearby.Guid=800002;Nearby.ContainerId=0;
+        Session.WorldObjects.Add(Nearby.Guid,Nearby);
+        TestEqual(TEXT("A carried stack occupies one slot and a ground stack occupies none"),
+            H->PublicSnapshot(*P)->GetNumberField(TEXT("main_pack_item_count")),InitialPackCount+1.);
+        Request(CountRequest);
+        const auto Reply=P->PluginEvents.Last()->AsObject();
+        if(TestTrue(TEXT("Material count request succeeds"),Reply->GetBoolField(TEXT("ok"))))
+        {
+            const auto Counts=Reply->GetObjectField(TEXT("data"));
+            TestEqual(TEXT("Only owned stack contributes to medallion count"),Counts->GetNumberField(TEXT("medallion")),7.);
+            TestEqual(TEXT("Part also matches specific query"),Counts->GetNumberField(TEXT("part of a medallion")),7.);
+            TestEqual(TEXT("Absent material returns zero"),Counts->GetNumberField(TEXT("absent")),0.);
+        }
+        Session.WorldObjects.Remove(Stack.Guid);Session.WorldObjects.Remove(Nearby.Guid);
+    }
+    {
         auto* Chat=NewObject<UACEUIGameplayBinder>(GI);Chat->Client=C;
         Chat->Canvas=NewObject<UACEUICanvasWidget>(GI);Chat->Canvas->WidgetTree=NewObject<UWidgetTree>(Chat->Canvas);
         Chat->ChatLog=NewObject<UScrollBox>(Chat->Canvas);Chat->MainChatTypeFilter=~uint64(0);Chat->GlobalChatTypeFilter=~uint64(0);
         C->OnRoutedChatMessage.AddDynamic(Chat,&UACEUIGameplayBinder::HandleChatMessage);
         const int32 Before=C->ChatHistory.Num();
-        TestTrue(TEXT("Local plugin notice accepted"),Request(TEXT(R"({"requests":[{"id":"notice","service":"notice","operation":"show","text":"Plugin routing regression"}]})")));
+        TestTrue(TEXT("Local plugin notice accepted"),Request(TEXT(R"({"requests":[{"id":"notice","service":"notice","operation":"show","text":"Plugin routing regression","palette_index":7}]})")));
         TestEqual(TEXT("Plugin notice reaches routed desktop/mobile/VR chat"),Chat->ChatLog->GetChildrenCount(),1);
         TestEqual(TEXT("Plugin notice is retained for chat rebind"),C->ChatHistory.Num(),Before+1);
+        if(C->ChatHistory.Num()>Before)TestEqual(TEXT("Palette notice keeps the magic display type"),C->ChatHistory.Last().Type,ACEChatMessageType::Magic);
         if(C->ChatHistory.Num()>Before)TestEqual(TEXT("Plugin notice retains its routing category"),C->ChatHistory.Last().FilterType,ACEChatMessageType::Plugin);
         Chat->MainChatTypeFilter=0;
         Request(TEXT(R"({"requests":[{"id":"forced","service":"notice","operation":"show","text":"Explicit routing","window":0,"color":"red"}]})"));
@@ -511,6 +1245,15 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
     {
         FACEClientPlugin Observer;Observer.Id=TEXT("identify_observer");Observer.Companion=true;Observer.Api=2;
         Observer.Enabled=true;Observer.Running=true;Observer.Player=Session.PlayerGuid;Observer.Server=Session.ServerName;
+        const auto Allegiance = ParseAPI(TEXT(R"({"action":"allegiance","operation":"swear","target":123456})"));
+        FString AllegianceError;
+        TestFalse(TEXT("Allegiance command requires its own permission"), H->CompanionAction(Observer, Allegiance, AllegianceError));
+        TestTrue(TEXT("Missing allegiance permission is reported"), AllegianceError.Contains(TEXT("not permitted")));
+        Observer.Permissions.Add(TEXT("allegiance"));
+        TestFalse(TEXT("Allegiance action rejects a departed target"), H->CompanionAction(Observer, Allegiance, AllegianceError));
+        TestEqual(TEXT("Departed player error identifies the targeting problem"), AllegianceError, FString(TEXT("Choose another nearby player")));
+        Allegiance->SetNumberField(TEXT("target"), Session.PlayerGuid);
+        TestFalse(TEXT("Companion cannot swear to its own character"), H->CompanionAction(Observer, Allegiance, AllegianceError));
         const auto Identify=ParseAPI(TEXT(R"({"action":"identify","target":12})"));
         TestFalse(TEXT("A read-only observer cannot request appraisal without permission"),H->CompanionAction(Observer,Identify,Error));
         Observer.Permissions.Add(TEXT("identify"));

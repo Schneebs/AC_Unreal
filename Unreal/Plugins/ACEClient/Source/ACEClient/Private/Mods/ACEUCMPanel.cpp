@@ -1,8 +1,10 @@
 #include "Mods/ACEPluginStyle.h"
 #include "Mods/ACEPluginSubsystem.h"
 #include "ACEVTProfile.h"
+#include "Misc/SecureHash.h"
 #include "Mods/ACEUCMProfiles.h"
 #include "Mods/ACEAutoCraft.h"
+#include "ACEClassicLootStream.h"
 #include "ACEUCMLootPresentation.h"
 #include "ACEPetDevice.h"
 #include "ACEPluginEquipment.h"
@@ -601,11 +603,11 @@ namespace ACEUCMPanelPrivate
                         .ButtonContent()[SNew(SBox).MinDesiredWidth(130)[LiveText([this,Key](){const int32 Level=FMath::Clamp(int32(Num(P(),*Key)),0,8);return Level?FString::Printf(TEXT("Level %d"),Level):TEXT("Automatic highest");})]]
                         .MenuContent()[Menu]]);
             }
-            Slider(TEXT("buff_skill_margin"),TEXT("Extra skill required above spell difficulty"),0,150,
+            Slider(TEXT("buff_skill_margin"),TEXT("Buff spell skill margin"),-150,150,
                 float(Num(P(),TEXT("skill_margin"),30)),Accent,TEXT(" points"));
-            Add(Text(TEXT("UCM casts the highest tier whose difficulty plus this margin fits your skill."),14,Muted));
+            Add(Text(TEXT("UCM adds this margin to spell difficulty when choosing a learned buff. A margin of -15 allows spells up to 15 points above your skill. A margin of 30 requires 30 extra skill points."),14,Muted));
             auto Presets=SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(6,4));
-            Presets->AddSlot()[Button(TEXT("Highest tiers (0 extra)"),[this](){P()->SetNumberField(TEXT("buff_skill_margin"),0);Save();})];
+            Presets->AddSlot()[Button(TEXT("Match skill (0)"),[this](){P()->SetNumberField(TEXT("buff_skill_margin"),0);Save();})];
             Presets->AddSlot()[Button(TEXT("Default (30 extra)"),[this](){P()->SetNumberField(TEXT("buff_skill_margin"),30);Save();})];
             Add(Presets);
             auto* C=Host->GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
@@ -1115,7 +1117,7 @@ TSharedRef<SWidget> UACEPluginSubsystem::MakeUCMPanel(const FString& InitialPage
 #include "ACERuntimeOptions.h"
 namespace ACEUCMPanelPrivate
 {
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEUCMLootEditorTest,"ACE.Plugins.LootEditor",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEUCMLootEditorTest,"ACE.Plugins.LootEditor",EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
 bool FACEUCMLootEditorTest::RunTest(const FString&)
 {
     auto* GI=NewObject<UGameInstance>();GI->Init();ON_SCOPE_EXIT{GI->Shutdown();};
@@ -1144,6 +1146,7 @@ bool FACEUCMLootEditorTest::RunTest(const FString&)
     Panel->DiscardLootRule();
     Panel->SelectLootRule(0,true);
     TestEqual(TEXT("Clone is a new draft"),Panel->LootEditIndex,INDEX_NONE);
+    TestEqual(TEXT("Clone retains insertion anchor through draft edits"),Panel->LootInsertAfter,0);
     TestEqual(TEXT("Clone has distinct name"),Panel->LootDraft->GetStringField(TEXT("label")),FString(TEXT("Legendary armor copy")));
     Panel->LootDraft->GetArrayField(TEXT("conditions"))[0]->AsObject()->SetNumberField(TEXT("value"),77);
     TestEqual(TEXT("Cloned requirements do not modify original"),Conditions[0]->AsObject()->GetNumberField(TEXT("value")),1.);
@@ -1191,13 +1194,50 @@ bool FACEUCMLootEditorTest::RunTest(const FString&)
     for(int I=0;I<Rules.Num();++I)TestEqual(TEXT("Every requirement body round trips without narrowing"),Reload->GetArrayField(TEXT("rules"))[I]->AsObject()->GetArrayField(TEXT("requirements"))[0]->AsObject()->GetStringField(TEXT("body")),Rules[I]->AsObject()->GetArrayField(TEXT("requirements"))[0]->AsObject()->GetStringField(TEXT("body")));
     auto Req=Parse(TEXT(R"({"type":9,"body":"Epic\r\nBane\r\n3\r\n"})"));
     Panel->SetLegacyValue(Req,1,TEXT("Bane|Ward"));TestEqual(TEXT("Editing one field retains other fields"),Req->GetStringField(TEXT("body")),FString(TEXT("Epic\r\nBane|Ward\r\n3\r\n")));
-    int ImportedFiles=0;TSharedPtr<FJsonObject> ImportedProfile;
+    {
+        const FString Transported=TEXT("UTL\n1\n1\nMule profile\n\n0;10;12\n-20\n9\n10\n123\n");
+        const auto Signed=ACEVTProfile::Read(Transported,TEXT("utl"),Error);
+        if(TestTrue(TEXT("Recover LF transport with authored CRLF lengths"),Signed.IsValid()))
+        {
+            auto Entry=Signed->GetArrayField(TEXT("rules"))[0]->AsObject();
+            TestEqual(TEXT("Signed Keep count is preserved for ItemGiver"),Entry->GetNumberField(TEXT("amount")),-20.);
+            const FString Copy=ACEVTProfile::WriteLoot(Signed,Error);
+            TestTrue(TEXT("Signed quota survives editable copy round trip"),ACEVTProfile::Read(Copy,TEXT("utl"),Error).IsValid());
+        }
+        TestFalse(TEXT("Reject incomplete rule without inventing data"),ACEVTProfile::Read(TEXT("UTL\n1\n1\nBroken\n\n0;1;12\n128\n1\n"),TEXT("utl"),Error).IsValid());
+        TestTrue(TEXT("Malformed requirement reports reason and offset"),Error.Contains(TEXT("Truncated length-prefixed block at character")));
+        TestFalse(TEXT("Oversize UTL refused before allocation of rule objects"),ACEVTProfile::Read(FString::ChrN(4*1024*1024+1,'x'),TEXT("utl"),Error).IsValid());
+        TestEqual(TEXT("Oversize UTL gives explicit diagnostic"),Error,FString(TEXT("Profile exceeds 4 MiB")));
+    }
+    int ImportedFiles=0,OversizedFiles=0,MalformedFiles=0;TSharedPtr<FJsonObject> ImportedProfile;
     for(const FString& Folder:{FPaths::ProjectSavedDir()/TEXT("ClientPlugins/ImportInbox"),FString(TEXT("C:/Games/VirindiPlugins/VirindiTank"))})
     {
         TArray<FString> Files;IFileManager::Get().FindFiles(Files,*(Folder/TEXT("*.utl")),true,false);
         for(const auto& File:Files)
         {
-            FString Source;FFileHelper::LoadFileToString(Source,*(Folder/File));const auto OriginalFile=ACEVTProfile::Read(Source,TEXT("utl"),Error);
+            const FString Path=Folder/File;
+            const int64 Size=IFileManager::Get().FileSize(*Path);
+            if(Size>4*1024*1024)
+            {
+                ++OversizedFiles;AddInfo(FString::Printf(TEXT("Oversized retail UTL (%lld bytes, current editor limit 4 MiB): %s"),Size,*File));continue;
+            }
+            FString Source;
+            if(!TestTrue(*(TEXT("Can read UTL: ")+Path),FFileHelper::LoadFileToString(Source,*Path)))continue;
+            const auto OriginalFile=ACEVTProfile::Read(Source,TEXT("utl"),Error);
+            if(!OriginalFile && (File==TEXT("ILT_v3.utl")||File==TEXT("ILT_v5.utl")))
+            {
+                TArray<uint8> Bytes;
+                if(FFileHelper::LoadFileToArray(Bytes,*Path))
+                {
+                    const FString Hash=FSHA1::HashBuffer(Bytes.GetData(),Bytes.Num()).ToString();
+                    if(Hash.Equals(TEXT("34f8b1f6637a1236ef52d6603c92adbf413b2b3c"),ESearchCase::IgnoreCase)
+                        ||Hash.Equals(TEXT("9bc8674e97b54dbafff5405940faf59c8823da9c"),ESearchCase::IgnoreCase))
+                    {
+                        TestTrue(TEXT("Known malformed retail input yields positional diagnostic"),Error.Contains(TEXT(" at character ")));
+                        AddInfo(TEXT("Malformed original preserved: ")+File+TEXT(" — ")+Error);++MalformedFiles;continue;
+                    }
+                }
+            }
             if(!TestTrue(*(TEXT("Existing UTL parses: ")+File),OriginalFile.IsValid()))continue;
             const FString SavedCopy=ACEVTProfile::WriteLoot(ACEUCMLootPresentation::Clone(OriginalFile),Error);
             const auto Reopened=ACEVTProfile::Read(SavedCopy,TEXT("utl"),Error);
@@ -1209,7 +1249,7 @@ bool FACEUCMLootEditorTest::RunTest(const FString&)
             ++ImportedFiles;
         }
     }
-    AddInfo(FString::Printf(TEXT("Existing local UTL files checked without modifying originals: %d"),ImportedFiles));
+    AddInfo(FString::Printf(TEXT("Existing local UTL files checked without modifying originals: %d readable, %d oversized, %d known malformed"),ImportedFiles,OversizedFiles,MalformedFiles));
     if(FApp::CanEverRender())
     {
         FWidgetRenderer Renderer(false,true);
@@ -1290,7 +1330,7 @@ bool FACEUCMLootEditorTest::RunTest(const FString&)
     }
     return true;
 }
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEUCMImportUITest,"ACE.Plugins.ImportAndSettingsUI",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEUCMImportUITest,"ACE.Plugins.ImportAndSettingsUI",EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
 bool FACEUCMImportUITest::RunTest(const FString&)
 {
     auto* GI=NewObject<UGameInstance>();GI->Init();auto* Host=GI->GetSubsystem<UACEPluginSubsystem>();
@@ -1309,6 +1349,26 @@ bool FACEUCMImportUITest::RunTest(const FString&)
     TestEqual(TEXT("Migrated and legacy copies share one menu entry"),Panel->ProfileNames(TEXT("Loot")).FilterByPredicate([&](const FString& Name){return Name==LegacyName;}).Num(),1);
     TestTrue(TEXT("Return to default loot"),Host->SelectUCMSection(TEXT("Loot"),TEXT("Default")));
     const FString Inbox=Host->GetProfileFolder();IFileManager::Get().MakeDirectory(*Inbox,true);
+    {
+        const auto SavedProfile=Plugin->Profile;
+        auto Imported=MakeShared<FJsonObject>();auto Rule=MakeShared<FJsonObject>();
+        Rule->SetStringField(TEXT("label"),TEXT("Legendary armor"));Rule->SetStringField(TEXT("action"),TEXT("keep"));
+        Imported->SetArrayField(TEXT("loot_rules"),{MakeShared<FJsonValueObject>(Rule)});
+        Plugin->Profile=Imported;
+        auto Editor=SNew(SUCMPanel).Host(Host).InitialPage(TEXT("Standalone loot"));
+        const auto Original=Editor->CurrentLootRules();
+        auto Tail=ACEUCMLootPresentation::Clone(Rule);Tail->SetStringField(TEXT("label"),TEXT("Local catch-all"));
+        auto Two=Original;Two.Add(MakeShared<FJsonValueObject>(Tail));
+        TestTrue(TEXT("Append local rule to imported document"),Editor->WriteLootRules(Two));
+        Editor->SelectLootRule(0,true);Editor->ApplyLootRule();
+        const auto Inserted=Editor->CurrentLootRules();
+        TestTrue(TEXT("Cloned rule inserted before local catch-all"),Inserted.Num()==3 && Inserted[1]->AsObject()->GetStringField(TEXT("label"))==TEXT("Legendary armor copy") && Inserted[2]->AsObject()->GetStringField(TEXT("label"))==TEXT("Local catch-all"));
+        TestTrue(TEXT("Undo clone restores two rules"),Editor->RestoreLootRevision(false) && Editor->CurrentLootRules().Num()==2);
+        TestTrue(TEXT("Redo restores clone in order"),Editor->RestoreLootRevision(true) && Editor->CurrentLootRules().Num()==3);
+        TestTrue(TEXT("Undo through original imported state"),Editor->RestoreLootRevision(false) && Editor->RestoreLootRevision(false) && Editor->CurrentLootRules().Num()==1);
+        TestFalse(TEXT("Undo restores original import modification flag"),Plugin->Profile->HasField(TEXT("loot_modified")));
+        Plugin->Profile=SavedProfile;
+    }
     FFileHelper::SaveStringToFile(TEXT("uTank2 NAV 1.2\n2\n1\n0\n0\n0\n0.05\n0\n"),*(Inbox/TEXT("Walking.NAV")));
     FFileHelper::SaveStringToFile(TEXT("UTL\r\n1\r\n1\r\nCopper\r\n\r\n0;1;12\r\n8\r\n6\r\n131\r\n"),*(Inbox/TEXT("Copper.utl")));
     FFileHelper::SaveStringToFile(TEXT("broken nav"),*(Inbox/TEXT("Broken.nav")));

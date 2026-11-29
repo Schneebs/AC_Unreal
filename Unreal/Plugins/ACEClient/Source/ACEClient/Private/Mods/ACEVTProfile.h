@@ -7,7 +7,8 @@
 namespace ACEVTProfile
 {
     inline constexpr int32 MaxLootConditions=64;
-    TSharedPtr<FJsonObject> ConvertFile(const FString& Path,TArray<FString>& Issues);
+    FString CharacterSettingsFilename(const FString& Character,const FString& Server,const FString& Profile);
+    TSharedPtr<FJsonObject> ConvertFile(const FString& Path,TArray<FString>& Issues,const FString& Character=FString(),const FString& Server=FString());
     TSharedPtr<FJsonObject> CompileCommand(const FString& Text,TArray<FString>& Issues);
     // Plain text remains a prefix rule. Operators opt into bounded VT mob expressions.
     bool SetMonsterMatch(const TSharedPtr<FJsonObject>& Rule,const FString& Text,FString& Error);

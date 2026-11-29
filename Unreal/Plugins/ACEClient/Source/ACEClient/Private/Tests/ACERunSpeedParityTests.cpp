@@ -96,6 +96,17 @@ bool FACERunSpeedParityTest::RunTest(const FString&)
   // as well, while retaining the controller's physical event-order capture.
   PC->PlayerInput->InputKey(FInputKeyEventArgs::CreateSimulated(K,Down?IE_Pressed:IE_Released,Down?1.f:0.f));
   PC->PlayerInput->ProcessInputStack({},1.f/90,false);};
+ auto PollMetaForward=[&](){const uint64 Tap=PC->MetaForwardTapSequence;PC->MetaForwardTapSequence=0;return PC->ReadKeyboardForward(0,Tap);};
+ PC->TapMetaW();
+ TestEqual(TEXT("T10 W tap reaches one desktop movement sample"),PollMetaForward(),1.f);
+ TestEqual(TEXT("Next sample has released the T10 tap"),PollMetaForward(),0.f);
+ Key(EKeys::W,true);PC->TapMetaW();
+ TestTrue(TEXT("An existing physical W remains held"),PC->IsInputKeyDown(EKeys::W)&&PC->MetaForwardTapSequence==0);
+ Key(EKeys::W,false);
+ ACEInputBindings::BeginEdit();ACEInputBindings::Set(EKeys::W,0,FInputChord(EKeys::F2));ACEInputBindings::Commit();
+ PC->TapMetaW();
+ TestEqual(TEXT("Rebound W does not synthesize forward movement"),PollMetaForward(),0.f);
+ ACEInputBindings::BeginEdit();ACEInputBindings::Defaults();ACEInputBindings::Commit();
  struct FAxisCase {FKey Positive,Negative,PositiveKey,NegativeKey;};
  for(const auto& Pair:{FAxisCase{EKeys::W,EKeys::S,EKeys::W,EKeys::X},
   {EKeys::E,EKeys::Q,EKeys::C,EKeys::Z},{EKeys::D,EKeys::A,EKeys::D,EKeys::A}})

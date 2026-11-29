@@ -270,6 +270,13 @@ bool FACEUCMWieldRequirementsTest::RunTest(const FString&)
         A.IntProperties[Key+2]=Kinds[N]==10?0:Values[N]+1;
         TestFalse(*FString::Printf(TEXT("Requirement %d in slot %d still rejects unmet requirements"),Kinds[N],Key),ACEPluginEquipment::WieldFailure(A,V).IsEmpty());
     }
+    FACEAppraisalInfo BaseGate;
+    BaseGate.bSuccess=true;BaseGate.IntProperties={{158,2},{159,34},{160,625}};
+    TestFalse(TEXT("Temporary skill bonus cannot satisfy a base requirement"),ACEPluginEquipment::WieldFailure(BaseGate,V).IsEmpty());
+    V.Skills[0].UnscaledAugmentationBonus=25;
+    TestTrue(TEXT("Permanent augmentation meets the exact base wield threshold"),ACEPluginEquipment::WieldFailure(BaseGate,V).IsEmpty());
+    BaseGate.IntProperties[160]=626;
+    TestFalse(TEXT("Base gate rejects one point above the augmented base"),ACEPluginEquipment::WieldFailure(BaseGate,V).IsEmpty());
     FACEAppraisalInfo A;A.bSuccess=true;A.IntProperties.Add(158,10);A.IntProperties.Add(159,998);A.IntProperties.Add(160,0);
     TestTrue(TEXT("Absent boolean quality follows ACE's false default"),ACEPluginEquipment::WieldFailure(A,V).IsEmpty());
     A.IntProperties={{273,13},{274,9007},{275,5500},{276,13},{277,9009},{278,3500}};

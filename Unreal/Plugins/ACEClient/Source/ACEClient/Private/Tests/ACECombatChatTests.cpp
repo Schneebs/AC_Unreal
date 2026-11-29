@@ -49,6 +49,7 @@ bool FACECombatChatTest::RunTest(const FString&)
             Id==ACEGameEvent::KillerNotification?ACEChatMessageType::CombatSelf:ACEChatMessageType::Broadcast);
         TestEqual(TEXT("Server death wording is preserved"),Last,FString(TEXT("Your attack killed the Drudge!")));
     }
+    TestEqual(TEXT("StatusHUD counts only the personal attacker notification"),S.GetCombatKillSerial(),uint32(1));
     PublicDeath(101,102);TestEqual(TEXT("Nearby deaths appear once"),Messages,3);
     TestEqual(TEXT("Nearby player death is also green"),Type,0);
     PublicDeath(100,102);PublicDeath(101,100);PublicDeath(101,102,true);

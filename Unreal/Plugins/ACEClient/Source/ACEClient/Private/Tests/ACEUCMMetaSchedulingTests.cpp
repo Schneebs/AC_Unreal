@@ -77,6 +77,7 @@ bool FACEUCMMetaSchedulingTest::RunTest(const FString&)
  {
   FACEPluginVM VM;VM.Load(Source,Error);auto S=Snapshot(),P=Profile();
   auto Commands=P->GetArrayField(TEXT("ucm_commands"));Commands[0]=MakeShared<FJsonValueObject>(Json(TEXT(R"({"op":"give","item":"Token","target":"Collector"})")));P->SetArrayField(TEXT("ucm_commands"),Commands);
+  if(Outcome==1)S->GetArrayField(TEXT("inventory"))[1]->AsObject()->SetNumberField(TEXT("count"),1);
   TestEqual(TEXT("Give submits once"),Action(Step(VM,S,P)),FString(TEXT("give")));P->RemoveField(TEXT("ucm_commands"));
   S->SetNumberField(TEXT("action_serial"),1);
   S->SetArrayField(TEXT("action_events"),{MakeShared<FJsonValueObject>(Json(TEXT(R"({"type":"use","source":51,"action_serial":1,"requested_at":100,"error":0})")))});
@@ -92,9 +93,16 @@ bool FACEUCMMetaSchedulingTest::RunTest(const FString&)
  {
   FACEPluginVM VM;VM.Load(Source,Error);auto S=Snapshot(),P=Profile();
   auto Commands=P->GetArrayField(TEXT("ucm_commands"));Commands[0]=MakeShared<FJsonValueObject>(Json(TEXT(R"({"op":"give","item":"Token","target":"Collector"})")));P->SetArrayField(TEXT("ucm_commands"),Commands);
+  S->GetArrayField(TEXT("inventory"))[1]->AsObject()->SetNumberField(TEXT("count"),1);
   Step(VM,S,P);P->RemoveField(TEXT("ucm_commands"));TArray<TSharedPtr<FJsonValue>> Capped;
+  S->RemoveField(TEXT("inventory"));
+  TestEqual(TEXT("Absent inventory keeps the following command queued"),Action(Step(VM,S,P)),FString());
   for(int32 N=0;N<1024;++N){auto Item=MakeShared<FJsonObject>();Item->SetNumberField(TEXT("id"),1000+N);Capped.Add(MakeShared<FJsonValueObject>(Item));}
   S->SetArrayField(TEXT("inventory"),Capped);TestEqual(TEXT("Snapshot cap cannot masquerade as a delivered item"),Action(Step(VM,S,P)),FString());
+  S->SetBoolField(TEXT("inventory_truncated"),true);
+  TestEqual(TEXT("Known truncation keeps give pending"),Action(Step(VM,S,P)),FString());
+  S->SetBoolField(TEXT("inventory_truncated"),false);
+  TestEqual(TEXT("Complete 1024-row inventory releases next command"),Action(Step(VM,S,P)),FString(TEXT("say")));
  }
  {
   FACEPluginVM VM;VM.Load(Source,Error);auto S=Snapshot(),P=Profile();P->SetBoolField(TEXT("ucm_command_only"),true);

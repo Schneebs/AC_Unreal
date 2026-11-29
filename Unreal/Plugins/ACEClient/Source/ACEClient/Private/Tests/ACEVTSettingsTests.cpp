@@ -9,15 +9,28 @@ namespace
 {
 TSharedPtr<FJsonObject> SettingsJSON(const TCHAR* Text){TSharedPtr<FJsonObject> O;FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text),O);return O;}
 }
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEVTSettingsTest,"ACE.Plugins.CharacterSettings",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEVTSettingsTest,"ACE.Plugins.CharacterSettings",EAutomationTestFlags::ClientContext|EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
 bool FACEVTSettingsTest::RunTest(const FString&)
 {
     FString Script,Error;TArray<FString> Issues;
+    {
+        auto D=SettingsJSON(TEXT(R"({"format":"usd","tables":[{"name":"Settings","columns":["Setting","Value"],"rows":[["SpellDiffExcessThreshold-Buff",-15],["SpellDiffExcessThreshold-Hunt",15]]}]})"));
+        TArray<FString> Problems;
+        auto Converted=ACEVTProfile::Convert(D,Problems);
+        if(!TestTrue(TEXT("Archived LumChain margins import"),Converted&&Problems.IsEmpty()))return false;
+        TestEqual(TEXT("LumChain buff margin"),Converted->GetNumberField(TEXT("buff_skill_margin")),-15.);
+        TestEqual(TEXT("LumChain hunt margin"),Converted->GetNumberField(TEXT("skill_margin")),15.);
+        auto Empty=SettingsJSON(TEXT(R"({"format":"usd","tables":[]})"));
+        auto Defaults=ACEVTProfile::Convert(Empty,Problems);
+        if(!TestTrue(TEXT("Empty retail settings import"),Defaults&&Problems.IsEmpty()))return false;
+        TestEqual(TEXT("Retail default hunt margin"),Defaults->GetNumberField(TEXT("skill_margin")),25.);
+        TestEqual(TEXT("Retail default buff margin"),Defaults->GetNumberField(TEXT("buff_skill_margin")),5.);
+    }
     FFileHelper::LoadFileToString(Script,*(IPluginManager::Get().FindPlugin(TEXT("ACEClient"))->GetBaseDir()/TEXT("ClientMods/ucm/main.lua")));
     auto Document=SettingsJSON(TEXT(R"({"format":"usd","tables":[
-     {"name":"Settings","columns":["Setting","Value"],"rows":[["EnableBuffing",false],["EnableCombat",false],["AttackDistance",0.1],["RechargeHandlerSet",{"columns":["Vital","HandlerString","MinPercent","MaxPercent","Stance"],"rows":[[1,"Regular Spell",0,30,1],[1,"Recharge With Food",0,100,1],[1,"Kit Recharge",0,100,2],[1,"Recharge With Food",0,10,2]]}]]},
+     {"name":"Settings","columns":["Setting","Value"],"rows":[["EnableBuffing",false],["EnableCombat",false],["AttackDistance",0.1],["UseProjectileAwareness",true],["CollisionProjectileRadius",0.4],["CollisionStepDistance",0.7],["MaximumCollisionChecksPerTick",500],["NavFarStopRange",2],["RechargeHandlerSet",{"columns":["Vital","HandlerString","MinPercent","MaxPercent","Stance"],"rows":[[1,"Regular Spell",0,30,1],[1,"Recharge With Food",0,100,1],[1,"Kit Recharge",0,100,2],[1,"Recharge With Food",0,10,2]]}]]},
      {"name":"AssistItems","columns":["Object","Type"],"rows":[["Bread",1],["Healing Kit",0]]},
-     {"name":"BuffedItems","columns":["Object","Spell"],"rows":[[-2147483647,-1]]},
+     {"name":"BuffedItems","columns":["Object","Spell"],"rows":[[-2147483647,-1],[90210,0]]},
      {"name":"ExtraBuffSpells","columns":["ExemplarId"],"rows":[[101]]},
      {"name":"AntiExtraBuffSpells","columns":["ExemplarId"],"rows":[[102]]},
      {"name":"GemFoodItems","columns":["Name","Spell"],"rows":[["Blessing Gem",103]]},
@@ -35,11 +48,17 @@ bool FACEVTSettingsTest::RunTest(const FString&)
         TestEqual(TEXT("Health kit stock imported"),Services->GetNumberField(TEXT("craft_health_kits")),5.);TestEqual(TEXT("Mana food stock imported"),Services->GetNumberField(TEXT("craft_mana_food")),10.);
     }
     auto P=ACEVTProfile::Convert(Document,Issues);TestEqual(TEXT("Supported character tables convert"),Issues.Num(),0);
+    TestEqual(TEXT("Archived navigation stop radius permits 480 meters"),P->GetNumberField(TEXT("waypoint_far_radius")),480.);
+    TestTrue(TEXT("Ring profile retains projectile awareness"),P->GetBoolField(TEXT("projectile_awareness")));
+    TestEqual(TEXT("Projectile radius is in metres"),P->GetNumberField(TEXT("projectile_radius")),.4);
+    TestEqual(TEXT("Projectile steps are in metres"),P->GetNumberField(TEXT("projectile_step")),.7);
+    TestEqual(TEXT("Candidate checks per decision"),P->GetNumberField(TEXT("projectile_checks")),500.);
     TestTrue(TEXT("Omitted auto crafting uses VT resource default"),P->GetBoolField(TEXT("auto_craft")));TestTrue(TEXT("Omitted fellowship manager uses VT default"),P->GetBoolField(TEXT("auto_fellowship")));
     TestEqual(TEXT("Omitted idle kit target uses VT resource default"),P->GetNumberField(TEXT("craft_health_kits")),2.);TestEqual(TEXT("Omitted idle food target uses VT resource default"),P->GetNumberField(TEXT("craft_health_food")),15.);
     {
-        auto D=SettingsJSON(TEXT(R"({"format":"usd","tables":[{"name":"Settings","columns":["Setting","Value"],"rows":[["DoorLockpickDiffExcessThreshold",10]]},{"name":"AssistItems","columns":["Object","Type"],"rows":[["Intricate Lockpick",10]]}]})"));
+        auto D=SettingsJSON(TEXT(R"({"format":"usd","tables":[{"name":"Settings","columns":["Setting","Value"],"rows":[["DoorLockpickDiffExcessThreshold",10],["DoorIDRange",0.008]]},{"name":"AssistItems","columns":["Object","Type"],"rows":[["Intricate Lockpick",10]]}]})"));
         auto Doors=ACEVTProfile::Convert(D,Issues);TestEqual(TEXT("Lockpick assistance imports without dropping entries"),Issues.Num(),0);
+        TestTrue(TEXT("SocietyTasks door appraisal range becomes 1.92 meters"),FMath::IsNearlyEqual(Doors->GetNumberField(TEXT("door_id_range")),1.92));
         TestEqual(TEXT("Imported lockpick retains category ten"),Doors->GetArrayField(TEXT("assist_items"))[0]->AsObject()->GetNumberField(TEXT("type")),10.);
         TestEqual(TEXT("Lockpick excess is skill units, not map distance"),Doors->GetNumberField(TEXT("door_lockpick_margin")),10.);
         auto DefaultDoors=SettingsJSON(TEXT(R"({"format":"usd","tables":[]})"));
@@ -73,6 +92,8 @@ bool FACEVTSettingsTest::RunTest(const FString&)
         }
     }
     TestEqual(TEXT("VT map distance becomes world meters"),P->GetNumberField(TEXT("radius")),24.);
+    TestTrue(TEXT("MetaHelper zero-spell placeholder retains the selected equipment"),P->GetArrayField(TEXT("weapon_items")).ContainsByPredicate([](const auto& V){return V->AsNumber()==90210.;}));
+    TestFalse(TEXT("Zero-spell placeholder creates no explicit buff"),P->GetArrayField(TEXT("item_buff_targets")).ContainsByPredicate([](const auto& V){return V->AsObject()->GetNumberField(TEXT("spell"))==0.;}));
     TestEqual(TEXT("Signed object GUID preserved"),P->GetArrayField(TEXT("weapon_items"))[0]->AsNumber(),2147483649.);
     auto Snapshot=[](){return SettingsJSON(TEXT(R"({"time":100,"player":1,"health":20,"max_health":100,"stamina":100,"max_stamina":100,"mana":100,"max_mana":100,"combat_mode":8,"nearest":0,"action_serial":0,"action_error":0,"position":{"cell":2139029505,"x":84,"y":84,"z":12},"trained_skills":[21],"skills":{"21":{"current":400}},"inventory":[{"id":1,"name":"Orb","type":32768,"equipped":true},{"id":2,"name":"Bread","type":0,"identified":true,"usable":true,"boost_vital":2,"boost":20},{"id":3,"name":"Unlisted Food","type":0,"identified":true,"usable":true,"boost_vital":2,"boost":90},{"id":4,"name":"Healing Kit","type":0,"identified":true,"usable":true,"healing_kit":true,"structure":5,"boost_vital":2,"boost":30}],"spells":[{"id":10,"name":"Heal Self I","category":79,"skill":300,"power":50,"caster_target":true,"duration":0}],"enchantments":[]})"));};
     auto Step=[&](FACEPluginVM& VM,auto S,auto Profile){TSharedPtr<FJsonObject> I;TestTrue(*Error,VM.Step(S,Profile,I,Error));return I?I:MakeShared<FJsonObject>();};

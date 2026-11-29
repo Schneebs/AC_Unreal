@@ -6,6 +6,8 @@
 #include "Interfaces/IPluginManager.h"
 #include "Mods/ACEPluginSubsystem.h"
 #include "Mods/ACEPluginVM.h"
+#include "Mods/ACEPluginTradeAcceptance.h"
+#include "Mods/ACEPluginCharacterEvents.h"
 #include "Mods/ACEVTProfile.h"
 #include "ACEClientSubsystem.h"
 #include "ACESession.h"
@@ -85,10 +87,278 @@ bool FACEPluginCompanionTest::RunTest(const FString&)
     FACEWorldObject Player;Player.Guid=Session.PlayerGuid;Player.Name=TEXT("Test character");Player.Position=Session.PlayerPosition;Player.bIsPlayer=true;Session.WorldObjects.Add(Player.Guid,Player);
     FACEWorldObject Rat;Rat.Guid=12;Rat.Name=TEXT("Red Rat");Rat.ItemType=ACEItemType::Creature;Rat.bHasPosition=true;Rat.ObjectDescriptionFlags=ACEObjectDescFlag::Attackable;Rat.Position=Session.PlayerPosition;Rat.Position.Location.X+=5;Session.WorldObjects.Add(Rat.Guid,Rat);
     H->SetEnabled(P->Id,true);
+    {
+        using namespace ACEPluginCharacterEvents;
+        auto Receiver=MakeShared<FACEClientPlugin>();Receiver->Api=2;Receiver->Enabled=true;Receiver->Companion=true;
+        Receiver->Permissions.Add(TEXT("data"));H->Plugins.Add(Receiver);
+        ON_SCOPE_EXIT {H->Plugins.Remove(Receiver);};
+        Receiver->SnapshotFields.Add(TEXT("character_events"));
+        Emit(Session,EPhase::Enter,Player.Name,Player.Guid);
+        Emit(Session,EPhase::InWorld);
+        Emit(Session,EPhase::Description);
+        Emit(Session,EPhase::Description);
+        if(!TestEqual(TEXT("Actual login stages delivered once before companion start"),Receiver->PluginEvents.Num(),2))return false;
+        TestEqual(TEXT("Retail login order preserved"),Receiver->PluginEvents[0]->AsObject()->GetStringField(TEXT("event")),FString(TEXT("Login")));
+        TestEqual(TEXT("Login includes actual character"),Receiver->PluginEvents[1]->AsObject()->GetStringField(TEXT("name")),Player.Name);
+        Receiver->PluginEvents.Reset();
+        Receiver->Running=true;Receiver->VMSession=C->Session;Receiver->Player=Player.Guid;
+        ObserveSystemLine(Session,TEXT("You've lost a coin!"));
+        TestTrue(TEXT("Item message without own death does not fire"),Receiver->PluginEvents.IsEmpty());
+        Emit(Session,EPhase::Victim,TEXT("You were slain!"));
+        ObserveSystemLine(Session,TEXT("You've lost a coin!"));
+        ObserveSystemLine(Session,TEXT("You've lost a coin!"));
+        Emit(Session,EPhase::Logoff);
+        if(!TestEqual(TEXT("One paired death and one logout"),Receiver->PluginEvents.Num(),2))return false;
+        TestEqual(TEXT("Player death carries lost items"),Receiver->PluginEvents[0]->AsObject()->GetStringField(TEXT("droppeditems")),FString(TEXT("a coin!")));
+        TestEqual(TEXT("Player death carries victim text"),Receiver->PluginEvents[0]->AsObject()->GetStringField(TEXT("deathmessage")),FString(TEXT("You were slain!")));
+        TestEqual(TEXT("Logout is a distinct event"),Receiver->PluginEvents[1]->AsObject()->GetStringField(TEXT("event")),FString(TEXT("Logout")));
+    }
+    {
+        FACEClientPlugin Caster;
+        Caster.Companion=true;Caster.Enabled=true;Caster.Running=true;Caster.Player=Player.Guid;Caster.Server=Session.ServerName;
+        Caster.Id=TEXT("cast_fixture");
+        auto Intent=MakeShared<FJsonObject>();
+        Intent->SetStringField(TEXT("action"),TEXT("cast_spell"));
+        Intent->SetNumberField(TEXT("spell"),777777);
+        Intent->SetNumberField(TEXT("target"),uint32(Player.Guid));
+        Intent->SetBoolField(TEXT("on_target"),false);
+        FString CastError;
+        TestFalse(TEXT("Companion casts require explicit cast permission"),H->CompanionAction(Caster,Intent,CastError));
+        TestTrue(TEXT("Permission error identifies the rejected action"),CastError.Contains(TEXT("not permitted")));
+        Caster.Permissions.Add(TEXT("cast"));
+        TestFalse(TEXT("An impossible spell cannot start via companion action"),H->CompanionAction(Caster,Intent,CastError));
+        TestTrue(TEXT("No pending cast created by denied requests"),H->PendingSpell==0);
+    }
+    {
+        FACEClientPlugin EquipmentReader;
+        EquipmentReader.Companion=true;EquipmentReader.Enabled=true;EquipmentReader.Running=true;
+        EquipmentReader.Player=Player.Guid;EquipmentReader.Server=Session.ServerName;EquipmentReader.VMSession=C->GetSession();
+        EquipmentReader.Permissions.Add(TEXT("commands"));
+        auto Change=J(TEXT(R"({"action":"profile_unequip","item":60412,"wcid":1234})"));
+        FString EquipError;
+        TestFalse(TEXT("Equipment profile requires inventory permission"),H->CompanionAction(EquipmentReader,Change,EquipError));
+        EquipmentReader.Permissions.Add(TEXT("inventory"));
+        FACEWorldObject Robe;Robe.Guid=60412;Robe.Name=TEXT("Fixture Robe");Robe.ItemType=ACEItemType::Clothing;
+        Robe.WeenieClassId=1234;Robe.ValidLocations=4;Robe.CurrentWieldedLocation=4;Robe.WielderId=43;
+        Session.WorldObjects.Add(Robe.Guid,Robe);
+        TestFalse(TEXT("Other character equipment cannot be stowed"),H->CompanionAction(EquipmentReader,Change,EquipError));
+        Session.WorldObjects[Robe.Guid].WielderId=Player.Guid;
+        Change->SetNumberField(TEXT("wcid"),1235);
+        TestFalse(TEXT("Stale equipment template rejected"),H->CompanionAction(EquipmentReader,Change,EquipError));
+        Change->SetNumberField(TEXT("wcid"),1234);
+        TGuardValue<decltype(Session.PendingInventoryTransfers)> RestoreTransfers(Session.PendingInventoryTransfers,Session.PendingInventoryTransfers);
+        TGuardValue<decltype(Session.RetailInventoryActivity)> RestoreActivity(Session.RetailInventoryActivity,Session.RetailInventoryActivity);
+        TGuardValue<int32> RestoreCapacity(Session.WorldObjects[Player.Guid].ItemsCapacity,30);
+        TestTrue(TEXT("Confirmed-owned equipped item can be stowed"),H->CompanionAction(EquipmentReader,Change,EquipError));
+        TestTrue(TEXT("Stow waits on authoritative transfer"),Session.PendingInventoryTransfers.Contains(Robe.Guid));
+        TestTrue(TEXT("Sending does not mark item unequipped"),Session.WorldObjects[Robe.Guid].CurrentWieldedLocation!=0);
+        Session.WorldObjects.Remove(Robe.Guid);
+    }
+    {
+        FACEClientPlugin MerchantReader;
+        MerchantReader.Id=TEXT("vendor_fixture");
+        MerchantReader.Companion=true;
+        MerchantReader.Permissions={TEXT("profiles"),TEXT("data"),TEXT("inventory")};
+        TGuardValue<int32> RestoreMerchant(Session.OpenVendorGuid,72);
+        TGuardValue<decltype(Session.VendorMerchandise)> RestoreStock(Session.VendorMerchandise,{});
+        const FString Library=H->UserDirectory()/TEXT("Profiles")/MerchantReader.Id/TEXT("Library/r_vendor");
+        const FString CharacterFolder=Library/TEXT("worlds")/Session.ServerName/TEXT("characters")/Player.Name;
+        const FString SharedFolder=Library/TEXT("shared");
+        IFileManager::Get().MakeDirectory(*CharacterFolder,true);
+        IFileManager::Get().MakeDirectory(*SharedFolder,true);
+        const TCHAR* ValueRule=TEXT("UTL\r\n1\r\n1\r\nRing value\r\n\r\n0;1;12\r\n7\r\n6\r\n19\r\n");
+        if(!TestTrue(TEXT("Write character merchant profile"),FFileHelper::SaveStringToFile(ValueRule,*(CharacterFolder/TEXT("Smith.utl")))))return false;
+        if(!TestTrue(TEXT("Write shared merchant fallback"),FFileHelper::SaveStringToFile(ValueRule,*(SharedFolder/TEXT("default.utl")))))return false;
+        auto Request=[&](const TCHAR* Op,int Vendor,int Offset,const TCHAR* Name,TSharedPtr<FJsonObject> Document=nullptr)
+        {
+            MerchantReader.NextService=0;
+            MerchantReader.PluginEvents.Reset();
+            auto In=J(TEXT(R"({"requests":[{"id":"fixture","service":"import"}]})"));
+            auto R=In->GetArrayField(TEXT("requests"))[0]->AsObject();
+            R->SetStringField(TEXT("operation"),Op);R->SetStringField(TEXT("name"),Name);
+            if(Document)R->SetObjectField(TEXT("data"),Document);
+            R->SetNumberField(TEXT("vendor"),Vendor);R->SetNumberField(TEXT("offset"),Offset);
+            H->ApplyPluginServices(MerchantReader,In,Error);
+            if(MerchantReader.PluginEvents.Num()==1)return MerchantReader.PluginEvents[0]->AsObject();
+            AddError(TEXT("Merchant service must return one result"));
+            return J(TEXT(R"({"ok":false})"));
+        };
+        {
+            const FString EquipRoot=H->UserDirectory()/TEXT("Profiles")/MerchantReader.Id/TEXT("Library/r_equip");
+            const FString World=EquipRoot/TEXT("worlds")/Session.ServerName;
+            const FString Personal=World/TEXT("characters")/Player.Name;
+            IFileManager::Get().MakeDirectory(*Personal,true);
+            IFileManager::Get().MakeDirectory(*(World/TEXT("shared")),true);
+            if(!TestTrue(TEXT("Write personal equipment default"),FFileHelper::SaveStringToFile(ValueRule,*(Personal/TEXT("default.utl")))))return false;
+            if(!TestTrue(TEXT("Write server equipment profile"),FFileHelper::SaveStringToFile(ValueRule,*(World/TEXT("shared/Gear.utl")))))return false;
+            const auto Exact=Request(TEXT("equipment_profile"),0,0,TEXT("Gear.utl"));
+            if(!TestTrue(TEXT("Equipment lookup returns server match"),Exact->GetBoolField(TEXT("ok"))))return false;
+            TestEqual(TEXT("Exact server profile precedes character default"),Exact->GetStringField(TEXT("file")),FString(TEXT("Gear.utl")));
+            const auto Default=Request(TEXT("equipment_profile"),0,0,TEXT("Missing.utl"));
+            if(!TestTrue(TEXT("Missing equipment profile resolves personal default"),Default->GetBoolField(TEXT("ok"))))return false;
+            TestEqual(TEXT("Equipment fallback reports actual name"),Default->GetStringField(TEXT("file")),FString(TEXT("default.utl")));
+            const FString ImportedGear=Personal/TEXT("Gear.utl");
+            if(!TestTrue(TEXT("Seed same-name imported personal profile"),FFileHelper::SaveStringToFile(ValueRule,*ImportedGear)))return false;
+            const auto Created=J(TEXT(R"({"format":"utl","rules":[{"label":"Saved gear","priority":0,"action_id":1,"requirements":[{"type":12,"body":"6\r\n19\r\n"}]}]})"));
+            if(!TestTrue(TEXT("Create personal equipment profile"),Request(TEXT("equipment_create"),0,0,TEXT("Gear.utl"),Created)->GetBoolField(TEXT("ok"))))return false;
+            const auto Listing=Request(TEXT("equipment_list"),0,0,TEXT("Gear*.utl"));
+            if(!TestTrue(TEXT("List created profile"),Listing->GetBoolField(TEXT("ok"))))return false;
+            const auto& Listed=Listing->GetArrayField(TEXT("files"));
+            if(!TestEqual(TEXT("Both same-name profiles are listed"),Listed.Num(),2))return false;
+            TestEqual(TEXT("Personal profile first"),Listed[0]->AsObject()->GetStringField(TEXT("scope")),FString(TEXT("character")));
+            TestEqual(TEXT("Server profile second"),Listed[1]->AsObject()->GetStringField(TEXT("scope")),FString(TEXT("server")));
+            FString ImportedAfterCreate;
+            if(!TestTrue(TEXT("Imported equipment file is still readable"),FFileHelper::LoadFileToString(ImportedAfterCreate,*ImportedGear)))return false;
+            TestEqual(TEXT("Saving local equipment preserves imported rule text"),ImportedAfterCreate,FString(ValueRule));
+            TestFalse(TEXT("Invalid replacement is rejected"),Request(TEXT("equipment_create"),0,0,TEXT("Gear.utl"),J(TEXT("{}")))->GetBoolField(TEXT("ok")));
+            const auto Reload=Request(TEXT("equipment_profile"),0,0,TEXT("Gear.utl"));
+            if(!TestTrue(TEXT("Reopen equipment profile after rejected update"),Reload->GetBoolField(TEXT("ok"))))return false;
+            const auto& Reloaded=Reload->GetObjectField(TEXT("data"))->GetArrayField(TEXT("loot_rules"));
+            if(!TestEqual(TEXT("One saved equipment rule"),Reloaded.Num(),1))return false;
+            TestEqual(TEXT("Reopened character profile keeps the requested rule"),Reloaded[0]->AsObject()->GetStringField(TEXT("label")),FString(TEXT("Saved gear")));
+            TestFalse(TEXT("Equipment lookup rejects relative paths"),Request(TEXT("equipment_profile"),0,0,TEXT("../Gear.utl"))->GetBoolField(TEXT("ok")));
+        }
+        FString GiverCorpus;
+        if(FParse::Value(FCommandLine::Get(),TEXT("UtilityBeltItemGiverCorpus="),GiverCorpus))
+        {
+            const FString GiverRoot=H->UserDirectory()/TEXT("Profiles")/MerchantReader.Id/TEXT("Library/r_itemgiver");
+            const FString GiverWorld=GiverRoot/TEXT("worlds")/Session.ServerName;
+            const TArray<FString> Folders={GiverWorld/TEXT("characters")/Player.Name,GiverWorld/TEXT("shared"),GiverRoot/TEXT("shared"),H->GetProfileFolder()};
+            const TArray<FString> Inputs={TEXT("steel.utl"),TEXT("rares.utl"),TEXT("Teverea.utl"),TEXT("Kreavon.utl")};
+            const TArray<FString> Labels={TEXT("Salvage"),TEXT("(T) Rare!"),TEXT("Metal"),TEXT("Stone")};
+            const FString LookupName=TEXT("ub-fixture-")+FGuid::NewGuid().ToString(EGuidFormats::Digits)+TEXT(".utl");
+            auto& Files=IFileManager::Get();
+            ON_SCOPE_EXIT {for(const FString& Folder:Folders)Files.Delete(*(Folder/LookupName),false);};
+            for(int32 Index=0;Index<Folders.Num();++Index)
+            {
+                if(!TestTrue(TEXT("Create scoped ItemGiver fixture folder"),Files.MakeDirectory(*Folders[Index],true)))return false;
+                if(!TestEqual(TEXT("Copy exact retail ItemGiver input"),Files.Copy(*(Folders[Index]/LookupName),*(GiverCorpus/Inputs[Index]),false),uint32(COPY_OK)))return false;
+            }
+            auto GiverRequest=[&](const FString& File)
+            {
+                MerchantReader.NextService=0;MerchantReader.PluginEvents.Reset();
+                auto In=J(TEXT(R"({"requests":[{"id":"fixture","service":"import","operation":"convert","source":"itemgiver"}]})"));
+                In->GetArrayField(TEXT("requests"))[0]->AsObject()->SetStringField(TEXT("name"),File);
+                H->ApplyPluginServices(MerchantReader,In,Error);
+                if(MerchantReader.PluginEvents.Num()==1)return MerchantReader.PluginEvents[0]->AsObject();
+                AddError(TEXT("ItemGiver converter must return one response"));
+                return J(TEXT(R"({"ok":false})"));
+            };
+            for(int32 Index=0;Index<Folders.Num();++Index)
+            {
+                const auto Result=GiverRequest(LookupName);
+                if(!TestTrue(*FString::Printf(TEXT("ItemGiver scope %d converts"),Index),Result->GetBoolField(TEXT("ok"))))return false;
+                const auto& Converted=Result->GetObjectField(TEXT("data"))->GetArrayField(TEXT("loot_rules"));
+                if(!TestTrue(TEXT("ItemGiver returned complete rules"),!Converted.IsEmpty()))return false;
+                TestEqual(TEXT("Highest available scope used"),Converted[0]->AsObject()->GetStringField(TEXT("label")).TrimStartAndEnd(),Labels[Index]);
+                if(!TestTrue(TEXT("Remove only verified synthetic file before fallback"),Files.Delete(*(Folders[Index]/LookupName),true)))return false;
+            }
+            TestFalse(TEXT("Absence from all ItemGiver scopes is reported"),GiverRequest(LookupName)->GetBoolField(TEXT("ok")));
+            TestFalse(TEXT("ItemGiver rejects relative filenames"),GiverRequest(TEXT("../")+LookupName)->GetBoolField(TEXT("ok")));
+        }
+        const auto Profile=Request(TEXT("autovendor"),72,0,TEXT("Smith.utl"));
+        if(!TestTrue(TEXT("Character merchant profile converts"),Profile->GetBoolField(TEXT("ok"))))return false;
+        TestEqual(TEXT("Exact merchant file wins before fallback"),Profile->GetStringField(TEXT("file")),FString(TEXT("Smith.utl")));
+        const auto& Rules=Profile->GetObjectField(TEXT("data"))->GetArrayField(TEXT("loot_rules"));
+        if(!TestEqual(TEXT("Returns converted value rule"),Rules.Num(),1))return false;
+        const auto Fallback=Request(TEXT("autovendor"),72,0,TEXT("Missing.utl"));
+        if(!TestTrue(TEXT("Merchant default resolves"),Fallback->GetBoolField(TEXT("ok"))))return false;
+        TestEqual(TEXT("Reports actual fallback file"),Fallback->GetStringField(TEXT("file")),FString(TEXT("default.utl")));
+        TestFalse(TEXT("Another merchant cannot resolve a profile"),Request(TEXT("autovendor"),73,0,TEXT("Smith.utl"))->GetBoolField(TEXT("ok")));
+        for(int Index=0;Index<17;++Index)
+        {
+            FACEWorldObject Stock;Stock.Guid=200+Index;Stock.Name=TEXT("Ring");
+            Stock.Value=Index==0?6:7;Stock.MaxStackSize=10;Stock.VendorQuantityAvailable=3;
+            Session.VendorMerchandise.Add(Stock);
+        }
+        const auto First=Request(TEXT("vendor_stock_page"),72,0,TEXT(""));
+        if(!TestTrue(TEXT("Reads open merchant stock"),First->GetBoolField(TEXT("ok"))))return false;
+        const auto Data=First->GetObjectField(TEXT("data"));
+        const auto& Rows=Data->GetArrayField(TEXT("stock"));
+        if(!TestEqual(TEXT("Merchant page is limited to sixteen rows"),Rows.Num(),16))return false;
+        TestEqual(TEXT("Reports total stock"),Data->GetNumberField(TEXT("total")),17.);
+        TestEqual(TEXT("Stock row retains purchase limit"),Rows[0]->AsObject()->GetNumberField(TEXT("limit")),3.);
+        TestEqual(TEXT("Displayed stock names are identical"),Rows[0]->AsObject()->GetStringField(TEXT("name")),Rows[1]->AsObject()->GetStringField(TEXT("name")));
+        FACEPluginVM Matcher;
+        if(!TestTrue(TEXT("Load real merchant rule evaluator"),Matcher.Load(TEXT("return function(s,p) return {match=lootmatch(p.rule,s.item,s,{})==true} end"),Error)))return false;
+        auto ContextRule=MakeShared<FJsonObject>();ContextRule->SetObjectField(TEXT("rule"),Rules[0]->AsObject());
+        for(int Index=0;Index<2;++Index)
+        {
+            auto Input=MakeShared<FJsonObject>();Input->SetObjectField(TEXT("item"),Rows[Index]->AsObject());
+            TSharedPtr<FJsonObject> Result;
+            if(!TestTrue(TEXT("Evaluate converted rule against real stock row"),Matcher.Step(Input,ContextRule,Result,Error)))return false;
+            TestEqual(TEXT("Only matching value qualifies despite identical names"),Result->GetBoolField(TEXT("match")),Index==0);
+        }
+        const auto Next=Request(TEXT("vendor_stock_page"),72,16,TEXT(""));
+        if(!TestTrue(TEXT("Reads second merchant page"),Next->GetBoolField(TEXT("ok"))))return false;
+        const auto& LastRows=Next->GetObjectField(TEXT("data"))->GetArrayField(TEXT("stock"));
+        if(!TestEqual(TEXT("One stock item remains"),LastRows.Num(),1))return false;
+        TestEqual(TEXT("Continuation starts at requested index"),LastRows[0]->AsObject()->GetNumberField(TEXT("id")),216.);
+        Session.VendorMerchandise.SetNum(2);
+        TestFalse(TEXT("Stale offset after restock is rejected"),Request(TEXT("vendor_stock_page"),72,16,TEXT(""))->GetBoolField(TEXT("ok")));
+        Session.OpenVendorGuid=73;
+        TestFalse(TEXT("Previous merchant cannot be paged"),Request(TEXT("vendor_stock_page"),72,0,TEXT(""))->GetBoolField(TEXT("ok")));
+        Session.OpenVendorGuid=0;
+        TestFalse(TEXT("Closed merchant cannot be paged"),Request(TEXT("vendor_stock_page"),72,0,TEXT(""))->GetBoolField(TEXT("ok")));
+    }
     C->OnChatMessage.Broadcast(TEXT("Early quest response"),TEXT(""),ACEChatMessageType::System);
     TestEqual(TEXT("Client feed records before first maintenance tick"),H->PluginChatEvents.Num(),1);
     H->RefreshAutomationData();H->TickCompanions();
     TestTrue(TEXT("Enabled companion starts automatically in world"),P->Running);
+    {
+        const auto PriorPermissions=P->Permissions;
+        P->Permissions.AddUnique(TEXT("inventory"));
+        Session.TradePartnerGuid=Rat.Guid;
+        Session.TradeStamp=421.5;
+        const auto Trade=H->CompanionSnapshot(*P)->GetObjectField(TEXT("trade"));
+        TestEqual(TEXT("AutoTrade snapshot identifies the open partner"),Trade->GetNumberField(TEXT("partner")),double(Rat.Guid));
+        TestEqual(TEXT("AutoTrade snapshot includes the registration stamp"),Trade->GetNumberField(TEXT("stamp")),421.5);
+        auto Stale=J(TEXT(R"({"action":"trade_offer","target":12,"stamp":420.5,"item":15,"amount":1,"expected_count":1})"));
+        TestFalse(TEXT("Earlier window for the same partner cannot submit an offer"),H->CompanionAction(*P,Stale,Error));
+        Stale->SetStringField(TEXT("action"),TEXT("trade_split"));
+        TestFalse(TEXT("Earlier window cannot split an inventory stack"),H->CompanionAction(*P,Stale,Error));
+        Session.bTradePartnerAccepted=true;
+        auto Token=ACEPluginTradeAcceptance::OfferToken(*C);
+        TestTrue(TEXT("Matching session and partner acceptance authorize the frozen offer"),
+            ACEPluginTradeAcceptance::CanAccept(*C,Token,421.5,Rat.Guid,true));
+        TestFalse(TEXT("A mismatched registration stamp cannot authorize acceptance"),
+            ACEPluginTradeAcceptance::CanAccept(*C,Token,422,Rat.Guid,true));
+        Session.TradePartnerItems.Add(Rat.Guid);
+        TestFalse(TEXT("Changed partner offer invalidates acceptance"),
+            ACEPluginTradeAcceptance::CanAccept(*C,Token,421.5,Rat.Guid,true));
+        Token=ACEPluginTradeAcceptance::OfferToken(*C);
+        Session.WorldObjects[Rat.Guid].StackSize=4;
+        TestFalse(TEXT("Changed offered quantity invalidates acceptance"),
+            ACEPluginTradeAcceptance::CanAccept(*C,Token,421.5,Rat.Guid,true));
+        Session.WorldObjects[Rat.Guid].StackSize=Rat.StackSize;
+        Token=ACEPluginTradeAcceptance::OfferToken(*C);
+        Session.TradeSelfItems.Add(Player.Guid);
+        TestFalse(TEXT("A changed self offer invalidates acceptance"),
+            ACEPluginTradeAcceptance::CanAccept(*C,Token,421.5,Rat.Guid,true));
+        Session.TradeSelfItems.Reset();Session.TradePartnerItems.Reset();
+        Session.bTradePartnerAccepted=false;
+        TestFalse(TEXT("Partner allow-list cannot accept before the partner"),
+            ACEPluginTradeAcceptance::CanAccept(*C,ACEPluginTradeAcceptance::OfferToken(*C),421.5,Rat.Guid,true));
+        Session.TradePartnerGuid=0;
+        Session.TradeStamp=0;
+        P->Permissions=PriorPermissions;
+    }
+    {
+        const auto Permissions=P->Permissions;
+        P->Permissions.AddUnique(TEXT("chat_filter"));P->Permissions.AddUnique(TEXT("commands"));
+        auto Rules=J(TEXT(R"({"chat_aliases":[{"id":"manual","pattern":"^/alias test$","eat":true}]})"));
+        if(!TestTrue(TEXT("Companion accepts alias registration"),H->ApplyCompanionOutput(*P,Rules,Error)))return false;
+        const int32 Before=P->PluginEvents.Num();
+        C->SendChatMessage(TEXT("/alias test"));
+        TestEqual(TEXT("Programmatic chat bypasses typed aliases"),P->PluginEvents.Num(),Before);
+        TestTrue(TEXT("Typed command consumed by active session"),H->InterceptManualChat(TEXT("/ALIAS test")));
+        TestEqual(TEXT("Typed command queues exactly one event"),P->PluginEvents.Num(),Before+1);
+        P->PluginEvents.SetNum(Before);
+        TestTrue(TEXT("Empty replacement unregisters aliases"),H->ApplyCompanionOutput(*P,J(TEXT(R"({"chat_aliases":[]})")),Error));
+        TestFalse(TEXT("Unregistered alias passes through"),H->InterceptManualChat(TEXT("/alias test")));
+        P->Permissions=Permissions;
+    }
+
     {
         auto Second=MakeShared<FACEClientPlugin>();Second->Id=TEXT("schedule_fixture");Second->Name=TEXT("Schedule fixture");
         Second->Api=2;Second->Companion=true;Second->Running=Second->Enabled=true;
@@ -188,6 +458,10 @@ bool FACEPluginCompanionTest::RunTest(const FString&)
     TestEqual(TEXT("Original character restores persisted state"),P->SavedState->GetObjectField(TEXT("quest"))->GetNumberField(TEXT("count")),12.);
     TestTrue(TEXT("UI restored"),H->ApplyCompanionOutput(*P,Output,Error));
     TestTrue(TEXT("Click selects current nearby object"),H->ClickPluginRow(P->Id,TEXT("target")));TestEqual(TEXT("Game selection updated"),C->GetSelectedObject().Guid,12);
+    auto SelectSelf = J(TEXT(R"({"action":"select"})"));
+    SelectSelf->SetNumberField(TEXT("target"), uint32(Player.Guid));
+    TestTrue(TEXT("Companion selects the current character without a world-position sample"), H->CompanionAction(*P, SelectSelf, Error));
+    TestEqual(TEXT("Self-selection reaches the game session"), C->GetSelectedObject().Guid, Player.Guid);
     Session.WorldObjects.Remove(12);TestFalse(TEXT("Stale click cannot select removed object"),H->ClickPluginRow(P->Id,TEXT("target")));Session.WorldObjects.Add(12,Rat);
     TestFalse(TEXT("Unknown row rejected"),H->ClickPluginRow(P->Id,TEXT("absent")));
     TestTrue(TEXT("Duplicate rows rejected"),!H->ApplyCompanionOutput(*P,J(TEXT(R"({"ui":[{"id":"x","text":"a"},{"id":"x","text":"b"}]})")),Error));
@@ -201,17 +475,88 @@ bool FACEPluginCompanionTest::RunTest(const FString&)
     TestFalse(TEXT("Background plugin waypoint leaves the player's arrow hidden"),H->WaypointOption(TEXT("arrow")));
     Session.WorldObjects[12].bDying=true;TestTrue(TEXT("Dead object markers disappear"),H->GetPluginMarkers().IsEmpty());Session.WorldObjects[12].bDying=false;
     auto Peer=MakeShared<FACEClientPlugin>();Peer->Id=TEXT("peer");Peer->Companion=true;Peer->Running=true;Peer->Enabled=true;Peer->Permissions={TEXT("messaging")};H->Plugins.Add(Peer);
+    {
+        const FString Dir = Root / TEXT("ReloadFixture");
+        IFileManager::Get().MakeDirectory(*Dir, true);
+        const FString Script = Dir / TEXT("main.lua");
+        auto UB = MakeShared<FACEClientPlugin>();
+        UB->Id = TEXT("utilitybelt");
+        UB->Directory = Dir;
+        UB->Enabled = UB->Companion = true;
+        UB->Profile = MakeShared<FJsonObject>();
+        UB->Permissions.Add(TEXT("state"));
+        H->Plugins.Insert(UB, 0);
+        FFileHelper::SaveStringToFile(TEXT("return function() return {status='original'} end"), *Script);
+        if (!TestTrue(TEXT("Start isolated reload fixture"), H->StartCompanion(*UB))) return false;
+        auto OriginalVM = UB->VM;
+        UB->SavedState->SetNumberField(TEXT("count"), 12);
+        UB->SavedState->SetObjectField(TEXT("ub_data"),J(TEXT(R"({"pvars":{"fromBelt":41,"deleteThis":1},"other":23})")));
+        auto Changes=J(TEXT(R"({"rows":[{"key":"fromMeta","value":17,"remove":false},{"key":"deleteThis","remove":true}]})"));
+        if(!TestTrue(TEXT("UCM character edits merge and commit"),H->ApplyMetaPVarEdits(*UB,Changes->GetArrayField(TEXT("rows")),Error)))return false;
+        H->StopCompanion(*UB,TEXT("Restart persistence fixture"));
+        if(!TestTrue(TEXT("Restart isolated UB character store"),H->StartCompanion(*UB)))return false;
+        auto SavedData=UB->SavedState->GetObjectField(TEXT("ub_data"));
+        auto SavedVars=SavedData->GetObjectField(TEXT("pvars"));
+        TestTrue(TEXT("Persistent UCM and independent UB entries survive restart"),SavedVars->GetNumberField(TEXT("fromMeta"))==17&&SavedVars->GetNumberField(TEXT("fromBelt"))==41&&!SavedVars->HasField(TEXT("deleteThis"))&&SavedData->GetNumberField(TEXT("other"))==23);
+        OriginalVM=UB->VM;
+        UB->StateDirty = true;
+        FFileHelper::SaveStringToFile(TEXT("return function("), *Script);
+        TestFalse(TEXT("Invalid replacement script rejects reload"), H->RunPluginCommand(TEXT("utilitybelt reload")));
+        TestTrue(TEXT("Failed reload retains the running VM"), UB->Running && UB->VM == OriginalVM);
+        FFileHelper::SaveStringToFile(TEXT("return function(s) return {status='reloaded'} end"), *Script);
+        TestTrue(TEXT("Reload command accepts corrected script"), H->RunPluginCommand(TEXT("utilitybelt reload")));
+        TestTrue(TEXT("Reload installs a fresh VM"), UB->Running && UB->VM != OriginalVM);
+        TestTrue(TEXT("Reload saves character state and keeps peer running"), !UB->StateDirty && UB->SavedState->GetNumberField(TEXT("count")) == 12 && Peer->Running);
+        H->StopCompanion(*UB, TEXT("Fixture complete"));
+        H->Plugins.Remove(UB);
+    }
     TestTrue(TEXT("Message accepted"),H->ApplyCompanionOutput(*P,J(TEXT(R"({"messages":[{"to":"peer","topic":"kill","text":"12"}]})")),Error));
     TestEqual(TEXT("Native sender cannot be spoofed"),Peer->PluginEvents[0]->AsObject()->GetStringField(TEXT("sender")),P->Id);
     for(int I=0;I<80;++I)H->ApplyCompanionOutput(*P,J(TEXT(R"({"messages":[{"to":"peer","topic":"kill","text":"12"}]})")),Error);
     TestEqual(TEXT("Message inbox bounded"),Peer->PluginEvents.Num(),64);
-    TestTrue(TEXT("Local command routed"),H->RunPluginCommand(TEXT("test_tracker reset")));Snapshot=H->CompanionSnapshot(*P);
+    TestTrue(TEXT("Local command routed"),H->RunPluginCommand(TEXT("test_tracker\t  reset")));Snapshot=H->CompanionSnapshot(*P);
     TestTrue(TEXT("Local command arrives as event"),Snapshot->GetArrayField(TEXT("events")).ContainsByPredicate([](const auto& V){return V->AsObject()->GetStringField(TEXT("type"))==TEXT("command");}));
     TArray<FString> Issues;auto Compiled=ACEVTProfile::CompileCommand(TEXT("/acueplugin test_tracker from_meta"),Issues);
     TestTrue(TEXT("Native meta compiler accepts companion command"),Issues.IsEmpty()&&Compiled->GetStringField(TEXT("op"))==TEXT("plugin"));
     auto Legacy=ACEVTProfile::CompileCommand(TEXT("/plugin test_tracker from_meta"),Issues);
     TestTrue(TEXT("Saved companion command uses the same adapter"),Issues.IsEmpty()&&Legacy->GetStringField(TEXT("op"))==TEXT("plugin")&&Legacy->GetStringField(TEXT("source_command"))==Compiled->GetStringField(TEXT("source_command")));
+    const FString MaxPayload = FString::ChrN(512, TCHAR('x'));
+    const auto RetailUB = ACEVTProfile::CompileCommand(TEXT("/UB ") + MaxPayload, Issues);
+    TestTrue(TEXT("Imported /ub accepts the full companion payload"), Issues.IsEmpty()
+        && RetailUB->GetStringField(TEXT("op")) == TEXT("plugin")
+        && RetailUB->GetStringField(TEXT("text")) == TEXT("utilitybelt ") + MaxPayload);
+    for (const TCHAR* Input : {TEXT("@UB mexec @nested"), TEXT("\uFF20ub mexec @nested")})
+    {
+        TArray<FString> AliasIssues;
+        const auto Command = ACEVTProfile::CompileCommand(Input, AliasIssues);
+        TestTrue(TEXT("Retail at-sign prefix routes to UtilityBelt and preserves nested text"),
+            AliasIssues.IsEmpty() && Command->GetStringField(TEXT("op")) == TEXT("plugin")
+            && Command->GetStringField(TEXT("text")) == TEXT("utilitybelt mexec @nested"));
+    }
+    TArray<FString> OverflowIssues;
+    ACEVTProfile::CompileCommand(TEXT("/ub ") + MaxPayload + TEXT("x"), OverflowIssues);
+    TestTrue(TEXT("Oversized companion payload is rejected during import"), !OverflowIssues.IsEmpty());
     P->Permissions.Add(TEXT("commands"));
+    FACEPluginVM OptionsVM;
+    const FString OptionsScript = TEXT(R"(return function()
+        assert(ucmoptionvalue("EnableCombat",1) == "true" and ucmoptionvalue("EnableCombat",2) == "false")
+        assert(tonumber(ucmoptionvalue("RingDistance",0.25)) == 0.25)
+        assert(tonumber(ucmoptionvalue("SpellCompMin-Critical", 12)) == 12)
+        assert(tonumber(ucmoptionvalue("SpellCompMin-Critical", 2.5)) == 2)
+        assert(tonumber(ucmoptionvalue("IdleCraftCount_HealthKits", 3.5)) == 4)
+        assert(tonumber(ucmoptionvalue("SpellCompMin-Normal", 2.500000000001)) == 3)
+        assert(tonumber(ucmoptionvalue("SpellCompMin-Idle", -0.5)) == 0)
+        assert(tonumber(ucmoptionvalue("SpellCompMin-Idle", 10000.5)) == 10000)
+        assert(ucmoptionvalue("SpellCompMin-Idle", 10000.51) == nil)
+        assert(tonumber(ucmoptionvalue("IdleCraftCount_HealthKits", 3)) == 3)
+        assert(ucmoptionvalue("EnableCombat;quit", 1) == nil)
+        assert(ucmtextoptionvalue("BuffProfile-Prots", "af") == "AF")
+        assert(ucmtextoptionvalue("BuffProfile-Banes", "none") == "NONE")
+        assert(ucmtextoptionvalue("BuffProfile-Prots", "AX") == nil)
+        assert(ucmoptionvalue("UnknownFixtureOption",1) == nil)
+        return {}
+    end)");
+    if (!OptionsVM.Load(OptionsScript,Error) || !OptionsVM.Step(Empty,Empty,Output,Error)) { AddError(Error); return false; }
     auto Items=H->Find(TEXT("itemtools"));const bool ItemsEnabled=Items&&Items->Enabled;if(Items)Items->Enabled=true;
     for(const TCHAR* Text:{TEXT("/acueucm help"),TEXT("/ucm help"),TEXT("/acueitems stop"),TEXT("/items stop"),TEXT("/it stop")})
     {
@@ -226,6 +571,17 @@ bool FACEPluginCompanionTest::RunTest(const FString&)
     TestTrue(TEXT("UCM queues native plugin command"),MetaVM.Step(H->Snapshot(),MetaProfile,Output,Error));
     if(TestTrue(TEXT("UCM emitted plugin intent"),Output&&Output->GetStringField(TEXT("action"))==TEXT("plugin_command")))H->Execute(*UCM,Output);
     TestTrue(TEXT("Meta command reaches companion inbox"),P->PluginEvents.ContainsByPredicate([](const auto& V){FString Text;V->AsObject()->TryGetStringField(TEXT("text"),Text);return Text==TEXT("from_meta");}));
+    auto StateAction=J(TEXT(R"({"action":"set_meta_state","meta_state":"Restock Supplies"})"));
+    TestFalse(TEXT("Stopped UCM rejects a state change"),H->CompanionAction(*P,StateAction,Error));
+    if (!TestTrue(TEXT("Start UCM for the state transition"),H->Start(TEXT("ucm")))) return false;
+    if (!TestTrue(TEXT("Running UCM accepts the companion state request"),H->CompanionAction(*P,StateAction,Error))) return false;
+    MetaProfile->SetArrayField(TEXT("vt_meta"),{});
+    MetaProfile->SetArrayField(TEXT("ucm_commands"),H->UCMCommands);
+    H->UCMCommands.Reset();
+    if (!TestTrue(TEXT("UCM processes its queued state request"),MetaVM.Step(H->Snapshot(),MetaProfile,Output,Error))) return false;
+    H->Execute(*UCM,Output);
+    TestEqual(TEXT("UCM reports the state requested by the companion"),UCM->MetaState,FString(TEXT("Restock Supplies")));
+    H->Stop(TEXT("ucm"));
     // Restore state-bearing output for the permission checks below.
     VM.Step(Empty,Empty,Output,Error);
     P->Permissions.Remove(TEXT("chat"));P->Permissions.Remove(TEXT("state"));P->Permissions.Remove(TEXT("waypoint"));

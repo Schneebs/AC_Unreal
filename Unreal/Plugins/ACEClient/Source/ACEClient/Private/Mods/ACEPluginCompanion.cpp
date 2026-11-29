@@ -1,10 +1,19 @@
+#include "ACEPluginQuests.h"
+#include "ACEVTObjectClass.h"
+#include "../UI/ACEEquipmentLocation.h"
+#include "ACEPluginEquipment.h"
+#include "ACEItemTools.h"
+#include "ACEPluginTradeAcceptance.h"
+#include "ACEPluginChatAliases.h"
 #include "Mods/ACEPluginPresentation.h"
 #include "Mods/ACEPluginSubsystem.h"
 #include "ACEPluginVM.h"
 #include "ACEClientChatCommands.h"
 #include "ACEWaypoint.h"
 #include "ACEClientSubsystem.h"
+#include "ACECharacterOptions.h"
 #include "ACEPlayerController.h"
+#include "UI/ACEUIGameplayBinder.h"
 #include "ACEDatSubsystem.h"
 #include "ACEWorldPresenterComponent.h"
 #include "ACEWorldEntityActor.h"
@@ -101,18 +110,39 @@ void UACEPluginSubsystem::DeliverPluginChat(FACEClientPlugin& P,const FACEPlugin
     P.ChatInbox.EmplaceLast(Event);P.ChatInboxBytes+=Event.TextBytes;
 }
 
-bool UACEPluginSubsystem::StartCompanion(FACEClientPlugin& P)
+bool UACEPluginSubsystem::StartCompanion(FACEClientPlugin& P, bool bReload)
 {
     using namespace ACEPluginCompanionPrivate; using ACEPluginCompanionPrivate::S; using ACEPluginCompanionPrivate::N;
     auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
     if(!P.Enabled||C->GetSessionState()!=EACESessionState::InWorld||!C->GetPlayerGuid())
     {Notice=TEXT("Enable this companion and enter the world first.");return false;}
-    if(P.Running)return true;
-    if(P.Api>=2&&!ValidatePublicProfile(P.Profile)){P.CompanionStopped=true;P.Status=TEXT("Invalid public profile structures");return false;}
-    if(!InitializePluginState(P)){P.CompanionStopped=true;return false;}
-    FString Source,Error;auto VM=MakeShared<FACEPluginVM>();
-    if(IFileManager::Get().FileSize(*(P.Directory/TEXT("main.lua")))>256*1024||!FFileHelper::LoadFileToString(Source,*(P.Directory/TEXT("main.lua")))||!VM->Load(Source,Error))
-    {P.CompanionStopped=true;P.Status=TEXT("Script load failed: ")+Error;return false;}
+    if (P.Running && !bReload) return true;
+    if (bReload && (!P.Running || P.VMSession.Pin() != C->GetSession() || P.Player != C->GetPlayerGuid() || P.Server != C->GetServerName()))
+    { Notice = TEXT("Start UtilityBelt on this character before reloading it."); return false; }
+    if (P.Api >= 2 && !ValidatePublicProfile(P.Profile))
+    {
+        Notice = TEXT("Invalid public profile structures");
+        if (!bReload) { P.CompanionStopped = true; P.Status = Notice; }
+        return false;
+    }
+    if(!bReload && !InitializePluginState(P)){P.CompanionStopped=true;return false;}
+    FString Source,Error;auto VM=MakeShared<FACEPluginVM>(GetGameInstance()->GetSubsystem<UACEDatSubsystem>());
+    const FString Path=P.Directory/TEXT("main.lua");
+    if(IFileManager::Get().FileSize(*Path)>FACEPluginVM::CompanionSourceLimit)Error=TEXT("Companion script exceeds 1 MiB");
+    else if(!FFileHelper::LoadFileToString(Source,*Path))Error=TEXT("Cannot read main.lua");
+    if(!Error.IsEmpty()||!VM->Load(Source,Error,FString(),FACEPluginVM::CompanionSourceLimit))
+    {
+        Notice = TEXT("Script load failed: ") + Error;
+        if (!bReload) { P.CompanionStopped = true; P.Status = Notice; }
+        return false;
+    }
+    if (bReload)
+    {
+        FlushPluginState(P);
+        if (P.StateDirty) { Notice = P.CompanionError; return false; }
+        StopCompanion(P, TEXT("Reloading UtilityBelt"));
+    }
+    P.ProfessorSession.Reset();P.ProfessorUntil=0;
     P.VM=VM;P.VMSession=C->GetSession();P.Player=C->GetPlayerGuid();P.Server=C->GetServerName();
     P.Running=true;P.CompanionStopped=false;P.NextDecision=0;P.NextCommand=0;P.NextStateSave=FPlatformTime::Seconds()+5;
     // Start with events received since entering this character, not a previous login.
@@ -136,7 +166,8 @@ bool UACEPluginSubsystem::InitializePluginState(FACEClientPlugin& P)
         {P.Status=TEXT("Cannot read saved state; original file preserved");return false;}
         P.SavedState=Loaded;
     }
-    if(NewCharacter){P.ChatCursor=FMath::Max(P.ChatCursor,P.ChatHistory?PluginChatContextStartSerial:PluginChatSerial);P.Presentation.Reset();P.ChatFilters.Reset();}
+    if(NewCharacter){P.ChatCursor=FMath::Max(P.ChatCursor,P.ChatHistory?PluginChatContextStartSerial:PluginChatSerial);P.Presentation.Reset();P.ChatFilters.Reset();P.ChatAliases.Reset();
+        P.PluginEvents.RemoveAll([](const auto& V){return V->AsObject()->GetStringField(TEXT("type"))==TEXT("alias");});}
     if(!P.ChatHistory)P.ChatCursor=PluginChatSerial;
     if(P.SelectiveChat)
     {
@@ -160,11 +191,20 @@ void UACEPluginSubsystem::FlushPluginState(FACEClientPlugin& P)
 
 void UACEPluginSubsystem::StopCompanion(FACEClientPlugin& P,const FString& Reason)
 {
+    P.GearObservations.Reset();P.GearBaselinePreview.Reset();
+    if(!P.MetaViews.IsEmpty()){P.MetaViews.Reset();++P.MetaViewRevision;}
+    RetailMotion.Clear(P.Id);
+    if(P.Id==TEXT("utilitybelt"))if(auto Session=P.VMSession.Pin())Session->CancelPreparedConfirmation();
+    if(P.Id==TEXT("utilitybelt"))ACEPluginQuests::Reset(GetGameInstance());
     ResetClientMessaging(P);
+    if(P.RouteStyle.Active){P.RouteStyle={};RouteRebuiltAt=0;}
     using namespace ACEPluginCompanionPrivate; using ACEPluginCompanionPrivate::S; using ACEPluginCompanionPrivate::N;
+    P.PortalNavigationUntil = 0;
     FlushPluginState(P);P.Running=false;P.CompanionStopped=true;P.VM.Reset();
+    if(P.Id==TEXT("utilitybelt")&&SuspendedWorldViewport.IsValid())UpdateWorldRendering();
     P.ChatInbox.Empty();P.ChatInboxBytes=0;P.ChatInboxDropped=0;
-    P.Terrain={};P.Markers.Reset();P.WorldPlates.Reset();++P.WorldPlateRevision;P.PanelRows.Reset();P.PluginEvents.Reset();P.ChatFilters.Reset();++P.PanelRevision;P.Status=Reason+(P.StateDirty?TEXT("; ")+P.CompanionError:FString());
+    P.HudText.Reset();
+    P.Terrain={};P.Markers.Reset();P.WorldPlates.Reset();++P.WorldPlateRevision;P.PanelRows.Reset();P.PluginEvents.Reset();P.ChatAliases.Reset();P.ChatFilters.Reset();++P.PanelRevision;P.Status=Reason+(P.StateDirty?TEXT("; ")+P.CompanionError:FString());
     // Observational plugin lifecycle never cancels UCM movement, casts or attacks.
 }
 
@@ -174,7 +214,130 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::CompanionSnapshot(FACEClientPlugin&
     using namespace ACEPluginCompanionPrivate; using ACEPluginCompanionPrivate::S; using ACEPluginCompanionPrivate::N;
     auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();auto Out=MakeShared<FJsonObject>();
     FACEPosition Player=C->GetPlayerPosition();if(auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController()))PC->TryGetLocallyPredictedPosition(Player);
+    if(P.SnapshotFields.Contains(TEXT("vendor_info")) && P.Permissions.Contains(TEXT("data")) && P.Permissions.Contains(TEXT("inventory")))
+    {
+        auto Info=MakeShared<FJsonObject>();
+        const auto Session=C->GetSession();const int32 Id=C->GetOpenVendorGuid();
+        Info->SetNumberField(TEXT("id"),uint32(Id));
+        FACEWorldObject Vendor;
+        if(Session && Id && C->GetWorldObject(Id,Vendor))
+        {
+            Info->SetStringField(TEXT("name"),Vendor.Name);
+            Info->SetNumberField(TEXT("buy_rate"),Session->GetVendorBuyRate());Info->SetNumberField(TEXT("sell_rate"),Session->GetVendorSellRate());
+            Info->SetNumberField(TEXT("funds"),Session->GetVendorPurchaseFunds());
+            Info->SetBoolField(TEXT("pyreals"),Session->VendorUsesPyreals());
+        }
+        Out->SetObjectField(TEXT("vendor_info"),Info);
+    }
+    if(P.SnapshotFields.Contains(TEXT("character_events")) && P.Permissions.Contains(TEXT("data")))
+        Out->SetBoolField(TEXT("character_events"),true);
+    if(P.WantsSnapshotField(TEXT("trade")) && P.Permissions.Contains(TEXT("inventory")))
+    {
+        const int32 Partner=C->GetTradePartnerGuid();
+        FACEWorldObject Other;
+        if(Partner && C->GetSession() && C->GetSession()->GetTradeStamp()!=0 && C->GetWorldObject(Partner,Other))
+        {
+            auto Trade=MakeShared<FJsonObject>();
+            Trade->SetNumberField(TEXT("partner"),uint32(Partner));
+            Trade->SetNumberField(TEXT("stamp"),C->GetSession()->GetTradeStamp());
+            Trade->SetStringField(TEXT("name"),Other.Name);
+            Trade->SetBoolField(TEXT("accepted"),C->HasAcceptedTrade());
+            Trade->SetBoolField(TEXT("partner_accepted"),C->HasPartnerAcceptedTrade());
+            const FString Token=ACEPluginTradeAcceptance::OfferToken(*C);
+            if(!Token.IsEmpty())Trade->SetStringField(TEXT("offer_token"),Token);
+            TArray<TSharedPtr<FJsonValue>> Offered;
+            for(int32 Id:C->GetTradeSelfItems())Offered.Add(MakeShared<FJsonValueNumber>(uint32(Id)));
+            Trade->SetArrayField(TEXT("offered"),Offered);
+            Out->SetObjectField(TEXT("trade"),Trade);
+        }
+    }
+    if(P.WantsSnapshotField(TEXT("world_plate_limit")))
+        Out->SetNumberField(TEXT("world_plate_limit"),ACEPluginWorldPlate::MaxPerPlugin);
+    if(P.WantsSnapshotField(TEXT("vitae_penalty")))
+    {
+        float Multiplier=1.f;
+        C->TryGetVitaeMultiplier(Multiplier);
+        Out->SetNumberField(TEXT("vitae_penalty"),FMath::Clamp(100-FMath::RoundToInt(Multiplier*100.f),0,100));
+    }
+    if (P.SnapshotFields.Contains(TEXT("character_names")))
+    {
+        TArray<TSharedPtr<FJsonValue>> Names;
+        if(const auto Session=C->GetSession())for(const auto& Character:Session->GetAvailableCharactersAlphabetically())
+            Names.Add(MakeShared<FJsonValueString>(Character.Name));
+        Out->SetArrayField(TEXT("character_names"), Names);
+    }
+    if (P.WantsSnapshotField(TEXT("xp_meter")))
+    {
+        const auto& Vitals = C->GetPlayerVitalsView();
+        auto Meter = MakeShared<FJsonObject>();
+        Meter->SetNumberField(TEXT("xp"), Vitals.ExperienceEarned);
+        Meter->SetNumberField(TEXT("lum"), Vitals.LuminanceEarned);
+        Out->SetObjectField(TEXT("xp_meter"), Meter);
+    }
+    if (P.Id==TEXT("utilitybelt") && P.WantsSnapshotField(TEXT("retail_motion"))) RetailMotion.Snapshot(P.Id,Out);
+    if (P.WantsSnapshotField(TEXT("inventory_busy_state"))) Out->SetNumberField(TEXT("inventory_busy_state"),C->GetSession()?C->GetSession()->GetRetailInventoryBusyState():0);
+    if (P.WantsSnapshotField(TEXT("is_casting")))
+        Out->SetBoolField(TEXT("is_casting"),C->GetSession() && C->GetSession()->IsPlayerCasting());
+    if (P.WantsSnapshotField(TEXT("portal_year_ticks")) && C->HasGameTime())
+        Out->SetNumberField(TEXT("portal_year_ticks"), C->GetGameTimeTicks());
+    if (P.WantsSnapshotField(TEXT("teleport_sequence")))
+        Out->SetNumberField(TEXT("teleport_sequence"), C->GetTeleportSeq());
+    if(P.WantsSnapshotField(TEXT("is_portaling")))
+    {
+        const auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
+        Out->SetBoolField(TEXT("is_portaling"),C->GetSessionState()!=EACESessionState::InWorld
+            || C->IsInPortalSpace() || (PC && PC->IsWorldTransitionActive()));
+    }
+    if(P.WantsSnapshotField(TEXT("clock_parts")))
+    {
+        auto Clock=MakeShared<FJsonObject>();
+        const FDateTime Utc=FDateTime::UtcNow();
+        const int32 LocalOffset=FMath::RoundToInt((FDateTime::Now()-Utc).GetTotalMinutes());
+        auto Add=[&](const TCHAR* Key,const FDateTime& Date,int32 Offset)
+        {
+            auto Parts=MakeShared<FJsonObject>();
+            Parts->SetNumberField(TEXT("year"),Date.GetYear());
+            Parts->SetNumberField(TEXT("month"),Date.GetMonth());
+            Parts->SetNumberField(TEXT("day"),Date.GetDay());
+            Parts->SetNumberField(TEXT("weekday"),int32(Date.GetDayOfWeek()));
+            Parts->SetNumberField(TEXT("hour"),Date.GetHour());
+            Parts->SetNumberField(TEXT("minute"),Date.GetMinute());
+            Parts->SetNumberField(TEXT("second"),Date.GetSecond());
+            Parts->SetNumberField(TEXT("fraction"),Date.GetTicks()%ETimespan::TicksPerSecond);
+            Parts->SetNumberField(TEXT("offset_minutes"),Offset);
+            Clock->SetObjectField(Key,Parts);
+        };
+        Add(TEXT("utc"),Utc,0);
+        Add(TEXT("local"),Utc+FTimespan::FromMinutes(LocalOffset),LocalOffset);
+        Out->SetObjectField(TEXT("clock_parts"),Clock);
+    }
     Out->SetNumberField(TEXT("api"),P.Api);Out->SetNumberField(TEXT("unix_time"),FDateTime::UtcNow().ToUnixTimestamp());Out->SetNumberField(TEXT("time"),FPlatformTime::Seconds());Out->SetNumberField(TEXT("player"),uint32(C->GetPlayerGuid()));Out->SetStringField(TEXT("server"),C->GetServerName());
+    if(P.WantsSnapshotField(TEXT("waypoint_target")) && P.Permissions.Contains(TEXT("waypoint")))
+    {
+        FVector2D Coordinates;uint32 Dungeon=0;
+        auto Target=MakeShared<FJsonObject>();
+        if(GetWaypoint(Coordinates,Dungeon))
+        {
+            Target->SetNumberField(TEXT("ew"),Coordinates.X);
+            Target->SetNumberField(TEXT("ns"),Coordinates.Y);
+        }
+        Out->SetObjectField(TEXT("waypoint_target"),Target);
+    }
+    if(P.WantsSnapshotField(TEXT("waypoint_arrow_visible")) && P.Permissions.Contains(TEXT("waypoint")))
+        Out->SetBoolField(TEXT("waypoint_arrow_visible"),WaypointOption(TEXT("arrow")));
+    if(P.WantsSnapshotField(TEXT("enlightenment_dialogs")) && C->GetSession())
+    {
+        TArray<TSharedPtr<FJsonValue>> Dialogs;
+        for(const auto& Dialog:C->GetSession()->GetConfirmations())
+        {
+            auto Row=MakeShared<FJsonObject>();
+            Row->SetNumberField(TEXT("type"),Dialog.Type);
+            Row->SetNumberField(TEXT("context"),Dialog.Context);
+            Row->SetStringField(TEXT("prompt"),Dialog.Prompt);
+            Dialogs.Add(MakeShared<FJsonValueObject>(Row));
+        }
+        Out->SetArrayField(TEXT("enlightenment_dialogs"),Dialogs);
+    }
     Out->SetObjectField(TEXT("position"),Position(Player));Out->SetNumberField(TEXT("selected"),uint32(C->GetSelectedObject().Guid));
     const auto& V=C->GetPlayerVitalsView();Out->SetNumberField(TEXT("health"),V.Health);Out->SetNumberField(TEXT("max_health"),V.MaxHealth);
     Out->SetNumberField(TEXT("mana"),V.Mana);Out->SetNumberField(TEXT("max_mana"),V.MaxMana);Out->SetNumberField(TEXT("stamina"),V.Stamina);Out->SetNumberField(TEXT("max_stamina"),V.MaxStamina);
@@ -235,12 +398,35 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::CompanionSnapshot(FACEClientPlugin&
         Nearby.Sort([](const auto& A,const auto& B){return A.Key==B.Key?uint32(A.Value->Guid)<uint32(B.Value->Guid):A.Key<B.Key;});
         TArray<TSharedPtr<FJsonValue>> Objects;
         Out->SetBoolField(TEXT("objects_truncated"),Nearby.Num()>512);
+        const bool CurrentAppraisals=ObservedSession.Pin()==C->GetSession() && DataPlayer==C->GetPlayerGuid() && DataServer==C->GetServerName();
         for(int I=0;I<FMath::Min(Nearby.Num(),512);++I)
         {
             const auto& O=*Nearby[I].Value;auto Row=MakeShared<FJsonObject>();Row->SetNumberField(TEXT("id"),uint32(O.Guid));Row->SetStringField(TEXT("name"),O.Name.Left(256));
             Row->SetNumberField(TEXT("wcid"),O.WeenieClassId);Row->SetNumberField(TEXT("distance"),FMath::Sqrt(Nearby[I].Key)/100.);
+            const auto* Appraisal=CurrentAppraisals?Appraisals.Find(O.Guid):nullptr;
+            Row->SetBoolField(TEXT("identified"),Appraisal && Appraisal->bSuccess);
+            if(O.bIsPlayer && O.MonarchGuid)
+            {
+                Row->SetNumberField(TEXT("monarch_id"),uint32(O.MonarchGuid));
+                if(Appraisal && Appraisal->bSuccess)
+                    if(const auto* Name=Appraisal->StringProperties.Find(11))
+                        Row->SetStringField(TEXT("monarch_name"),Name->Left(78));
+            }
+            if(O.PetOwnerId && (O.ItemType&ACEItemType::Creature))
+            {
+                Row->SetBoolField(TEXT("pet"),true);
+                Row->SetNumberField(TEXT("pet_owner_id"),uint32(O.PetOwnerId));
+            }
+            if(Appraisal && Appraisal->bSuccess)
+            {
+                const int32 Level=Appraisal->IntProperties.FindRef(25);
+                if(Level>0)Row->SetNumberField(TEXT("level"),Level);
+                if(const auto* Destination=Appraisal->StringProperties.Find(38))
+                    Row->SetStringField(TEXT("portal_destination"),Destination->Left(78));
+            }
             Row->SetBoolField(TEXT("monster"),O.IsAttackable()&&!O.bIsPlayer&&!O.PetOwnerId&&(O.ItemType&ACEItemType::Creature)&&!O.bDying);
             Row->SetStringField(TEXT("object_type"),ACEPluginWorldPlate::ObjectType(O));
+            Row->SetNumberField(TEXT("object_class"),ACEVTObjectClass::Classify(O));
             Row->SetBoolField(TEXT("player"),O.bIsPlayer);Row->SetBoolField(TEXT("corpse"),O.IsCorpse());Row->SetBoolField(TEXT("dead"),O.bDying);
             Row->SetObjectField(TEXT("position"),Position(O.Position));Objects.Add(MakeShared<FJsonValueObject>(Row));
         }
@@ -252,9 +438,29 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::CompanionSnapshot(FACEClientPlugin&
             CompanionReadBatch->Objects->SetBoolField(TEXT("objects_truncated"),Nearby.Num()>512);
         }
     }
+    if (P.WantsSnapshotField(TEXT("inventory_busy")))
+    {
+        const auto Session = C->GetSession();
+        Out->SetBoolField(TEXT("inventory_busy"), !Session || Session->IsUseBusy() || Session->IsCursorBusy());
+    }
+    if (P.WantsSnapshotField(TEXT("corpse_history")))
+    {
+        auto History = MakeShared<FJsonObject>();
+        if (auto Session = C->GetSession())
+            for (const auto& Pair : Session->GetWorldObjects())
+                if (Pair.Value.IsCorpse())
+                    History->SetBoolField(FString::Printf(TEXT("%u"), uint32(Pair.Key)), Pair.Value.bCorpseOpenedByPlayer);
+        Out->SetObjectField(TEXT("corpse_history"), History);
+    }
     if(P.WantsSnapshotField(TEXT("selection")) || P.WantsSnapshotField(TEXT("tracked_targets")) || P.WantsSnapshotField(TEXT("target_effects")))AddTargetDetails(Out);
     auto Peers=MakeShared<FJsonObject>();for(const auto& Other:Plugins){auto Info=MakeShared<FJsonObject>();Info->SetBoolField(TEXT("enabled"),Other->Enabled);Info->SetBoolField(TEXT("running"),Other->Running);Peers->SetObjectField(Other->Id,Info);}Out->SetObjectField(TEXT("plugins"),Peers);
     return Out;
+}
+
+static bool IsEnlightenmentQuestion(const FString& Prompt)
+{
+    return Prompt.Contains(TEXT("to enlighten?")) || Prompt.Contains(TEXT("to enlighten your character"))
+        || Prompt.Contains(TEXT("to become enlightened")) || Prompt.Contains(TEXT("confirm your enlightenment"));
 }
 
 bool UACEPluginSubsystem::CompanionAction(FACEClientPlugin& P,const TSharedPtr<FJsonObject>& A,FString& Error)
@@ -264,13 +470,352 @@ bool UACEPluginSubsystem::CompanionAction(FACEClientPlugin& P,const TSharedPtr<F
     auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
     if(!P.Enabled||!P.Running||C->GetSessionState()!=EACESessionState::InWorld||C->GetPlayerGuid()!=P.Player||C->GetServerName()!=P.Server)
     {Error=TEXT("Plugin is not active on this character");return false;}
-    const FString Permission=Kind==TEXT("identify")?TEXT("identify"):(Kind==TEXT("select")||Kind==TEXT("select_item"))?TEXT("ui"):Kind==TEXT("waypoint")?TEXT("waypoint"):Kind==TEXT("command")?TEXT("commands"):FString();
+    const bool MoveItem = Kind == TEXT("move_item");
+    const bool TradeAction = Kind==TEXT("trade_offer") || Kind==TEXT("trade_split");
+    const bool InventoryAction = Kind==TEXT("trade_accept") || TradeAction || MoveItem || Kind == TEXT("profile_equip") || Kind == TEXT("profile_unequip") || Kind == TEXT("equip_wand") || Kind == TEXT("close_container") || Kind == TEXT("split_stack") || Kind == TEXT("drop_item") || Kind == TEXT("use_item") || Kind == TEXT("give_item") || Kind == TEXT("give_amount") || Kind == TEXT("apply_item");
+    const FString Permission=Kind==TEXT("cast_spell")?TEXT("cast"):Kind==TEXT("confirm_enlightenment")?TEXT("commands"):Kind==TEXT("allegiance")?TEXT("allegiance"):Kind==TEXT("player_option")?TEXT("player_options"):Kind==TEXT("fellowship")?TEXT("fellowship"):Kind==TEXT("spend_xp")?TEXT("spend_xp"):Kind==TEXT("combat_mode")?TEXT("combat"):InventoryAction?TEXT("inventory"):Kind==TEXT("identify")?TEXT("identify"):(Kind==TEXT("select")||Kind==TEXT("select_item")||Kind==TEXT("chatbox_paste"))?TEXT("ui"):Kind==TEXT("waypoint")?TEXT("waypoint"):(Kind==TEXT("command")||Kind==TEXT("set_meta_state")||Kind==TEXT("follow_player"))?TEXT("commands"):FString();
     if(Permission.IsEmpty()||!P.Permissions.Contains(Permission)){Error=TEXT("Companion action not permitted: ")+Kind;return false;}
+    if(Kind==TEXT("cast_spell"))
+    {
+        const int32 Spell=Id(A,TEXT("spell")),Requested=Id(A,TEXT("target"));
+        bool OnTarget=false,Projectile=false;
+        uint32 Flags=0,Mask=0;
+        int32 Resolved=0;
+        auto* Dat=GetGameInstance()->GetSubsystem<UACEDatSubsystem>();
+        const auto Session=C->GetSession();
+        const auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
+        if(!Session || !PC || !Dat || !A->HasTypedField<EJson::Boolean>(TEXT("on_target")) || !A->TryGetBoolField(TEXT("on_target"),OnTarget)
+            || !C->GetKnownSpells().Contains(Spell) || !Dat->TryGetRetailSpellTargeting(Spell,Flags,Mask,Projectile)
+            || OnTarget==((Flags&8u)!=0 || Mask==0) || !Requested || (!OnTarget && Requested!=C->GetPlayerGuid())
+            || !ResolvePluginSpellTarget(Spell,Requested,Resolved) || (OnTarget && Resolved!=Requested))
+        {Error=TEXT("Unknown spell or incompatible cast target");return false;}
+        if(PendingSpell || ConfirmedBuffAckAt || InventoryInteractionPending() || P.CombatTransitionIntent ||
+            !PhysicalAttackOwner.IsEmpty() || C->IsUseBusy() || Session->IsCursorBusy() || PC->IsPluginJumpPending() ||
+            C->IsInPortalSpace() || PC->IsWorldTransitionActive() || Session->IsServerAttackInProgress() ||
+            !Session->IsCombatModeConfirmed(8) || FPlatformTime::Seconds()<P.NextAction ||
+            !C->GetEquippedItems().ContainsByPredicate([](const FACEWorldObject& Item){return (uint32(Item.ItemType)&0x8000u)!=0;}))
+        {Error=TEXT("Spell casting is not ready");return false;}
+        // Only forward the validated intent; arbitrary companion fields cannot change combat policy.
+        auto Intent=MakeShared<FJsonObject>();
+        Intent->SetStringField(TEXT("action"),TEXT("cast"));Intent->SetStringField(TEXT("activity"),TEXT("meta"));
+        Intent->SetNumberField(TEXT("spell"),Spell);Intent->SetNumberField(TEXT("target"),uint32(Requested));
+        Execute(P,Intent);
+        if(PendingSpell==Spell && PendingSpellTarget==Resolved && PendingSpellOwner==P.Id)return true;
+        Error=TEXT("Cast did not start");return false;
+    }
+    if(Kind==TEXT("chatbox_paste"))
+    {
+        FString Text;
+        auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
+        auto* Binder=PC ? PC->GetActionDeckBinder() : nullptr;
+        if(Binder && A->HasTypedField<EJson::String>(TEXT("text")) && A->TryGetStringField(TEXT("text"),Text) && Binder->PasteChatDraft(Text)) return true;
+        Error=TEXT("A visible chat entry and a single-line draft are required");
+        return false;
+    }
+    if(Kind==TEXT("confirm_enlightenment"))
+    {
+        double Type=0,Context=0;
+        if(C->GetSession() && A->TryGetNumberField(TEXT("type"),Type) && A->TryGetNumberField(TEXT("context"),Context))
+        {
+            const auto* Dialog=C->GetSession()->GetConfirmations().FindByPredicate([&](const FACEConfirmation& D)
+            {return D.Type==Type && D.Context==Context && D.Prompt==S(A,TEXT("prompt")) && IsEnlightenmentQuestion(D.Prompt);});
+            if(Dialog && C->GetSession()->RespondToConfirmation(Dialog->Type,Dialog->Context,true))return true;
+        }
+        Error=TEXT("Enlightenment confirmation changed or unavailable");return false;
+    }
+    if (Kind == TEXT("spend_xp"))
+    {
+        const auto& Vitals = C->GetPlayerVitalsView();
+        const FString Target = S(A, TEXT("target"));
+        double Id = 0, Amount = 0, ExpectedSpent = 0;
+        if (!Vitals.bValid || !A->TryGetNumberField(TEXT("id"), Id) ||
+            !A->TryGetNumberField(TEXT("amount"), Amount) || !A->TryGetNumberField(TEXT("expected_spent"), ExpectedSpent) ||
+            !(Id >= 1 && Id <= MAX_int32 && Amount >= 1 && Amount <= MAX_int32) ||
+            Id != int32(Id) || Amount != int32(Amount) || Amount > Vitals.AvailableExperience)
+        { Error = TEXT("Invalid XP request or insufficient available XP"); return false; }
+        const int32 TargetId = int32(Id);
+        if (Target == TEXT("attribute") && TargetId <= 6 && ExpectedSpent == Vitals.GetAttributeXpSpent(TargetId))
+        { C->SendRaiseAttribute(TargetId, int32(Amount)); return true; }
+        if (Target == TEXT("vital") && (TargetId == 1 || TargetId == 3 || TargetId == 5))
+        {
+            const auto Spent = TargetId == 1 ? Vitals.HealthXpSpent : TargetId == 3 ? Vitals.StaminaXpSpent : Vitals.ManaXpSpent;
+            if (ExpectedSpent == Spent) { C->SendRaiseVital(TargetId, int32(Amount)); return true; }
+        }
+        if (Target == TEXT("skill"))
+        {
+            for (const auto& Skill : Vitals.Skills)
+                if (Skill.SkillId == TargetId && (Skill.AdvancementClass == 2 || Skill.AdvancementClass == 3) && ExpectedSpent == Skill.XpSpent)
+                { C->SendRaiseSkill(TargetId, int32(Amount)); return true; }
+        }
+        Error = TEXT("XP target is unavailable or its investment has changed");
+        return false;
+    }
+    if (Kind == TEXT("fellowship"))
+    {
+        const double Target = N(A, TEXT("target"));
+        if (!(Target >= 0 && Target <= MAX_uint32 && Target == uint32(Target)))
+        { Error = TEXT("Invalid fellowship target"); return false; }
+        Error = PerformFellowshipAction(S(A, TEXT("operation")), S(A, TEXT("name")), int32(uint32(Target)), C->IsCharacterOptionSet(0x0F));
+        return Error.IsEmpty();
+    }
+    if (Kind == TEXT("allegiance"))
+    {
+        const int32 TargetId = Id(A, TEXT("target"));
+        FACEWorldObject Target;
+        if (!TargetId || TargetId == C->GetPlayerGuid() || !C->GetWorldObject(TargetId, Target) || !Target.bIsPlayer)
+        { Error = TEXT("Choose another nearby player"); return false; }
+        const FString Op = S(A, TEXT("operation"));
+        if (Op == TEXT("swear")) C->SendSwearAllegiance(TargetId);
+        else if (Op == TEXT("break")) C->SendBreakAllegiance(TargetId);
+        else { Error = TEXT("Unknown allegiance operation"); return false; }
+        return true;
+    }
+    if (Kind == TEXT("player_option"))
+    {
+        double Option;
+        bool Enabled;
+        if (!A->TryGetNumberField(TEXT("option"), Option) || !(Option >= 0 && Option <= MAX_int32) ||
+            Option != int32(Option) || !ACECharacterOptions::Find(int32(Option)) || !A->HasTypedField<EJson::Boolean>(TEXT("enabled")) || !A->TryGetBoolField(TEXT("enabled"), Enabled))
+        { Error = TEXT("Invalid character option or value"); return false; }
+        C->SendSetSingleCharacterOption(int32(Option), Enabled);
+        return true;
+    }
+    if (Kind == TEXT("follow_player"))
+    {
+        const double Id = N(A, TEXT("target"));
+        if (Id >= 1 && Id <= MAX_uint32 && Id == uint32(Id) && SetUCMFollowTarget(true, int32(uint32(Id)))) return true;
+        Error = TEXT("Could not set UCM follow target");
+        return false;
+    }
+    if (Kind == TEXT("set_meta_state"))
+    {
+        const FString State = S(A, TEXT("meta_state")).TrimStartAndEnd();
+        if (State.IsEmpty() || State.Contains(TEXT("\r")) || State.Contains(TEXT("\n")))
+        { Error = TEXT("Expected a UCM meta state name"); return false; }
+        if (RunUCMCommand(TEXT("setmetastate ") + State)) return true;
+        Error = Notice;
+        return false;
+    }
+    if (Kind == TEXT("combat_mode"))
+    {
+        const double Mode = N(A, TEXT("mode"));
+        if (Mode != 1 && Mode != 2 && Mode != 4 && Mode != 8)
+        { Error = TEXT("Invalid combat mode"); return false; }
+        C->SendChangeCombatMode(int32(Mode));
+        return true;
+    }
+    if (Kind == TEXT("apply_item"))
+    {
+        FACEWorldObject Item, Target;
+        if (C->IsUseBusy() || C->GetSession()->IsCursorBusy()
+            || !C->GetWorldObject(Id(A, TEXT("item")), Item) || !C->IsOwnedInventoryItem(Item)
+            || C->GetTradeSelfItems().Contains(Item.Guid) || !C->GetWorldObject(Id(A, TEXT("target")), Target)
+            || (ACEVTObjectClass::Classify(Item) == 20 && C->GetPlayerVitals().CombatMode != 8))
+        { Error = TEXT("Item is unavailable for targeted use"); return false; }
+        if (C->IsOwnedInventoryItem(Target)) C->SelectInventoryObject(Target.Guid);
+        else if (Target.Guid == C->GetPlayerGuid() || (Target.IsSelectableWorldObject() && SameArea(C->GetPlayerPosition(), Target.Position)))
+            C->SelectObject(Target.Guid);
+        else { Error = TEXT("Item use target is no longer accessible"); return false; }
+        C->SendUseWithTarget(Item.Guid, Target.Guid);
+        return true;
+    }
+    if (Kind == TEXT("give_item") || Kind == TEXT("give_amount"))
+    {
+        FACEWorldObject Item, Target;
+        auto* PC = Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
+        auto* Binder = PC ? PC->GetActionDeckBinder() : nullptr;
+        if (!Binder || C->IsUseBusy() || C->GetSession()->IsCursorBusy()
+            || !C->GetWorldObject(Id(A, TEXT("item")), Item) || !C->IsOwnedInventoryItem(Item)
+            || C->GetTradeSelfItems().Contains(Item.Guid) || !C->GetWorldObject(Id(A, TEXT("target")), Target)
+            || Target.Guid == C->GetPlayerGuid() || Target.bDying || !Target.IsGiveOrCreatureTarget()
+            || !Target.IsSelectableWorldObject() || !SameArea(C->GetPlayerPosition(), Target.Position))
+        { Error = TEXT("Item or give recipient is unavailable"); return false; }
+        int32 Amount = Binder->GetSelectedItemAmount(Item.Guid);
+        if (Kind == TEXT("give_amount"))
+        {
+            double Requested = 0;
+            if (!A->TryGetNumberField(TEXT("amount"), Requested) || !FMath::IsFinite(Requested)
+                || Requested < 1 || Requested > FMath::Max(1, int32(Item.StackSize)) || Requested != FMath::FloorToDouble(Requested))
+            { Error = TEXT("Give amount is unavailable"); return false; }
+            Amount = int32(Requested);
+        }
+        PC->BeginUseApproach(Target.Guid, Target.UseRadius > 0 ? Target.UseRadius : .6f, false, false);
+        C->SendGiveObjectRequest(Target.Guid, Item.Guid, Amount);
+        return true;
+    }
+    if (Kind == TEXT("close_container"))
+    {
+        const int32 Guid = Id(A, TEXT("container"));
+        FACEWorldObject Root;
+        if (!Guid || Guid != C->GetOpenExternalContainerGuid() || !C->GetWorldObject(Guid, Root)) return true;
+        const FString Filter = S(A, TEXT("container_kind"));
+        if ((Filter == TEXT("corpse") && Root.IsCorpse())
+            || (Filter == TEXT("chest") && ACEVTObjectClass::Classify(Root) == 10 && !Root.IsCorpse()))
+            C->SendNoLongerViewingContents(Guid);
+        return true;
+    }
+    if (Kind == TEXT("use_item"))
+    {
+        const int32 Guid = Id(A, TEXT("item"));
+        auto* PC = Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
+        auto* Binder = PC ? PC->GetActionDeckBinder() : nullptr;
+        FACEWorldObject Item;
+        if (!Binder || (!C->GetWorldObject(Guid, Item) && Guid != C->GetPlayerGuid()))
+        { Error = TEXT("Use target is unavailable"); return false; }
+        if (Guid == C->GetPlayerGuid() || C->IsOwnedInventoryItem(Item)) Binder->UseActionDeckItem(Guid);
+        else if (Item.IsSelectableWorldObject() && SameArea(C->GetPlayerPosition(), Item.Position))
+        {
+            const double Hold = N(A, TEXT("portal_navigation_seconds"));
+            const int32 Class = ACEVTObjectClass::Classify(Item);
+            if (Hold > 0 && (Class == 14 || Class == 37))
+            {
+                P.PortalNavigationUntil = FPlatformTime::Seconds() + FMath::Min(Hold, 60.0);
+                P.PortalNavigationSequence = C->GetTeleportSeq();
+            }
+            PC->InteractWithObject(Guid);
+        }
+        else { Error = TEXT("Use target is no longer accessible"); return false; }
+        return true;
+    }
+    if(Kind==TEXT("profile_equip") || Kind==TEXT("profile_unequip"))
+    {
+        FACEWorldObject Item;
+        const auto Session=C->GetSession();
+        const int32 Guid=Id(A,TEXT("item"));
+        const bool PutAway=Kind==TEXT("profile_unequip");
+        if(!Session || P.VMSession.Pin()!=Session || !P.Companion || !P.Permissions.Contains(TEXT("commands")) ||
+            !C->GetWorldObject(Guid,Item) || !IsOwnedPluginItem(Item) || Item.WeenieClassId!=Id(A,TEXT("wcid")) ||
+            C->IsInPortalSpace() || C->IsUseBusy() || Session->IsCursorBusy() || Session->IsInventoryTransferPending() ||
+            InventoryInteractionPending() || (C->GetTradeSelfItems().Contains(Guid) || C->GetTradeSelfItems().Contains(Item.ContainerId)) || FPlatformTime::Seconds()<P.NextAction)
+        {Error=TEXT("Equipment transaction requires an idle character and the original owned item");return false;}
+        if(PutAway)
+        {
+            const int32 Destination=C->FindPickupContainer(Guid,0);
+            if(!Item.CurrentWieldedLocation || !Destination)
+            {Error=TEXT("Equipped item changed or no pack has room");return false;}
+            C->SendPutItemInContainer(Guid,Destination,0);
+        }
+        else
+        {
+            const int32 Class=ACEVTObjectClass::Classify(Item);
+            const auto* Appraisal=GetEquipmentAppraisal(Item);
+            if(Item.CurrentWieldedLocation || !Item.ValidLocations || !(Class==1||Class==2||Class==3||Class==4||Class==9||Class==11||Class==31) ||
+                !Appraisal || !Appraisal->bSuccess || !ACEPluginEquipment::WieldFailure(*Appraisal,C->GetPlayerVitalsView()).IsEmpty())
+            {Error=TEXT("Equipment item no longer meets the wield requirements");return false;}
+            const int64 Slot=ACEEquipmentLocation::Resolve(C,Item,0);
+            if(!Slot || (Slot&Item.ValidLocations)!=Slot){Error=TEXT("No available equipment slot");return false;}
+            C->SendGetAndWieldItem(Guid,Slot);
+        }
+        P.NextAction=FPlatformTime::Seconds()+.5;
+        return true;
+    }
+
+    if (Kind == TEXT("equip_wand"))
+    {
+        FACEWorldObject Item;
+        constexpr int32 WandSlot=0x01000000;
+        if(C->IsUseBusy() || C->GetSession()->IsCursorBusy() || C->GetPlayerVitalsView().CombatMode!=1 ||
+            !C->GetWorldObject(Id(A,TEXT("item")),Item) || !C->IsOwnedInventoryItem(Item) ||
+            !(Item.ItemType & ACEItemType::Caster) || !(Item.ValidLocations & WandSlot) ||
+            C->GetTradeSelfItems().Contains(Item.Guid))
+        {Error=TEXT("Wand unavailable for equipping");return false;}
+        const auto* Appraisal=GetEquipmentAppraisal(Item);
+        if(!Appraisal || !Appraisal->bSuccess || !ACEPluginEquipment::WieldFailure(*Appraisal,C->GetPlayerVitalsView()).IsEmpty())
+        {Error=TEXT("Wand appraisal or wield requirements unavailable");return false;}
+        C->SendGetAndWieldItem(Item.Guid,WandSlot);
+        return true;
+    }
+    if (Kind == TEXT("drop_item"))
+    {
+        FACEWorldObject Item;
+        if (C->IsUseBusy() || C->GetSession()->IsCursorBusy()
+            || !C->GetWorldObject(Id(A, TEXT("item")), Item) || !C->IsOwnedInventoryItem(Item)
+            || !Item.CanDropToWorld() || C->GetTradeSelfItems().Contains(Item.Guid))
+        { Error = TEXT("Item is unavailable for dropping"); return false; }
+        C->SendDropItem(Item.Guid);
+        return true;
+    }
+    if(Kind==TEXT("trade_accept"))
+    {
+        const FString Mode=S(A,TEXT("mode"));
+        if((Mode!=TEXT("profile") && Mode!=TEXT("partner")) ||
+            !ACEPluginTradeAcceptance::CanAccept(*C,S(A,TEXT("offer_token")),N(A,TEXT("stamp")),Id(A,TEXT("target")),Mode==TEXT("partner")))
+        {Error=TEXT("Trade session, offer contents or acceptance state changed");return false;}
+        C->SendAcceptTrade();
+        return true;
+    }
+    if(TradeAction)
+    {
+        const int32 Partner=Id(A,TEXT("target")),ItemId=Id(A,TEXT("item"));
+        double Stamp=0,ExpectedCount=0,Amount=0;
+        FACEWorldObject Item;
+        const auto* Appraisal=Appraisals.Find(ItemId);
+        if(!Partner || C->GetTradePartnerGuid()!=Partner || C->HasAcceptedTrade() ||
+            !A->TryGetNumberField(TEXT("stamp"),Stamp) || Stamp==0 || Stamp!=C->GetSession()->GetTradeStamp() ||
+            C->IsUseBusy() || C->GetSession()->IsCursorBusy() || !C->GetWorldObject(ItemId,Item) ||
+            ACEInventoryRules::IsContainer(Item) || ACEVTObjectClass::Classify(Item)==38 || Item.Attuned>0 ||
+            !ACEItemTools::Transferable(C,Item) || !Appraisal || !Appraisal->bSuccess ||
+            Appraisal->IntProperties.FindRef(114)>0 || Appraisal->IntProperties.FindRef(171)>1 ||
+            Appraisal->IntProperties.FindRef(179)>1 || !Appraisal->StringProperties.FindRef(7).IsEmpty() ||
+            !A->TryGetNumberField(TEXT("expected_count"),ExpectedCount) || ExpectedCount!=FMath::Max(1,Item.StackSize) ||
+            !A->TryGetNumberField(TEXT("amount"),Amount) || Amount<1 || Amount!=FMath::FloorToDouble(Amount))
+        { Error=TEXT("Trade window or eligible item changed");return false; }
+        if(Kind==TEXT("trade_offer"))
+        {
+            if(Amount!=ExpectedCount){Error=TEXT("Trade offer requires the complete stack");return false;}
+            C->SendAddToTrade(ItemId,0);
+            return true;
+        }
+        if(Amount>=ExpectedCount || Id(A,TEXT("container"))!=C->GetPlayerGuid())
+        {Error=TEXT("Trade split requires a partial stack and the main pack");return false;}
+    }
+    if (MoveItem || Kind == TEXT("split_stack") || Kind==TEXT("trade_split"))
+    {
+        const int32 Item = Id(A, TEXT("item")), Destination = Id(A, TEXT("container"));
+        const double Amount = N(A, TEXT("amount")), Slot = N(A, TEXT("slot"));
+        FACEWorldObject Source, Pack;
+        const auto* PC = Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
+        auto* Binder = PC ? PC->GetActionDeckBinder() : nullptr;
+        const int32 OpenContainer = C->GetOpenExternalContainerGuid();
+        auto AccessibleItem = [&](const FACEWorldObject& Object)
+        {
+            if (C->IsOwnedInventoryItem(Object)) return true;
+            int32 Child = Object.Guid, Parent = Object.ContainerId;
+            TSet<int32> Seen;
+            while (OpenContainer && Parent && !Seen.Contains(Parent))
+            {
+                Seen.Add(Parent);
+                const auto* Contents = C->GetSession()->GetContainerContents(Parent);
+                if (!Contents || !Contents->ContainsByPredicate([Child](const auto& Ref){ return Ref.ItemGuid == Child; }))
+                    return false;
+                if (Parent == OpenContainer) return true;
+                FACEWorldObject Bag;
+                if (!C->GetWorldObject(Parent, Bag)) return false;
+                Child = Parent;
+                Parent = Bag.ContainerId;
+            }
+            return false;
+        };
+        if (!Binder || C->IsUseBusy() || C->GetSession()->IsCursorBusy()
+            || !C->GetWorldObject(Item, Source) || !AccessibleItem(Source)
+            || C->GetTradeSelfItems().Contains(Item) || (!MoveItem && (Amount < 1 || Amount > Source.StackSize))
+            || Slot < 0 || Slot > MAX_int32 || Slot != FMath::FloorToDouble(Slot) || Amount != FMath::FloorToDouble(Amount)
+            || !Destination || Destination == Item
+            || (Destination != C->GetPlayerGuid() && Destination != OpenContainer && (!C->GetWorldObject(Destination, Pack)
+                || !AccessibleItem(Pack) || Pack.ItemsCapacity <= 0 || C->GetTradeSelfItems().Contains(Destination))))
+        { Error = TEXT("Stack or destination unavailable for splitting"); return false; }
+        bool Merge = false;
+        A->TryGetBoolField(TEXT("merge"), Merge);
+        if (!MoveItem) C->SelectInventoryObject(Item);
+        Binder->MoveInventoryAmount(Item, Destination, int32(Slot), MoveItem ? FMath::Max(1, Source.StackSize) : int32(Amount), Merge);
+        return true;
+    }
     if(Kind==TEXT("identify"))
     {
         FACEWorldObject Item;const double Now=FPlatformTime::Seconds();
         if(Now<P.NextCommand){Error=TEXT("Identify rate limit (one per second)");return false;}
         if(!C->GetWorldObject(Id(A,TEXT("target")),Item)||(!C->IsOwnedInventoryItem(Item)
+            && !(Item.ContainerId && Item.ContainerId==C->GetOpenExternalContainerGuid())
             &&(!Item.IsSelectableWorldObject()||!SameArea(C->GetPlayerPosition(),Item.Position)
                 ||FVector::DistSquared(C->GetPlayerPosition().ToUnrealLocation(),Item.Position.ToUnrealLocation())>FMath::Square(24000.))))
         {Error=TEXT("Identify target is no longer nearby or owned");return false;}
@@ -316,7 +861,8 @@ bool UACEPluginSubsystem::CompanionAction(FACEClientPlugin& P,const TSharedPtr<F
         }
         if(Kind==TEXT("select_item")&&!InContainer)
         {Error=TEXT("Item must be in your inventory or a currently open container");return false;}
-        if(!Found||(!Owned&&!InContainer&&(!O.IsSelectableWorldObject()||!SameArea(C->GetPlayerPosition(),O.Position)
+        const bool SelectingSelf = Kind == TEXT("select") && Found && O.Guid == C->GetPlayerGuid();
+        if(!Found||(!SelectingSelf&&!Owned&&!InContainer&&(!O.IsSelectableWorldObject()||!SameArea(C->GetPlayerPosition(),O.Position)
             ||FVector::DistSquared(C->GetPlayerPosition().ToUnrealLocation(),O.Position.ToUnrealLocation())>FMath::Square(24000.))))
         {Error=TEXT("Target is no longer nearby");return false;}
         if(Selecting)
@@ -363,6 +909,14 @@ bool UACEPluginSubsystem::ApplyCompanionOutput(FACEClientPlugin& P,const TShared
         if(!P.Permissions.Contains(TEXT("ui"))||!List(O,TEXT("ui"),128,Rows)){Error=TEXT("UI requires ui permission and at most 128 rows");return false;}
         if(!ValidatePluginUI(*Rows,Error))return false;
     }
+    const TArray<TSharedPtr<FJsonValue>>* Aliases=nullptr;
+    TArray<FACEPluginChatAlias> ParsedAliases;
+    if(O->HasField(TEXT("chat_aliases")))
+    {
+        if(!ACEPluginChatAliases::Allowed(P) || !List(O,TEXT("chat_aliases"),32,Aliases))
+        {Error=TEXT("chat_aliases requires companion chat_filter and commands permissions and up to 32 rules");return false;}
+        if(!ACEPluginChatAliases::Parse(*Aliases,ParsedAliases,Error))return false;
+    }
     const TArray<TSharedPtr<FJsonValue>>* ChatFilters=nullptr;
     TArray<FACEPluginChatFilter> ParsedFilters;
     const TArray<TSharedPtr<FJsonValue>>* Subscriptions=nullptr;TArray<FACEPluginChatFilter> ParsedSubscriptions;
@@ -378,6 +932,33 @@ bool UACEPluginSubsystem::ApplyCompanionOutput(FACEClientPlugin& P,const TShared
         {Error=TEXT("chat_filters requires chat_filter permission and at most 32 rules");return false;}
         if(!ValidatePluginChatFilters(*ChatFilters,ParsedFilters,Error))return false;
     }
+    FACEPluginRouteStyle RouteStyle;
+    const bool HasRouteStyle=O->HasField(TEXT("route_style"));
+    if(HasRouteStyle)
+    {
+        const TSharedPtr<FJsonObject>* Style=nullptr;
+        if(!P.Companion || !P.Permissions.Contains(TEXT("markers")) || !O->TryGetObjectField(TEXT("route_style"),Style)
+            || !(*Style)->HasTypedField<EJson::Boolean>(TEXT("active")) || !(*Style)->TryGetBoolField(TEXT("active"),RouteStyle.Active))
+        {Error=TEXT("Route style requires companion markers permission and a boolean active flag");return false;}
+        if(RouteStyle.Active)
+        {
+            auto ReadColor=[&](const TCHAR* Key,uint32& Value)
+            {
+                double Number;
+                if(!(*Style)->HasTypedField<EJson::Number>(Key) || !(*Style)->TryGetNumberField(Key,Number) || !FMath::IsFinite(Number)
+                    || Number<MIN_int32 || Number>MAX_uint32 || Number!=double(int64(Number)))return false;
+                Value=uint32(int64(Number));return true;
+            };
+            auto ReadFlag=[&](const TCHAR* Key,bool& Value)
+            {return (*Style)->HasTypedField<EJson::Boolean>(Key) && (*Style)->TryGetBoolField(Key,Value);};
+            if(!ReadColor(TEXT("line_color"),RouteStyle.LineColor) || !ReadColor(TEXT("current_color"),RouteStyle.CurrentColor)
+                || !ReadFlag(TEXT("lines"),RouteStyle.Lines) || !ReadFlag(TEXT("current"),RouteStyle.Current)
+                || !ReadFlag(TEXT("scale_current"),RouteStyle.ScaleCurrent)
+                || !(*Style)->HasTypedField<EJson::Number>(TEXT("offset_m")) || !(*Style)->TryGetNumberField(TEXT("offset_m"),RouteStyle.OffsetMeters)
+                || !FMath::IsFinite(RouteStyle.OffsetMeters) || FMath::Abs(RouteStyle.OffsetMeters)>100)
+            {Error=TEXT("Invalid route style flags, ARGB colors or ground offset");return false;}
+        }
+    }
     FACEPluginTerrain ParsedTerrain;
     if(O->HasField(TEXT("terrain_overlay")))
     {
@@ -391,8 +972,8 @@ bool UACEPluginSubsystem::ApplyCompanionOutput(FACEClientPlugin& P,const TShared
     TArray<FACEPluginWorldPlate> ParsedPlates;
     if(O->HasField(TEXT("world_plates")))
     {
-        if(!P.Permissions.Contains(TEXT("ui"))||!P.Permissions.Contains(TEXT("markers"))||!List(O,TEXT("world_plates"),4,Plates))
-        {Error=TEXT("world_plates requires ui and markers permissions and at most four plates");return false;}
+        if(!P.Permissions.Contains(TEXT("ui"))||!P.Permissions.Contains(TEXT("markers"))||!List(O,TEXT("world_plates"),ACEPluginWorldPlate::MaxPerPlugin,Plates))
+        {Error=TEXT("Invalid world_plates list or missing ui and markers permissions");return false;}
         if(!ACEPluginWorldPlate::Parse(*Plates,ParsedPlates,Error,FPlatformTime::Seconds()))return false;
     }
     if(O->HasField(TEXT("markers")))
@@ -411,8 +992,20 @@ bool UACEPluginSubsystem::ApplyCompanionOutput(FACEClientPlugin& P,const TShared
         for(const auto& V:*Messages)if(V->Type!=EJson::Object||S(V->AsObject(),TEXT("to")).Len()>64||S(V->AsObject(),TEXT("topic")).Len()>64||S(V->AsObject(),TEXT("text")).Len()>1024)
         {Error=TEXT("Invalid plugin message");return false;}
     }
+    if (O->HasField(TEXT("hud_text")))
+    {
+        FString Text;
+        if (!P.Permissions.Contains(TEXT("ui")) || !O->TryGetStringField(TEXT("hud_text"), Text) || Text.Len() > 256 || Text.Contains(TEXT("\n")) || Text.Contains(TEXT("\r")))
+        {
+            Error = TEXT("HUD text requires UI permission and a single line of up to 256 characters");
+            return false;
+        }
+        P.HudText = MoveTemp(Text);
+    }
+    if(HasRouteStyle && !(P.RouteStyle==RouteStyle)){P.RouteStyle=RouteStyle;RouteRebuiltAt=0;}
     if(O->HasField(TEXT("terrain_overlay")))P.Terrain=ParsedTerrain;
     if(Presentation)P.Presentation=*Presentation;
+    if(Aliases)P.ChatAliases=MoveTemp(ParsedAliases);
     if(ChatFilters)P.ChatFilters=MoveTemp(ParsedFilters);
     if(Subscriptions)
     {
@@ -441,16 +1034,40 @@ bool UACEPluginSubsystem::ApplyCompanionOutput(FACEClientPlugin& P,const TShared
     }
     if(O->HasField(TEXT("status")))P.Status=S(O,TEXT("status"));
     if(P.Companion&&S(O,TEXT("action"))==TEXT("stop")){StopCompanion(P,P.Status);return true;}
-    FString ActionError;if((P.Companion||S(O,TEXT("action"))==TEXT("command")||S(O,TEXT("action"))==TEXT("waypoint")||S(O,TEXT("action"))==TEXT("select_item"))&&!CompanionAction(P,O,ActionError))P.CompanionError=ActionError;
+    const FString Action = S(O, TEXT("action"));
+    FString ActionError;
+    if ((P.Companion || Action == TEXT("command") || Action == TEXT("waypoint") || Action == TEXT("select_item")) &&
+        !CompanionAction(P, O, ActionError))
+    {
+        P.CompanionError = ActionError;
+        if (Action == TEXT("fellowship") || Action == TEXT("allegiance"))
+        {
+            auto Event = MakeShared<FJsonObject>();
+            Event->SetStringField(TEXT("type"), Action + TEXT("_error"));
+            Event->SetStringField(TEXT("operation"), S(O, TEXT("operation")).Left(32));
+            Event->SetStringField(TEXT("error"), ActionError);
+            QueuePluginEvent(P, Event);
+        }
+    }
     return true;
 }
 
 bool UACEPluginSubsystem::RunPluginCommand(const FString& Arguments)
 {
     using namespace ACEPluginCompanionPrivate; using ACEPluginCompanionPrivate::S; using ACEPluginCompanionPrivate::N;
-    FString Id,Text;Arguments.TrimStartAndEnd().Split(TEXT(" "),&Id,&Text);if(Id.IsEmpty())Id=Arguments.TrimStartAndEnd();
+    const FString Input = Arguments.TrimStartAndEnd();
+    int32 End = 0;
+    while (End < Input.Len() && !FChar::IsWhitespace(Input[End])) ++End;
+    const FString Id = Input.Left(End);
+    const FString Text = Input.Mid(End).TrimStart();
     auto P=Find(Id);
     if(!P||!P->HasPresentation()){Notice=TEXT("/acueplugin <companion-id> start | stop | <command text>");return false;}
+    if (P->Companion && P->Id == TEXT("utilitybelt") && Text.Equals(TEXT("reload"), ESearchCase::IgnoreCase))
+    {
+        if (!StartCompanion(*P, true)) return false;
+        Notice = TEXT("Reloaded UtilityBelt");
+        return true;
+    }
     if(Text==TEXT("start"))return Start(P->Id);
     if(Text==TEXT("stop")){Stop(P->Id,TEXT("Stopped"));return true;}
     if(!P->Enabled||!P->Running||Text.Len()>512){Notice=TEXT("Start the enabled companion before sending commands (512 characters maximum).");return false;}

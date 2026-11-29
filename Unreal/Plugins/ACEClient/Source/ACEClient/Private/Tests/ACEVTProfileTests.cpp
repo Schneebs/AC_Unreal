@@ -13,7 +13,7 @@ namespace
 {
 TSharedPtr<FJsonObject> ParseVTTest(const TCHAR* Text){TSharedPtr<FJsonObject> O;FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text),O);return O;}
 }
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEVTProfileTest,"ACE.Plugins.VirindiProfiles",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEVTProfileTest,"ACE.Plugins.VirindiProfiles",EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
 bool FACEVTProfileTest::RunTest(const FString&)
 {
     FString Error;TArray<FString> Issues;
@@ -73,12 +73,14 @@ bool FACEVTProfileTest::RunTest(const FString&)
     // Optional local corpus audit: never required on another developer's machine.
     FString Folder;if(FParse::Value(FCommandLine::Get(),TEXT("VTProfileCorpus="),Folder))
     {
+        FString FileMask;FParse::Value(FCommandLine::Get(),TEXT("VTProfileMask="),FileMask);
         TArray<TSharedPtr<FJsonValue>> Reports;int32 Count=0,Failed=0,Ready=0;
         for(const TCHAR* Ext:{TEXT("utl"),TEXT("nav"),TEXT("met"),TEXT("usd")})
         {
             TArray<FString> Files;IFileManager::Get().FindFilesRecursive(Files,*Folder,*(FString(TEXT("*."))+Ext),true,false);Files.Sort();
             for(const FString& File:Files)
             {
+                if(!FileMask.IsEmpty() && !FPaths::GetCleanFilename(File).MatchesWildcard(FileMask))continue;
                 ++Count;FString Source;FFileHelper::LoadFileToString(Source,*File);auto Doc=ACEVTProfile::Read(Source,Ext,Error);auto Entry=MakeShared<FJsonObject>();Entry->SetStringField(TEXT("file"),File);
                 if(!Doc){++Failed;Entry->SetStringField(TEXT("error"),Error);AddError(File+TEXT(": ")+Error);}
                 else
@@ -89,7 +91,43 @@ bool FACEVTProfileTest::RunTest(const FString&)
                         TestTrue(*(File+TEXT(" re-exports")),Again.IsValid());
                         if(Again){FString Before,After;FJsonSerializer::Serialize(Doc,TJsonWriterFactory<>::Create(&Before));FJsonSerializer::Serialize(Again,TJsonWriterFactory<>::Create(&After));TestEqual(*(File+TEXT(" all rules, requirements and extras round trip")),After,Before);}
                     }
-                    auto Profile=ACEVTProfile::ConvertFile(File,Issues);Profile->RemoveField(TEXT("vt_library"));if(Issues.IsEmpty())
+                    if(FString(Ext)==TEXT("met"))
+                    {
+                        for(const auto& Table:Doc->GetArrayField(TEXT("tables")))
+                        {
+                            const auto Data=Table->AsObject();
+                            if(Data->GetStringField(TEXT("name"))!=TEXT("CondAct"))continue;
+                            const auto& Rows=Data->GetArrayField(TEXT("rows"));
+                            TSet<FString> States;
+                            for(const auto& Row:Rows)if(Row->AsArray().Num()==5)States.Add(Row->AsArray()[4]->AsString());
+                            Entry->SetNumberField(TEXT("rule_count"),Rows.Num());
+                            Entry->SetNumberField(TEXT("state_count"),States.Num());
+                        }
+                    }
+                    FString Character,Server;FParse::Value(FCommandLine::Get(),TEXT("VTCharacter="),Character);FParse::Value(FCommandLine::Get(),TEXT("VTServer="),Server);
+                    auto Profile=ACEVTProfile::ConvertFile(File,Issues,Character,Server);Profile->RemoveField(TEXT("vt_library"));
+                    if(FString(Ext)==TEXT("usd"))
+                    {
+                        const TArray<TSharedPtr<FJsonValue>>* Targets=nullptr;
+                        if(Profile->TryGetArrayField(TEXT("item_buff_targets"),Targets))
+                        {
+                            TSet<uint32> Objects;
+                            TArray<TSharedPtr<FJsonValue>> Bindings;
+                            for(const auto& Target:*Targets)
+                            {
+                                const auto Row=Target->AsObject();
+                                const uint32 BoundGuid=uint32(Row->GetNumberField(TEXT("item")));
+                                if(BoundGuid)Objects.Add(BoundGuid);
+                                Bindings.Add(Target);
+                            }
+                            Entry->SetNumberField(TEXT("bound_item_count"),Objects.Num());
+                            Entry->SetNumberField(TEXT("item_spell_count"),Bindings.Num());
+                            Entry->SetArrayField(TEXT("item_spell_bindings"),Bindings);
+                            const TArray<TSharedPtr<FJsonValue>>* Equipment=nullptr;
+                            if(Profile->TryGetArrayField(TEXT("weapon_items"),Equipment))Entry->SetArrayField(TEXT("weapon_items"),*Equipment);
+                        }
+                    }
+                    if(Issues.IsEmpty())
                     {
                         ++Ready;
                         if(FPaths::GetCleanFilename(File)==TEXT("PhaelaeCustom_v6.utl"))

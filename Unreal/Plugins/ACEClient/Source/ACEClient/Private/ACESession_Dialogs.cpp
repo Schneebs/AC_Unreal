@@ -13,6 +13,18 @@ bool ReadDialogText(FACEBinaryReader& R, FString& Text)
 }
 }
 
+bool FACESession::PrepareNextConfirmation(bool Yes,int32 Seconds)
+{
+    if(State!=EACESessionState::InWorld||!PlayerGuid||Seconds<0||Seconds>3600)return false;
+    CancelPreparedConfirmation();
+    if(Seconds>0)
+    {
+        PreparedConfirmationPlayer=PlayerGuid;PreparedConfirmationAnswer=Yes;
+        PreparedConfirmationUntil=FPlatformTime::Seconds()+Seconds;
+    }
+    return true;
+}
+
 void FACESession::HandleServerDialog(uint32 Event, FACEBinaryReader& R)
 {
 	if (State != EACESessionState::InWorld) return;
@@ -36,8 +48,22 @@ void FACESession::HandleServerDialog(uint32 Event, FACEBinaryReader& R)
 		if (!ReadDialogText(R, Request.Prompt)) return;
 		if (auto* Existing = Confirmations.FindByPredicate([&](const auto& C) { return C.Type == Request.Type && C.Context == Request.Context; }))
 			*Existing = MoveTemp(Request);
-		else if (Confirmations.Num() < 16)
-			Confirmations.Add(MoveTemp(Request));
+        else if(Confirmations.Num()<16)
+        {
+            const uint32 Type=Request.Type,Context=Request.Context;
+            Confirmations.Add(MoveTemp(Request));
+            if(PreparedConfirmationUntil>0)
+            {
+                const bool Active=PreparedConfirmationPlayer==PlayerGuid&&FPlatformTime::Seconds()<=PreparedConfirmationUntil;
+                const bool Answer=PreparedConfirmationAnswer;CancelPreparedConfirmation();
+                if(Active)
+                {
+                    const FString Prompt=Confirmations.Last().Prompt;
+                    if(RespondToConfirmation(Type,Context,Answer))
+                        EmitChatMessage(FString(Answer?TEXT("PrepClick: Yes on "):TEXT("PrepClick: No on "))+Prompt,FString(),ACEChatMessageType::Plugin);
+                }
+            }
+        }
 	}
 	else if (Event == 0x0276 && R.Remaining() == 8)
 	{

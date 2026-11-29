@@ -5,8 +5,11 @@
 #include "Widgets/Layout/SConstraintCanvas.h"
 
 class UACEPluginSubsystem;
+struct FACEClientPlugin;
+class FJsonValue;
 class SStackBox;
 class SScrollBox;
+class STextBlock;
 
 /** Nonmodal desktop plugin launcher and independent movable plugin windows. */
 class SACEPluginDesktop : public SCompoundWidget
@@ -31,6 +34,8 @@ private:
     struct FWindow
     {
         TSharedPtr<SWidget> Widget;
+        TSharedPtr<FJsonValue> MetaDefinition;
+        TMap<int32,TSharedPtr<STextBlock>> MetaLabels;
         SConstraintCanvas::FSlot* Slot = nullptr;
         FVector2D Position, Size;
         FString Id,LedgerId;
@@ -44,6 +49,12 @@ private:
     TSharedPtr<SStackBox> Buttons;
     TSharedPtr<SScrollBox> BarScroll;
     TMap<FString, FWindow> Windows;
+    void SyncMetaViews();
+    void SyncOwnedViews(const FString& OwnerId,const FString& Prefix,uint64& Revision,TWeakPtr<FACEClientPlugin>& PreviousOwner);
+    TWeakPtr<FACEClientPlugin> MiniOwner;
+    uint64 SeenMiniRevision=0;
+    uint64 SeenMetaRevision=0;
+    TWeakPtr<FACEClientPlugin> MetaOwner;
     FString Signature;
     FVector2D ViewSize = FVector2D::ZeroVector;
     int32 TopOrder = 1;

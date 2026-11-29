@@ -1,5 +1,9 @@
 #include "Mods/ACEPluginStyle.h"
 #include "Mods/ACEWaypoint.h"
+#include "ACEPluginLSD.h"
+#include "Interfaces/IPluginManager.h"
+#include "ACEWaypointCacheMarkers.h"
+#include "ACEVTObjectClass.h"
 #include "Mods/ACEWaypointAtlas.h"
 #include "Mods/ACEWaypointFilePicker.h"
 #include "Mods/SACEWaypointAtlas.h"
@@ -910,13 +914,40 @@ private:
                 Markers.Add({M.Coordinates,M.Name,Portal,!Town});
             }
         }
-        if(ShowPortals)if(auto* C=H->GetGameInstance()->GetSubsystem<UACEClientSubsystem>())if(auto Session=C->GetSession())for(const auto& Pair:Session->GetWorldObjects())
+        using namespace ACEWaypointCacheMarkers;
+        const bool Portals=H->WaypointOption(TEXT("portals"));
+        const bool Pois=H->WaypointOption(TEXT("pois"));
+        auto Visible=[&](EGroup Group)
+        {
+            switch(Group)
+            {
+                case EGroup::Portal:return Portals;
+                case EGroup::Npc:return Pois && H->WaypointOption(TEXT("dungeon_npcs"));
+                case EGroup::Door:return Pois && H->WaypointOption(TEXT("dungeon_doors"));
+                case EGroup::Container:return Pois && H->WaypointOption(TEXT("dungeon_containers"));
+                case EGroup::Corpse:return Pois && H->WaypointOption(TEXT("dungeon_corpses"),false);
+                case EGroup::Other:return Pois && H->WaypointOption(TEXT("dungeon_other"),false);
+                default:return false;
+            }
+        };
+        TSet<uint32> Seen;
+        if(Portals || (Dungeon && Pois))if(auto* C=H->GetGameInstance()->GetSubsystem<UACEClientSubsystem>())if(auto Session=C->GetSession())for(const auto& Pair:Session->GetWorldObjects())
         {
             const auto& O=Pair.Value;
-            if(!O.Position.IsValid() || !(O.ItemType&ACEItemType::Portal))continue;
+            Seen.Add(uint32(Pair.Key));
+            if(!O.Position.IsValid())continue;
             const bool Indoor=(uint32(O.Position.CellId)&65535)>=256;
             if(Dungeon ? !Indoor||(uint32(O.Position.CellId)&0xFFFF0000)!=Landblock : Indoor)continue;
-            Markers.Add({ACEWaypoint::Coordinates(O.Position),O.Name,true});
+            const EGroup Group=(O.ItemType&ACEItemType::Portal)?EGroup::Portal:LiveGroup(ACEVTObjectClass::Classify(O));
+            if(Group!=EGroup::Portal && (!Dungeon || !O.IsSelectableWorldObject() || O.bIsPlayer))continue;
+            if(Visible(Group))Markers.Add({ACEWaypoint::Coordinates(O.Position),O.Name,Group==EGroup::Portal,Group!=EGroup::Portal});
+        }
+        if(Dungeon && (Portals || Pois) && H->IsWaypointEnabled() && H->WaypointOption(TEXT("dungeon_cache"),true))
+        {
+            TArray<ACEWaypointCacheMarkers::FMarker> Cached;
+            Append(ACEPluginLSD::Read(H->UserDirectory(),Landblock),Landblock,Seen,Cached);
+            for(const auto& M:Cached)if(Visible(M.Group))
+                Markers.Add({ACEWaypoint::Coordinates(M.Position),M.Name,M.Group==EGroup::Portal,M.Group!=EGroup::Portal});
         }
         if(!Search.IsEmpty())Markers.RemoveAll([this](const FMarker& M){return !M.Name.Contains(Search,ESearchCase::IgnoreCase);});
     }
@@ -1023,6 +1054,15 @@ public:
             Controls->AddSlot().AutoWidth()[Check(TEXT("portals"),TEXT("Portals"),true)];
             Controls->AddSlot().AutoWidth()[Check(TEXT("pois"),TEXT("POIs"),true)];
             Body->AddSlot().AutoHeight()[Controls];
+            Body->AddSlot().AutoHeight()[SNew(SHorizontalBox)
+                +SHorizontalBox::Slot().AutoWidth()[Check(TEXT("dungeon_cache"),TEXT("Cached dungeon markers"),true)]
+                +SHorizontalBox::Slot().AutoWidth()[Check(TEXT("dungeon_npcs"),TEXT("NPCs"),true)]
+                +SHorizontalBox::Slot().AutoWidth()[Check(TEXT("dungeon_doors"),TEXT("Doors"),true)]
+                +SHorizontalBox::Slot().AutoWidth()[Check(TEXT("dungeon_containers"),TEXT("Containers"),true)]];
+            Body->AddSlot().AutoHeight()[SNew(SHorizontalBox)
+                +SHorizontalBox::Slot().AutoWidth()[Check(TEXT("dungeon_corpses"),TEXT("Corpses"),false)]
+                +SHorizontalBox::Slot().AutoWidth()[Check(TEXT("dungeon_other"),TEXT("Other objects"),false)]];
+
             Body->AddSlot().AutoHeight()[SNew(SHorizontalBox)
                 +SHorizontalBox::Slot().AutoWidth()[Check(TEXT("fill_dungeon"),TEXT("Fill walkable areas"),false)]
                 +SHorizontalBox::Slot().AutoWidth()[Check(TEXT("show_route"),TEXT("Show active route"),true)]];

@@ -2,6 +2,8 @@
 #include "CoreMinimal.h"
 #include "Dom/JsonObject.h"
 struct lua_State;
+namespace ACEClassicLootStream { struct FRuntimeIndex; }
+class UACEDatSubsystem;
 
 /** One VM per running plugin; text scripts, bounded heap and work per callback. */
 class FACEPluginVM
@@ -10,11 +12,16 @@ public:
     // Includes host-marshalled inventory, spellbook and custom loot rules as
     // well as script state. The former 8 MiB limit could not hold those together.
     static constexpr SIZE_T MemoryLimit = 32 * 1024 * 1024;
-    FACEPluginVM();
+    explicit FACEPluginVM(UACEDatSubsystem* InDat = nullptr);
     ~FACEPluginVM();
-    bool Load(const FString& Source, FString& Error, const FString& Policy = FString());
+    static constexpr int32 StandardSourceLimit = 256 * 1024;
+    static constexpr int32 CompanionSourceLimit = 1024 * 1024;
+    bool Load(const FString& Source, FString& Error, const FString& Policy = FString(), int32 SourceLimit = StandardSourceLimit);
     bool Step(const TSharedPtr<FJsonObject>& Snapshot, const TSharedPtr<FJsonObject>& Profile,
         TSharedPtr<FJsonObject>& Intent, FString& Error, bool bBundledUCMInputs = false);
+    bool PrepareClassicLoot(const FString& Folder,FJsonObject& TickProfile,FString& Error);
+    bool ActivateClassicLoot(const FString& ManagedFolder,const FString& Filename,FJsonObject& Profile,FString& Error);
+    void SetClassicLootIndex(const FString& Id,TSharedPtr<const ACEClassicLootStream::FRuntimeIndex> Index);
     SIZE_T GetMemoryUsage() const { return Bytes; }
     SIZE_T GetPeakMemoryUsage() const { return PeakBytes; }
 private:
@@ -28,6 +35,13 @@ private:
     TArray<TWeakPtr<FJsonValue>> InventoryRows;
     void PushInventory(lua_State* L,const TArray<TSharedPtr<FJsonValue>>& Rows);
     static int PushUCMArgument(lua_State* L);
+    static int PushClassicLootRule(lua_State* L);
+    FString ClassicProfileId, ClassicFilename, ClassicFolder;
+    TSharedPtr<FJsonObject> ClassicActivation;
+    TSharedPtr<const ACEClassicLootStream::FRuntimeIndex> ClassicIndex;
+    TSharedPtr<FJsonObject> ClassicRule;
+    int32 ClassicOrdinal=INDEX_NONE;
+    TWeakObjectPtr<UACEDatSubsystem> Dat;
     lua_State* State = nullptr;
     SIZE_T Bytes = 0;
     SIZE_T PeakBytes = 0;
