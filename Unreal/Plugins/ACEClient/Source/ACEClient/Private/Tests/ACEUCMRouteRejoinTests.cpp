@@ -2,6 +2,7 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/FileHelper.h"
+#include "Misc/CommandLine.h"
 #include "Interfaces/IPluginManager.h"
 #include "Serialization/JsonSerializer.h"
 #include "Mods/ACEPluginVM.h"
@@ -16,11 +17,29 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEUCMRouteRejoinTest,"ACE.Plugins.LongCombatR
 bool FACEUCMRouteRejoinTest::RunTest(const FString&)
 {
     auto Json=[](const TCHAR* Text){TSharedPtr<FJsonObject> O;FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text),O);return O;};
-    FString Script,Error;FFileHelper::LoadFileToString(Script,*(IPluginManager::Get().FindPlugin(TEXT("ACEClient"))->GetBaseDir()/TEXT("ClientMods/ucm/main.lua")));
+    FString Script, Error, Path;
+    if (!FParse::Value(FCommandLine::Get(),TEXT("UCMRouteScript="),Path))
+        Path=IPluginManager::Get().FindPlugin(TEXT("ACEClient"))->GetBaseDir()/TEXT("ClientMods/ucm/main.lua");
+    if (!TestTrue(TEXT("Load route policy under test"),FFileHelper::LoadFileToString(Script,*Path))) return false;
     auto Snapshot=[&](){return Json(TEXT(R"({"time":100,"player":1,"health":100,"max_health":100,"stamina":100,"max_stamina":100,"mana":100,"max_mana":100,"ready":true,"busy":false,"action_serial":0,"action_error":0,"container":0,"teleport_sequence":1,"movement_blocked_serial":0,"position":{"cell":30998795,"x":30,"y":0,"z":0},"spells":[],"targets":[],"inventory":[{"id":99,"type":256,"equipped":true,"identified":true,"can_wield":true,"weapon_skill":48,"damage":10,"name":"Thrown weapon"}]})"));};
     auto Profile=[&](){return Json(TEXT(R"({"buffing":false,"recovery":false,"combat":"missile","approach_range":60,"radius":6,"navigation":true,"route":[{"cell":30998795,"x":25,"y":0,"z":0},{"cell":30998795,"x":45,"y":0,"z":0}]})"));};
     auto Step=[&](FACEPluginVM& VM,const auto& S,const auto& P){TSharedPtr<FJsonObject> I;TestTrue(*Error,VM.Step(S,P,I,Error));return I?I:MakeShared<FJsonObject>();};
     auto At=[](const auto& S,double X,double Y){auto Pos=S->GetObjectField(TEXT("position"));Pos->SetNumberField(TEXT("x"),X);Pos->SetNumberField(TEXT("y"),Y);S->SetNumberField(TEXT("time"),S->GetNumberField(TEXT("time"))+.5);};
+    {
+        FACEPluginVM VM;
+        if (!TestTrue(TEXT("Load UCM for portal navigation test"), VM.Load(Script,Error))) return false;
+        auto S = Snapshot(), P = Profile();
+        S->SetBoolField(TEXT("companion_portal_navigation_hold"),true);
+        auto Held = Step(VM,S,P);
+        FString Action;
+        Held->TryGetStringField(TEXT("action"),Action);
+        TestFalse(TEXT("Portal interaction holds route movement"),Action == TEXT("move"));
+        TestTrue(TEXT("Saved navigation option remains enabled"),P->GetBoolField(TEXT("navigation")));
+        S->RemoveField(TEXT("companion_portal_navigation_hold"));
+        At(S,30,0);
+        auto Resumed = Step(VM,S,P);
+        TestEqual(TEXT("Route movement resumes after portal hold"),Resumed->GetStringField(TEXT("action")),FString(TEXT("move")));
+    }
     for(bool Override:{false,true})
     {
         FACEPluginVM VM;VM.Load(Script,Error);auto S=Snapshot(),P=Profile();
@@ -32,7 +51,8 @@ bool FACEUCMRouteRejoinTest::RunTest(const FString&)
         auto Rat=Json(TEXT(R"({"id":50,"name":"Rat","identified":true,"distance":10,"cell":30998795,"x":30,"y":10,"z":0,"line_of_sight":true})"));
         S->SetArrayField(TEXT("targets"),{MakeShared<FJsonValueObject>(Rat)});
         auto I=Step(VM,S,P);
-        TestEqual(TEXT("Monster override wins, otherwise uses profile attack range"),I->GetStringField(TEXT("action")),FString(Override?TEXT("move"):TEXT("attack")));
+        FString RangeAction;I->TryGetStringField(TEXT("action"),RangeAction);
+        TestEqual(TEXT("Stationary missile respects monster range override or inherited firing range"),RangeAction,Override?FString():FString(TEXT("attack")));
         TestEqual(TEXT("Inheritance never writes defaults into saved rule"),Rule->HasField(TEXT("priority")),Override);
         FACEPluginVM Ranking;Ranking.Load(Script,Error);
         auto Other=Json(TEXT(R"({"id":51,"name":"Tusker","identified":true,"distance":11,"cell":30998795,"x":30,"y":11,"z":0,"line_of_sight":true})"));

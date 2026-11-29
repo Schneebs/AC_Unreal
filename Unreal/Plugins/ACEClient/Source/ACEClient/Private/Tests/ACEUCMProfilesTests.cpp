@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Mods/ACEVTProfile.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
@@ -25,6 +26,41 @@
 #include "Widgets/SVirtualWindow.h"
 #include "Framework/Application/SlateApplication.h"
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEMetaHelperItemsTest,"ACE.Plugins.MetaHelperProfileItems",EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
+bool FACEMetaHelperItemsTest::RunTest(const FString&)
+{
+    auto* GI=NewObject<UGameInstance>();GI->Init();ON_SCOPE_EXIT{GI->Shutdown();};
+    auto* Host=GI->GetSubsystem<UACEPluginSubsystem>();
+    Host->StorageRoot=FPaths::ProjectSavedDir()/TEXT("Automation/MetaHelperItems")/FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    Host->Settings=MakeShared<FJsonObject>();
+    if(!Host->InitializeUCMSelection()||!Host->NewUCMSection(TEXT("Character"),TEXT("SelectedCharacter")))
+    {AddError(Host->Notice);return false;}
+    auto Plugin=Host->Find(TEXT("ucm"));
+    auto Apply=[&](const FString& Source){
+        TArray<FString> Issues;auto Cmd=ACEVTProfile::CompileCommand(Source,Issues);
+        if(!Cmd||Issues.Num()){AddError(TEXT("MetaHelper parser rejected ")+Source);return false;}
+        Cmd->SetStringField(TEXT("action"),Cmd->GetStringField(TEXT("op")));
+        Host->Execute(*Plugin,Cmd);return true;
+    };
+    for(const FString& Command:{FString(TEXT("/mh vt addgemfooditem Asheron's Lesser Benediction 4024")),FString(TEXT("/mh vt addconsumable Major Mana Stone 8")),FString(TEXT("/mh vt addconsumable Titan Mana Charge 6"))})
+    {
+        if(!Apply(Command))return false;
+        auto Before=Plugin->Profile;if(!Apply(Command))return false;
+        TestTrue(TEXT("Exact duplicate skips the second save"),Plugin->Profile==Before);
+    }
+    TSharedPtr<FJsonObject> Saved,Links;FString Error;
+    if(!ACEUCMProfiles::Load(Host->UserDirectory(),ACEUCMProfiles::ActiveName(),Saved,Links,Error)){AddError(Error);return false;}
+    for(auto Field:{TEXT("buff_items"),TEXT("assist_items")})TestEqual(TEXT("Consumable rows belong to Character"),ACEUCMProfiles::SectionFor(Field),FString(TEXT("Character")));
+    auto Has=[&](const TSharedPtr<FJsonObject>& Profile,const TCHAR* List,const TCHAR* Name,const TCHAR* Field,int Code){
+        const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+        return Profile->TryGetArrayField(List,Rows)&&Rows->FilterByPredicate([&](const auto& R){auto V=R->AsObject();return V->GetStringField(TEXT("name"))==Name&&V->GetIntegerField(Field)==Code;}).Num()==1;
+    };
+    if(!TestTrue(TEXT("Gemfood and assistance entries persist in selected character profile"),
+        Has(Saved,TEXT("buff_items"),TEXT("Asheron's Lesser Benediction"),TEXT("spell"),4024)&&
+        Has(Saved,TEXT("assist_items"),TEXT("Major Mana Stone"),TEXT("type"),8)&&Has(Saved,TEXT("assist_items"),TEXT("Titan Mana Charge"),TEXT("type"),6)))return false;
+    if(!Host->SelectUCMSection(TEXT("Character"),TEXT("Default"))){AddError(Host->Notice);return false;}
+    return TestFalse(TEXT("Another Character profile does not acquire these entries"),Has(Plugin->Profile,TEXT("buff_items"),TEXT("Asheron's Lesser Benediction"),TEXT("spell"),4024));
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEUCMProfileStorageTest, "ACE.Plugins.LinkedProfiles",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FACEUCMProfileStorageTest::RunTest(const FString&)

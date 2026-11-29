@@ -25,9 +25,14 @@ bool UACEPluginSubsystem::IsUCMFollowEnabled() const
 }
 bool UACEPluginSubsystem::SetUCMFollowSelected(bool Enabled)
 {
+    auto* C = GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
+    return SetUCMFollowTarget(Enabled, C->GetSelectedObject().Guid);
+}
+bool UACEPluginSubsystem::SetUCMFollowTarget(bool Enabled, int32 Guid)
+{
     auto P=Find(TEXT("ucm"));if(!P||!P->Profile)return false;
     auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();FACEWorldObject Target;
-    if(Enabled&&(!C->GetWorldObject(C->GetSelectedObject().Guid,Target)||!Target.bIsPlayer
+    if(Enabled&&(!C->GetWorldObject(Guid,Target)||!Target.bIsPlayer
         ||Target.Guid==C->GetPlayerGuid()||!Target.bHasPosition))
     {P->Status=TEXT("Select another player to follow");return false;}
     const auto Previous=MakeShared<FJsonObject>(*P->Profile);
@@ -51,6 +56,15 @@ void UACEPluginSubsystem::ObserveFollowPosition(int32 Guid,const FACEPosition& P
     FString Name;double Id=0;P->Profile->TryGetStringField(TEXT("follow_name"),Name);P->Profile->TryGetNumberField(TEXT("follow_id"),Id);
     auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();FACEWorldObject Target;
     if(!C->GetWorldObject(Guid,Target)||!Target.bIsPlayer||(!Name.IsEmpty()?Target.Name!=Name:uint32(Guid)!=uint32(Id)))return;
+    // A same-name update must not discard the selected leader's buffered corners.
+    if (!Name.IsEmpty() && Id >= 1 && Id <= MAX_uint32 && uint32(Guid) != uint32(Id))
+    {
+        FACEWorldObject Leader;
+        if (C->GetWorldObject(int32(uint32(Id)), Leader) && Leader.bIsPlayer && Leader.Name == Name &&
+            Leader.bHasPosition && Leader.IsSelectableWorldObject() &&
+            FVector::DistSquared(Leader.Position.ToUnrealLocation(), C->GetPlayerPosition().ToUnrealLocation()) <= FMath::Square(24000.))
+            return;
+    }
     if(FollowMovementTarget!=Guid||FollowMovementTeleport!=C->GetTeleportSeq())
     {FollowMovementSamples.Reset();bFollowMovementOverflow=false;}
     FollowMovementTarget=Guid;FollowMovementTeleport=C->GetTeleportSeq();

@@ -51,6 +51,33 @@ bool FACECharacterManagementTest::RunTest(const FString&)
     Session.State=EACESessionState::InWorld;
     TestFalse(TEXT("In-world deletion rejected"),Session.BuildCharacterMutation(First.CharacterId,false,Bytes));
 
+    {
+        FACESession Switching;
+        Switching.State=EACESessionState::InWorld;
+        Switching.PlayerGuid=First.CharacterId;
+        Switching.Characters={Second,First};
+        FString Message;
+        TestTrue(TEXT("Partial character name selects a login"),Switching.PrepareNextLogin(TEXT("SECOND"),false,false,Message));
+        TestEqual(TEXT("Next login does not log out the current character"),Switching.GetState(),EACESessionState::InWorld);
+        Switching.ClearNextLogin();
+        TestEqual(TEXT("Clearing next login removes request"),Switching.NextLoginId,0);
+        TestFalse(TEXT("A decimal is not a character index"),Switching.PrepareNextLogin(TEXT("1.5"),true,true,Message));
+        TestFalse(TEXT("Values exceeding a retail Int32 are name queries"),Switching.PrepareNextLogin(TEXT("2147483648"),true,true,Message));
+        TestFalse(TEXT("Relative underflow requires looping"),Switching.PrepareNextLogin(TEXT("-1"),true,false,Message));
+        TestTrue(TEXT("Relative negative offset wraps alphabetically"),Switching.PrepareNextLogin(TEXT("-1"),true,true,Message));
+        FACEBinaryWriter Roster;
+        Roster.WriteUInt32(0);Roster.WriteUInt32(2);
+        for(const auto& Entry:Switching.Characters)
+        {
+            Roster.WriteUInt32(Entry.CharacterId);Roster.WriteString16L(Entry.Name);Roster.WriteUInt32(0);
+        }
+        Roster.WriteUInt32(0);Roster.WriteUInt32(11);Roster.WriteString16L(TEXT("test-account"));
+        FACEBinaryReader OnLogout(Roster.GetData());Switching.HandleCharacterList(OnLogout);
+        TestEqual(TEXT("Logout roster starts the prepared character"),Switching.PendingEnterCharacterId,Second.CharacterId);
+        TestEqual(TEXT("Character selection consumes the request"),Switching.NextLoginId,0);
+        FACEBinaryReader Repeated(Roster.GetData());Switching.HandleCharacterList(Repeated);
+        TestEqual(TEXT("Another roster does not replay world entry"),Switching.GetState(),EACESessionState::CharacterSelect);
+    }
     auto* GI=NewObject<UGameInstance>(); auto* Dat=NewObject<UACEDatSubsystem>(GI);
     FString DatDirectory=TEXT("C:/Turbine/Asheron's Call");
     FParse::Value(FCommandLine::Get(),TEXT("RetailDatDir="),DatDirectory);

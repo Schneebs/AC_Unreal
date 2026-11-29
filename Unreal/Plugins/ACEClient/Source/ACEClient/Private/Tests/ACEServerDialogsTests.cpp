@@ -94,6 +94,36 @@ bool FACEServerDialogsTest::RunTest(const FString&)
         if(R.ReadUInt32()==0x0275)ReplyFound=Queue==ACEQueue::UIQueue && R.ReadUInt32()==1 && R.ReadUInt32()==456 && R.ReadUInt32()==1 && R.Remaining()==0;
     }
     TestTrue(TEXT("Reply encodes type, context, uint32 acceptance on UI queue"),ReplyFound);
+    {
+        FACEBinaryWriter New;New.WriteUInt32(7);New.WriteUInt32(789);New.WriteString16L(TEXT("Synthetic next prompt"));
+        FACEBinaryWriter RemoveNew;RemoveNew.WriteUInt32(7);RemoveNew.WriteUInt32(789);
+        Event(0x0274,Confirm);
+        const uint32 Before=S.NextGameActionSequence;
+        TestTrue(TEXT("Arm next dialog without answering an old one"),S.PrepareNextConfirmation(false,20));
+        Event(0x0274,Replacement);Event(0x0274,New,8);
+        TestEqual(TEXT("Existing replacement and malformed packet do not spend the watch"),S.NextGameActionSequence,Before);
+        Event(0x0274,New);
+        TestTrue(TEXT("Only the newly arrived confirmation is answered"),S.NextGameActionSequence==Before+1&&S.GetConfirmations().Num()==1&&S.GetConfirmations()[0].Context==456);
+        bool Declined=false;
+        for(const auto& Packet:S.CachedC2SPackets)
+        {
+            FACEBinaryReader R(Packet.Value.Payload);if(!R.CanRead(40))continue;
+            R.Skip(16);if(R.ReadUInt32()!=ACEOpcode::GameAction)continue;R.ReadUInt32();
+            if(R.ReadUInt32()==0x0275&&R.ReadUInt32()==7&&R.ReadUInt32()==789&&R.ReadUInt32()==0)Declined=true;
+        }
+        TestTrue(TEXT("The prepared no answer reaches the wire"),Declined);
+        Event(0x0274,New);TestEqual(TEXT("Next prompt remains manual"),S.GetConfirmations().Num(),2);Event(0x0276,RemoveNew);
+        S.PrepareNextConfirmation(true,20);S.CancelPreparedConfirmation();Event(0x0274,New);
+        TestEqual(TEXT("Cancelled watch does not answer"),S.NextGameActionSequence,Before+1);Event(0x0276,RemoveNew);
+        S.PrepareNextConfirmation(true,20);S.PreparedConfirmationUntil=FPlatformTime::Seconds()-.1;Event(0x0274,New);
+        TestEqual(TEXT("Expired watch does not answer"),S.NextGameActionSequence,Before+1);Event(0x0276,RemoveNew);
+        S.PrepareNextConfirmation(true,20);++S.PlayerGuid;Event(0x0274,New);--S.PlayerGuid;
+        TestEqual(TEXT("Character change invalidates the watch"),S.NextGameActionSequence,Before+1);Event(0x0276,RemoveNew);
+        TestTrue(TEXT("Zero seconds cancels without accepting"),S.PrepareNextConfirmation(true,0));Event(0x0274,New);
+        TestEqual(TEXT("Zero duration transmits no response"),S.NextGameActionSequence,Before+1);Event(0x0276,RemoveNew);
+        S.PrepareNextConfirmation(true,3600);Event(0x0274,New);
+        TestEqual(TEXT("Hour-long yes watch answers once"),S.NextGameActionSequence,Before+2);Event(0x0276,Done);
+    }
     const uint32 ActionSequence=S.NextGameActionSequence;
 
     auto* Dat=NewObject<UACEDatSubsystem>(GI);

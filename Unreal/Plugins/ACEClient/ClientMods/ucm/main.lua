@@ -9,6 +9,8 @@ local route_teleport,route_revision,blocked_serial=nil,nil,nil
 local route_blocks=0
 local navigation_paused,door_attempts=nil,{}
 local retries, until_time, corpses, item_attempts = {}, {}, {}, {}
+-- VT frees this per-item dictionary on both NewCorpse and ClosedCorpse.
+local loot_item_attempts={corpse=0,items={}}
 local route_pending, loot_pending, recovery_pending, buff_item_pending = nil, nil, nil, nil
 local loot_full=nil
 local monster_failures,monster_blacklist,combat_serial={},{},0
@@ -18,7 +20,7 @@ local corpse_pending=nil
 local corpse_contents_wait=nil
 local corpse_spawn_wait,combat_death_seen=nil,nil
 local completed_corpse=nil
-local confirmed_loot_notice=nil
+local confirmed_loot_notice,confirmed_loot_item=nil,nil
 local mana_refill_pending=nil
 local mana_fill_pending,pet_refill_pending=nil,nil
 local mana_sources={} -- only junk whose corpse-to-inventory receipt was confirmed
@@ -36,6 +38,49 @@ local forced_buff=nil
 local buff_skips={}
 local buff_recast_until=0
 local other_job=nil
+-- Observe the resolved retail action separately from any UCM pickup intent.
+local gear_observer={container=0,seen={},seen_count=0}
+function gear_observer.observe(s,item,rule,rules,amount)
+ if not s.gear_dry_run or not item or (item.object_class~=2 and item.object_class~=3 and item.object_class~=4) then return end
+ if gear_observer.container~=s.container then
+  gear_observer.container=s.container;gear_observer.seen={};gear_observer.seen_count=0
+ end
+ local action=rule and rule.action or 'skip'
+ if action=='keep' and (rule.keep_up_to or 0)>0 then action='keepupto' end
+ local function band(a,b) return a & b end
+ local stats=item.int_properties or {}
+ local slots=stats['218103822'] or item.valid_locations or 0
+ local coverage=stats['218103821'] or item.coverage or 0
+ local category
+ if item.object_class==4 then
+  if band(slots,0x30000)==0x30000 then category='Bracelet'
+  elseif band(slots,0xc0000)==0xc0000 then category='Ring'
+  elseif band(slots,0x4000000)~=0 then category='Trinket'
+  elseif band(slots,0x8000)~=0 then category='Necklace' end
+ elseif band(slots,0x8000000)==0 and not (item.object_class==2 and band(slots,0x200000)~=0) and coverage~=0 then
+  category=(item.object_class==3 and band(coverage,0x7e)==coverage) and 'Underclothes' or 'Armor'
+ end
+ if not category then return end
+ local label=rule and rule.label or ''
+ local key=tostring(item.id)..':'..action..':'..label..':'..tostring(item.identified)
+ if gear_observer.seen[key] then return end
+ if gear_observer.seen_count>=2048 then gear_observer.seen={};gear_observer.seen_count=0 end
+ gear_observer.seen[key]=true;gear_observer.seen_count=gear_observer.seen_count+1
+ s.gear_observations=s.gear_observations or {}
+ if #s.gear_observations>=8 then return end
+ local level,exception=false,false
+ local labels=rules.classic_observer_labels
+ for i=1,math.min(labels and #labels or #rules,400) do
+  local name=labels and labels[i] or rules[i].label or ''
+  local digit=string.sub(name,2,2)
+  if string.sub(name,1,1)=='[' and digit>='1' and digit<='7' and string.sub(name,3,3)==']' then level=true;break end
+  if name~='' and name==label then exception=true end
+ end
+ local protected=action~='skip' and action~='keep' and action~='keepupto'
+ if not protected then protected=(level and exception) or (not level and action~='skip') end
+ s.gear_observations[#s.gear_observations+1]={id=item.id,category=category,action=action,rule=label,protected=protected,amount=amount or 0,identified=item.identified==true}
+end
+
 local loot_scan={}
 local inventory_salvage_scan={}
 local inventory_salvage_blocked={}
@@ -77,6 +122,7 @@ local function prune_history(s)
   if key:sub(1,2)=='id' then id=tonumber(key:sub(3))
   elseif key:sub(1,5)=='equip' then id=target_id(key:sub(6))
   elseif key:sub(1,6)=='corpse' then id=tonumber(key:sub(7))
+  elseif key:sub(1,6)=='pickup' then id=tonumber(key:sub(7))
   elseif key:sub(1,6)=='debuff' then id=target_id(key:sub(7))
   elseif key:sub(1,6)=='helper' then id=tonumber(key:sub(7,-2)) end
   if value==0 or (id and not present[id]) then item_attempts[key]=nil end
@@ -95,6 +141,16 @@ local function failed(reason)
  return {action='activity_failed',activity=activity,status=reason}
 end
 local follow_path,follow_target,follow_teleport={},nil,nil
+local function find_follow_target(objects,profile)
+ local name=profile.follow_name or ''
+ local id=profile.follow_id or 0
+ local named
+ for _,obj in ipairs(objects or {}) do
+  if id~=0 and obj.id==id and (name=='' or obj.name==name) then return obj end
+  if not named and name~='' and obj.name==name then named=obj end
+ end
+ return named
+end
 local skill_categories = {[17]=45,[19]=47,[21]=3,[23]=46,[25]=5,[27]=9,[29]=10,[31]=44,[33]=12,[35]=13,
  [37]=6,[39]=7,[41]=15,[43]=31,[45]=32,[47]=33,[49]=34,[51]=16,[53]=14,[55]=29,[57]=18,[59]=30,[61]=28,
  [63]=27,[65]=20,[67]=21,[69]=22,[71]=35,[73]=23,[75]=36,[77]=24,[205]=19,[216]=39,[218]=37,[221]=38,
@@ -114,6 +170,16 @@ end
 local function pct(v,m) return m>0 and v*100/m or 0 end
 local function result(a,status) return {action=a,status=status} end
 local function loot_progress(status) return {status=status,continue_work=true} end
+local function request_pickup(s,item,amount,owned,before,after,rule,status)
+ loot_item_attempts.items[item.id]=(loot_item_attempts.items[item.id] or 0)+1
+ local key='pickup'..item.id
+ item_attempts[key]=(item_attempts[key] or 0)+1
+ loot_scan={}
+ loot_pending={container=s.container,empties=#s.contents==1 and amount==item.count,before=before,
+  amount=amount,id=item.id,count=item.count,wcid=item.wcid,expected=(owned[item.wcid] or 0)+amount,
+  failure_serial=s.inventory_failure_serial or 0,expires=s.time+10,after=after,name=item.name,rule=rule}
+ return {action='loot',item=item.id,amount=amount,continue_work=true,status=status}
+end
 local function pause_navigation(reason)
  navigation_paused='Navigation paused: '..reason..'. UCM remains active; enable Follow route to retry'
  route_pending=nil;route_trail={};route_returning=false;route_walking=false;route_shortcut=nil
@@ -500,6 +566,68 @@ local function meta_state(name,s)
  meta.chat_start=s.chat_serial or 0;meta.portal_start=s.portal_serial or 0
 end
 local meta_expression
+local timers={next_id=1}
+local views={list={},dirty=false}
+function views.find(name)
+ for _,view in ipairs(views.list) do if view.name==name then return view end end
+end
+function views.control(view,name)
+ if view then for _,c in ipairs(view.controls) do if c.name==name then return c end end end
+end
+function views.remove(name)
+ for i,v in ipairs(views.list) do if v.name==name then table.remove(views.list,i);views.dirty=true;return end end
+end
+function views.create(def)
+ views.remove(def.name)
+ if #views.list>=8 then return 'Meta supports up to eight concurrent views' end
+ local v={name=def.name,title=def.title,width=def.width,height=def.height,visible=true,controls={},actions={}}
+ for index,item in ipairs(def.controls or {}) do
+  local c={control_index=index,name=item.name,type=item.type,text=item.text,left=item.left,top=item.top,width=item.width,height=item.height,visible=true}
+  v.controls[#v.controls+1]=c
+  if item.type=='button' then v.actions[index]={state=item.state,expression=item.expression} end
+ end
+ views.list[#views.list+1]=v;views.dirty=true
+end
+function views.edit(c,op,value)
+ if not c then return 0 end
+ if op=='label' and c.type=='button' and type(value)=='string' and #value<=256 then c.text=value
+ elseif op=='visible' and type(value)=='boolean' then c.visible=value
+ else return 0 end
+ views.dirty=true;return 1
+end
+function views.events(s)
+ for _,e in ipairs(s.events or {}) do
+  local v=views.find(e.view)
+  if v then
+   local c=views.control(v,e.control)
+   if e.type=='meta_view_click' and e.control_index~=nil then
+    c=v.controls[e.control_index]
+    if c and c.name~=e.control then c=nil end
+   elseif e.type=='meta_view_click' and c then
+    -- Older hosts only identified unique buttons by name.
+    for _,other in ipairs(v.controls) do if other~=c and other.name==e.control then c=nil;break end end
+   end
+   if e.type=='meta_view_edit' then views.edit(c,e.operation,e.value)
+   elseif e.type=='meta_view_close' then v.visible=false;views.dirty=true
+   elseif e.type=='meta_view_click' and v.visible and c and c.visible and v.actions[c.control_index] then
+    local a=v.actions[c.control_index]
+    if a.state then meta_state(a.state,s) end
+    if a.expression then meta_expression(a.expression,s) end
+   end
+  end
+ end
+end
+function views.publish(intent)
+ if views.dirty then
+  intent=intent or result(nil,'Meta views updated')
+  intent.meta_views={}
+  for _,v in ipairs(views.list) do
+   intent.meta_views[#intent.meta_views+1]={name=v.name,title=v.title,width=v.width,height=v.height,visible=v.visible,controls=v.controls}
+  end
+  views.dirty=false
+ end
+ return intent
+end
 local function meta_command(c,s)
  if c.op=='stop' then return 'Stopped by UCM command'
  elseif c.op=='start' or c.op=='noop' then return -- Already executing within an explicitly started run.
@@ -519,14 +647,14 @@ local function meta_command(c,s)
   if c.value then if not forced_buff then forced_buff={request=0,done={}};buff_plan=nil end
   elseif forced_buff and forced_buff.request==0 then forced_buff=nil;buff_plan=nil end
  elseif c.op=='echo' then meta.notice=c.text
- elseif c.op=='plugin' or c.op=='use' or c.op=='say' or c.op=='give' or c.op=='select' or c.op=='use_selected' or c.op=='combat_mode' or c.op=='logout' or c.op=='jump' or c.op=='load' or c.op=='recall' or c.op=='face' or c.op=='fellowship' or c.op=='confirm' or c.op=='attack_bar' then
+ elseif c.op=='vendor_offer_named' or c.op=='vendor_checkout' or c.op=='add_assist_item' or c.op=='add_buff_item' or c.op=='add_equippable' or c.op=='cast_named' or c.op=='login_queue' or c.op=='void_rares_trainer' or c.op=='retail_quest_tracker' or c.op=='client_quit' or c.op=='tap_w' or c.op=='allegiance_chat' or c.op=='drop_named' or c.op=='plugin' or c.op=='use' or c.op=='loot_named' or c.op=='say' or c.op=='give' or c.op=='select' or c.op=='use_selected' or c.op=='combat_mode' or c.op=='logout' or c.op=='jump' or c.op=='load' or c.op=='recall' or c.op=='face' or c.op=='fellowship' or c.op=='confirm' or c.op=='attack_bar' then
   if #meta.queue>=64 then return 'Meta command queue exceeds 64 actions' end
   meta.queue[#meta.queue+1]=c
   if c.op=='load' then meta.awaiting_load=true end
  else return 'Unsupported meta command' end
 end
 local meta_vars={}
-local object_refs,object_snapshot={},nil
+local object_refs,object_snapshot,object_rows={},nil,nil
 local meta_active_profile={}
 local species_names={}
 local function truth(v) return v~=nil and v~=false and v~=0 and v~='' end
@@ -545,9 +673,391 @@ local function list_cycle(value,target,seen,depth)
  for _,child in ipairs(value.items) do if list_cycle(child,target,seen,depth+1) then return true end end
  return false
 end
+local game_globals={}
+-- Json.NET preserves shared references in retail expression collections. The live
+-- store uses a flat token array so deep collections fit the host JSON depth limit.
+do
+local codec={}
+game_globals.codec=codec
+local prefix="UtilityBelt.Lib.Expressions.Expression"
+function codec.encode(root)
+    local seen,active,tokens={}, {}, {}
+    local function add(v)
+        if #tokens>=2048 then return false end
+        tokens[#tokens+1]=v
+        return true
+    end
+    local function visit(v,depth)
+        if depth>24 then return false end
+        if type(v)=="number" then return v-v==0 and add(v) end
+        if type(v)=="string" then return #v<=4095 and add("s"..v) end
+        if type(v)~="table" or active[v] then return false end
+        if seen[v] then return add("r"..seen[v]) end
+        seen[v]=#tokens+1
+        active[v]=true
+        if type(v.items)=="table" then
+            if not add("l"..#v.items) then return false end
+            for _,item in ipairs(v.items) do if not visit(item,depth+1) then return false end end
+        elseif type(v.keys)=="table" and type(v.entries)=="table" then
+            if not add("d"..#v.keys) then return false end
+            for _,k in ipairs(v.keys) do
+                if type(k)~="string" or #k>4096 or not add(k) or not visit(v.entries[k],depth+1) then return false end
+            end
+        elseif v.ns~=nil then
+            if not add("c") then return false end
+            for _,k in ipairs({"ns","ew","z"}) do
+                local n=v[k]
+                if type(n)~="number" or n-n~=0 or not add(n) then return false end
+            end
+        else return false end
+        active[v]=nil
+        return true
+    end
+    if visit(root,0) then return {ub_collection=1,tokens=tokens} end
+end
+function codec.decode(wire)
+    if type(wire)~="table" or wire.ub_collection~=1 or type(wire.tokens)~="table" or #wire.tokens>2048 then return end
+    local tokens,done,pos=wire.tokens,{},1
+    local function take(depth)
+        if depth>24 then return end
+        local start=pos
+        local t=tokens[pos]
+        pos=pos+1
+        if type(t)=="number" then if t-t==0 then return t end return end
+        if type(t)~="string" then return end
+        local op,arg=string.sub(t,1,1),string.sub(t,2)
+        if op=="s" then return arg end
+        local n=tonumber(arg)
+        if op=="r" then return done[n] end
+        local v
+        if op=="c" and arg=="" then
+            v={ns=tokens[pos],ew=tokens[pos+1],z=tokens[pos+2]}
+            if type(v.ns)~="number" or type(v.ew)~="number" or type(v.z)~="number" then return end
+            pos=pos+3
+        elseif (op=="l" or op=="d") and n and n>=0 and n%1==0 and n<=2048 then
+            v=op=="l" and {items={}} or {keys={},entries={}}
+            for i=1,n do
+                local key
+                if op=="d" then
+                    key=tokens[pos] pos=pos+1
+                    if type(key)~="string" or v.entries[key]~=nil then return end
+                end
+                local value=take(depth+1)
+                if value==nil then return end
+                if key then v.keys[i],v.entries[key]=key,value else v.items[i]=value end
+            end
+        else return end
+        done[start]=v
+        return v
+    end
+    local v=take(0)
+    if pos==#tokens+1 then return v end
+end
+function codec.retail(root,kind)
+    local refs,active,count={},{},0
+    local records={}
+    local indexed=0
+    local function index(v,depth)
+        indexed=indexed+1
+        if indexed>8192 or depth>52 then return false end
+        if type(v)~="table" then return true end
+        if v["$id"] then
+            if records[v["$id"]] then return false end
+            records[v["$id"]]=v
+        end
+        for _,child in pairs(v) do if not index(child,depth+1) then return false end end
+        return true
+    end
+    if not index(root,0) then return end
+    local function visit(v,typ,depth)
+        count=count+1
+        if count>2048 or depth>24 then return end
+        if type(v)=="number" or type(v)=="string" then return v end
+        if type(v)~="table" then return end
+        if v["$ref"] then
+            local target=records[v["$ref"]]
+            if not target or active[target] then return end
+            return refs[v["$ref"]] or visit(target,nil,depth+1)
+        end
+        if v["$id"] and refs[v["$id"]] then return refs[v["$id"]] end
+        typ=typ or v["$type"]
+        local obj
+        if typ==prefix.."Coordinates" then
+            if type(v.NS)~="number" or type(v.EW)~="number" or type(v.Z)~="number" then return end
+            obj={ns=v.NS,ew=v.EW,z=v.Z}
+        elseif typ==prefix.."List" or typ==prefix.."Dictionary" then
+            local it=v.Items
+            if type(it)~="table" or active[v] then return end
+            active[v]=true
+            if typ==prefix.."List" then
+                obj={items={}}
+                local items=it["$values"] or it
+                if type(items)~="table" then return end
+                for i,item in ipairs(items) do
+                    local value=visit(item,nil,depth+1)
+                    if value==nil then return end
+                    obj.items[i]=value
+                end
+            else
+                obj={keys={},entries={}}
+                for key,item in pairs(it) do
+                    if key~="$id" and key~="$type" then
+                        if type(key)~="string" then return end
+                        local value=visit(item,nil,depth+1)
+                        if value==nil then return end
+                        obj.keys[#obj.keys+1],obj.entries[key]=key,value
+                    end
+                end
+                table.sort(obj.keys)
+            end
+            active[v]=nil
+        else return end
+        if v["$id"] then refs[v["$id"]]=obj end
+        return obj
+    end
+    return visit(root,kind,0)
+end
+end
+
+do
+local function checked(op,k,v,token)
+ local reply,msg=ucmglobal(op,k,v,token)
+ if not reply then error(msg or 'Server globals unavailable') end
+ return reply
+end
+local function decode(reply)
+ local value=reply.value
+ if reply.retail_record then
+  local r=reply.retail_record;local k=r.type
+  if k=='System.Double' or k=='System.Int32' or k=='System.Int64' or k=='System.Single' then value=tonumber(r.decoded or r.value)
+  elseif k=='System.String' then value=r.decoded
+  elseif k=='UtilityBelt.Lib.Expressions.ExpressionCoordinates' and type(r.decoded)=='table' then value={ns=r.decoded.NS,ew=r.decoded.EW,z=r.decoded.Z}
+  elseif (k=='UtilityBelt.Lib.Expressions.ExpressionList' or k=='UtilityBelt.Lib.Expressions.ExpressionDictionary') then value=game_globals.codec.retail(r.decoded,k)
+  end
+ end
+ if type(value)=='table' and value.ub_collection then value=game_globals.codec.decode(value) end
+ if type(value)=='table' and (value.items or value.entries) then
+  local seen={}
+  local function mark(v)
+   if type(v)~='table' or seen[v] then return end
+   seen[v]=true
+   if v.items then v.vt_list=true;for _,child in ipairs(v.items) do mark(child) end
+   elseif v.entries and v.keys then v.vt_dict=true;for _,child in pairs(v.entries) do mark(child) end
+   else error('Unsupported nested global collection value') end
+  end
+  mark(value)
+ elseif type(value)=='table' and type(value.ns)=='number' and type(value.ew)=='number' and type(value.z)=='number' then
+  local xx,yy=(value.ew*240+24468),(value.ns*240+24468)
+  local bx,by=math.floor(xx/192),math.floor(yy/192)
+  value={cell=(bx*256+by)*65536,x=xx-bx*192,y=yy-by*192,z=value.z*240}
+ elseif type(value)=='table' or value==nil then error('Unsupported or unreadable retail global value') end
+ return value
+end
+function game_globals.eval(n,args,s)
+ local key=args[1]
+ if n=='clearallgvars' then checked('clear','');s.global_reads={};return 1 end
+ if type(key)~='string' or #key==0 then error('Expected a global variable name') end
+ local reads=s.global_reads or {};s.global_reads=reads
+ if n=='getgvar' or n=='testgvar' then
+  local row=reads[key];if not row then row=checked('read',key);reads[key]=row end
+  if n=='testgvar' then return row.exists and 1 or 0 end
+  if not row.exists then return 0 end
+  if row.decoded==nil then row.decoded=decode(row);if type(row.decoded)=='table' and (row.decoded.vt_list or row.decoded.vt_dict) then row.baseline=game_globals.codec.encode(row.decoded) end end
+  return row.decoded
+ end
+ local op=n=='setgvar' and 'set' or n=='touchgvar' and 'touch' or 'remove'
+ local value=args[2]
+ if op=='set' and type(value)=='table' then
+  if value.vt_list or value.vt_dict then value=game_globals.codec.encode(value);if not value then error('Global collection exceeds storage limits or contains an unsupported value') end
+  elseif value.cell and value.x and value.y and value.z then local x,y,z=world(value);value={ns=(y-24468)/240,ew=(-x-24468)/240,z=z/240}
+  else error('Unsupported global value') end
+ end
+ local row=checked(op,key,value);reads[key]=nil
+ if n=='setgvar' then return args[2] end;return row.existed and 1 or 0
+end
+function game_globals.flush(s)
+ for k,row in pairs(s.global_reads or {}) do
+  if row.baseline then
+   local wire=game_globals.codec.encode(row.decoded)
+   if not wire then error('Unsupported global collection mutation') end
+   local a,b=wire.tokens,row.baseline.tokens;local changed=#a~=#b
+   if not changed then for i,value in ipairs(a) do if value~=b[i] then changed=true;break end end end
+   if changed then checked('set',k,wire,row.token) end
+  end
+ end
+end
+end
+
+function game_globals.dictionary(n,a)
+ local d,k=a[1],a[2]
+ if n=='dictcreate' then
+  if #a%2~=0 then error('Expected dictionary key/value pairs') end
+  d={vt_dict=true,keys={},entries={}}
+  for i=1,#a,2 do
+   k=a[i]
+   if type(k)~='string' or d.entries[k]~=nil then error('Expected a unique string key') end
+   d.keys[#d.keys+1]=k;d.entries[k]=a[i+1]
+  end
+  return d
+ end
+ if type(d)~='table' or not d.vt_dict then error('Expected a dictionary') end
+ if n=='dictsize' then return #d.keys end
+ if n=='dictclear' then d.entries={};d.keys={};return d end
+ if n=='dictcopy' or n=='dictvalues' or n=='dictkeys' then
+  local items,entries={},{}
+  for i,name in ipairs(d.keys) do
+   items[i]=name;entries[name]=d.entries[name]
+   if n=='dictvalues' then items[i]=entries[name] end
+  end
+  if n=='dictcopy' then return {vt_dict=true,keys=items,entries=entries} end
+  return {vt_list=true,items=items}
+ end
+ if type(k)~='string' then error('Dictionary keys must be strings') end
+ local existed=d.entries[k]~=nil
+ if n=='dictgetitem' then if not existed then error('Missing dictionary key: '..k) end;return d.entries[k] end
+ if n=='dictadditem' then
+  if not existed then d.keys[#d.keys+1]=k end
+  d.entries[k]=a[3]
+ elseif n=='dictremovekey' and existed then
+  for i,name in ipairs(d.keys) do if name==k then table.remove(d.keys,i);break end end
+  d.entries[k]=nil
+ end
+ return existed and 1 or 0
+end
+
+local function pvar_expression(n,args,s)
+ local vars=s.ucm_pvars
+ if type(vars)~='table' then error('Character variables require UtilityBelt for this character') end
+ local key=args[1]
+ if type(key)~='string' then error('Expected a persistent variable name') end
+ local prior=vars[key];local defined=prior~=nil
+ if n=='getpvar' then
+  if type(prior)=='table' and type(prior.ns)=='number' and type(prior.ew)=='number' and type(prior.z)=='number' then
+   return {cell=0,x=24468+prior.ew*240,y=24468+prior.ns*240,z=prior.z*240}
+  end
+  if defined then return prior end
+  return 0
+ end
+ if n=='testpvar' then return defined and 1 or 0 end
+ if n=='clearpvar' and not defined then return 0 end
+ if n=='touchpvar' and defined then return 1 end
+ local value=args[2]
+ if n=='touchpvar' then value=0 end
+ if n~='clearpvar' then
+  local function finite(v) return type(v)=='number' and v-v==0 end
+  if type(value)=='table' and not value.vt_object and finite(value.cell) and finite(value.x) and finite(value.y) and finite(value.z) then
+   local x,y,z=world(value)
+   value={ns=(y-24468)/240,ew=(-x-24468)/240,z=z/240}
+  elseif type(value)=='table' and finite(value.ns) and finite(value.ew) and finite(value.z) then
+   value={ns=value.ns,ew=value.ew,z=value.z}
+  elseif type(value)~='string' and type(value)~='boolean' and not finite(value) then
+   error('Persistent variables accept text, finite numbers and coordinates')
+  end
+ end
+ vars[key]=value
+ s.ucm_pvar_edits=s.ucm_pvar_edits or {}
+ s.ucm_pvar_edits[key]={key=key,value=value,remove=n=='clearpvar'}
+ if n=='setpvar' then return args[2] end
+ return defined and 1 or 0
+end
+
+local calendar={}
+do
+    calendar.calendar_queries = { getgameticks=true, getgamehour=true, getgameday=true, getgamemonth=true,
+        getgameyear=true, getisday=true, getisnight=true, getminutesuntilday=true, getminutesuntilnight=true }
+    function calendar.round_ticks(n)
+        local whole = math.floor(n)
+        if n - whole == 0.5 then return whole + whole % 2 end
+        return math.floor(n + 0.5)
+    end
+    function calendar.calendar(raw)
+        local hour_length=476.25
+        local ticks=raw-210+hour_length*(8+16*360*10)
+        local elapsed=math.floor(ticks/hour_length)
+        local hour=elapsed%16
+        local daylight=hour>=4 and hour<12
+        local remaining=(((daylight and 12 or 4)-hour)%16)*hour_length-ticks%hour_length
+        return ticks,hour,math.floor(elapsed/16),daylight,math.floor(calendar.round_ticks(remaining)/60)
+    end
+    function calendar.calendar_name(names, value, label)
+        if value >= 0 and value < #names then return names[math.floor(value) + 1] end
+        -- Retail returns an empty string for an out-of-range index.
+        return ""
+    end
+    calendar.months = { "Morningthaw", "Solclaim", "Seedsow", "Leafdawning", "Verdantine", "Thistledown",
+        "HarvestGain", "Leafcull", "Frostfell", "Snowreap", "Coldeve", "Wintersebb" }
+    calendar.hours = { "Darktide", "Darktide-and-Half", "Foredawn", "Foredawn-and-Half", "Dawnsong",
+        "Dawnsong-and-Half", "Morntide", "Morntide-and-Half", "Midsong", "Midsong-and-Half", "Warmtide",
+        "Warmtide-and-Half", "Evensong", "Evensong-and-Half", "Gloaming", "Gloaming-and-Half" }
+end
+local motion_bits={forward=1,backward=2,turnright=4,turnleft=8,straferight=16,strafeleft=32,walk=64}
+local function retail_motion(name,key,state,s)
+ local data=s.retail_motion
+ if type(data)~='table' then return 0 end
+ if name=='clearmotion' then data.wanted=0;s.retail_motion_changed=true;return 1 end
+ local bit=type(key)=='string' and motion_bits[string.lower(key)]
+ if not bit then return 0 end
+ local wanted=math.floor(data.wanted/bit)%2
+ local active=math.floor(data.active/bit)%2
+ if name=='getmotion' then return wanted==1 and (active==1 and 2 or 1) or -active end
+ if type(state)~='number' then return 0 end
+ data.wanted=data.wanted+((state==0 and 0 or 1)-wanted)*bit;s.retail_motion_changed=true
+ return 1
+end
+
 meta_expression=function(e,s)
+ if e.op=='sequence' then
+  local value
+  for _,statement in ipairs(e.statements) do value=meta_expression(statement,s) end
+  return value
+ end
  local op=e.op
  if op=='literal' then return e.value end
+ if op=='index' then
+  local value=meta_expression(e.left,s)
+  if type(value)=='table' and value.vt_dict then
+   if e.range then error('Dictionary ranges are unsupported') end
+   local key=meta_expression(e.start,s)
+   if type(key)~='string' then error('Dictionary keys must be strings') end
+   local item=value.entries[key]
+   if item==nil then return 0 end
+   return item
+  end
+  local text=type(value)=='string'
+  if not text and not (type(value)=='table' and value.vt_list) then error('Value cannot be indexed') end
+  local length=0
+  if text then
+   for _,code in utf8.codes(value) do length=length+(code>65535 and 2 or 1) end
+  else length=#value.items end
+  local function bound(node,fallback)
+   if not node then return fallback end
+   local i=meta_expression(node,s)
+   if type(i)~='number' then error('Expected a numeric index') end
+   i=math.modf(i)
+   if i<0 then i=i+length end
+   if not (i>=0 and i<=length) then error('Index outside collection') end
+   return i
+  end
+  local first=bound(e.start,0)
+  if not e.range and first==length then error('Index outside collection') end
+  local stop=e.range and bound(e['end'],length) or first+1
+  if not text and not e.range then return value.items[first+1] end
+  local result={}
+  if text then
+   local i=0
+   for _,code in utf8.codes(value) do
+    local next_i=i+(code>65535 and 2 or 1)
+    if i>=stop then break end
+    if next_i>first and stop>first then
+     result[#result+1]=utf8.char((i<first or next_i>stop) and 65533 or code)
+    end
+    i=next_i
+   end
+   return table.concat(result)
+  end
+  for i=first+1,stop do result[#result+1]=value.items[i] end
+  return list_value(result)
+ end
  if op=='monster_var' then
   local t=s.monster or {};local n=e.name
   if n=='name' then return t.name or '' elseif n=='typeid' then return t.wcid or 0
@@ -581,6 +1091,23 @@ meta_expression=function(e,s)
    local text=table.concat(chars)
    local number=tonumber(text);return number and number==number and math.abs(number)<math.huge and number or 0
   end
+  if n=='hexstr' or n=='sqrt' or n=='sin' or n=='cos' or n=='tan' or n=='acos' or n=='asin' or n=='atan' or n=='atan2' then
+   local value=args[1]
+   if type(value)=='boolean' then value=value and 1 or 0 end
+   if type(value)~='number' then error(n..' requires a number') end
+   if n=='hexstr' then
+    local integer=math.modf(value)
+    if not (integer>=-2147483648 and integer<=2147483647) then integer=-2147483648 end
+    return string.format('0x%X',integer%4294967296)
+   end
+   if n=='atan2' then
+    local x=args[2]
+    if type(x)=='boolean' then x=x and 1 or 0 end
+    if type(x)~='number' then error('atan2 requires a numeric x coordinate') end
+    return math.atan(value,x)
+   end
+   return math[n](value)
+  end
   if n=='floor' or n=='ceiling' or n=='round' or n=='abs' or n=='randint' then
    local value=type(args[1])=='boolean' and (args[1] and 1 or 0) or args[1]
    if type(value)~='number' or value~=value or math.abs(value)==math.huge then error(n..' requires a finite number') end
@@ -596,12 +1123,80 @@ meta_expression=function(e,s)
    if value>upper then error('randint minimum exceeds maximum') end
    return value==upper and value or math.random(value,upper-1)
   end
+  if n=='listfromrange' then
+   local low,high=args[1],args[2]
+   if type(low)~='number' or type(high)~='number' or low~=low or high~=high or math.min(low,high)<-2147483648 or math.max(low,high)>2147483647 then error('Invalid range bounds') end
+   low,high=math.modf(low),math.modf(high)
+   if high-low>=1024 then error('Meta list exceeds 1024 items') end
+   local items={};for i=low,high do items[#items+1]=i end
+   return list_value(items)
+  end
+  if n=='listgetitem' and type(args[1])=='table' and args[1].vt_dict then return game_globals.dictionary('dictgetitem',args) end
   if n=='listcreate' then return list_value(args) end
   if n:sub(1,4)=='list' then
    local values=check_list(args[1]);local count=#values
    local function index(v,insert)
     if type(v)~='number' or v%1~=0 or v<0 or v>=count+(insert and 1 or 0) then error('Meta list index out of range') end
     return v+1
+   end
+   if n=='listsort' then
+    local sorted={}
+    for i=1,count do sorted[i]=values[i] end
+    if args[2]==nil or args[2]=='' then
+     table.sort(sorted,function(a,b)
+      if type(a)=='boolean' and type(b)=='boolean' then return b and not a end
+      return a<b
+     end)
+    else
+     if type(args[2])~='string' then error('listsort requires an expression string') end
+     local compiled=ucmcommand('/ucm mexec '..args[2])
+     if compiled.op~='expression' then error('Invalid listsort comparator') end
+     table.sort(sorted,function(a,b)
+      meta.sort_comparisons=(meta.sort_comparisons or 0)+1
+      if meta.sort_comparisons>32768 then error('List comparison limit exceeded') end
+      meta_vars['1'],meta_vars['2']=a,b
+      local result=meta_expression(compiled.expression,s)
+      if type(result)=='boolean' then result=result and 1 or 0
+      elseif type(result)=='string' then
+       if not result:match('^%s*[+-]?%d+%s*$') then error('Invalid listsort comparator result') end
+       result=tonumber(result)
+      end
+      if type(result)~='number' then error('Invalid listsort comparator result') end
+      local lower=math.floor(result)
+      local fraction=result-lower
+      if fraction>.5 or (fraction==.5 and lower%2~=0) then lower=lower+1 end
+      if not (lower>=-2147483648 and lower<=2147483647) then error('Invalid listsort comparator result') end
+      return lower<0
+     end)
+    end
+    return list_value(sorted)
+   end
+   if n=='listfilter' or n=='listmap' or n=='listreduce' then
+    if type(args[2])~='string' then error(n..' requires an expression string') end
+    local compiled=ucmcommand('/ucm mexec '..args[2])
+    if compiled.op~='expression' then error('Invalid list expression') end
+    local scopes=meta.iteration_scopes or {}
+    meta.iteration_scopes=scopes
+    meta.iteration_count=meta.iteration_count or 0
+    if #scopes>=16 or meta.iteration_count+count>2048 then error('Nested list expression exceeds iteration limits') end
+    meta.iteration_count=meta.iteration_count+count
+    local saved={meta_vars['0'],meta_vars['1'],meta_vars['2']}
+    scopes[#scopes+1]=saved
+    local output,source={},{}
+    local reduced=0
+    for i=1,count do source[i]=values[i] end
+    for i=1,count do
+     meta_vars['0'],meta_vars['1']=i-1,source[i]
+     if n=='listreduce' then meta_vars['2']=reduced end
+     local value=meta_expression(compiled.expression,s)
+     if n=='listreduce' then reduced=value
+     elseif n=='listmap' then output[#output+1]=value
+     elseif truth(value) then output[#output+1]=source[i] end
+     meta_vars['0'],meta_vars['1'],meta_vars['2']=saved[1],saved[2],saved[3]
+    end
+    scopes[#scopes]=nil
+    if n=='listreduce' then return reduced end
+    return list_value(output)
    end
    if n=='listcount' then return count end
    if n=='listgetitem' then return values[index(args[2])] end
@@ -614,13 +1209,114 @@ meta_expression=function(e,s)
    end
    if n=='listremoveat' then table.remove(values,index(args[2]));return args[1] end
    local found=-1
-   for i,v in ipairs(values) do if v==args[2] then found=i-1;if n~='listlastindexof' then break end end end
+   for i,v in ipairs(values) do if v==args[2] or (type(v)=='table' and v.vt_object and type(args[2])=='table' and args[2].vt_object and v.id==args[2].id) then found=i-1;if n~='listlastindexof' then break end end end
    if n=='listcontains' then return found>=0 and 1 or 0 end
    if n=='listindexof' or n=='listlastindexof' then return found end
    if n=='listremove' then if found>=0 then table.remove(values,found+1) end;return args[1] end
    error('Unsupported list operation: '..n)
   end
+  if n=='ifthen' then
+   if type(args[2])~='string' or (#args==3 and type(args[3])~='string') then error('ifthen branches must be expression strings') end
+   local branch
+   if truth(args[1]) then branch=args[2] else branch=args[3] end
+   if branch==nil then return 0 end
+   meta.if_depth=(meta.if_depth or 0)+1
+   if meta.if_depth>16 then error('ifthen exceeds 16 nested expression branches') end
+   local compiled=ucmcommand('/ucm mexec '..branch)
+   if compiled.op~='expression' then error('Unsupported ifthen branch') end
+   local value=meta_expression(compiled.expression,s)
+   meta.if_depth=meta.if_depth-1
+   return value
+  end
+  if n=='echo' then
+   local color=args[2]
+   if type(color)~='number' or color~=color or math.abs(color)>2147483647 then error('echo requires a numeric chat color') end
+   local lower=math.floor(color)
+   if color-lower>.5 or (color-lower==.5 and lower%2~=0) then lower=lower+1 end
+   meta.echoes=meta.echoes or {}
+   if #meta.echoes>=64 then return 0 end
+   meta.echoes[#meta.echoes+1]={text=tostring(args[1]),color=lower}
+   return 1
+  end
+  if n=='chatbox' then
+   if type(args[1])~='string' then error('chatbox requires text') end
+   local failure=meta_command(ucmcommand(args[1]),s)
+   if failure then error(failure) end
+   return args[1]
+  end
+  if n=='uiviewexists' or n=='uiviewvisible' then
+   local v=views.find(args[1]);return v and (n=='uiviewexists' or v.visible) and 1 or 0
+  end
+  if n=='uigetcontrol' then return views.control(views.find(args[1]),args[2]) and {meta_view=args[1],meta_control=args[2]} or 0 end
+  if n=='uisetlabel' or n=='uisetvisible' then
+   local ref=args[1];if type(ref)~='table' or not ref.meta_view then return 0 end
+   local c=views.control(views.find(ref.meta_view),ref.meta_control)
+   if n=='uisetlabel' then return views.edit(c,'label',args[2]) end
+   return type(args[2])=='number' and views.edit(c,'visible',args[2]>=1) or 0
+  end
+  if n=='vitae' then return s.vitae_penalty or 0 end
+  if n=='getspellexpiration' or n=='getspellexpirationbyname' or n=='getcooldownexpiration' then
+   local needle=args[1]
+   local byname=n=='getspellexpirationbyname'
+   if byname then
+    if type(needle)~='string' then error('Expected a spell name') end
+    needle=string.lower(needle)
+   else
+    if type(needle)~='number' then error('Expected a numeric spell or cooldown ID') end
+    needle=math.modf(needle)
+   end
+   if not s.meta_enchantments then s.meta_enchantments=metalandscape('enchantments',0).rows or {} end
+   for _,e in ipairs(s.meta_enchantments) do
+    if byname and not e.name then return -1 end
+    if (byname and string.findplain(string.lower(e.name),needle)) or
+       (n=='getspellexpiration' and e.id==needle) or
+       (n=='getcooldownexpiration' and e.cooldown and e.id%4096==needle) then
+     return e.remaining<0 and n~='getcooldownexpiration' and 1.7976931348623157e308 or e.remaining
+    end
+   end
+   return 0
+  end
+        if calendar.calendar_queries[n] then
+            local raw = s.portal_year_ticks
+            if raw == nil then error("Server game clock unavailable") end
+            local ticks,hour,day,daylight,minutes=calendar.calendar(raw)
+            if n == "getgameticks" then return ticks end
+            if n == "getgamehour" then return hour end
+            if n == "getgameday" then return day % 30 + 1 end
+            if n == "getgamemonth" then return math.floor(day / 30) % 12 end
+            if n == "getgameyear" then return math.floor(day / 360) end
+            if n == "getisday" then return daylight and 1 or 0 end
+            if n == "getisnight" then return daylight and 0 or 1 end
+            if (n == "getminutesuntilday") == daylight then return 0 end
+            return minutes
+        end
+  if n=='getgamehourname' or n=='getgamemonthname' then
+   if type(args[1])~='number' then error('Expected a numeric calendar index') end
+   return calendar.calendar_name(n=='getgamehourname' and calendar.hours or calendar.months,args[1],n)
+  end
+  if n=='getcombatstate' then return ({[1]='Peace',[2]='Melee',[4]='Missile',[8]='Magic'})[s.combat_mode] or tostring(s.combat_mode or 0) end
+  if n=='getunixtime' then return s.meta_unix_time or s.unix_time end
   if n=='getworldname' then return s.world_name or '' end
+  if n=='clearnextlogin' then s.next_login_index=-1;return 1 end
+  if n=='getcharacterindex' or n=='setnextlogin' then
+   local names=s.character_names or {}
+   local selector=tostring(args[1] or '')
+   local current=string.lower(s.character_name or (s.char_strings or {})['1'] or '')
+   local offset=n=='setnextlogin' and tonumber(selector,10)
+   if offset and (offset < -2147483648 or offset > 2147483647 or offset~=tonumber(selector)) then offset=nil end
+   local needle=string.lower(selector)
+   if offset or (needle=='' and n=='getcharacterindex') then needle=current end
+   local index=-1
+   if needle~='' then
+    for i,name in ipairs(names) do
+     if (offset and string.lower(name)==needle) or (not offset and string.findplain(string.lower(name),needle)) then index=i-1;break end
+    end
+   end
+   if n=='getcharacterindex' then return index end
+   if offset and index>=0 then index=(index+offset)%#names end
+   s.next_login_index=index
+   return index>=0 and 1 or 0
+  end
   if n:sub(1,9)=='getfellow' then
    local f=s.fellowship or {};local members=f.members or {};local active=f.valid==true
    local leader=active and f.leader==s.player
@@ -635,6 +1331,22 @@ meta_expression=function(e,s)
    if n=='getfellowshipcanrecruit' then return active and #members<9 and (leader or f.open) and 1 or 0 end
    if n=='getfellownames' or n=='getfellowids' then local values={};if active then for _,m in ipairs(members) do values[#values+1]=n=='getfellownames' and m.name or m.id end end;table.sort(values);return list_value(values) end
   end
+  if n=='isportaling' then return s.portal_space and 1 or 0 end
+  if n=='setmotion' or n=='getmotion' or n=='clearmotion' then return retail_motion(n,args[1],args[2],s) end
+  if n=='getbusystate' then return s.inventory_busy_state or 0 end
+  if n=='getregexmatch' then
+   -- Missing VT variables evaluate to zero. A profile can test one in a guard
+   -- while the expression evaluator still visits the regex on the other side.
+   if args[1]==0 or args[2]==0 then return false end
+   if type(args[1])~='string' or type(args[2])~='string' then error('getregexmatch requires text and pattern strings') end
+   local matched=tryregexmatchtext(args[1],args[2])
+   if matched==nil then error('Invalid regex or regex work limit reached') end
+   return matched
+  end
+  if n=='iscasting' then return s.is_casting and 1 or 0 end
+  if n:sub(1,4)=='dict' then return game_globals.dictionary(n,args) end
+  if n=='getgvar' or n=='testgvar' or n=='setgvar' or n=='cleargvar' or n=='touchgvar' or n=='clearallgvars' then return game_globals.eval(n,args,s) end
+  if n=='getpvar' or n=='testpvar' or n=='setpvar' or n=='clearpvar' or n=='touchpvar' then return pvar_expression(n,args,s) end
   if n=='getvar' then if meta_vars[key]==nil then return 0 end;return meta_vars[key] end
   if n=='testvar' then return meta_vars[key]~=nil end
   if n=='clearallvars' then meta_vars={};return true end
@@ -658,10 +1370,74 @@ meta_expression=function(e,s)
    local format=tostring(args[2]);local digits=tonumber(format:sub(2));if format:sub(1,1)~='F' or not digits or digits<0 or digits>9 then error('Only F0 through F9 numeric formatting is supported') end
    return string.format('%.'..digits..'f',args[1])
   end
+  local function index_objects()
+   if object_snapshot==s then return end
+   object_snapshot=s;object_rows={};meta.landscape_queries={}
+   for _,rows in ipairs({s.inventory or {},s.route_objects or {},s.targets or {},s.corpses or {}}) do
+    for _,v in ipairs(rows) do if v.id and not object_rows[v.id] then object_rows[v.id]=v end end
+   end
+   for id,ref in pairs(object_refs) do if id~=s.player and not object_rows[id] then object_refs[id]=nil end end
+  end
+  local function landscape(op,key)
+   if type(key)~='number' or key~=key or key<0 or key>4294967295 then return {} end
+   key=math.floor(key);index_objects()
+   local cache=meta.landscape_queries;local query=op..':'..key
+   if cache[query] then return cache[query] end
+   local rows=metalandscape(op,key).rows or {}
+   for _,v in ipairs(rows) do
+    if not object_rows[v.id] then object_rows[v.id]=v end
+    v.landscape=true
+   end
+   cache[query]=rows
+   return rows
+  end
   local function object(id)
+   if type(id)=='table' and id.vt_object and id.by_id and id.id~=s.player then
+    local row=metalandscape('object_id',id.id)
+    if not row.id then return nil end
+    index_objects()
+    return object_rows[id.id] or row
+   end
+   local from_landscape=type(id)=='table' and id.landscape
    if type(id)=='table' then if not id.vt_object then return nil end;id=id.id end
    if id==s.player then return {id=id,name=(s.char_strings or {})['1'] or '',object_class=24,cell=s.position.cell,x=s.position.x,y=s.position.y,z=s.position.z} end
-   for _,list in ipairs({s.inventory or {},s.route_objects or {},s.targets or {},s.corpses or {}}) do for _,o in ipairs(list) do if o.id==id then return o end end end
+   index_objects();return object_rows[id] or (from_landscape and landscape('id',id)[1])
+  end
+  if n=='wobjectgetintprop' or n=='wobjectgetdoubleprop' or n=='wobjectgetboolprop' or n=='wobjectgetstringprop' then
+   local ref,id=args[1],args[2]
+   if type(ref)~='table' or not ref.vt_object then error('Expected a world object') end
+   if type(id)~='number' or id~=id then error('Expected a numeric property ID') end
+   local rounded=math.floor(id)
+   if id-rounded>.5 or (id-rounded==.5 and rounded%2~=0) then rounded=rounded+1 end
+   if rounded< -2147483648 or rounded>2147483647 then error('Property ID exceeds 32-bit range') end
+   local prop=string.format('%.0f',rounded)
+   local value
+   if ref.id==s.player then
+    local field=({wobjectgetintprop='char_ints',wobjectgetdoubleprop='char_doubles',wobjectgetboolprop='char_bools',wobjectgetstringprop='char_strings'})[n]
+    value=(s[field] or {})[prop]
+   end
+   if value==nil then
+    local row=object(ref)
+    local field=({wobjectgetintprop='int_properties',wobjectgetdoubleprop='float_properties',wobjectgetboolprop='bool_properties',wobjectgetstringprop='string_properties'})[n]
+    if ref.id~=s.player and not (row and (row[field] or {})[prop]~=nil) then
+     local properties=metalandscape('properties',ref.id)
+     value=(properties[field] or {})[prop]
+    end
+    if row and value==nil then
+     value=(row[field] or {})[prop]
+     if value==nil and n=='wobjectgetstringprop' and rounded==1 then value=row.name end
+     if value==nil and n=='wobjectgetintprop' and rounded==218103808 then value=row.wcid or (ref.id==s.player and 1) end
+    end
+   end
+   if n=='wobjectgetboolprop' then return (value==true or (tonumber(value) or 0)~=0) and 1 or 0 end
+   return value or (n=='wobjectgetstringprop' and '' or 0)
+  end
+  if n=='wobjectgethealth' or n=='wobjectgethealthvalue' or n=='wobjectgetstaminavalue' or n=='wobjectgetmanavalue' then
+   local ref=args[1]
+   if type(ref)~='table' or not ref.vt_object then return -1 end
+   local vitals=metalandscape('vitals',ref.id)
+   local field=({wobjectgethealth='fraction',wobjectgethealthvalue='health',wobjectgetstaminavalue='stamina',wobjectgetmanavalue='mana'})[n]
+   return vitals[field] or -1
   end
   if n=='getcharintprop' or n=='getcharquadprop' or n=='getchardoubleprop' or n=='getcharboolprop' or n=='getcharstringprop' then
    local id=args[1];if type(id)~='number' or id~=id or id< -2147483648 or id>2147483647 then error('Character property requires a numeric 32-bit ID') end
@@ -669,6 +1445,15 @@ meta_expression=function(e,s)
    local field=({getcharintprop='char_ints',getcharquadprop='char_quads',getchardoubleprop='char_doubles',getcharboolprop='char_bools',getcharstringprop='char_strings'})[n]
    local values=s[field]
    return (values or {})[string.format('%.0f',id)] or 0
+  end
+  if n=='getcharattribute_base' or n=='getcharattribute_buffed' then
+   local id=args[1]
+   if type(id)~='number' or id~=id then error('Expected a numeric attribute ID') end
+   local lower=math.floor(id)
+   if id-lower>.5 or (id-lower==.5 and lower%2~=0) then lower=lower+1 end
+   if lower<1 or lower>6 then error('Attribute ID must be between 1 and 6') end
+   local values=n=='getcharattribute_base' and s.attribute_base or s.attribute_current
+   return (values or {})[lower] or 0
   end
   if n:sub(1,13)=='getcharskill_' then
    if type(args[1])~='number' then error('Skill query requires a numeric skill ID') end
@@ -680,20 +1465,108 @@ meta_expression=function(e,s)
    return math.max(1,vital and s[(n=='getcharvital_base' and 'base_' or n=='getcharvital_buffedmax' and 'max_' or '')..vital] or 1)
   end
   local function object_ref(o)
-   if object_snapshot~=s then
-    object_snapshot=s;local present={[s.player or 0]=true}
-    for _,list in ipairs({s.inventory or {},s.route_objects or {},s.targets or {},s.corpses or {}}) do for _,v in ipairs(list) do present[v.id]=true end end
-    for id in pairs(object_refs) do if not present[id] then object_refs[id]=nil end end
-   end
+   index_objects()
    if not o then return 0 end
-   object_refs[o.id]=object_refs[o.id] or {vt_object=true,id=o.id};return object_refs[o.id]
+   object_refs[o.id]=object_refs[o.id] or {vt_object=true,id=o.id};if o.landscape then object_refs[o.id].landscape=true end;return object_refs[o.id]
+  end
+  if n=='getcharburden' then return s.burden_percent or 0 end
+  if n=='getplayerlandblock' then return math.floor((s.position.cell%4294967296)/65536)*65536 end
+  if n=='getequippedweapontype' then
+   local other=''
+   for _,item in ipairs(s.inventory or {}) do
+    if item.equipped then
+     if item.slots==4194304 then return 'Missile' end
+     if item.slots==16777216 then return 'Wand' end
+     if item.slots==1048576 then return 'Melee' end
+     other='None'
+    end
+   end
+   return other
   end
   if n=='getplayerlandcell' then return s.position.cell end
+  if n=='getheading' or n=='getheadingto' then
+   local ref=args[1]
+   if s.portal_space or type(ref)~='table' or not ref.vt_object then return 0 end
+   return metalandscape(n=='getheading' and 'heading' or 'heading_to',ref.id).value
+  end
+  if n=='wobjectgetopencontainer' then
+   local id=s.container or 0
+   return id~=0 and object_ref(object(id) or {id=id}) or 0
+  end
+  if n=='wobjectisvalid' then
+   local ref=args[1]
+   return type(ref)=='table' and ref.vt_object and metalandscape('physics',ref.id).valid and 1 or 0
+  end
+  if n=='wobjectfindbyid' then
+   local id=args[1]
+   if type(id)~='number' or id~=id then error('Expected numeric object ID') end
+   local rounded=math.floor(id)
+   if id-rounded>.5 or (id-rounded==.5 and rounded%2~=0) then rounded=rounded+1 end
+   if rounded< -2147483648 or rounded>2147483647 then error('Object ID exceeds signed 32-bit range') end
+   local row=metalandscape('object_id',rounded%4294967296)
+   if not row.id then return 0 end
+   local ref=object_ref(row)
+   ref.by_id=true
+   return ref
+  end
+  if n=='wobjectfindallbycontainer' then
+   local id=args[1]
+   if type(id)=='table' and id.vt_object then id=id.id
+   elseif type(id)=='number' and id==id then
+    local rounded=math.floor(id)
+    if id-rounded>.5 or (id-rounded==.5 and rounded%2~=0) then rounded=rounded+1 end
+    if rounded< -2147483648 or rounded>2147483647 then error('Container ID exceeds signed 32-bit range') end
+    id=rounded%4294967296
+   else error('Expected an object or numeric container ID') end
+   local items={}
+   for _,child in ipairs(metalandscape('container',id).ids) do
+    local ref=object_ref({id=child})
+    ref.by_id=true
+    items[#items+1]=ref
+   end
+   return list_value(items)
+  end
+  if n=='wobjecthasdata' or n=='wobjectrequestdata' or n=='wobjectlastidtime' then
+   local ref=args[1]
+   if type(ref)~='table' or not ref.vt_object then return 0 end
+   local state=metalandscape('appraisal',ref.id)
+   if n=='wobjecthasdata' then return state.identified and 1 or 0 end
+   if n=='wobjectlastidtime' then
+    if not state.received or not s.meta_unix_time then return 0 end
+    return math.max(0,math.floor(s.meta_unix_time)-math.floor(math.max(0,s.time-state.received)))
+   end
+   if not state.exists then return 0 end
+   for _,command in ipairs(meta.queue) do
+    if command.op=='identify' and command.item_id==ref.id then return 1 end
+   end
+   meta.queue[#meta.queue+1]={op='identify',item_id=ref.id}
+   return 1
+  end
+  if n=='wobjectgetid' then
+   local ref=args[1]
+   if type(ref)~='table' or not ref.vt_object then return 0 end
+   return ref.id>=2147483648 and ref.id-4294967296 or ref.id
+  end
   if n=='wobjectgetselection' then return object_ref(object(s.selected)) end
   if n=='wobjectgetplayer' then return object_ref(object(s.player)) end
   if n=='wobjectgetobjectclass' or n=='wobjectgettemplatetype' then
    local o=object(args[1]);if not o then error('World object is unavailable') end
    return o[n=='wobjectgetobjectclass' and 'object_class' or 'wcid'] or 0
+  end
+  if n=='wobjectfindallinventorybytemplatetype' then
+   local template=args[1]
+   if type(template)~='number' or template~=template then error('Expected numeric template type') end
+   local rounded=math.floor(template)
+   if template-rounded>.5 or (template-rounded==.5 and rounded%2~=0) then rounded=rounded+1 end
+   if rounded< -2147483648 or rounded>2147483647 then error('Template type exceeds signed 32-bit range') end
+   local matches={}
+   for _,item in ipairs(s.inventory or {}) do
+    if item.wcid==rounded and item.id and metalandscape('physics',item.id).valid then
+     if #matches>=1024 then error('Meta list exceeds 1024 items') end
+     matches[#matches+1]=object_ref(item)
+    end
+   end
+   return list_value(matches)
   end
   if n=='wobjectfindininventorybytemplatetype' then
    for _,o in ipairs(s.inventory or {}) do if o.wcid==args[1] then return object_ref(o) end end;return 0
@@ -702,6 +1575,43 @@ meta_expression=function(e,s)
    if not object(args[1]) then return 0 end
    meta.queue[#meta.queue+1]={op='select',item_id=object(args[1]).id};return 1
   end
+  if n=='vtgetmetastate' then return meta.name end
+  if n=='vtsetmetastate' then
+   if type(args[1])~='string' then error('Expected a meta state name') end
+   meta_state(args[1],s)
+   return 1
+  end
+  if n=='delayexec' then
+   local delay,text=args[1],args[2]
+   if type(delay)~='number' or not (math.abs(delay)<math.huge) or type(text)~='string' then error('Expected delay in milliseconds and expression text') end
+   if #timers>=1024 then error('Too many delayed expressions') end
+   local entry={due=s.time+delay/1000,id=timers.next_id,text=text}
+   timers.next_id=timers.next_id+1
+   local i=#timers+1
+   while i>1 and timers[i-1].due>entry.due do i=i-1 end
+   table.insert(timers,i,entry)
+   return entry.id
+  end
+  if n=='clearexec' then
+   if type(args[1])~='number' then error('Expected delayed expression ID') end
+   local id=math.modf(args[1])
+   for i,timer in ipairs(timers) do
+    if timer.id==id then table.remove(timers,i);return 1 end
+   end
+   return 0
+  end
+  if n=='vtgetsetting' then return ucmreadoption(args[1],meta_active_profile,meta.options) end
+  if n=='vtsetsetting' then
+   local name,val=args[1],args[2]
+   if type(name)~='string' or (type(val)~='string' and type(val)~='number' and type(val)~='boolean') then return 0 end
+   if type(val)=='boolean' then val=val and 1 or 0 end
+   local num=tonumber(val)
+   local text=num and ucmoptionvalue(name,num) or (type(val)=='string' and ucmtextoptionvalue(name,val))
+   if not text then return 0 end
+   meta_command(ucmcommand('/acueucm opt set '..name..' '..text),s)
+   return 1
+  end
+  if n=='testquestflag' or n=='isrefreshingquests' or string.sub(n,1,8)=='getquest' then return questlookup(n,args[1],s.meta_unix_time or 0) end
   if n=='actiontryequipanywand' or n=='actiontrycastbyid' or n=='actiontrycastbyidontarget' or n=='getcancastspell_hunt' or n=='getcancastspell_buff' then
    local p=meta_active_profile;local spell
    local function setting(k,fallback) local v=meta.options[k];if v==nil then v=p[k] end;if v==nil then return fallback end;return v end
@@ -729,7 +1639,42 @@ meta_expression=function(e,s)
    if n=='actiontryequipanywand' then return 1 end
    meta.queue[#meta.queue+1]={op='cast',spell=spell.id,target_id=n=='actiontrycastbyid' and s.player or object(args[2]).id};return 1
   end
+  if n=='getitemcountininventorybyname' or n=='getitemcountininventorybynamerx' or n=='getinventorycountbytemplatetype' then
+   local template=n=='getinventorycountbytemplatetype'
+   local regex=n=='getitemcountininventorybynamerx'
+   local query=args[1]
+   if type(query)~=(template and 'number' or 'string') then error('Invalid inventory count argument') end
+   if regex then query='(?i)'..query end
+   local folded=not template and not regex and string.lower(query)
+   local total=0
+   for _,item in ipairs(s.inventory or {}) do
+    local matches=template and item.wcid==query or regex and literal_pattern(item.name or '',query) or folded and string.lower(item.name or '')==folded
+    if matches then total=total+((item.max_stack or 0)>1 and math.max(1,item.count or 1) or 1) end
+   end
+   return total
+  end
   if n=='wobjectfindininventorybyname' then for _,o in ipairs(s.inventory or {}) do if string.lower(o.name)==string.lower(key) then return object_ref(o) end end;return 0 end
+  if n=='wobjectfindalllandscapebynamerx' then
+   if type(args[1])~='string' then error('Landscape name regex must be a string') end
+   local items={}
+   for _,id in ipairs(metalandscape('names',0,args[1]).ids) do
+    local ref=object_ref({id=id})
+    ref.by_id=true
+    items[#items+1]=ref
+   end
+   return list_value(items)
+  end
+  if n=='wobjectfindallinventorybynamerx' then
+   if type(args[1])~='string' then error('Inventory name regex must be a string') end
+   local matches={}
+   for _,item in ipairs(s.inventory or {}) do
+    if literal_pattern(item.name or '',args[1]) then
+     if #matches>=1024 then error('Meta list exceeds 1024 items') end
+     matches[#matches+1]=object_ref(item)
+    end
+   end
+   return list_value(matches)
+  end
   if n=='wobjectfindininventorybynamerx' then
    if type(args[1])~='string' then error('Inventory name regex must be a string') end
    for _,o in ipairs(s.inventory or {}) do if literal_pattern(o.name or '',args[1]) then return object_ref(o) end end;return 0
@@ -739,13 +1684,32 @@ meta_expression=function(e,s)
     if s.time>=(monster_blacklist[o.id] or 0) and (not best or o.distance<best.distance) then best=o end
    end;return object_ref(best)
   end
-  if n=='wobjectfindnearestdoor' or n=='wobjectfindnearestbyobjectclass' or n=='wobjectfindnearestbynameandobjectclass' then
+  if n=='wobjectfindnearestbyobjectclass' then return object_ref(landscape('nearest_class',args[1])[1]) end
+  if n=='wobjectfindnearestdoor' or n=='wobjectfindnearestbynameandobjectclass' then
    local cls=n=='wobjectfindnearestdoor' and 26 or args[1];local best
    if type(cls)~='number' or (n=='wobjectfindnearestbynameandobjectclass' and type(args[2])~='string') then error('World lookup requires a numeric class and string pattern') end
    for _,list in ipairs({s.route_objects or {},s.targets or {},s.corpses or {}}) do for _,o in ipairs(list) do
     if o.id~=s.player and o.object_class==cls and (n~='wobjectfindnearestbynameandobjectclass' or literal_pattern(o.name or '',args[2])) and (not best or o.distance<best.distance) then best=o end
    end end
    return object_ref(best)
+  end
+  if n=='wobjectfindallinventory' or n=='wobjectfindallbyobjectclass' or n=='wobjectfindalllandscapebyobjectclass' then
+   local items,seen={},{}
+   local function collect(rows)
+    for _,v in ipairs(rows or {}) do
+     if v.id and not seen[v.id] and (n=='wobjectfindallinventory' or v.object_class==args[1]) then
+      if #items>=1024 then error('Meta list exceeds 1024 items') end
+      seen[v.id]=true;items[#items+1]=object_ref(v)
+     end
+    end
+   end
+   if n~='wobjectfindalllandscapebyobjectclass' then collect(s.inventory) end
+   if n~='wobjectfindallinventory' then collect(landscape('class',args[1])) end
+   return list_value(items)
+  end
+  if n=='wobjectfindnearestbytemplatetype' then return object_ref(landscape('nearest_wcid',args[1])[1]) end
+  if n=='wobjectgettemplatetype' then
+   local o=object(args[1]);return o and (o.wcid or (o.id==s.player and 1 or 0)) or 0
   end
   if n=='wobjectgetname' then local o=object(args[1]);return o and o.name or '' end
   if n=='wobjectgetisdooropen' then local o=object(args[1]);return o and o.door_open or false end
@@ -783,12 +1747,37 @@ meta_expression=function(e,s)
  local a=meta_expression(e.left,s)
  if op=='not' then return not truth(a) end
  if op=='negative' then return -a end
+ if s.ub_expression_engine then
+  if op=='&&' then
+   if not truth(a) then return 0 end
+   local right=meta_expression(e.right,s)
+   if truth(right) then return right end
+   return 0
+  elseif op=='||' then
+   if truth(a) then return a end
+   return meta_expression(e.right,s)
+  end
+ end
  -- VT evaluates both operands, including function side effects.
  local b=meta_expression(e.right,s)
  if op==';' then return a end
  if type(a)=='boolean' then a=a and 1 or 0 end
  if type(b)=='boolean' then b=b and 1 or 0 end
- if type(a)~=type(b) then error('Meta operator requires operands of the same type') end
+ if (op=='==' or op=='!=') and ((type(a)=='table' and a.vt_object and b==0) or (type(b)=='table' and b.vt_object and a==0)) then
+  return op=='!=' and 1 or 0
+ end
+ if op=='+' and type(a)=='string' and type(b)=='number' then b=vt_string(b) end
+ if s.ub_expression_engine and type(a)=='string' then
+  if (op=='==' or op=='!=') and type(b)=='number' then b=vt_string(b) end
+  if op=='<' or op=='>' or op=='<=' or op=='>=' then error('Invalid comparison of non number types') end
+ end
+ if type(a)~=type(b) then
+  if (op=='==' or op=='!=') and ((type(a)=='number' and type(b)=='string') or (type(a)=='string' and type(b)=='number')) then
+   return op=='!=' and 1 or 0
+  end
+  error('Meta operator requires operands of the same type')
+ end
+ if type(a)=='table' and a.vt_object and b.vt_object and (op=='==' or op=='!=') then return ((a.id==b.id)==(op=='==')) and 1 or 0 end
  if type(a)=='table' then error('Meta operators do not accept internal objects; use object queries') end
  if type(a)=='string' then
   if op=='&&' or op=='||' or op=='^' then error('Meta logical operators require numbers') end
@@ -802,11 +1791,33 @@ meta_expression=function(e,s)
  elseif op=='<' then return a<b and 1 or 0 elseif op=='>' then return a>b and 1 or 0
  elseif op=='<=' then return a<=b and 1 or 0 elseif op=='>=' then return a>=b and 1 or 0
  elseif op=='+' then return a+b elseif op=='-' then return a-b elseif op=='*' then return a*b
- elseif op=='^' then return math.tointeger(math.modf(a)) ~ math.tointeger(math.modf(b))
+ elseif op=='^' or op=='&' or op=='|' or op=='<<' or op=='>>' then
+  local function int32(x)
+   if type(x)~='number' then error('Bitwise operand must be numeric') end
+   local low=math.floor(x)
+   if x-low>.5 or (x-low==.5 and low%2~=0) then low=low+1 end
+   if not (low>=-2147483648 and low<=2147483647) then error('Bitwise operand outside Int32') end
+   return low
+  end
+  local left,right=int32(a),int32(b)
+  if op=='&' then return left & right elseif op=='|' then return left | right
+  elseif op=='^' then return left ~ right end
+  local shift=right & 31
+  if op=='>>' then return math.floor(left / 2^shift) end
+  return ((left << shift)+2147483648)%4294967296-2147483648
  elseif op=='/' or op=='%' then
   if b==0 then error('Meta division by zero') end
   if op=='/' then return a/b end
-  a=math.modf(a);b=math.modf(b);if b==0 then error('Meta division by zero') end;return math.fmod(a,b)
+  -- Classic VT casts both operands to Int32. The retail UB expression engine retains their fractions.
+  if not s.ub_expression_engine then
+   local function classic_int(x)
+    if x< -2147483648 or x>=2147483648 then return -2147483648 end
+    return math.modf(x)
+   end
+   a,b=classic_int(a),classic_int(b)
+   if b==0 then error('Meta division by zero') end
+  end
+  return math.fmod(a,b)
  end
  error('Unsupported expression operator: '..op)
 end
@@ -929,9 +1940,12 @@ local function meta_action(a,s,p)
  elseif t==7 then meta_expression(a.expression,s)
  elseif t==8 then return meta_command(ucmcommand(tostring(meta_expression(a.expression,s))),s)
  elseif t==9 then meta.watchdog={state=q.s,radius=q.r,seconds=q.t,next=s.time+q.t/10,samples={}}
+ elseif t==13 then return views.create(a.view)
+ elseif t==14 then views.remove(a.view_name)
+ elseif t==15 then views.list={};views.dirty=true
  elseif t==10 then meta.watchdog=nil
  elseif t==11 then
-  local defaults={auto_craft=false,auto_fellowship=false,craft_health_kits=0,craft_health_food=0,craft_stamina_kits=0,craft_stamina_food=0,craft_mana_kits=0,craft_mana_food=0,combat='off',buffing=true,navigation=false,looting=false,autostack=false,meta_enabled=true,idle_peace=false,open_doors=false,stop_on_death=false,autocram=false,nav_priority=false,radius=30,approach_range=60,waypoint_radius=.8,refresh_seconds=300,height=2,mana_threshold=45,health_threshold=65,stamina_threshold=50,door_range=2,
+  local defaults={auto_craft=false,auto_fellowship=false,craft_health_kits=0,craft_health_food=0,craft_stamina_kits=0,craft_stamina_food=0,craft_mana_kits=0,craft_mana_food=0,combat='off',buffing=true,navigation=false,looting=false,autostack=false,meta_enabled=true,idle_peace=false,open_doors=false,stop_on_death=false,autocram=false,nav_priority=false,radius=30,approach_range=60,waypoint_radius=.8,waypoint_far_radius=239999760,refresh_seconds=300,height=2,mana_threshold=45,health_threshold=65,stamina_threshold=50,projectile_awareness=true,projectile_radius=.4,projectile_step=.7,projectile_checks=500,door_range=2,door_id_range=20,
    item_mana=true,item_mana_threshold=20,read_unknown_scrolls=false,buff_skill_margin=p.skill_margin or 30,skill_margin=30,
    loot_fellow_corpses=false,loot_all_corpses=false,auto_attack_power=false,use_recklessness=false,idle_buff_topoff=false,idle_buff_seconds=1200,
    idle_health_threshold=0,idle_stamina_threshold=0,idle_mana_threshold=0,loot_range=15,loot_priority=false,loot_only_rare=false,salvage_combine=false,follow_corners=false,target_lock=true,
@@ -939,7 +1953,7 @@ local function meta_action(a,s,p)
    helper_health_range=74.5,helper_stamina_range=74.5,helper_mana_range=40,ring_range=5,ring_min_targets=4,debuff_refresh=5,debuff_fallback=false,debuff_selection=2,
    split_peas=true,component_critical=4,component_normal=20,component_idle=20,fast_cast_buffs=true,cast_jiggle=false,jump_out_wand=false,switch_debuff_wand=true,
    summon_pets=false,pet_range_mode=0,pet_range=5,pet_min_targets=1,refill_summons=false,summon_refill_charges=5,fill_mana_stones=false,mana_tank_minimum=1000,
-   protection_profile=2,bane_profile=2,protection_custom='ALL',bane_custom='ALL',target_select=1,target_angle_range=5,minimum_range=0,monster_attempts=4,monster_blacklist_seconds=120,corpse_attempts=30,corpse_blacklist_seconds=200,use_arcs=1,arc_range=5,debuff_each_first=1}
+   protection_profile=2,bane_profile=2,protection_custom='ALL',bane_custom='ALL',target_select=1,target_angle_range=5,minimum_range=0,monster_attempts=4,monster_blacklist_seconds=120,corpse_loot_item_max_attempts=20,corpse_attempts=30,corpse_blacklist_seconds=200,use_arcs=1,arc_range=5,debuff_each_first=1}
   local v=meta.options[a.key];if v==nil then v=p[a.key] end;if v==nil then v=defaults[a.key] end
   if a.key=='combat' then v=v~='off' end
   meta_vars[q.v]=a.boolean and (v and 1 or 0) or v/a.scale
@@ -1029,7 +2043,7 @@ local function meta_tick(s,p)
    recovery_pending=nil;buff_item_pending=nil;mana_refill_pending=nil;helper_pending=nil;random_helper_at=0;debuff_pending=nil;debuff_scan=nil;pea_pending=nil;pet_pending=nil;dispel_pending=nil;buff_plan=nil;last_cast=nil
    until_time={};retries={};item_attempts={}
   end
-  if not first and p.vt_loaded_kind=='met' then meta={name='Default',fired={},stack={},options=meta.options,queue={},profile_revision=p.vt_revision,route_revision=0};meta_vars={};meta_state('Default',s) end
+  if not first and p.vt_loaded_kind=='met' then views.list={};views.dirty=true;meta={name='Default',fired={},stack={},options=meta.options,queue={},profile_revision=p.vt_revision,route_revision=0};meta_vars={};meta_state('Default',s) end
   if not first and (p.vt_loaded_kind=='nav' or p.vt_loaded_kind=='met') then
    point=1;route_direction=1;route_pending=nil;route_join_pending=true;route_join_scan=nil;meta.route=nil;meta.route_changed=false
    route_trail={};route_returning=false;route_walking=false;route_shortcut=nil
@@ -1060,13 +2074,13 @@ local function meta_tick(s,p)
    meta.stack[#meta.stack+1]=meta.name;meta_state(w.state,s);return
   end
  end
- local before=meta.name
+ local fired=meta.fired
  for i,r in ipairs(p.vt_meta) do
   if r.state==meta.name and not meta.fired[i] and meta_condition(r.condition,s,meta_profile(s,p)) then
-   meta.fired[i]=true;local e=meta_actions(r.action,s,p);if e then return e end
+   fired[i]=true;local e=meta_actions(r.action,s,p);if e then return e end
    -- State changes, including a transition to the same state, rearm on the next tick.
-   if meta.awaiting_load or meta.name~=before or not meta.fired[i] then break end
   end
+  if meta.awaiting_load or meta.fired~=fired then break end
  end
 end
 local function fellowship_done(s,q)
@@ -1129,7 +2143,8 @@ local function meta_work(s,p)
    local current
    for _,v in ipairs(s.inventory or {}) do if v.id==q.id then current=v;break end end
    -- A capped inventory snapshot cannot prove that a missing source was given.
-   given=(not current and #(s.inventory or {})<1024) or (current and (current.count or 1)<q.count)
+   local complete=s.inventory and (s.inventory_truncated==false or (s.inventory_truncated==nil and #s.inventory<1024))
+   given=(not current and complete and q.count==1) or (current and (current.count or 1)==q.count-1)
    if (s.inventory_failure_serial or 0)>q.failure_serial and s.inventory_failure_item==q.id then
     return failed('Meta give failed; check recipient, range and item requirements')
    end
@@ -1151,16 +2166,37 @@ local function meta_work(s,p)
  if s.busy or s.ready==false or s.jumping then return result(nil,'Waiting to run meta command') end
  local c=meta.queue[1]
  local function immediate(intent) table.remove(meta.queue,1);return intent end
+ if c.op=='add_assist_item' then return immediate({action=c.op,name=c.name,type=c.type}) end
+ if c.op=='add_buff_item' then return immediate({action='add_buff_item',name=c.name,spell=c.spell}) end
+ if c.op=='add_equippable' then return immediate({action='add_equippable',selector=c.selector}) end
+ if c.op=='login_queue' then return immediate({action='login_queue',edit=c.edit,line=c.line}) end
+ if c.op=='void_rares_trainer' then return immediate({action='void_rares_trainer',enabled=c.enabled}) end
+ if c.op=='retail_quest_tracker' or c.op=='client_quit' then return immediate({action=c.op,enabled=c.enabled}) end
  if c.op=='load' then meta.loading=true;meta.profile_load=c;return immediate({action='profile_load',profile=c.profile,kind=c.kind,status='Loading '..c.profile}) end
  if c.op=='recall' then meta.pending={serial=s.action_serial or 0,teleport=s.teleport_sequence or 0,deadline=s.time+60,portal=true};return immediate({action='recall',destination=c.destination,status='Recalling to '..c.destination}) end
- if c.op=='say' then return immediate({action='say',text=c.text,channel=c.channel,status='Meta chat'}) end
+ if c.op=='tap_w' then return immediate({action='tap_w',status='Meta W key tap'}) end
+ if c.op=='allegiance_chat' then return immediate({action='allegiance_chat',text=c.text,status='Meta allegiance chat'}) end
+ if c.op=='say' then return immediate({action='say',text=c.text,channel=c.channel,recipient=c.recipient,reply=c.reply,status='Meta chat'}) end
  if c.op=='plugin' then return immediate({action='plugin_command',text=c.text,status='Meta plugin command'}) end
  if c.op=='attack_bar' then meta.options.power_percent=c.power*100;return immediate({action='attack_bar',power=c.power,status='Attack power updated'}) end
  if c.op=='combat_mode' then return immediate({action='combat_mode',mode=c.mode,status='Changing combat mode'}) end
  if c.op=='equip' or c.op=='identify' then return immediate({action=c.op,item=c.item_id,status='Meta: '..c.op}) end
+ if c.op=='cast_named' then
+  local needle=c.name:match('^([+-]?%d+)') or ''
+  local id=tonumber(needle) or 0
+  if not (c.name==needle or c.name:sub(#needle+1,#needle+1)==' ') or id>2147483647 or id< -2147483648 then id=0 end
+  if id==0 then id=metalandscape('cast_spell',c.partial and 1 or 0,c.name).id or 0 end
+  if id<=0 then return failed('Spell was not found: '..c.name) end
+  local target
+  if c.target then
+   target=metalandscape('cast_target',c.partial and 1 or 0,c.target).id
+   if not target then return failed('Spell target was not found: '..c.target) end
+  end
+  c={op='cast',spell=id,target_id=target,magcast=true}
+ end
  if c.op=='cast' then
   meta.pending={kind='cast',id=c.spell,target=c.target_id,started=s.time,serial=s.action_serial or 0,teleport=s.teleport_sequence or 0,deadline=s.time+30}
-  return immediate({action='cast',spell=c.spell,target=c.target_id,status='Meta spell cast'})
+  return immediate({action='cast',spell=c.spell,target=c.target_id or (c.magcast and 0 or nil),status='Meta spell cast'})
  end
  if c.op=='logout' then return immediate({action='logout',status='Meta logout'}) end
  if c.op=='jump' then return immediate({action='jump',charge=c.charge,forward=c.forward or 0,strafe=c.strafe or 0,walk_jump=c.walk_jump,heading=c.heading,current_heading=c.current_heading~=false,status='Meta jump'}) end
@@ -1184,12 +2220,43 @@ local function meta_work(s,p)
   for _,o in ipairs(list or {}) do if (id and o.id==id) or (not id and string.lower(o.name or '')==name) then return o end end
   if partial and c.prefix and not id then for _,o in ipairs(list or {}) do if string.lower(o.name or ''):contains(name) then return o end end end
  end
+ if c.op=='vendor_offer_named' or c.op=='vendor_checkout' then
+  if not s.vendor or s.vendor==0 then return failed('Named sale requires an open vendor') end
+  if c.op=='vendor_checkout' then return immediate({action=c.op,vendor=s.vendor}) end
+  local needle=string.lower(c.name)
+  local partial
+  for _,item in ipairs(s.inventory or {}) do
+   local name=string.lower(item.name or '')
+   if name==needle then partial=item;break end
+   if c.partial and not partial and string.findplain(name,needle) then partial=item end
+  end
+  if not partial then return failed('Vendor offer item unavailable: '..c.name) end
+  return immediate({action=c.op,vendor=s.vendor,item=partial.id,expected_name=partial.name,expected_wcid=partial.wcid,expected_count=partial.count or 1})
+ end
+ if c.op=='loot_named' then
+  -- Mag-Tools performs an exact pass before the optional substring pass, and
+  -- searches only the already-open container's direct contents.
+  local item=(s.container or 0)~=0 and find(s.contents,c.item,nil,true)
+  if not item then return immediate(result(nil,'No matching item in the open container')) end
+  return immediate({action='loot',item=item.id,amount=item.count or 1,meta_loot_container=s.container,
+                    status='Looting '..item.name})
+ end
+ if c.op=='drop_named' then
+  local item=find(s.inventory,c.item,nil,true)
+  if not item then return immediate(result(nil,'No matching inventory item to drop')) end
+  return immediate({action='drop_named',item=item.id,expected_name=item.name,expected_wcid=item.wcid,
+                    expected_count=item.count or 1,status='Dropping '..item.name})
+ end
  if c.op=='use_selected' then c.item_id=meta.selected or s.selected end
  if c.op=='select' and c.item_id==s.player then meta.selected=s.player;return immediate({action='select',target=s.player,status='Selected self'}) end
  local item,action
  for _,partial in ipairs({false,true}) do
   if c.scope~='world' then item=find(s.inventory,c.item,c.item_id,partial);if item then action='use_item';break end end
   if c.scope~='inventory' then item=find(s.route_objects,c.item,c.item_id,partial) or find(s.targets,c.item,c.item_id,partial) or find(s.corpses,c.item,c.item_id,partial);if item then action='use_world';break end end
+ end
+ if not item and c.op=='use' and c.item_id and not c.target_id and not c.target and c.scope~='inventory' and (s.container or 0)~=0 then
+  item=find(s.contents,nil,c.item_id,false)
+  if item then action='use_item' end
  end
  if not item then return failed('Meta item or object is unavailable: '..(c.item or tostring(c.item_id))) end
  if c.op=='select' then meta.selected=item.id;return immediate({action='select',target=item.id,status='Selected '..item.name}) end
@@ -1628,7 +2695,7 @@ local function tick(s,p)
   local invalid=state;state='Default';current={};entered=s.time
   if activity_ready('meta') then return failed('Unknown activity state: '..invalid..'; using base settings') end
  end
- local function option(k,default) if k=='navigation' and navigation_paused then return false end;if current[k]~=nil then return current[k] end;if p[k]~=nil then return p[k] end;return default end
+ local function option(k,default) if k=='navigation' and (navigation_paused or s.companion_portal_navigation_hold) then return false end;if current[k]~=nil then return current[k] end;if p[k]~=nil then return p[k] end;return default end
  -- ACE creates a corpse only after the death animation. Do not start retracing
  -- a combat excursion in that gap. Only the host's confirmed combat death can
  -- arm this wait; disappearing, ignored or out-of-sight targets cannot.
@@ -1673,8 +2740,11 @@ local function tick(s,p)
  for _,e in ipairs(s.combat_events or {}) do if e.serial>combat_serial then
   combat_serial=e.serial
   if present[e.target] then
-   if e.unhittable then monster_blacklist[e.target]=s.time+option('monster_blacklist_seconds',120);monster_failures[e.target]=nil
+   if e.missile_rejected_distance then
+    local h=spell_health[e.target];h.rejected_distance=e.missile_rejected_distance;h.recheck_range=(e.time or s.time)+10
+   elseif e.unhittable then monster_blacklist[e.target]=s.time+option('monster_blacklist_seconds',120);monster_failures[e.target]=nil
    elseif e.hit then
+    spell_health[e.target].rejected_distance=nil
     monster_failures[e.target]=nil;ghost_attempts[e.target]=nil;ghost_hp[e.target]={time=s.time}
     if e.spell and (e.damage or 0)>0 then
      local h=spell_health[e.target];h.damage=e.damage
@@ -1713,13 +2783,41 @@ local function tick(s,p)
  -- Imported VT ApproachDistance=0 retains its stationary attack-radius mode.
  local acquisition=option('approach_range',60)
  if acquisition<=0 then acquisition=option('radius',30) end
+ local route=p.route or {}
+ local on_route=option('navigation',false) and #route>0 and (route[point] or p.loop_route or p.reverse_route)
+ local combat_setting=option('combat','off')
+ if combat_setting~='off' and not option('manual_combat',false) then combat_setting='auto' end
+ local function attack_range(rule,mode)
+  if (rule.range or 0)>0 then return rule.range end
+  return mode=='melee' and option('melee_range',2) or option('radius',30)
+ end
+ local approach_candidate
+ local function eligible(t,rule)
+  if not monster_attacks(rule,p) then return false end
+  local mode=rule.weapon==0 and 'magic' or rule.combat or combat_setting
+  local h=spell_health[t.id]
+  if not on_route and (mode=='auto' or mode=='missile') and h and h.rejected_distance and s.time<h.recheck_range
+   and t.distance>=h.rejected_distance-.25 then return false end
+  if not on_route and t.distance>attack_range(rule,'missile') then
+   if mode=='missile' then return false end
+   if mode=='auto' then
+    -- Resolve automatic weapon choice after reachable targets and corpse work.
+    if not approach_candidate or rule.priority>approach_candidate.rule.priority
+     or (rule.priority==approach_candidate.rule.priority and nearer(t,approach_candidate.target)) then
+     approach_candidate={target=t,rule=rule}
+    end
+    return false
+   end
+  end
+  return true
+ end
  local ring_count=0;local target_candidates={};local nearby_monsters=false
  for _,t in ipairs(s.targets or {}) do
   if t.distance<=acquisition and t.line_of_sight~=false and (t.health_fraction or 1)>0 then nearby_monsters=true;break end
  end
  for _,t in ipairs(s.targets or {}) do if not monster_blacklist[t.id] and t.line_of_sight~=false and t.distance>=option('minimum_range',0) and t.distance<=acquisition and not contains(p.ignore_monsters,t.name) then
   local rule=monster_rule(t,p)
-  local attacks=monster_attacks(rule,p)
+  local attacks=eligible(t,rule)
   if attacks and ring_enabled(rule) and t.distance<option('ring_range',5) then ring_count=ring_count+1 end
   local rank=rule.priority or 0
   if attacks then target_candidates[#target_candidates+1]={target=t,rule=rule,rank=rank} end
@@ -1728,7 +2826,7 @@ local function tick(s,p)
  if not target and s.nearest~=0 and s.targets==nil then
   local candidate={id=s.nearest,name='',distance=s.distance or 0,resists={}}
   local rule=monster_rule(candidate,p)
-  if monster_attacks(rule,p) then target=candidate;target_rule=rule end
+  if eligible(candidate,rule) then target=candidate;target_rule=rule end
  end
  targeting_status=string.format('Search: %.0f m. %s',acquisition,target and string.format('%s: %.1f m.',target.name or 'Target',target.distance) or 'No visible eligible monsters.')
  if not option('approach',true) then targeting_status=targeting_status..' Pursuit is off; only attacks within range.' end
@@ -1876,7 +2974,7 @@ local function tick(s,p)
   for _,door in ipairs(s.route_objects or {}) do
    if door.object_class==26 then
     if door.door_open then door_attempts[door.id]=nil;until_time['door'..door.id]=nil
-    elseif door.distance<=option('door_range',2) then
+    elseif door.distance<=option('door_range',2) and (door.door_identified~=false or door.distance<=option('door_id_range',20)) then
      local x,y=world(door);local along=((x-px)*dx+(y-py)*dy)/length
      if along>=0 and along<=1 and (x-px-along*dx)^2+(y-py-along*dy)^2<2.25 then
       local attempt=door_attempts[door.id]
@@ -1928,10 +3026,25 @@ local function tick(s,p)
    end
   end
  end
+ local function nav_distance(v)
+  local x,y=world(s.position);local tx,ty=world(v)
+  return math.sqrt((x-tx)^2+(y-ty)^2)
+ end
+ local function beyond_nav_range(v)
+  return nav_distance(v)>option('waypoint_far_radius',239999760)
+ end
  local function navigate()
  if meta.pending then return end
  if not activity_ready('navigation') then return end
  if option('navigation',false) then
+  if option('open_doors',true) and s.unidentified_door and s.unidentified_door_distance<=option('door_id_range',20) then
+   local key='doorid'..s.unidentified_door
+   if s.time>=(until_time[key] or 0) then
+    until_time[key]=s.time+5
+    return {action='identify',item=s.unidentified_door,status='Inspecting nearby door'}
+   end
+   return {status='Waiting for nearby door appraisal',continue_work=true}
+  end
   -- VT's timed pause stops route movement, not the higher-priority combat and
   -- recharge rules. It has no server acknowledgement to monopolize the loop.
   if route_pending and route_pending.kind=='pause' then
@@ -1944,15 +3057,13 @@ local function tick(s,p)
   if route_pending then return end
   local idle=idle_stance();if idle then return idle end
   if (p.follow_name or '')~='' or (p.follow_id or 0)~=0 then
-   local follow
-   for _,o in ipairs(s.route_objects or {}) do
-    if ((p.follow_name or '')~='' and o.name==p.follow_name) or ((p.follow_name or '')=='' and o.id==p.follow_id) then follow=o;break end
-   end
+   local follow=find_follow_target(s.route_objects,p)
    if not follow then return result(nil,'Waiting for follow target to enter range') end
    -- Being close through a wall is not the same as reaching the next footstep.
    if (not option('follow_corners',false) or #follow_path<=1) and follow.distance<=option('follow_distance',3) then return result(nil,'Following '..follow.name) end
    local aim=option('follow_corners',false) and follow_path[1] or follow
    aim=aim or follow
+   if beyond_nav_range(aim) then return result(nil,'Follow target beyond navigation range') end
    local door=route_door(aim);if door then return door end
    return {action='move',cell=aim.cell,x=aim.x,y=aim.y,z=aim.z,arrival_radius=option('follow_corners',false) and .15 or nil,status='Following '..follow.name}
   end
@@ -2044,8 +3155,12 @@ local function tick(s,p)
    else return result(nil,'Route complete') end
   end
   local v=route[point];local kind=route_kind(v)
-  if distance(s.position,v)<=option('waypoint_radius',.8) then route_blocks=0 end
-  if (not v.legacy or v.walk_first) and distance(s.position,v)>option('waypoint_radius',.8) then
+  -- Retail action-only waypoints use a pending-action sentinel and have no spatial gate.
+  local spatial=not v.legacy or v.walk_first
+  local remaining=v.legacy and nav_distance(v) or distance(s.position,v)
+  if spatial and beyond_nav_range(v) then return result(nil,'Waypoint beyond navigation range') end
+  if remaining<=option('waypoint_radius',.8) then route_blocks=0 end
+  if spatial and remaining>option('waypoint_radius',.8) then
    local door=route_door(v);if door then return door end
    return {action='move',cell=v.cell,x=v.x,y=v.y,z=v.z,arrival_radius=option('waypoint_radius',.8),coordinate_route=v.legacy,status='Waypoint '..point..' / '..#route}
   end
@@ -2618,8 +3733,7 @@ local function tick(s,p)
  else other_job=nil end
  local craft=craft_work(s,p,'normal');if craft then return craft end
  local fellow=fellowship_work(s,p);if fellow then return fellow end
- local combat=activity_ready('combat') and option('combat','off') or 'off'
- if combat~='off' and not option('manual_combat',false) then combat='auto' end
+ local combat=activity_ready('combat') and combat_setting or 'off'
  activity='pets'
  if option('summon_pets',false) then
   for _,v in ipairs(inventory) do
@@ -2692,6 +3806,11 @@ local function tick(s,p)
   local receipt=action_receipt(s,'use',corpse_pending.serial,corpse_pending.started,corpse_pending.id)
   if s.container==corpse_pending.id then item_attempts['corpse'..corpse_pending.id]=0;corpse_pending=nil
   elseif s.time<corpse_pending.deadline and not (receipt and (receipt.error or 0)~=0) then return loot_progress('Approaching / waiting for corpse to open')
+  elseif receipt and receipt.error==0x1d then
+   local key='corpse'..corpse_pending.id
+   item_attempts[key]=math.max(0,(item_attempts[key] or 1)-1)
+   corpses[corpse_pending.id]=s.time+.75
+   corpse_pending=nil
   else
    local key='corpse'..corpse_pending.id;local blacklisted=(item_attempts[key] or 0)>=option('corpse_attempts',30)
    corpses[corpse_pending.id]=s.time+(blacklisted and option('corpse_blacklist_seconds',200) or 10)
@@ -2702,42 +3821,64 @@ local function tick(s,p)
  -- A corpse can close/disappear with its final transfer. Confirm ownership
  -- independently of the UI container, before moving on or applying loot jobs.
    if loot_pending then
-    local present=false;for _,v in ipairs(s.contents or {}) do if s.container==loot_pending.container and v.id==loot_pending.id and v.count>=loot_pending.count then present=true end end
+    local source;for _,v in ipairs(s.contents or {}) do if s.container==loot_pending.container and v.id==loot_pending.id then source=v;break end end
+    local present=source and source.count>=loot_pending.count
     local owned,received_exact=0,false
     for _,v in ipairs(inventory) do
      if v.wcid==loot_pending.wcid then owned=owned+(v.count or 1) end
-     if v.id==loot_pending.id and (v.count or 1)>=loot_pending.amount then received_exact=true end
+     if v.id==loot_pending.id and v.wcid==loot_pending.wcid and (v.count or 1)>=loot_pending.amount then received_exact=true end
     end
+    local key='pickup'..loot_pending.id
     if not received_exact and (present or owned<loot_pending.expected) then
-     if s.time<loot_pending.expires then return loot_progress('Waiting for loot transfer') end
-     -- A timeout does not prove full packs or lost ownership. Release this
-     -- corpse so combat/recovery continue; retry it later without flooding Use.
-     return failed('Loot transfer unconfirmed; leaving items untouched')
+     local rejected=(s.inventory_failure_serial or 0)>loot_pending.failure_serial and s.inventory_failure_item==loot_pending.id
+     -- ACE often sends TooBusy separately, followed by SaveFailed(item, 0).
+     -- Recheck ownership during the retry interval, then re-evaluate the rule and amount.
+     if rejected then loot_pending.rejection=s.inventory_failure_error or 0 end
+     if not loot_pending.retry_at then
+      if not rejected and s.time<loot_pending.expires then return loot_progress('Waiting for loot transfer') end
+      loot_pending.retry_at=s.time+.75
+     end
+     if s.time<loot_pending.retry_at then return loot_progress('Waiting to retry loot pickup') end
+     local same=source and source.count==loot_pending.count and source.wcid==loot_pending.wcid
+     -- A late split can still succeed on the same GUID. Reopen and read fresh
+     -- contents before requesting another partial stack without a rejection.
+     local refresh=not same or (loot_pending.amount<loot_pending.count and not loot_pending.rejection)
+     local defer=(item_attempts[key] or 0)>=3 or (loot_item_attempts.items[loot_pending.id] or 0)>=option('corpse_loot_item_max_attempts',20) or (loot_pending.rejection and loot_pending.rejection~=0 and loot_pending.rejection~=0x1d)
+     if defer then until_time[key]=s.time+30;item_attempts[key]=nil end
+     local previous=loot_pending.container
+     loot_pending=nil;loot_scan={}
+     if refresh then
+      corpses[previous]=s.time+(defer and 30 or 1)
+      if s.container==previous then return {action='close_corpse',continue_work=true,status='Loot transfer changed; rechecking corpse later'} end
+     end
+    else
+     item_attempts[key]=nil
+     if loot_pending.rule then
+      confirmed_loot_notice=string.format('Picked up %.0f x %s (rule "%s", %s).',loot_pending.amount,loot_pending.name,loot_pending.rule,loot_pending.after or 'keep')
+      if received_exact then confirmed_loot_item={id=loot_pending.id,wcid=loot_pending.wcid,rule=loot_pending.rule} end
+      loot_pending.rule=nil
+     end
+     if loot_pending.after and loot_pending.after~='keep' then
+      if #loot_jobs>=128 then return failed('Too many pending loot actions; visit a vendor') end
+      local received
+      for _,i in ipairs(inventory) do if i.wcid==loot_pending.wcid and not loot_pending.before[i.id] and (i.count or 1)==loot_pending.amount then
+       if received then return failed('Loot transfer has multiple matching new items; review inventory before continuing') end
+       received=i
+      end end
+      if not received then return failed('Loot was merged or changed; review inventory before applying a destructive rule') end
+      if loot_pending.after=='mana_source' then
+       mana_sources[received.id]={count=loot_pending.amount,wcid=loot_pending.wcid}
+      else loot_jobs[#loot_jobs+1]={id=received.id,count=loot_pending.amount,action=loot_pending.after,wcid=loot_pending.wcid} end
+     end
+     if s.container~=loot_pending.container then
+      corpses[loot_pending.container]=s.time+30
+      if loot_pending.empties then completed_corpse=loot_pending.container end
+     end
+     loot_pending=nil
     end
-    if loot_pending.rule then
-     confirmed_loot_notice=string.format('Picked up %.0f x %s (rule "%s", %s).',loot_pending.amount,loot_pending.name,loot_pending.rule,loot_pending.after or 'keep')
-     loot_pending.rule=nil
-    end
-    if loot_pending.after and loot_pending.after~='keep' then
-     if #loot_jobs>=128 then return failed('Too many pending loot actions; visit a vendor') end
-     local received
-     for _,i in ipairs(inventory) do if i.wcid==loot_pending.wcid and not loot_pending.before[i.id] and (i.count or 1)==loot_pending.amount then
-      if received then return failed('Loot transfer has multiple matching new items; review inventory before continuing') end
-      received=i
-     end end
-     if not received then return failed('Loot was merged or changed; review inventory before applying a destructive rule') end
-     if loot_pending.after=='mana_source' then
-      mana_sources[received.id]={count=loot_pending.amount,wcid=loot_pending.wcid}
-     else loot_jobs[#loot_jobs+1]={id=received.id,count=loot_pending.amount,action=loot_pending.after,wcid=loot_pending.wcid} end
-    end
-    if s.container~=loot_pending.container then
-     corpses[loot_pending.container]=s.time+30
-     if loot_pending.empties then completed_corpse=loot_pending.container end
-    end
-    loot_pending=nil
    end
  local need_mana_source=mana_source_demand(inventory,p,option)>0
- if not loot_full and option('looting',false) and (#(p.loot_rules or {})>0 or option('read_unknown_scrolls',false) or option('fill_mana_stones',false)) then
+ if not loot_full and option('looting',false) and ((p.classic_rule_count or #(p.loot_rules or {}))>0 or option('read_unknown_scrolls',false) or option('fill_mana_stones',false)) then
   if s.container and s.container~=0 then
    -- A player-opened pack/chest must not block combat, recovery or navigation.
    -- Only corpse looting owns the contents of a corpse.
@@ -2751,9 +3892,9 @@ local function tick(s,p)
    corpse_contents_wait=nil
    -- Charge actual work, not all the conditions/spells a rule might examine.
    -- Stable ordering prevents snapshot enumeration changes restarting the scan.
-   local rules=p.loot_rules or {};local contents=s.contents or {}
+   local rules=p.loot_rules or p;local contents=s.contents or {}
    table.sort(contents,function(a,b)return a.id<b.id end)
-   local signature=tostring(s.container)..':'..#contents..':'..#rules..':'..(p.vt_revision or 0)..':'..(p.loot_revision or 0)
+   local signature=(p.classic_profile_id or '')..':'..tostring(s.container)..':'..#contents..':'..(rules==p and (p.classic_rule_count or 0) or #rules)..':'..(p.vt_revision or 0)..':'..(p.loot_revision or 0)
    for _,v in ipairs(contents) do signature=signature..':'..v.id..':'..v.count..':'..tostring(v.identified) end
    if loot_scan.signature~=signature then loot_scan={signature=signature,item=1,rule=1} end
    local owned,owned_names={},{};for _,v in ipairs(inventory) do owned[v.wcid]=(owned[v.wcid] or 0)+(v.count or 1);local name=v.name or '';owned_names[name]=(owned_names[name] or 0)+(v.count or 1) end
@@ -2767,12 +3908,14 @@ local function tick(s,p)
    -- the start of the callback. Unanswered IDs retry at most three times.
    for _,item in ipairs(contents) do if not item.identified and s.time<(until_time['id'..item.id] or 0) then pending_appraisals=pending_appraisals+1 end end
    local function progress()
-    local r=result(nil,'Checking loot rules: item '..loot_scan.item..'/'..#contents..', rule '..loot_scan.rule..'/'..#rules)
+    local r=result(nil,'Checking loot rules: item '..loot_scan.item..'/'..#contents..', rule '..loot_scan.rule..'/'..(rules==p and (p.classic_rule_count or 0) or #rules))
     r.continue_work=true;return r
    end
    while loot_scan.item<=#contents do
     local item=contents[loot_scan.item]
-    local item_rules=rules;local resolved=true
+    local tried=loot_item_attempts.items[item.id] or 0
+    if tried<option('corpse_loot_item_max_attempts',20) then
+    local item_rules=rules;local resolved=true;local matched_rule=false
     -- VT considers learnable unknown scrolls before the user's loot rules.
     -- Carried copies suppress duplicates while a new scroll waits to be read.
     if option('read_unknown_scrolls',false) and item.object_class==42 and item.scroll_can_learn and (item.spell or 0)>0 and not learned[item.spell] and not carried_scrolls[item.spell] then
@@ -2783,9 +3926,10 @@ local function tick(s,p)
       item_rules={{action='keep',name=item.name,name_mode='exact',keep_up_to=p.mana_stone_loot_count,count_by_name=true,label='Mana stone supplies'}};break
      end end
     end
-    while loot_scan.rule<=#item_rules do
-     local rule=item_rules[loot_scan.rule]
+    if s.time<(until_time['pickup'..item.id] or 0) then item_rules={};resolved=false end
+    while loot_scan.rule<=(item_rules==p and (p.classic_rule_count or 0) or #item_rules) do
      if not workavailable() then return progress() end
+     local rule=item_rules==p and classiclootrule(p.classic_profile_id,loot_scan.rule) or item_rules[loot_scan.rule]
      loot_scan.evaluation=loot_scan.evaluation or {}
      local match=rule_match(rule,item,s,loot_scan.evaluation)
      if match=='pending' then return progress() end
@@ -2807,15 +3951,16 @@ local function tick(s,p)
       -- First match wins, including Skip and a satisfied quantity limit.
       local have=rule.count_by_name and (owned_names[item.name] or 0) or (owned[item.wcid] or 0)
       local amount=rule.keep_up_to and rule.keep_up_to>0 and math.min(item.count,math.max(0,rule.keep_up_to-have)) or item.count
+      matched_rule=true;gear_observer.observe(s,item,rule,rules,amount)
       if rule.action~='skip' and amount>0 then
        local before={};for _,v in ipairs(inventory) do before[v.id]=true end
-       loot_scan={};loot_pending={container=s.container,empties=#contents==1 and amount==item.count,before=before,amount=amount,id=item.id,count=item.count,wcid=item.wcid,expected=(owned[item.wcid] or 0)+amount,expires=s.time+10,after=rule.action,name=item.name or 'Item',rule=rule.label or 'Matching rule'}
-       return {action='loot',item=item.id,amount=amount,continue_work=true,status='Looting '..item.name..' ('..(rule.label or 'matching rule')..')'}
+       return request_pickup(s,item,amount,owned,before,rule.action,rule.label or 'Matching rule','Looting '..item.name..' ('..(rule.label or 'matching rule')..')')
       end
       break
      end
      loot_scan.rule=loot_scan.rule+1
     end
+    if resolved and not matched_rule then gear_observer.observe(s,item,nil,rules,0) end
     -- NoLoot/Skip and satisfied KeepUpTo rules are mana-donor candidates in
     -- VT, after normal loot and scroll handling. One junk item per empty stone.
     if resolved and need_mana_source and band(item.icon_effects or (item.int_properties or {})['218103824'],1)~=0
@@ -2831,14 +3976,18 @@ local function tick(s,p)
       end
      elseif mana_source_candidate(item,p,option) then
       local before={};for _,v in ipairs(inventory) do before[v.id]=true end
-      loot_scan={};loot_pending={container=s.container,empties=#contents==1 and item.count==1,before=before,amount=1,id=item.id,count=item.count,wcid=item.wcid,expected=(owned[item.wcid] or 0)+1,expires=s.time+10,after='mana_source'}
-      return {action='loot',item=item.id,amount=1,continue_work=true,status='Looting '..item.name..' to fill an empty mana stone'}
+      return request_pickup(s,item,1,owned,before,'mana_source',nil,'Looting '..item.name..' to fill an empty mana stone')
      end
+    end
     end
     loot_scan.item=loot_scan.item+1;loot_scan.rule=1
    end
    local waiting=loot_scan.waiting;loot_scan={}
    if waiting then return result(nil,'Waiting for loot appraisal') end
+   for _,item in ipairs(contents) do
+    local retry=until_time['pickup'..item.id]
+    if retry and retry>s.time then corpses[s.container]=retry;return {action='close_corpse',continue_work=true,status='Returning later for rejected loot'} end
+   end
    corpses[s.container]=s.time+300;return {action='close_corpse',completed=true,continue_work=true,status='Loot complete'}
   end
  end
@@ -2901,11 +4050,14 @@ local function tick(s,p)
   end end
  end
  if option('salvage_inventory',false) and (not s.container or s.container==0) then
-  local scan=inventory_salvage_scan;local rules=p.loot_rules or {}
-  local revision=tostring(s.inventory_revision)..':'..tostring(s.appraisal_revision)..':'..(p.loot_revision or 0)..':'..(p.vt_revision or 0)
+  local scan=inventory_salvage_scan;local rules=p.loot_rules or p
+  local revision=(p.classic_profile_id or '')..':'..tostring(s.inventory_revision)..':'..tostring(s.appraisal_revision)..':'..(p.loot_revision or 0)..':'..(p.vt_revision or 0)
   if scan.revision~=revision then scan={revision=revision,item=1,rule=1};inventory_salvage_scan=scan end
   if not scan.done then
-  local has_salvage=false;for _,rule in ipairs(rules) do if rule.enabled~=false and rule.action=='salvage' then has_salvage=true;break end end
+  local has_salvage=rules==p and p.classic_has_salvage==true
+  if rules~=p then
+   for _,rule in ipairs(rules) do if rule.enabled~=false and rule.action=='salvage' then has_salvage=true;break end end
+  end
   if not has_salvage then scan.done=true else
   local ordered,present={},{};for _,v in ipairs(inventory) do ordered[#ordered+1]=v;present[v.id]=true end;table.sort(ordered,function(a,b)return a.id<b.id end)
   for id in pairs(inventory_salvage_blocked) do if not present[id] then inventory_salvage_blocked[id]=nil end end
@@ -2917,14 +4069,15 @@ local function tick(s,p)
      if (item_attempts['id'..item.id] or 0)>=3 then inventory_salvage_blocked[item.id]=true
      else return assess(item) end
     elseif not salvage_protected(item) then
-     while scan.rule<=#rules do
+     while scan.rule<=(rules==p and (p.classic_rule_count or 0) or #rules) do
       if not workavailable() then return progress() end
-      scan.evaluation=scan.evaluation or {};local match=rule_match(rules[scan.rule],item,s,scan.evaluation)
+      local rule=rules==p and classiclootrule(p.classic_profile_id,scan.rule) or rules[scan.rule]
+      scan.evaluation=scan.evaluation or {};local match=rule_match(rule,item,s,scan.evaluation)
       if match=='pending' then return progress() end
       scan.evaluation=nil
       if match==nil then inventory_salvage_blocked[item.id]=true;break end
       if match then
-       if rules[scan.rule].action=='salvage' then
+       if rule.action=='salvage' then
         -- Freeze identity and count; execute through the same validated queue
         -- as newly looted salvage, never Sell/Read a pre-existing possession.
         inventory_salvage_blocked[item.id]=true
@@ -2944,7 +4097,7 @@ local function tick(s,p)
   end
   end
  else inventory_salvage_scan={} end
- if not loot_full and option('looting',false) and (#(p.loot_rules or {})>0 or option('read_unknown_scrolls',false) or need_mana_source) then
+ if not loot_full and option('looting',false) and ((p.classic_rule_count or #(p.loot_rules or {}))>0 or option('read_unknown_scrolls',false) or need_mana_source) then
   for _,c in ipairs(s.corpses or {}) do if not c.looted and c.line_of_sight~=false and c.distance<=option('loot_range',15) and s.time>=(corpses[c.id] or 0) then
    if (c.ownership_available or option('loot_only_rare',false)) and not c.identified then return assess(c) end
    local permitted=true
@@ -2971,8 +4124,8 @@ local function tick(s,p)
  -- must wait until all corpses are emptied. Nearby living monsters retain
  -- combat stance even when combat is disabled or loot priority is enabled.
  local idle=idle_stance();if idle then return idle end
- if option('loot_priority',false) then local action=loot();if action then return action end end
- if option('nav_priority',false) then
+ if option('loot_priority',false) or (not target and approach_candidate) then local action=loot();if action then return action end end
+ if option('nav_priority',false) and (on_route or (p.follow_name or '')~='' or (p.follow_id or 0)~=0) then
   -- Keep clear-area looting from being starved by a continuous route, without
   -- implicitly enabling LootPriorityBoost while a combat target is present.
   if not target or combat=='off' then local action=loot();if action then return action end end
@@ -3001,7 +4154,7 @@ local function tick(s,p)
   local candidate={};for k,value in pairs(v) do candidate[k]=value end
   candidate.item=item;candidate.source_kind=kind;best_debuffs[v.category]=candidate
  end
- if target and combat~='off' then
+ if (target or approach_candidate) and combat~='off' then
  for _,v in ipairs(spell_groups.offense) do
   if element(v)~=0 and not v.beneficial and v.category~=636 and v.category~=637 and v.category~=638 then
    local key=tostring(v.category)..':'..tostring(band(v.flags,0x1000))
@@ -3082,6 +4235,18 @@ local function tick(s,p)
   end
  end
  local ammo_minimum=math.max(1,math.min(1000,tonumber(p.craft_ammo_minimum) or 25))
+ local projectile_cache,projectile_count,projectile_blocked={},0,{}
+ local function projectile_ok(target,kind,height)
+  if not projectileclear or not option('projectile_awareness',true) then return true end
+  local key=target.id..':'..kind..':'..height
+  if projectile_cache[key]~=nil then return projectile_cache[key] end
+  if projectile_count>=option('projectile_checks',500) then return false end
+  projectile_count=projectile_count+1
+  local clear=projectileclear(target.id,kind,height,option('projectile_radius',.4),option('projectile_step',.7))
+  if not clear then projectile_blocked[target.id]=true end
+  projectile_cache[key]=clear
+  return clear
+ end
  local function combat_plan(target,target_rule)
   local target_combat=target_rule and target_rule.combat or combat
   local requested=target_rule and target_rule.weapon
@@ -3147,6 +4312,7 @@ local function tick(s,p)
     local is_ring=(v.category>=222 and v.category<=228) or v.category==641
     if e~=0 and not v.beneficial and (not selected_spell or selected_spell==0 or selected_spell==v.id) and trained_skill(s,combat_school_skill[v.school])>=magic_skill then
      local score=v.power*resistance(target,e);if damage_override and damage_override~=0 and e~=damage_override then score=-1 end
+     if not is_ring and score>=0 and not projectile_ok(target,band(v.flags,0x1000)~=0 and 2 or 1,2) then score=-1 end
      if is_ring then if use_ring and score>ring_score then ring=v;ring_score=score end
      elseif streak then if streak_enabled and score>streak_score then streak_spell=v;streak_score=score end
      elseif band(v.flags,0x1000)~=0 then if bolt_fallback and score>arc_score then arc=v;arc_score=score end
@@ -3363,11 +4529,20 @@ local function tick(s,p)
   end
   debuff_scan=nil
  else debuff_scan=nil end
+ local plan
+ if not target and approach_candidate and combat~='off' then
+  local candidate=approach_candidate
+  plan=combat_plan(candidate.target,candidate.rule)
+  if plan.mode=='melee' or plan.mode=='magic' then
+   target=candidate.target;target_rule=candidate.rule
+  end
+ end
  if target and combat~='off' then
-  locked_target=target.id
+  -- A distant automatic loadout being considered for pursuit has no live attack to cancel.
+  if not plan then locked_target=target.id end
   if not target.identified and not target.appraisal_recent and s.targets and s.time>=(until_time['id'..target.id] or 0) then
    until_time['id'..target.id]=s.time+30;return {action='identify',item=target.id,status='Assessing '..target.name,continue_work=true} end
-  local plan=combat_plan(target,target_rule)
+  plan=plan or combat_plan(target,target_rule)
   if plan.craft_ammo and monster_damage_attacks(target_rule or {},p) and activity_ready('crafting') then
    return {action='craft',activity='crafting',phase='ammunition',recipe=plan.craft_ammo.recipe,
     status='Preparing '..plan.craft_ammo.name,continue_work=true}
@@ -3378,6 +4553,9 @@ local function tick(s,p)
   for _,category in ipairs(categories) do
    local spell=best_debuffs[category]
    if not spell then if not option('debuff_fallback',false) then return failed(plan.missing_attack and monster_damage_attacks(target_rule or {},p) and missing_attack_status or 'Required debuff unavailable; check learned spells, components, debuff items and activation requirements') end
+   elseif not on_route and mode=='missile' and spell.source_kind=='proc' and band(spell.item.type,1)~=0
+    and target.distance>option('melee_range',2) then
+    -- A melee proc cannot be applied from this firing position. Use the ranged attack.
    elseif (confirmed[category] or 0)<spell.power then
     local key='debuff'..target.id..':'..category
     if (item_attempts[key] or 0)>=3 then if not option('debuff_fallback',false) then return failed('Debuff resisted or unconfirmed after three attempts') end
@@ -3413,6 +4591,10 @@ local function tick(s,p)
   if not monster_damage_attacks(target_rule or {},p) then return result(nil,'Debuffs active; ordinary attacks disabled for this mob') end
   if not weapon and plan.unassessed then return assess(plan.unassessed) end
   if not weapon and plan.unassessed_ammo then return assess(plan.unassessed_ammo) end
+  if not weapon and plan.missing_attack and projectile_blocked[target.id] then
+   monster_blacklist[target.id]=s.time+1
+   return result(nil,'Projectile trajectory obstructed')
+  end
   if not weapon and plan.missing_attack then return failed(missing_attack_status) end
   if not weapon and plan.blocked_reason then return failed('No eligible combat loadout; '..plan.blocked_reason) end
   if not weapon and s.inventory then return failed('No eligible combat loadout; check weapon requirements, damage type and ammunition') end
@@ -3470,10 +4652,9 @@ local function tick(s,p)
    if not plan.ammo then return failed('No usable ammunition for this weapon') end
    if not plan.ammo.equipped then return equip(plan.ammo) end
   end
-  local range=mode=='melee' and option('melee_range',2) or option('radius',30)
-  if target_rule and (target_rule.range or 0)>0 then range=target_rule.range end
+  local range=attack_range(target_rule,mode)
   if target.distance>range then
-   if target.distance<=option('approach_range',60) and option('approach',true) and target.cell then
+   if (on_route or mode~='missile') and target.distance<=option('approach_range',60) and option('approach',true) and target.cell then
     return {action='move',target=target.id,cell=target.cell,x=target.x,y=target.y,z=target.z,status='Approaching '..(target.name or 'target')}
    end
   elseif mode=='magic' and attack then
@@ -3496,7 +4677,9 @@ local function tick(s,p)
     end
     if option('use_recklessness',false) and trained[50] then power=math.max(.11,math.min(.9,power)) end
    end
-   return {action='attack',target=target.id,mode=mode=='melee' and 2 or 4,power=power,height=option('manual_attack_height',false) and option('height',2) or (target.attack_height or 2),status='Combat: '..mode}
+   local height=option('manual_attack_height',false) and option('height',2) or (target.attack_height or 2)
+   if mode=='missile' and not projectile_ok(target,3,height) then monster_blacklist[target.id]=s.time+1;return result(nil,'Missile trajectory obstructed') end
+   return {action='attack',target=target.id,mode=mode=='melee' and 2 or 4,power=power,height=height,status='Combat: '..mode}
   elseif s.inventory then return failed('No eligible combat equipment or attack spell; review Combat setup') end
  end
  local loot_action=loot();if loot_action then return loot_action end
@@ -3581,7 +4764,7 @@ local function tick(s,p)
   end
  elseif not option('autostack',false) then stack_pending=nil end
  if corpse_spawn_wait and not option('nav_priority',false) and option('navigation',false)
-  and not loot_full and (#(p.loot_rules or {})>0 or option('read_unknown_scrolls',false) or need_mana_source)
+  and not loot_full and ((p.classic_rule_count or #(p.loot_rules or {}))>0 or option('read_unknown_scrolls',false) or need_mana_source)
   and activity_ready('loot') then
   return result(nil,'Waiting for defeated creature\'s corpse')
  end
@@ -3711,10 +4894,18 @@ local function run(s,p)
    return failed(command_error)
   end
  end
+ for i=1,64 do
+  if not timers[1] or timers[1].due>s.time then break end
+  local timer=table.remove(timers,1)
+  local compiled=ucmcommand('/ucm mexec '..timer.text)
+  if compiled.op~='expression' then return failed('Invalid delayed expression') end
+  meta_expression(compiled.expression,s)
+ end
  if p.ucm_command_only then
   local command_intent=meta_work(s,p)
   if command_intent then return command_intent end
   if meta.pending or s.jumping or s.busy or s.ready==false then return result(nil,'Waiting for UCM command completion') end
+  if timers[1] then return result(nil,'Waiting for delayed expression') end
   return result('stop','UCM command completed')
  end
  local request=s.force_buff_request or 0
@@ -3738,13 +4929,10 @@ local function run(s,p)
   return failed(error)
  end
  effective=meta_profile(s,p)
- if navigation_paused then effective.navigation=false end
+ if navigation_paused or s.companion_portal_navigation_hold then effective.navigation=false end
  -- Retain the followed player's observed path even while combat/actions pause walking.
  if effective.follow_corners and effective.navigation then
-  local target
-  for _,o in ipairs(s.route_objects or {}) do
-   if ((effective.follow_name or '')~='' and o.name==effective.follow_name) or ((effective.follow_name or '')=='' and o.id==effective.follow_id) then target=o;break end
-  end
+  local target=find_follow_target(s.route_objects,effective)
   if not target or target.id~=follow_target or follow_teleport~=s.teleport_sequence then follow_path={} end
   follow_target=target and target.id;follow_teleport=s.teleport_sequence
   if target then
@@ -3885,8 +5073,20 @@ local function run(s,p)
 end
 
 return function(s,p)
+ local open_corpse=s.container_is_corpse~=false and (s.container or 0) or 0
+ if loot_item_attempts.corpse~=open_corpse then loot_item_attempts={corpse=open_corpse,items={}} end
+ -- If an expression evaluation failed in the previous callback, unwind its
+ -- temporary iteration bindings before evaluating another meta instruction.
+ for i=#(meta.iteration_scopes or {}),1,-1 do
+  local v=meta.iteration_scopes[i]
+  meta_vars['0'],meta_vars['1'],meta_vars['2']=v[1],v[2],v[3]
+ end
+ meta.iteration_scopes={};meta.iteration_count=0;meta.sort_comparisons=0
+ meta.if_depth=0
+ if p.vt_meta and (meta.profile_revision==nil or meta.profile_revision==(p.vt_revision or 0)) then views.events(s)
+ elseif not p.vt_meta and #views.list>0 then views.list={};views.dirty=true end
  completed_corpse=nil
- confirmed_loot_notice=nil
+ confirmed_loot_notice,confirmed_loot_item=nil,nil
  targeting_status=nil
  activity_time=s.time;activity='meta'
  if p.ucm_resume then
@@ -3938,13 +5138,35 @@ return function(s,p)
   end
  end
  if completed_corpse then intent=intent or result(nil,'Loot complete');intent.completed_corpse=completed_corpse end
+ if s.gear_observations then intent=intent or {};intent.gear_observations=s.gear_observations end
+ if not s.gear_dry_run then gear_observer.container=0 end
+ if confirmed_loot_item then intent=intent or result(nil,'Loot complete');intent.item_info_pickup=confirmed_loot_item end
  if confirmed_loot_notice and p.loot_notify_pickup~=false then intent=intent or result(nil,'Loot complete');intent.loot_notification=confirmed_loot_notice end
  buff_plan=nil -- do not retain the previous full snapshot across callbacks
  catalog_snapshot=nil;catalog_by_id=nil;catalog_supplied=nil;catalog_usable=nil;catalog_groups=nil
- object_snapshot=nil -- references keep IDs; the full world snapshot can be collected
+ meta.landscape_queries=nil
+ object_snapshot,object_rows=nil,nil -- references keep IDs; the full world snapshot can be collected
  -- Expression helpers only need these during a callback. Retaining the profile
  -- kept an entire LootSnob rule tree alive while the host marshalled the next
  -- copy, exhausting the VM heap on the second looting decision.
  meta_active_profile=nil;species_names=nil
- return intent
+ if meta.echoes then
+  intent=intent or {}
+  intent.meta_echoes=meta.echoes
+  meta.echoes=nil
+ end
+ if s.ucm_pvar_edits then
+  intent=intent or result(nil,'Character variables updated')
+  intent.ucm_pvar_rows={}
+  for _,edit in pairs(s.ucm_pvar_edits) do intent.ucm_pvar_rows[#intent.ucm_pvar_rows+1]=edit end
+ end
+ if s.retail_motion_changed then
+  intent=intent or result(nil,'Motion updated');intent.retail_motion=s.retail_motion.wanted
+ end
+ if s.next_login_index~=nil then
+  intent=intent or {}
+  intent.next_login_index=s.next_login_index
+ end
+ game_globals.flush(s)
+ return views.publish(intent)
 end

@@ -103,6 +103,98 @@ bool UACEPluginSubsystem::IsOwnedPluginItem(const FACEWorldObject& Item) const
     return Player && (C->IsOwnedInventoryItem(Item) || Item.WielderId==Player
         || (Item.CurrentWieldedLocation && Item.ParentGuid==Player));
 }
+TSharedPtr<FJsonObject> UACEPluginSubsystem::AddObjectProperties(FJsonObject& J, const FACEWorldObject& Item, const FACEAppraisalInfo* A)
+{
+    auto Ints=MakeShared<FJsonObject>(),Floats=MakeShared<FJsonObject>(),Strings=MakeShared<FJsonObject>();
+    Ints->SetNumberField(TEXT("19"),Item.Value);Ints->SetNumberField(TEXT("5"),Item.Burden);Ints->SetNumberField(TEXT("131"),Item.MaterialType);
+    // VT stores the singular wire name independently from the stack label.
+    Strings->SetStringField(TEXT("1"),Item.Name);
+    Strings->SetStringField(TEXT("184549376"),Item.PluralName);
+    Ints->SetNumberField(TEXT("10"),Item.CurrentWieldedLocation);
+    Ints->SetNumberField(TEXT("91"),Item.MaxStructure);Ints->SetNumberField(TEXT("92"),Item.Structure);
+    Ints->SetNumberField(TEXT("95"),Item.RadarBlipColor);Ints->SetNumberField(TEXT("133"),Item.RadarBehavior);
+    // Public description aliases used by Decal; these are not server property IDs.
+    // VT g6.e stores the packed icon/overlay/underlay indices from PublicWeenieDesc.
+    // Our parser adds the texture DID prefix for rendering. Remove it only for
+    // these aliases (e.g. a level-4 overlay is 27703, not 0x06006C37). Keep all
+    // 24 index bits for custom DATs, and leave the native/rendering IDs intact.
+    auto IconIndex=[](int32 Id){return uint32(Id)&0x00ffffffu;};
+    const TPair<int64,int64> PublicInts[]={{218103808,Item.WeenieClassId},{218103809,IconIndex(Item.IconId)},{218103810,uint32(Item.ContainerId)},{218103811,uint32(Item.Position.CellId)>>16},{218103812,Item.ItemsCapacity},{218103813,Item.ContainersCapacity},{218103814,FMath::Max(1,Item.StackSize)},{218103815,Item.MaxStackSize},{218103816,Item.SpellDID},{218103818,uint32(Item.WielderId)},{218103819,Item.CurrentWieldedLocation},{218103821,Item.ClothingPriority},{218103822,Item.ValidLocations},{218103823,Item.CombatUse},{218103824,Item.UiEffects},{218103825,Item.AmmoType},{218103826,Item.ItemUseable},{218103834,uint32(Item.ItemType)},{218103835,uint32(Item.ObjectDescriptionFlags)},{218103849,IconIndex(Item.IconOverlayId)},{218103850,IconIndex(Item.IconUnderlayId)}};
+    for(const auto& Pair:PublicInts)Ints->SetNumberField(FString::Printf(TEXT("%lld"),Pair.Key),Pair.Value);
+    const TPair<int32,int64> ExtraInts[]={{218103817,Item.PlacementPosition},{218103820,uint32(Item.MonarchGuid)},
+        {218103827,uint32(Item.HouseOwnerId)},{218103828,Item.HookType},
+        {218103832,int32(Item.CreateFlags1)},{218103833,int32(Item.CreateFlags2)},
+        {218103843,uint32(Item.TargetType)},{218103846,Item.PublicPhysicsScript},{218103847,int32(Item.PhysicsDataFlags)},
+        {218103851,uint32(Item.WielderId)},{218103854,uint32(Item.HouseOwnerId)}};
+    for(const auto& Pair:ExtraInts)Ints->SetNumberField(FString::FromInt(Pair.Key),Pair.Value);
+    Floats->SetNumberField(TEXT("167772168"),Item.UseRadius);
+    Floats->SetNumberField(TEXT("280"),Item.CooldownDuration);
+    if(Item.SalvageWorkmanship>=0)Floats->SetNumberField(TEXT("167772169"),Item.SalvageWorkmanship);
+    if(A&&A->bSuccess)
+    {
+        for(const auto& Prop:A->IntProperties)Ints->SetNumberField(FString::FromInt(Prop.Key),Prop.Value);
+        for(const auto& Prop:A->FloatProperties)Floats->SetNumberField(FString::FromInt(Prop.Key),Prop.Value);
+        for(const auto& Prop:A->StringProperties)Strings->SetStringField(FString::FromInt(Prop.Key),Prop.Value.Left(1024));
+        const FString* Description=A->StringProperties.Find(16);
+        if(Description && Description->Len()>1024 && Item.Name.Contains(TEXT("Essence")))
+        {
+            TArray<FString> Lines;
+            Description->ParseIntoArrayLines(Lines,true);
+            FString Breeding;
+            for(const FString& Line:Lines)
+            {
+                if(!Line.StartsWith(TEXT("Sex:")) && !Line.StartsWith(TEXT("Growth:")) && !Line.StartsWith(TEXT("*")))continue;
+                if(Line.Len()+Breeding.Len()+1>4096)continue;
+                if(!Breeding.IsEmpty())Breeding+=TEXT("\n");
+                Breeding+=Line;
+            }
+            if(!Breeding.IsEmpty())J.SetStringField(TEXT("pet_breeding_text"),Breeding);
+        }
+        if(A->bHasWeaponProfile)
+        {
+            Ints->SetNumberField(TEXT("218103839"),A->WeaponTime);Ints->SetNumberField(TEXT("218103840"),A->WeaponSkill);
+            Ints->SetNumberField(TEXT("218103841"),A->DamageType);Ints->SetNumberField(TEXT("218103842"),A->Damage);
+            Floats->SetNumberField(TEXT("167772171"),A->DamageVariance);Floats->SetNumberField(TEXT("167772172"),A->WeaponOffense);
+            Floats->SetNumberField(TEXT("167772173"),A->WeaponMaxVelocity);Floats->SetNumberField(TEXT("167772174"),A->WeaponDamageMod);
+        }
+        Ints->SetNumberField(TEXT("218103838"),A->SpellIds.Num());
+        // Decal order differs from the wire: Slash/Pierce/Bludgeon/Acid/Electric/Fire/Cold.
+        static const int32 ArmorOrder[]={0,1,2,5,7,4,3};
+        for(int Index=0;Index<UE_ARRAY_COUNT(ArmorOrder);++Index)if(A->ArmorResistances.IsValidIndex(ArmorOrder[Index]))
+            Floats->SetNumberField(FString::FromInt(167772160+Index),A->ArmorResistances[ArmorOrder[Index]]);
+        if(A->bHasCreatureHealth)
+        {
+            Ints->SetNumberField(TEXT("226492416"),A->CreatureProfileFlags);
+            Ints->SetNumberField(TEXT("226492417"),A->Health);Ints->SetNumberField(TEXT("226492418"),A->MaxHealth);
+            if(A->bHasCreatureAttributes)
+            {
+                const int32 Stats[]={A->Strength,A->Endurance,A->Quickness,A->Coordination,A->Focus,A->Self,A->Stamina,A->Mana,A->MaxStamina,A->MaxMana};
+                for(int I=0;I<UE_ARRAY_COUNT(Stats);++I)Ints->SetNumberField(FString::FromInt(226492419+I),Stats[I]);
+            }
+            if(A->CreatureProfileFlags&1){Ints->SetNumberField(TEXT("226492429"),A->AttributeHighlights);Ints->SetNumberField(TEXT("226492430"),A->AttributeColors);}
+        }
+        auto Bools = MakeShared<FJsonObject>();
+        for (const auto& Prop : A->BoolProperties)
+            Bools->SetBoolField(FString::FromInt(Prop.Key), Prop.Value);
+        J.SetObjectField(TEXT("bool_properties"), Bools);
+    }
+    J.SetObjectField(TEXT("int_properties"),Ints);J.SetObjectField(TEXT("float_properties"),Floats);J.SetObjectField(TEXT("string_properties"),Strings);
+    return Ints;
+}
+
+void UACEPluginSubsystem::AddAppraisedSpellLists(FJsonObject& Row, const FACEAppraisalInfo& Info)
+{
+    TArray<TSharedPtr<FJsonValue>> Inherent, Active;
+    const auto& Entries = Info.SpellBookEntries.IsEmpty() ? Info.SpellIds : Info.SpellBookEntries;
+    for (uint32 Entry : Entries)
+    {
+        auto& List = (Entry & 0x80000000u) ? Active : Inherent;
+        List.Add(MakeShared<FJsonValueNumber>(Entry & 0x7fffffffu));
+    }
+    Row.SetArrayField(TEXT("inherent_spell_ids"), Inherent);
+    Row.SetArrayField(TEXT("active_spell_ids"), Active);
+}
+
 void UACEPluginSubsystem::ObserveAppraisal(const FACEAppraisalInfo& Info)
 {
     // OnAppraisalObserved runs before the client consumes the background-request
@@ -609,7 +701,7 @@ void UACEPluginSubsystem::RefreshAutomationData()
         SaveItemBuffTimers();SaveEquipmentAppraisals();EquipmentAssessments.Empty();ActionOutcomes.Empty();FellowshipTells.Reset();UCMCraft.Reset();UCMServicesProfile.Reset();FellowshipManagerStatus.Empty();
         CombatTarget=0;DefeatedTargets.Empty();LastCombatDeath.Reset();LastCombatVitals=FIntVector(-1,-1,-1);
         ConfirmedBuffAckAt=BuffRetryAt=0;ConfirmedBuffOwner.Empty();DeferredBuffIntent.Reset();DeferredBuffOwner.Empty();PendingBuffResultDriven=false;
-        DataPlayer=0;Appraisals.Empty();TargetAppraisalTimes.Empty();TargetHealthSamples.Empty();CorpseFirstSeen.Empty();LootedCorpses.Empty();AppraisalRequests.Empty();ItemBuffs.Empty();CachedInventory.Empty();CachedInventoryIndices.Empty();DirtyInventoryAppraisals.Empty();ClearBuffRequests();
+        DataPlayer=0;Appraisals.Empty();TargetAppraisalTimes.Empty();TargetHealthSamples.Empty();CorpseFirstSeen.Empty();LootedCorpses.Empty();AppraisalRequests.Empty();ItemBuffs.Empty();CachedInventory.Empty();CachedInventoryIndices.Empty();bCachedInventoryTruncated=false;DirtyInventoryAppraisals.Empty();ClearBuffRequests();
         PendingSpell=0;PendingSpellOwner.Empty();FastCastOwner.Empty();OptionalCastOwner.Empty();PendingManaRefresh=false;PendingResourceRefresh.Empty();Debuffs.Empty();PendingDebuffCasts.Empty();OffensiveCasts.Empty();InventoryRevision=MAX_uint64;C->BackgroundAppraisals.Empty();return;
     }
     if(DataPlayer!=C->GetPlayerGuid()||DataServer!=C->GetServerName()||ObservedSession.Pin()!=Session)
@@ -622,7 +714,7 @@ void UACEPluginSubsystem::RefreshAutomationData()
         ObservedAction.Reset();ItemUseHandle=Session->OnItemUseRequested.AddUObject(this,&UACEPluginSubsystem::ObserveItemUse);
         ObservedSession=Session;UseDoneHandle=Session->OnUseDone.AddUObject(this,&UACEPluginSubsystem::ObserveUseDone);
         SpellCastHandle=Session->OnSpellCastRequested.AddUObject(this,&UACEPluginSubsystem::ObserveTargetSpellCast);
-        MetaChatHandle=Session->OnChatMessage.AddUObject(this,&UACEPluginSubsystem::ObserveMetaChat);MetaChatEvents.Empty();MetaPortalEvents.Empty();MetaPortalSpace=false;
+        MetaChatHandle=Session->OnChatMessage.AddUObject(this,&UACEPluginSubsystem::ObserveMetaChat);MetaChatEvents.Empty();MetaPortalEvents.Empty();MetaPortalSpace=false;RetailMotion.Reset();
         CombatFeedbackHandle=Session->OnCombatFeedback.AddUObject(this,&UACEPluginSubsystem::ObserveCombatFeedback);
         TargetHealthHandle=Session->OnObjectHealth.AddUObject(this,&UACEPluginSubsystem::ObserveTargetHealth);
         TargetMotionHandle=Session->OnMotionUpdate.AddUObject(this,&UACEPluginSubsystem::ObserveTargetMotion);
@@ -636,7 +728,7 @@ void UACEPluginSubsystem::RefreshAutomationData()
         TellHandle=Session->OnPlayerTell.AddUObject(this,&UACEPluginSubsystem::ObservePlayerTell);ClearBuffRequests();
         DataPlayer=C->GetPlayerGuid();DataServer=C->GetServerName();NextAppraisalScan=0;Appraisals.Empty();TargetAppraisalTimes.Empty();TargetHealthSamples.Empty();CachedSpeciesNames.Reset();CorpseFirstSeen.Empty();LootedCorpses.Empty();AppraisalRequests.Empty();ItemBuffs.Empty();
         LoadItemBuffTimers();LoadEquipmentAppraisals();
-        CachedInventory.Empty();CachedInventoryIndices.Empty();DirtyInventoryAppraisals.Empty();
+        CachedInventory.Empty();CachedInventoryIndices.Empty();bCachedInventoryTruncated=false;DirtyInventoryAppraisals.Empty();
         PendingSpell=0;PendingSpellOwner.Empty();FastCastOwner.Empty();OptionalCastOwner.Empty();PendingResourceRefresh.Empty();PendingManaRefresh=false;Debuffs.Empty();PendingDebuffCasts.Empty();InventoryRevision=MAX_uint64;++DataRevision;C->BackgroundAppraisals.Empty();
     }
     ExpireOffensiveCasts(FPlatformTime::Seconds());
@@ -650,7 +742,7 @@ void UACEPluginSubsystem::RefreshAutomationData()
     if(auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController()))
     {
         const bool Portal=PC->IsWorldTransitionActive();
-        if(Portal!=MetaPortalSpace){MetaPortalSpace=Portal;auto E=MakeShared<FJsonObject>();E->SetNumberField(TEXT("serial"),++MetaPortalSerial);E->SetBoolField(TEXT("entered"),Portal);MetaPortalEvents.Add(MakeShared<FJsonValueObject>(E));if(MetaPortalEvents.Num()>32)MetaPortalEvents.RemoveAt(0);}
+        if(Portal!=MetaPortalSpace){if(Portal)RetailMotion.Reset();MetaPortalSpace=Portal;auto E=MakeShared<FJsonObject>();E->SetNumberField(TEXT("serial"),++MetaPortalSerial);E->SetBoolField(TEXT("entered"),Portal);MetaPortalEvents.Add(MakeShared<FJsonValueObject>(E));if(MetaPortalEvents.Num()>32)MetaPortalEvents.RemoveAt(0);}
     }
     const double Now=FPlatformTime::Seconds();if(Now<NextAppraisalScan||Now-LastAppraisalRequest<1)return;
     if(UCM->Api>=2&&!UCM->Permissions.Contains(TEXT("inventory")))return;
@@ -865,6 +957,7 @@ TSharedPtr<FJsonValue> UACEPluginSubsystem::PluginItemSnapshot(const FACEWorldOb
     J->SetArrayField(TEXT("palettes"),Palettes);J->SetArrayField(TEXT("palette_colors"),PaletteColors);
     J->SetNumberField(TEXT("burden"),Item.Burden);
     J->SetNumberField(TEXT("structure"),Item.Structure);J->SetNumberField(TEXT("max_structure"),Item.MaxStructure);J->SetBoolField(TEXT("retained"),(Item.ObjectDescriptionFlags&ACEObjectDescFlag::Retained)!=0);
+    if(Item.Attuned>0)J->SetBoolField(TEXT("attuned"),true);
     J->SetNumberField(TEXT("icon_effects"),Item.UiEffects);
     if(Item.SalvageWorkmanship>=0)J->SetNumberField(TEXT("workmanship"),Item.SalvageWorkmanship);
     const bool Equipped=C->GetPlayerGuid()!=0 && (Item.WielderId==C->GetPlayerGuid() || (Item.CurrentWieldedLocation && Item.ParentGuid==C->GetPlayerGuid()));
@@ -880,66 +973,17 @@ TSharedPtr<FJsonValue> UACEPluginSubsystem::PluginItemSnapshot(const FACEWorldOb
     J->SetBoolField(TEXT("targeted"),ACEItemUseable::IsTargeted(Item.ItemUseable));J->SetBoolField(TEXT("usable"),ACEInventoryRules::IsUsable(Item.ItemUseable));
     J->SetBoolField(TEXT("healing_kit"),(Item.ObjectDescriptionFlags&0x10000)!=0); // Retail Healer descriptor.
     const auto* A=Appraisals.Find(Item.Guid);J->SetBoolField(TEXT("identified"),A&&A->bSuccess);
+    if(const double* Received=TargetAppraisalTimes.Find(Item.Guid))J->SetNumberField(TEXT("appraisal_received_at"),*Received);
     J->SetBoolField(TEXT("pet_device"),ACEPetDevice::IsSummoningDevice(A));
-    auto Ints=MakeShared<FJsonObject>(),Floats=MakeShared<FJsonObject>(),Strings=MakeShared<FJsonObject>();
-    Ints->SetNumberField(TEXT("19"),Item.Value);Ints->SetNumberField(TEXT("5"),Item.Burden);Ints->SetNumberField(TEXT("131"),Item.MaterialType);
-    // VT stores the singular wire name independently from the stack label.
-    Strings->SetStringField(TEXT("1"),Item.Name);
-    Strings->SetStringField(TEXT("184549376"),Item.PluralName);
-    Ints->SetNumberField(TEXT("10"),Item.CurrentWieldedLocation);
-    Ints->SetNumberField(TEXT("91"),Item.MaxStructure);Ints->SetNumberField(TEXT("92"),Item.Structure);
-    Ints->SetNumberField(TEXT("95"),Item.RadarBlipColor);Ints->SetNumberField(TEXT("133"),Item.RadarBehavior);
-    // Public description aliases used by Decal; these are not server property IDs.
-    // VT g6.e stores the packed icon/overlay/underlay indices from PublicWeenieDesc.
-    // Our parser adds the texture DID prefix for rendering. Remove it only for
-    // these aliases (e.g. a level-4 overlay is 27703, not 0x06006C37). Keep all
-    // 24 index bits for custom DATs, and leave the native/rendering IDs intact.
-    auto IconIndex=[](int32 Id){return uint32(Id)&0x00ffffffu;};
-    const TPair<int64,int64> PublicInts[]={{218103808,Item.WeenieClassId},{218103809,IconIndex(Item.IconId)},{218103810,uint32(Item.ContainerId)},{218103811,uint32(Item.Position.CellId)>>16},{218103812,Item.ItemsCapacity},{218103813,Item.ContainersCapacity},{218103814,FMath::Max(1,Item.StackSize)},{218103815,Item.MaxStackSize},{218103816,Item.SpellDID},{218103818,uint32(Item.WielderId)},{218103819,Item.CurrentWieldedLocation},{218103821,Item.ClothingPriority},{218103822,Item.ValidLocations},{218103823,Item.CombatUse},{218103824,Item.UiEffects},{218103825,Item.AmmoType},{218103826,Item.ItemUseable},{218103834,uint32(Item.ItemType)},{218103835,uint32(Item.ObjectDescriptionFlags)},{218103849,IconIndex(Item.IconOverlayId)},{218103850,IconIndex(Item.IconUnderlayId)}};
-    for(const auto& Pair:PublicInts)Ints->SetNumberField(FString::Printf(TEXT("%lld"),Pair.Key),Pair.Value);
-    const TPair<int32,int64> ExtraInts[]={{218103817,Item.PlacementPosition},{218103820,uint32(Item.MonarchGuid)},
-        {218103827,uint32(Item.HouseOwnerId)},{218103828,Item.HookType},
-        {218103832,int32(Item.CreateFlags1)},{218103833,int32(Item.CreateFlags2)},
-        {218103843,uint32(Item.TargetType)},{218103846,Item.PublicPhysicsScript},{218103847,int32(Item.PhysicsDataFlags)},
-        {218103851,uint32(Item.WielderId)},{218103854,uint32(Item.HouseOwnerId)}};
-    for(const auto& Pair:ExtraInts)Ints->SetNumberField(FString::FromInt(Pair.Key),Pair.Value);
-    Floats->SetNumberField(TEXT("167772168"),Item.UseRadius);
-    Floats->SetNumberField(TEXT("280"),Item.CooldownDuration);
-    if(Item.SalvageWorkmanship>=0)Floats->SetNumberField(TEXT("167772169"),Item.SalvageWorkmanship);
-    if(A&&A->bSuccess)
+    auto Ints = AddObjectProperties(*J, Item, A);
+    if (A && A->bSuccess)
     {
-        for(const auto& Prop:A->IntProperties)Ints->SetNumberField(FString::FromInt(Prop.Key),Prop.Value);
-        for(const auto& Prop:A->FloatProperties)Floats->SetNumberField(FString::FromInt(Prop.Key),Prop.Value);
-        for(const auto& Prop:A->StringProperties)Strings->SetStringField(FString::FromInt(Prop.Key),Prop.Value.Left(1024));
-        if(A->bHasWeaponProfile)
-        {
-            Ints->SetNumberField(TEXT("218103839"),A->WeaponTime);Ints->SetNumberField(TEXT("218103840"),A->WeaponSkill);
-            Ints->SetNumberField(TEXT("218103841"),A->DamageType);Ints->SetNumberField(TEXT("218103842"),A->Damage);
-            Floats->SetNumberField(TEXT("167772171"),A->DamageVariance);Floats->SetNumberField(TEXT("167772172"),A->WeaponOffense);
-            Floats->SetNumberField(TEXT("167772173"),A->WeaponMaxVelocity);Floats->SetNumberField(TEXT("167772174"),A->WeaponDamageMod);
-        }
-        Ints->SetNumberField(TEXT("218103838"),A->SpellIds.Num());
-        // Decal order differs from the wire: Slash/Pierce/Bludgeon/Acid/Electric/Fire/Cold.
-        static const int32 ArmorOrder[]={0,1,2,5,7,4,3};
-        for(int Index=0;Index<UE_ARRAY_COUNT(ArmorOrder);++Index)if(A->ArmorResistances.IsValidIndex(ArmorOrder[Index]))
-            Floats->SetNumberField(FString::FromInt(167772160+Index),A->ArmorResistances[ArmorOrder[Index]]);
-        if(A->bHasCreatureHealth)
-        {
-            Ints->SetNumberField(TEXT("226492416"),A->CreatureProfileFlags);
-            Ints->SetNumberField(TEXT("226492417"),A->Health);Ints->SetNumberField(TEXT("226492418"),A->MaxHealth);
-            if(A->bHasCreatureAttributes)
-            {
-                const int32 Stats[]={A->Strength,A->Endurance,A->Quickness,A->Coordination,A->Focus,A->Self,A->Stamina,A->Mana,A->MaxStamina,A->MaxMana};
-                for(int I=0;I<UE_ARRAY_COUNT(Stats);++I)Ints->SetNumberField(FString::FromInt(226492419+I),Stats[I]);
-            }
-            if(A->CreatureProfileFlags&1){Ints->SetNumberField(TEXT("226492429"),A->AttributeHighlights);Ints->SetNumberField(TEXT("226492430"),A->AttributeColors);}
-        }
+        AddAppraisedSpellLists(*J, *A);
         TArray<TSharedPtr<FJsonValue>> SpellNames,SpellIds;
         for(int32 Id:A->SpellIds){SpellIds.Add(MakeShared<FJsonValueNumber>(Id));FString Name;uint32 Icon=0;if(Dat->TryGetSpellInfo(uint32(Id),Name,Icon))SpellNames.Add(MakeShared<FJsonValueString>(Name));}
         J->SetArrayField(TEXT("spell_names"),SpellNames);
         J->SetArrayField(TEXT("spell_ids"),SpellIds);
     }
-    J->SetObjectField(TEXT("int_properties"),Ints);J->SetObjectField(TEXT("float_properties"),Floats);J->SetObjectField(TEXT("string_properties"),Strings);
 
     if(A&&A->bSuccess)
     {
@@ -1076,6 +1120,17 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     Out->SetNumberField(TEXT("player"),uint32(C->GetPlayerGuid()));Out->SetNumberField(TEXT("action_serial"),ActionSerial);
     Out->SetNumberField(TEXT("action_error"),LastActionError);Out->SetNumberField(TEXT("container"),uint32(C->GetOpenExternalContainerGuid()));
     Out->SetNumberField(TEXT("teleport_sequence"),C->GetTeleportSeq());
+    const double PortalNow = FPlatformTime::Seconds();
+    for (const auto& Peer : Plugins)
+    {
+        if (Peer->Running && Peer->Enabled && Peer->PortalNavigationUntil > PortalNow
+            && Peer->PortalNavigationSequence == C->GetTeleportSeq() && Peer->VMSession.Pin() == C->GetSession()
+            && Peer->Player == C->GetPlayerGuid())
+        {
+            Out->SetBoolField(TEXT("companion_portal_navigation_hold"), true);
+            break;
+        }
+    }
     Out->SetNumberField(TEXT("last_spell"),LastCompletedSpell);
     Out->SetBoolField(TEXT("last_spell_confirmed"),LastSpellConfirmed);
     TArray<TSharedPtr<FJsonValue>> Confirmations;
@@ -1149,19 +1204,29 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     auto Free=[&](int32 Id,int32 Capacity){return Capacity==-1?MAX_int32:FMath::Max(0,Capacity-PackCounts.FindRef(Id));};
     int FreeSlots=Free(C->GetPlayerGuid(),PlayerObject.ItemsCapacity!=0?PlayerObject.ItemsCapacity:102);
     Out->SetNumberField(TEXT("main_pack_slots"),FreeSlots);
+    Out->SetNumberField(TEXT("main_pack_item_count"),PackCounts.FindRef(C->GetPlayerGuid()));
+    if(PlayerObject.Guid)Out->SetNumberField(TEXT("free_container_slots"),PlayerObject.ContainersCapacity-Packs.Num());
     const auto OfferedPacks=C->GetTradeSelfItems();
     for(const auto& Pack:Packs)if(!OfferedPacks.Contains(Pack.Guid))
         FreeSlots=int32(FMath::Min(int64(MAX_int32),int64(FreeSlots)+Free(Pack.Guid,Pack.ItemsCapacity)));
+    Out->SetNumberField(TEXT("meta_unix_time"),(FDateTime::UtcNow()-FDateTime(1970,1,1)).GetTotalSeconds());
     Out->SetNumberField(TEXT("pack_slots"),FreeSlots);Out->SetNumberField(TEXT("combat_mode"),V.CombatMode);
     Out->SetBoolField(TEXT("in_fellowship"),C->GetFellowship().bValid);
     Out->SetStringField(TEXT("world_name"),C->GetServerName());
+    TArray<TSharedPtr<FJsonValue>> CharacterNames;
+    for(const auto& Character:Session->GetAvailableCharactersAlphabetically())
+        CharacterNames.Add(MakeShared<FJsonValueString>(Character.Name));
+    Out->SetArrayField(TEXT("character_names"),CharacterNames);
     const auto Fellowship=C->GetFellowship();auto Fellow=MakeShared<FJsonObject>();
     Fellow->SetBoolField(TEXT("valid"),Fellowship.bValid);Fellow->SetStringField(TEXT("name"),Fellowship.Name);
     Fellow->SetNumberField(TEXT("leader"),uint32(Fellowship.LeaderGuid));Fellow->SetBoolField(TEXT("open"),Fellowship.bOpen);Fellow->SetBoolField(TEXT("locked"),Fellowship.bLocked);
+    Fellow->SetBoolField(TEXT("share_xp"), Fellowship.bShareXP);
+    Fellow->SetBoolField(TEXT("even_split"), Fellowship.bEvenShare);
     TArray<TSharedPtr<FJsonValue>> Members;
     for(const auto& M:Fellowship.Members)
     {
         auto Member=MakeShared<FJsonObject>();Member->SetNumberField(TEXT("id"),uint32(M.Guid));Member->SetStringField(TEXT("name"),M.Name);Member->SetBoolField(TEXT("share_loot"),M.bShareLoot);
+        Member->SetNumberField(TEXT("level"), M.Level);
         Member->SetNumberField(TEXT("health"),M.HealthCur);Member->SetNumberField(TEXT("max_health"),M.HealthMax);
         Member->SetNumberField(TEXT("stamina"),M.StaminaCur);Member->SetNumberField(TEXT("max_stamina"),M.StaminaMax);
         Member->SetNumberField(TEXT("mana"),M.ManaCur);Member->SetNumberField(TEXT("max_mana"),M.ManaMax);
@@ -1174,6 +1239,10 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     {
         if(OfferedPacks.Contains(Pack.Guid))continue;
         auto Bag=MakeShared<FJsonObject>();Bag->SetNumberField(TEXT("id"),uint32(Pack.Guid));
+        Bag->SetNumberField(TEXT("item_count"),PackCounts.FindRef(Pack.Guid));
+        TArray<int32> ChildPacks;
+        if(Pack.ContainersCapacity>0)Session->GetContainerPackGuids(Pack.Guid,ChildPacks);
+        Bag->SetNumberField(TEXT("free_container_slots"),Pack.ContainersCapacity-ChildPacks.Num());
         Bag->SetNumberField(TEXT("free"),Free(Pack.Guid,Pack.ItemsCapacity));PackJson.Add(MakeShared<FJsonValueObject>(Bag));
     }
     Out->SetArrayField(TEXT("packs"),PackJson);
@@ -1188,6 +1257,18 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     auto SkillStats=MakeShared<FJsonObject>();
     for(const auto& Skill:V.Skills){auto Record=MakeShared<FJsonObject>();Record->SetNumberField(TEXT("base"),Skill.Base);Record->SetNumberField(TEXT("current"),Skill.Current);Record->SetNumberField(TEXT("training"),Skill.AdvancementClass);SkillStats->SetObjectField(FString::FromInt(Skill.SkillId),Record);}
     Out->SetObjectField(TEXT("skills"),SkillStats);
+    if(C->HasGameTime())Out->SetNumberField(TEXT("portal_year_ticks"),C->GetGameTimeTicks());
+    float VitaeMultiplier=1.f;
+    C->TryGetVitaeMultiplier(VitaeMultiplier);
+    Out->SetNumberField(TEXT("vitae_penalty"),FMath::Clamp(100-FMath::RoundToInt(VitaeMultiplier*100.f),0,100));
+    TArray<TSharedPtr<FJsonValue>> BaseAttributes,CurrentAttributes;
+    for(int32 Id=1;Id<=6;++Id)
+    {
+        BaseAttributes.Add(MakeShared<FJsonValueNumber>(V.GetAttributeBase(Id)));
+        CurrentAttributes.Add(MakeShared<FJsonValueNumber>(V.GetAttributeCurrent(Id)));
+    }
+    Out->SetArrayField(TEXT("attribute_base"),BaseAttributes);
+    Out->SetArrayField(TEXT("attribute_current"),CurrentAttributes);
     Out->SetArrayField(TEXT("trained_skills"),Skills);
     Out->SetArrayField(TEXT("usable_skills"),UsableSkills);
     ExtendInventorySnapshot(Out);
@@ -1221,6 +1302,7 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     }
     Out->SetObjectField(TEXT("species_names"),CachedSpeciesNames);
     Out->SetBoolField(TEXT("container_is_corpse"),C->GetWorldObject(C->GetOpenExternalContainerGuid(),Container)&&Container.IsCorpse());
+    double NearestUnknownDoorDistance=TNumericLimits<double>::Max();int32 NearestUnknownDoor=0;
     TArray<TSharedPtr<FJsonValue>> Targets,Corpses,Contents,RouteObjects;bool OwnedPet=false;TSet<int32> ArmoredParents;
     for(const auto& Pair:Session->GetWorldObjects())
     {
@@ -1238,6 +1320,15 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
         if(Obj.IsCorpse()&&!CorpseFirstSeen.Contains(Obj.Guid))CorpseFirstSeen.Add(Obj.Guid,Now);
         if(C->GetOpenExternalContainerGuid() && Obj.ContainerId==C->GetOpenExternalContainerGuid()){Contents.Add(ItemJson(Obj));continue;}
         if(!Obj.IsSelectableWorldObject() || FVector::DistSquared(Obj.Position.ToUnrealLocation(),P.ToUnrealLocation())>FMath::Square(24000.))continue;
+        // VT considers closed doors even when they are off-route or outside the route object list.
+        if(Obj.IsDoor()&&!Obj.IsEthereal()&&!Obj.bPhysicsDescriptionPending&&!Obj.ContainerId&&!Obj.WielderId)
+        {
+            const auto* CachedDoor=Appraisals.Find(Obj.Guid);
+            const double Meters=FVector::Distance(Obj.Position.ToUnrealLocation(),P.ToUnrealLocation())/100.;
+            if((!CachedDoor||!CachedDoor->bSuccess)&&Meters<NearestUnknownDoorDistance
+                &&(!AppraisalRequests.Contains(Obj.Guid)||Now-AppraisalRequests.FindRef(Obj.Guid)>=5.))
+            {NearestUnknownDoorDistance=Meters;NearestUnknownDoor=Obj.Guid;}
+        }
         const bool Monster=Obj.IsAttackable()&&!Obj.bIsPlayer&&!Obj.PetOwnerId&&(Obj.ItemType&ACEItemType::Creature);
         if(!Monster&&!Obj.IsCorpse())
         {
@@ -1402,11 +1493,49 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
             J->SetBoolField(TEXT("line_of_sight"),Clear);
         }
     }
+    if(NearestUnknownDoor)
+    {
+        Out->SetNumberField(TEXT("unidentified_door"),uint32(NearestUnknownDoor));
+        Out->SetNumberField(TEXT("unidentified_door_distance"),NearestUnknownDoorDistance);
+    }
     Out->SetArrayField(TEXT("targets"),Targets);Out->SetArrayField(TEXT("corpses"),Corpses);Out->SetArrayField(TEXT("contents"),Contents);Out->SetArrayField(TEXT("route_objects"),RouteObjects);
     ValidateItemBuffTimers();Out->SetArrayField(TEXT("item_buffs"),ItemBuffs);
     Debuffs.RemoveAll([&](const auto& E){return N(E->AsObject(),TEXT("expires"))<=Now||!Session->GetWorldObjects().Contains(int32(uint32(N(E->AsObject(),TEXT("target")))));});Out->SetArrayField(TEXT("debuffs"),Debuffs);
     PendingDebuffCasts.RemoveAll([Now](const auto& E){return Now-N(E->AsObject(),TEXT("sent"))>30;});
     Out->SetNumberField(TEXT("debuff_revision"),DebuffRevision);Out->SetNumberField(TEXT("debuff_target"),uint32(LastDebuffTarget));Out->SetNumberField(TEXT("debuff_spell"),LastDebuffSpell);
+}
+TFunction<bool(uint32,int32,int32,double,double)> UACEPluginSubsystem::MakeProjectileQuery() const
+{
+    return [this,Sight=TSharedPtr<FACEPluginSightQuery>()](uint32 Id,int32 Kind,int32 Height,double Radius,double Step) mutable
+    {
+        auto* World=GetWorld();auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
+        auto* Dat=GetGameInstance()->GetSubsystem<UACEDatSubsystem>();auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
+        FACEWorldObject Source,Target;
+        if(!World||!C->GetSession()||!C->GetPlayerGuid()||!C->GetWorldObject(int32(Id),Target))return false;
+        C->GetWorldObject(C->GetPlayerGuid(),Source); // BodyHeight supplies the missing setup fallback used by CombatSight.
+        if(!Sight)Sight=MakeShared<FACEPluginSightQuery>(*World,PC?PC->GetPawn():nullptr);
+        FACEPosition P=C->GetPlayerPosition();if(PC)PC->TryGetLocallyPredictedPosition(P);
+        if(!P.IsValid())return false;
+        const bool Arc=Kind==2,Missile=Kind==3;
+        FVector End=Sight->Location(Target)+FVector(0,0,BodyHeight(Dat,Target)*(Arc?5./6.:Missile?(2.*Height-1.)/6.:.5));
+        FVector Start=P.ToUnrealLocation()+FVector(0,0,BodyHeight(Dat,Source)*(Arc?1.:2./3.));
+        Start+=(End-Start).GetSafeNormal2D()*(Arc?44.:Missile?61.:66.);
+        if(!Arc&&!Missile)return Sight->Clear(Start,End,Radius*100.);
+        const double Speed=Arc?3751.85:((C->GetSession()->GetCharacterOptions1()&0x10000)?4600.:2300.);
+        const double Duration=FVector::Dist2D(Start,End)/Speed;
+        if(Duration<=UE_SMALL_NUMBER)return Sight->Clear(Start,End,Radius*100.);
+        const FVector Velocity=(End-Start)/Duration+FVector(0,0,490.*Duration);
+        double T=0;FVector Last=Start;
+        for(int32 I=0;I<500&&T<Duration;++I)
+        {
+            const double InstantSpeed=(Velocity-FVector(0,0,980.*T)).Size();
+            T=FMath::Min(Duration,T+100.*Step/FMath::Max(1.,InstantSpeed));
+            const FVector Next=Start+Velocity*T-FVector(0,0,490.*T*T);
+            if(!Sight->Clear(Last,Next,Radius*100.))return false;
+            Last=Next;
+        }
+        return true;
+    };
 }
 bool UACEPluginSubsystem::HasClearCombatSight(const FACEWorldObject& Target) const
 {
@@ -1520,6 +1649,18 @@ void UACEPluginSubsystem::RefreshActionWait(FACEClientPlugin& P)
     else if(P.WaitAction==TEXT("equip"))
         Complete=Item&&(P.WaitValue?Item->WielderId==C->GetPlayerGuid()&&(Item->CurrentWieldedLocation&P.WaitValue)!=0:
             C->IsOwnedInventoryItem(*Item)&&!Item->CurrentWieldedLocation);
+    else if(P.WaitAction==TEXT("drop_named"))
+    {
+        Complete=Session&&Session->DidConfirmNamedDrop(P.WaitItem);
+        const bool Refused=Session && Session->GetInventoryFailureSerial()!=uint32(P.WaitValue) && Session->GetInventoryFailureItem()==P.WaitItem;
+        if(!Complete && (Refused||FPlatformTime::Seconds()>=P.NextAction))
+        {
+            auto Intent=MakeShared<FJsonObject>();Intent->SetStringField(TEXT("activity"),TEXT("meta"));
+            Intent->SetStringField(TEXT("action"),TEXT("drop_named"));
+            ReportActivityFailure(P,Intent,Refused?TEXT("Server refused named item drop"):TEXT("Named drop received no world-placement confirmation"));
+            P.WaitAction.Empty();P.NextDecision=0;return;
+        }
+    }
     else if(P.WaitAction==TEXT("open_corpse"))Complete=C->GetOpenExternalContainerGuid()==P.WaitItem;
     else if(P.WaitAction==TEXT("use"))Complete=ActionSerial!=P.WaitSerial;
     if(Complete)
@@ -1547,6 +1688,18 @@ bool UACEPluginSubsystem::ExecuteInventory(FACEClientPlugin& P,const TSharedPtr<
     auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();const double Now=FPlatformTime::Seconds();
     const double Raw=N(I,TEXT("item"));const int32 Id=Raw>0&&Raw<=MAX_uint32&&FMath::FloorToDouble(Raw)==Raw?int32(uint32(Raw)):0;
     FACEWorldObject Item;const bool Found=C->GetWorldObject(Id,Item),Owned=Found&&C->IsOwnedInventoryItem(Item);
+    if(Action==TEXT("drop_named"))
+    {
+        const bool Exact=Found && Item.Name.Equals(S(I,TEXT("expected_name")),ESearchCase::IgnoreCase)
+            && Item.WeenieClassId==N(I,TEXT("expected_wcid")) && FMath::Max(1,Item.StackSize)==N(I,TEXT("expected_count"));
+        if(!P.IsPolicy() || S(I,TEXT("activity"))!=TEXT("meta") || !Owned || !Exact ||
+            C->IsUseBusy() || C->GetSession()->IsCursorBusy() || !Item.CanDropToWorld() || C->GetTradeSelfItems().Contains(Id))
+        {ReportActivityFailure(P,I,TEXT("Named drop item is unavailable or changed"));return true;}
+        C->GetSession()->WatchNamedDrop(Id);
+        TrackActionWait(P,Action,Id,int32(C->GetSession()->GetInventoryFailureSerial()));
+        P.NextAction=Now+5.;C->SendDropItem(Id);
+        return true;
+    }
     if(Action==TEXT("split_note")||Action==TEXT("sell_note"))
     {
         auto Session=C->GetSession();const int32 Vendor=C->GetOpenVendorGuid();const double Amount=N(I,TEXT("count"));
@@ -1748,7 +1901,9 @@ bool UACEPluginSubsystem::ExecuteInventory(FACEClientPlugin& P,const TSharedPtr<
     }
     if(Action==TEXT("use_item"))
     {
-        if(Owned&&ACEInventoryRules::IsUsable(Item.ItemUseable))
+        const bool InOpenContainer=P.IsPolicy() && S(I,TEXT("activity"))==TEXT("meta") && Found
+            && Item.ContainerId && Item.ContainerId==C->GetOpenExternalContainerGuid();
+        if((Owned||InOpenContainer)&&ACEInventoryRules::IsUsable(Item.ItemUseable))
         {
             if((Item.ItemType&ACEItemType::ManaStone)&&!LootItemAvailable(C,Item,true))
             {ReportActivityFailure(P,I,TEXT("Mana supply is unavailable or offered in trade"));return true;}
@@ -1807,7 +1962,11 @@ bool UACEPluginSubsystem::ExecuteInventory(FACEClientPlugin& P,const TSharedPtr<
     if(Action==TEXT("loot"))
     {
         FACEWorldObject Container;
-        if(Found && Item.ContainerId && Item.ContainerId==C->GetOpenExternalContainerGuid() && C->GetWorldObject(Item.ContainerId,Container) && Container.IsCorpse())
+        const bool NamedMeta=I->HasField(TEXT("meta_loot_container"));
+        const bool MatchingMeta=NamedMeta && P.IsPolicy() && S(I,TEXT("activity"))==TEXT("meta")
+            && (N(I,TEXT("meta_loot_container"))==double(Item.ContainerId) || N(I,TEXT("meta_loot_container"))==double(uint32(Item.ContainerId)));
+        if(Found && Item.ContainerId && Item.ContainerId==C->GetOpenExternalContainerGuid() && C->GetWorldObject(Item.ContainerId,Container)
+            && (NamedMeta?MatchingMeta:Container.IsCorpse()))
         {
             const int32 Amount=int32(FMath::Clamp(N(I,TEXT("amount"),FMath::Max(1,Item.StackSize)),1.,double(FMath::Max(1,Item.StackSize))));
             const auto Pickup=C->PlanInventoryPickup(Id,0,Amount);
@@ -1895,6 +2054,27 @@ void UACEPluginSubsystem::DrawRoute()
     // geometry. Only the landblock/rebasing mode affects the coordinate frame.
     const uint32 Area=(uint32(Player.CellId)&0xffff0000u)|((uint32(Player.CellId)&0xffffu)>=0x100?0x100u:0u);
     uint32 Signature=HashCombine(GetTypeHash(RoutePoint),GetTypeHash(Area));
+    FACEPluginRouteStyle Style;
+    for(const auto& Companion:Plugins)
+        if(Companion->Enabled && Companion->Running && Companion->RouteStyle.Active){Style=Companion->RouteStyle;break;}
+    double Radius=80.;
+    if(Style.Active && Style.ScaleCurrent)
+    {
+        double Meters=.8;
+        P->Profile->TryGetNumberField(TEXT("waypoint_radius"),Meters);
+        if(RuntimeRoute)RuntimeRoute->TryGetNumberField(TEXT("waypoint_radius"),Meters);
+        Radius=FMath::Clamp(Meters,.01,400.)*100;
+    }
+    else if(Style.Active)Radius=30.;
+    const double Elevation=Style.Active?Style.OffsetMeters*100:10.;
+    Signature=HashCombine(Signature,GetTypeHash(Radius));
+    Signature=HashCombine(Signature,GetTypeHash(Style.Active));
+    if(Style.Active)
+    {
+        Signature=HashCombine(Signature,Style.LineColor);Signature=HashCombine(Signature,Style.CurrentColor);
+        Signature=HashCombine(Signature,GetTypeHash(Style.OffsetMeters));
+        Signature=HashCombine(Signature,GetTypeHash(uint32(Style.Lines)|(uint32(Style.Current)<<1)|(uint32(Style.ScaleCurrent)<<2)));
+    }
     Signature=HashCombine(Signature,GetTypeHash(Loop&&!Reverse));
     Signature=HashCombine(Signature,GetTypeHash(FIntVector(FMath::FloorToInt(PlayerWorld.X/5000),FMath::FloorToInt(PlayerWorld.Y/5000),0)));
     for(const auto& Value:*Points)if(auto O=Value->AsObject())
@@ -1907,21 +2087,23 @@ void UACEPluginSubsystem::DrawRoute()
     auto Ground=[&](const FVector& V)
     {
         FVector Hit;
-        if(Floor.Sample(V,Hit))return Hit+FVector(0,0,10);
-        return V+FVector(0,0,10);
+        if(Floor.Sample(V,Hit))return Hit+FVector(0,0,Elevation);
+        return V+FVector(0,0,Elevation);
     };
     auto& Lines=RouteSegments;
     auto Line=[&](const FVector& A,const FVector& B,FLinearColor Color,float Width=10)
     {Lines.Add({A,B,Color,Width});};
     auto Segment=[&](const FACEPosition& From,const FACEPosition& To,FLinearColor Color)
     {
+        if(Style.Active && !Style.Lines)return;
+        if(Style.Active)Color=FLinearColor::FromSRGBColor(FColor(Style.LineColor));
         const bool Connected=(uint32(From.CellId)>>16)==(uint32(To.CellId)>>16)||((uint32(From.CellId)&0xffff)<0x100&&(uint32(To.CellId)&0xffff)<0x100);
         const FVector A=From.ToUnrealLocation(),B=To.ToUnrealLocation();const double Length=FVector::Distance(A,B);
         if(!Connected||Length>=40000)return;
         TArray<FVector> Path;
         if(!Floor.Path(A,B,Path))return; // no false line through voids or another floor
         for(int32 I=1;I<Path.Num()&&Lines.Num()<8192;++I)
-            Line(Path[I-1]+FVector(0,0,10),Path[I]+FVector(0,0,10),Color);
+            Line(Path[I-1]+FVector(0,0,Elevation),Path[I]+FVector(0,0,Elevation),Color);
     };
     FACEPosition Prev,First;bool Have=false,FirstVisible=false;int32 Index=0;
     for(const auto& Value:*Points)
@@ -1949,11 +2131,13 @@ void UACEPluginSubsystem::DrawRoute()
             if(Index==RoutePoint)
             {
                 constexpr int32 Sides=32;FVector Last;
-                for(int32 I=0;I<=Sides;++I)
+                const FLinearColor RingColor=Style.Active?FLinearColor::FromSRGBColor(FColor(Style.CurrentColor)):FLinearColor(.2f,1,.35f);
+                for(int32 I=0;I<=Sides && (!Style.Active || Style.Current);++I)
                 {
                     const float Angle=2*PI*I/Sides;
-                    const FVector V=Ground(Position+FVector(FMath::Cos(Angle)*80,FMath::Sin(Angle)*80,0));
-                    if(I)Line(Last,V,FLinearColor(.2f,1,.35f),8);Last=V;
+                    const FVector V=Ground(Position+FVector(FMath::Cos(Angle)*Radius,FMath::Sin(Angle)*Radius,0))
+                        +FVector(0,0,Style.Active && !Style.ScaleCurrent?20.:0.);
+                    if(I)Line(Last,V,RingColor,8);Last=V;
                 }
             }
             else if(Lines.Num()+24<8192)
@@ -2139,7 +2323,11 @@ void UACEPluginSubsystem::ObserveMetaChat(const FString& Text,const FString& Sen
     FString Line=Text;
     // Decal chat conditions see the rendered line, including the speaker.
     // Channel messages are already formatted by the session decoder.
-    if(Type==ACEChatMessageType::Tell)Line=FString::Printf(TEXT("%s tells you, \"%s\""),Sender.IsEmpty()?TEXT("Someone"):*Sender,*Text);
+    if(Type==ACEChatMessageType::Tell)
+    {
+        if(const auto Session=ObservedSession.Pin())Line=Session->FormatMetaTell(Text,Sender);
+        else Line=FString::Printf(TEXT("%s tells you, \"%s\""),Sender.IsEmpty()?TEXT("Someone"):*Sender,*Text);
+    }
     else if(Type==ACEChatMessageType::Speech&&!Sender.IsEmpty())Line=Sender.Equals(TEXT("You"),ESearchCase::IgnoreCase)?FString::Printf(TEXT("You say, \"%s\""),*Text):FString::Printf(TEXT("%s says, \"%s\""),*Sender,*Text);
     else if(Type==ACEChatMessageType::Emote&&!Sender.IsEmpty())Line=Sender+TEXT(" ")+Text;
     auto E=MakeShared<FJsonObject>();E->SetNumberField(TEXT("serial"),++MetaChatSerial);E->SetStringField(TEXT("text"),Line.Left(4096));E->SetNumberField(TEXT("color"),Type);E->SetStringField(TEXT("sender"),Sender);
@@ -2180,10 +2368,14 @@ void UACEPluginSubsystem::ExtendInventorySnapshot(const TSharedPtr<FJsonObject>&
     if(InventoryRevision!=Session->GetInventoryDataRevision() || InventoryEligibility!=Eligibility
         || (InventoryAppraisalRevision!=DataRevision && DirtyInventoryAppraisals.IsEmpty()))
     {
-        CachedInventory.Empty();CachedInventoryIndices.Empty();
+        CachedInventory.Empty();CachedInventoryIndices.Empty();bCachedInventoryTruncated=false;
         for(const auto& Pair:Session->GetWorldObjects())
-            if(IsOwnedPluginItem(Pair.Value) && CachedInventory.Num()<1024)
-            {CachedInventoryIndices.Add(Pair.Key,CachedInventory.Num());CachedInventory.Add(ItemJson(Pair.Value));}
+            if(IsOwnedPluginItem(Pair.Value))
+            {
+                if(CachedInventory.Num()>=1024){bCachedInventoryTruncated=true;break;}
+                CachedInventoryIndices.Add(Pair.Key,CachedInventory.Num());
+                CachedInventory.Add(ItemJson(Pair.Value));
+            }
         InventoryRevision=Session->GetInventoryDataRevision();InventoryEligibility=Eligibility;
     }
     else if(InventoryAppraisalRevision!=DataRevision)
@@ -2192,6 +2384,7 @@ void UACEPluginSubsystem::ExtendInventorySnapshot(const TSharedPtr<FJsonObject>&
                 if(const auto* Item=Session->GetWorldObjects().Find(Id))CachedInventory[*Index]=ItemJson(*Item);
     InventoryAppraisalRevision=DataRevision;DirtyInventoryAppraisals.Reset();
     Out->SetArrayField(TEXT("inventory"),CachedInventory);
+    Out->SetBoolField(TEXT("inventory_truncated"),bCachedInventoryTruncated);
     Out->SetNumberField(TEXT("inventory_revision"),double(InventoryRevision));
     Out->SetNumberField(TEXT("appraisal_revision"),double(InventoryAppraisalRevision));
 }

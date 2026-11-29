@@ -404,7 +404,11 @@ bool FACEItemToolsMergeTest::RunTest(const FString&)
         auto I=Step(VM,S);
         for(int32 Operation=0;Operation<2;++Operation)
         {
-            if(!TestEqual(TEXT("Partial stacks across packs are merged"),Action(I),FString(TEXT("it_merge"))))break;
+            if(!TestEqual(TEXT("Partial stacks across packs are merged"),Action(I),FString(TEXT("it_merge"))))
+            {
+                AddError(FString::Printf(TEXT("Merge %d (target updated first: %d): %s"),Operation+1,TargetFirst,*ACEItemTools::String(I,TEXT("status"))));
+                return false;
+            }
             TestEqual(TEXT("Smallest partial stack is the source"),ACEItemTools::Guid(I,TEXT("item")),13);
             TestEqual(TEXT("Fill the fullest partial stack first"),ACEItemTools::Guid(I,TEXT("target")),Operation==0?12:11);
             TestEqual(TEXT("Merge stops at maximum capacity"),int32(ACEItemTools::Number(I,TEXT("amount"))),Operation==0?30:20);

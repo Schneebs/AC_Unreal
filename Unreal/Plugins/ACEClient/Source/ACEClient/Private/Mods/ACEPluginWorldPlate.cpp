@@ -44,7 +44,7 @@ bool PlateVital(const TSharedPtr<FJsonObject>& J,const TCHAR* Key,FACEPluginPlat
 
 bool ACEPluginWorldPlate::Parse(const TArray<TSharedPtr<FJsonValue>>& Values,TArray<FACEPluginWorldPlate>& Out,FString& Error,double Now)
 {
-    if(Values.Num()>4){Error=TEXT("At most four world plates per plugin");return false;}
+    if(Values.Num()>MaxPerPlugin){Error=FString::Printf(TEXT("At most %d world plates per plugin"),MaxPerPlugin);return false;}
     TArray<FACEPluginWorldPlate> Parsed;TSet<int32> Ids;
     for(const auto& Value:Values)
     {
@@ -55,6 +55,12 @@ bool ACEPluginWorldPlate::Parse(const TArray<TSharedPtr<FJsonValue>>& Values,TAr
             ||(J->HasField(TEXT("level"))&&(!PlateNumber(J,TEXT("level"),Level,0,MAX_int32)||Level!=FMath::FloorToDouble(Level))))
         {Error=TEXT("Invalid world plate id, name, role or level");return false;}
         P.Id=int32(uint32(Id));P.Level=int32(Level);
+        if(J->HasField(TEXT("nametag")) && !J->TryGetBoolField(TEXT("nametag"),P.Nametag))
+        {Error=TEXT("nametag must be boolean");return false;}
+        for(const auto& Field:TArray<TPair<const TCHAR*,double*>>{
+            {TEXT("name_scale"),&P.NameScale},{TEXT("ticker_scale"),&P.TickerScale}})
+            if(J->HasField(Field.Key) && !PlateNumber(J,Field.Key,*Field.Value,0,4))
+            {Error=TEXT("Nametag text scales must be in [0,4]");return false;}
         for(const auto& Field:TArray<TPair<const TCHAR*,double*>>{
             {TEXT("opacity"),&P.Opacity},{TEXT("background_opacity"),&P.BackgroundOpacity},
             {TEXT("vr_opacity"),&P.VROpacity},{TEXT("vr_background_opacity"),&P.VRBackgroundOpacity}})
@@ -145,11 +151,29 @@ public:
             const auto Font=FACEPluginStyle::NativeFont(TEXT("Regular"),Size);
             if(Measure->Measure(Value,Font).X>Width)
             {while(Value.Len()>1&&Measure->Measure(Value+TEXT("…"),Font).X>Width)Value.LeftChopInline(1);Value+=TEXT("…");}
-            if(Center)At.X+=(Width-Measure->Measure(Value,Font).X)*.5;
-            FSlateDrawElement::MakeText(Elements,Layer+1,G.ToPaintGeometry(FVector2D(Width,30),FSlateLayoutTransform(At+FVector2D(1,1))),Value,Font,ESlateDrawEffect::None,FLinearColor(0,0,0,Color.A));
-            FSlateDrawElement::MakeText(Elements,Layer+2,G.ToPaintGeometry(FVector2D(Width,30),FSlateLayoutTransform(At)),Value,Font,ESlateDrawEffect::None,Color);
+            const FVector2D Measured=Measure->Measure(Value,Font);
+            if(Center)At.X+=(Width-Measured.X)*.5;
+            const FVector2D TextArea(Width,FMath::Max(30.,Measured.Y));
+            FSlateDrawElement::MakeText(Elements,Layer+1,G.ToPaintGeometry(TextArea,FSlateLayoutTransform(At+FVector2D(1,1))),Value,Font,ESlateDrawEffect::None,FLinearColor(0,0,0,Color.A));
+            FSlateDrawElement::MakeText(Elements,Layer+2,G.ToPaintGeometry(TextArea,FSlateLayoutTransform(At)),Value,Font,ESlateDrawEffect::None,Color);
         };
         const double Left=512-Body.X*.5,Right=512+Body.X*.5,Top=280-Body.Y*.5,Bottom=280+Body.Y*.5;
+        if(Plate.Nametag)
+        {
+            // Anchor both lines above the actor, keeping the destination or monarch below the name.
+            double Baseline=256-4;
+            auto DrawLine=[&](const FString& Value,double PointSize,FLinearColor Color)
+            {
+                if(Value.IsEmpty() || PointSize<=0)return;
+                const int32 Size=FMath::Max(1,FMath::RoundToInt(PointSize));
+                const auto Font=FACEPluginStyle::NativeFont(TEXT("Regular"),Size);
+                Baseline-=Measure->Measure(Value,Font).Y;
+                Text(Value,{16,Baseline},Size,Color,992,true);
+            };
+            DrawLine(Plate.Role,14*Plate.TickerScale,Plate.TextColor);
+            DrawLine(Plate.Name,20*Plate.NameScale,Plate.Color);
+            return Layer+2;
+        }
         for(double X:{Left,Right})for(double Y:{Top,Bottom})
         {Box({X==Left?X:X-20,Y},{20,2},Plate.Color);Box({X,Y==Top?Y:Y-20},{2,20},Plate.Color);}
         const double LabelWidth=FMath::Max(240.,Body.X);
@@ -263,11 +287,12 @@ void UACEPluginWorldPlateComponent::TickComponent(float DeltaTime,ELevelTick Tic
                 if(!Body.Equals(LastBody,.25) || Second!=LastPaintSecond || !IsVisible())
                 {Surface->SetFrame(Body);LastBody=Body;LastPaintSecond=Second;RequestRedraw();}
                 // Body center is y=280 on the transparent texture (pivot y=.5).
-                const float DrawScale=Scale*Plate.ScaleFor(PC->IsVRActive());
+                const float DrawScale=(Plate.Nametag?.55f:Scale)*Plate.ScaleFor(PC->IsVRActive());
+                const FVector Anchor=Plate.Nametag ? FVector(Center.X,Center.Y,ObjectBounds.Max.Z) : Center+Up*(24*DrawScale);
                 const FVector2D Offset=Plate.OffsetFor(PC->IsVRActive());
                 // The surface faces back toward the camera: its local +Y is
                 // screen-left, while UI offsets conventionally increase right.
-                SetWorldLocationAndRotation(Center-Right*(Offset.X*DrawScale)+Up*((24-Offset.Y)*DrawScale),Facing);
+                SetWorldLocationAndRotation(Anchor-Right*(Offset.X*DrawScale)-Up*(Offset.Y*DrawScale),Facing);
                 SetWorldScale3D(FVector(DrawScale));Visible=true;
             }
         }

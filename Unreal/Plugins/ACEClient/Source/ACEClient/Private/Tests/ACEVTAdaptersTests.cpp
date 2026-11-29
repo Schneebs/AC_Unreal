@@ -8,6 +8,7 @@
 #include "Mods/ACEVTProfile.h"
 #include "Mods/ACEVTRegex.h"
 #include "Mods/ACEVTObjectClass.h"
+#include "Mods/ACEPluginLandscape.h"
 #include "Mods/ACEPluginVM.h"
 namespace
 {
@@ -15,7 +16,7 @@ TSharedPtr<FJsonObject> AdapterJSON(const TCHAR* Text){TSharedPtr<FJsonObject> O
 FString CommandMetaFile(const FString& Command)
 {return TEXT("1\nCondAct\n5\nCType\nAType\nCData\nAData\nState\nn\nn\nn\nn\nn\n1\ni\n1\ni\n2\ni\n0\ns\n")+Command+TEXT("\ns\nDefault\n");}
 }
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEVTAdaptersTest,"ACE.Plugins.LegacyAdapters",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEVTAdaptersTest,"ACE.Plugins.LegacyAdapters",EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
 bool FACEVTAdaptersTest::RunTest(const FString&)
 {
     FString Error,Script;TArray<FString> Issues;TSharedPtr<FJsonObject> Intent;
@@ -25,6 +26,14 @@ bool FACEVTAdaptersTest::RunTest(const FString&)
         TestEqual(TEXT("VT's actual CombineSalvage option has an adapter"),Problems.Num(),0);
         TestEqual(TEXT("CombineSalvage controls bag combining"),Command->GetStringField(TEXT("key")),FString(TEXT("salvage_combine")));
         TestTrue(TEXT("CombineSalvage retains the requested state"),Command->GetBoolField(TEXT("value")));
+        for(const auto& Pair:TMap<FString,FString>{{TEXT("PeaceModeWhenIdle"),TEXT("idle_peace")},{TEXT("BoostLootPriority"),TEXT("loot_priority")}})
+        {
+            TArray<FString> AliasIssues;
+            auto Toggle=ACEVTProfile::CompileCommand(TEXT("/ucm opt set ")+Pair.Key+TEXT(" false"),AliasIssues);
+            if(!TestTrue(TEXT("Imported profile option spelling compiles"),Toggle.IsValid()&&AliasIssues.IsEmpty()))return false;
+            TestEqual(*Pair.Key,Toggle->GetStringField(TEXT("key")),Pair.Value);
+            TestFalse(TEXT("Explicit false is retained"),Toggle->GetBoolField(TEXT("value")));
+        }
     }
     {
         auto S=AdapterJSON(TEXT(R"({"time":100,"player":1,"health":100,"max_health":100,"stamina":100,"max_stamina":100,"mana":100,"max_mana":100,"position":{"cell":2139029505,"x":84,"y":84,"z":12},"inventory":[],"char_strings":{"1":"Alice"},"fellowship":{"members":[{"id":2,"name":"Bob","share_loot":true}]},"corpses":[{"id":10,"name":"Corpse","distance":2,"identified":true,"ownership_available":true,"observed_age":10,"killer":"Alice","rare":false}]})"));
@@ -60,6 +69,16 @@ bool FACEVTAdaptersTest::RunTest(const FString&)
     TestEqual(TEXT("Prefix lookalike is not rewritten"),ACEVTProfile::NativeCommand(TEXT("/vtank jump")),FString(TEXT("/vtank jump")));
     TestEqual(TEXT("Case-insensitive command conversion"),ACEVTProfile::NativeCommand(TEXT(" /VT jump 90 false 1000 ")),FString(TEXT("/acueucm jump 90 false 1000")));
     TestEqual(TEXT("Native prefix lookalike is not rewritten"),ACEVTProfile::NativeCommand(TEXT("/acueucmfoo jump")),FString(TEXT("/acueucmfoo jump")));
+    for(const auto& Spelling:TArray<FString>{TEXT("True"),TEXT("FALSE"),TEXT("tRuE"),TEXT("fAlSe")})
+    {
+        TArray<FString> Problems;
+        auto Compiled=ACEVTProfile::CompileCommand(TEXT("/ucm mexec getvar[Completed]==")+Spelling,Problems);
+        if(!TestTrue(TEXT("Mixed-case retail boolean expression compiles"),Compiled.IsValid()&&Problems.IsEmpty()))return false;
+        auto Right=Compiled->GetObjectField(TEXT("expression"))->GetObjectField(TEXT("right"));
+        bool Value=false;
+        if(!TestTrue(TEXT("Boolean spelling retains boolean type"),Right->HasTypedField<EJson::Boolean>(TEXT("value"))&&Right->TryGetBoolField(TEXT("value"),Value)))return false;
+        TestEqual(*Spelling,Value,Spelling.Equals(TEXT("true"),ESearchCase::IgnoreCase));
+    }
     ACEVTRegex::FCaptures Captures;
     TestTrue(TEXT("Empty regex is a valid match-all filter"),ACEVTRegex::Match(TEXT(""),TEXT("A spell"),Captures,Error));
     TestTrue(TEXT("Named chat capture with escaped punctuation"),ACEVTRegex::Match(TEXT("^\\[Fellowship\\] (?<speaker>.+) says, \"!start\"$"),TEXT("[Fellowship] Test Player says, \"!start\""),Captures,Error));
@@ -125,6 +144,60 @@ bool FACEVTAdaptersTest::RunTest(const FString&)
     Object.ItemType=0;Object.ObjectDescriptionFlags=ACEObjectDescFlag::Corpse;TestEqual(TEXT("Corpse class"),ACEVTObjectClass::Classify(Object),27);
     auto S=AdapterJSON(TEXT(R"({"time":100,"player":1,"health":100,"max_health":100,"mana":100,"max_mana":100,"nearest":0,"position":{"cell":2139029505,"x":84,"y":84,"z":12},"inventory":[{"id":9,"name":"Quest Token","count":2}],"route_objects":[{"id":10,"name":"Collector","object_class":37,"distance":1}],"action_serial":0,"teleport_sequence":0})"));
     auto Compile=[&](const FString& Command){auto D=ACEVTProfile::Read(CommandMetaFile(Command),TEXT("met"),Error);auto P=ACEVTProfile::Convert(D,Issues);P->SetBoolField(TEXT("buffing"),false);P->SetBoolField(TEXT("recovery"),false);P->SetStringField(TEXT("combat"),TEXT("off"));return P;};
+    {
+        auto Tell=Compile(TEXT("/t reawakener, xp"));
+        TestEqual(TEXT("T10 XP tell imports"),Issues.Num(),0);
+        FACEPluginVM TellVM;
+        if(!TellVM.Load(Script,Error)||!TellVM.Step(S,Tell,Intent,Error)){AddError(Error);return false;}
+        TestEqual(TEXT("Private tell intent has recipient"),Intent->GetStringField(TEXT("recipient")),FString(TEXT("reawakener")));
+        TestEqual(TEXT("Private tell carries the XP request"),Intent->GetStringField(TEXT("text")),FString(TEXT("xp")));
+        TArray<FString> ParseIssues;
+        for(const auto* Reply:{TEXT("/r #proceeding"),TEXT("/rp #proceeding"),TEXT("/reply #proceeding")})
+        {
+            auto Cmd=ACEVTProfile::CompileCommand(Reply,ParseIssues);
+            if(!TestTrue(TEXT("Imported reply alias compiles to addressed chat"),Cmd&&ParseIssues.IsEmpty()&&Cmd->GetBoolField(TEXT("reply"))&&Cmd->GetStringField(TEXT("text"))==TEXT("#proceeding")))return false;
+        }
+        auto Multi=ACEVTProfile::CompileCommand(TEXT("/tell \"Old Friend\", hello, again"),ParseIssues);
+        TestEqual(TEXT("Quoted target is unwrapped"),Multi->GetStringField(TEXT("recipient")),FString(TEXT("Old Friend")));
+        TestEqual(TEXT("Body preserves later commas"),Multi->GetStringField(TEXT("text")),FString(TEXT("hello, again")));
+        ACEVTProfile::CompileCommand(TEXT("/t , xp"),ParseIssues);
+        TestFalse(TEXT("Missing tell recipient is rejected"),ParseIssues.IsEmpty());
+    }
+    {
+        auto Tap=Compile(TEXT("/mt send msg w"));
+        TestEqual(TEXT("FreeRoam Mag-Tools W tap imports"),Issues.Num(),0);
+        FACEPluginVM TapVM;
+        if(!TapVM.Load(Script,Error)||!TapVM.Step(S,Tap,Intent,Error)){AddError(Error);return false;}
+        TestEqual(TEXT("FreeRoam emits a single controller key tap"),Intent->GetStringField(TEXT("action")),FString(TEXT("tap_w")));
+        TestFalse(TEXT("W tap has no chat payload"),Intent->HasField(TEXT("text")));
+    }
+    {
+        auto Query=Compile(TEXT("/myquests"));
+        TestEqual(TEXT("Retail quest refresh imports"),Issues.Num(),0);
+        FACEPluginVM QueryVM;
+        if(!QueryVM.Load(Script,Error)||!QueryVM.Step(S,Query,Intent,Error)){AddError(Error);return false;}
+        TestEqual(TEXT("Quest refresh goes through server talk"),Intent->GetStringField(TEXT("action")),FString(TEXT("say")));
+        TestEqual(TEXT("Quest request matches the retail command"),Intent->GetStringField(TEXT("text")),FString(TEXT("/myquests")));
+        TestFalse(TEXT("Quest request has no private recipient"),Intent->HasField(TEXT("recipient")));
+    }
+    {
+        auto Guild=Compile(TEXT("/a Timer not up for ApostateFinale"));
+        TestEqual(TEXT("Allegiance timer notification imports"),Issues.Num(),0);
+        FACEPluginVM GuildVM;
+        if(!GuildVM.Load(Script,Error)||!GuildVM.Step(S,Guild,Intent,Error)){AddError(Error);return false;}
+        TestEqual(TEXT("Keeps the private allegiance channel"),Intent->GetStringField(TEXT("action")),FString(TEXT("allegiance_chat")));
+        TestEqual(TEXT("Keeps the original message text"),Intent->GetStringField(TEXT("text")),FString(TEXT("Timer not up for ApostateFinale")));
+    }
+    {
+        TArray<FString> VendorIssues;
+        auto Add=ACEVTProfile::CompileCommand(TEXT("/mt vendor addsell Letter From Mouf"),VendorIssues);
+        auto Sell=ACEVTProfile::CompileCommand(TEXT("/mt vendor sell"),VendorIssues);
+        if(!TestTrue(TEXT("SellLetterToMouf navigation commands import"),Add&&Sell&&VendorIssues.IsEmpty()))return false;
+        TestEqual(TEXT("Named offer operation"),Add->GetStringField(TEXT("op")),FString(TEXT("vendor_offer_named")));
+        TestEqual(TEXT("Retail letter name"),Add->GetStringField(TEXT("name")),FString(TEXT("Letter From Mouf")));
+        TestFalse(TEXT("Addsell requires exact name"),Add->GetBoolField(TEXT("partial")));
+        TestEqual(TEXT("Retail vendor checkout"),Sell->GetStringField(TEXT("op")),FString(TEXT("vendor_checkout")));
+    }
     auto Give=Compile(TEXT("/mt give Quest Token to Collector"));TestEqual(TEXT("Give compiles"),Issues.Num(),0);FACEPluginVM VM;VM.Load(Script,Error);
     {
         // Manual commands run through the same executor without starting the
@@ -142,6 +215,22 @@ bool FACEVTAdaptersTest::RunTest(const FString&)
         auto Jump=Compile(TEXT("/vt jump 90 true 600 strafeleft"));TestEqual(TEXT("VT heading jump compiles"),Issues.Num(),0);
         FACEPluginVM J;J.Load(Script,Error);TSharedPtr<FJsonObject> I;TestTrue(TEXT("VT jump executes"),J.Step(S,Jump,I,Error));
         if(I){TestEqual(TEXT("Jump retains explicit converted heading"),I->GetNumberField(TEXT("heading")),180.);TestFalse(TEXT("Explicit heading does not become current heading"),I->GetBoolField(TEXT("current_heading")));TestEqual(TEXT("Jump milliseconds become charge fraction"),I->GetNumberField(TEXT("charge")),.6);TestEqual(TEXT("Left strafe retained"),I->GetNumberField(TEXT("strafe")),-1.);TestTrue(TEXT("Shift jump retained"),I->GetBoolField(TEXT("walk_jump")));}
+        for (const FString Direction : {TEXT("standing"), TEXT("backward"), TEXT("backward straferight"), TEXT("forward strafeleft")})
+        {
+            auto ManualProfile = AdapterJSON(TEXT(R"({"ucm_command_only":true})"));
+            auto Command = ACEVTProfile::CompileCommand(TEXT("/acueucm jump 361 false 400 ") + Direction, Issues);
+            if (!TestTrue(TEXT("UB jump direction compiles"), Command.IsValid() && Issues.IsEmpty())) return false;
+            ManualProfile->SetArrayField(TEXT("ucm_commands"), {MakeShared<FJsonValueObject>(Command)});
+            FACEPluginVM JumpVM;
+            TSharedPtr<FJsonObject> Output;
+            if (!JumpVM.Load(Script, Error) || !JumpVM.Step(S, ManualProfile, Output, Error) || !Output)
+            { AddError(TEXT("Could not execute UB jump: ") + Error); return false; }
+            TestEqual(TEXT("Manual command issues jump"), Output->GetStringField(TEXT("action")), FString(TEXT("jump")));
+            TestEqual(Direction, Output->GetNumberField(TEXT("forward")), Direction.StartsWith(TEXT("forward")) ? 1. : Direction.StartsWith(TEXT("backward")) ? -1. : 0.);
+            TestEqual(TEXT("Requested sideways motion"), Output->GetNumberField(TEXT("strafe")), Direction.EndsWith(TEXT("strafeleft")) ? -1. : Direction.EndsWith(TEXT("straferight")) ? 1. : 0.);
+            TestTrue(TEXT("Retains player heading"), Output->GetBoolField(TEXT("current_heading")));
+            TestEqual(TEXT("Retains jump charge"), Output->GetNumberField(TEXT("charge")), .4);
+        }
         auto Current=Compile(TEXT("/vt jump 700 false 1000"));TestEqual(TEXT("Common current-heading jump compiles"),Issues.Num(),0);
         FACEPluginVM K;K.Load(Script,Error);K.Step(S,Current,I,Error);if(I)TestTrue(TEXT("700 sentinel uses current heading"),I->GetBoolField(TEXT("current_heading")));
     }
@@ -151,7 +240,20 @@ bool FACEVTAdaptersTest::RunTest(const FString&)
     S->SetNumberField(TEXT("inventory_failure_serial"),1);S->SetNumberField(TEXT("inventory_failure_item"),9);S->SetNumberField(TEXT("inventory_failure_error"),3);VM.Step(S,Give,Intent,Error);TestEqual(TEXT("Rejected give pauses the meta"),Intent->GetStringField(TEXT("action")),FString(TEXT("activity_failed")));
     S->SetNumberField(TEXT("action_error"),0);
     auto Use=Compile(TEXT("/vt mexec actiontryuseitem[wobjectfindnearestbyobjectclass[37]]"));TestEqual(TEXT("World expression compiles"),Issues.Num(),0);
-    FACEPluginVM U;U.Load(Script,Error);U.Step(S,Use,Intent,Error);TestEqual(TEXT("Expression resolves NPC and uses it"),Intent->GetNumberField(TEXT("item")),10.);
+    {
+        FACEPosition Position;Position.CellId=2139029505;Position.Location.X=84;Position.Location.Y=84;Position.Location.Z=12;
+        TMap<int32,FACEWorldObject> Objects;
+        FACEWorldObject& Collector=Objects.Add(10);
+        Collector.Guid=10;Collector.Name=TEXT("Collector");Collector.ItemType=ACEItemType::Creature;
+        Collector.bHasServerPhysicsDescription=true;Collector.bHasPosition=true;Collector.Position=Position;
+        Collector.Position.Location.X+=1;
+        ACEPluginLandscape::FWorld World{&Objects,1,Position};
+        TGuardValue<const ACEPluginLandscape::FWorld*> Reader(ACEPluginLandscape::Reader,&World);
+        FACEPluginVM UseVM;
+        if(!UseVM.Load(Script,Error)||!UseVM.Step(S,Use,Intent,Error)||!Intent)
+        {AddError(TEXT("Nearest NPC expression failed: ")+Error);return false;}
+        TestEqual(TEXT("Expression resolves NPC and uses it"),Intent->GetNumberField(TEXT("item")),10.);
+    }
     auto Nav=AdapterJSON(TEXT(R"({"buffing":false,"recovery":false,"combat":"off","navigation":true,"open_doors":true,"route":[{"cell":2139029505,"x":90,"y":84,"z":12}]})"));
     S->SetArrayField(TEXT("route_objects"),{MakeShared<FJsonValueObject>(AdapterJSON(TEXT(R"({"id":21,"name":"Door","object_class":26,"cell":2139029505,"x":85,"y":84,"z":12,"distance":1,"door_open":false})")))});
     FACEPluginVM N;N.Load(Script,Error);N.Step(S,Nav,Intent,Error);TestEqual(TEXT("Closed door on route is used before walking"),Intent->GetStringField(TEXT("action")),FString(TEXT("use_world")));
@@ -165,6 +267,52 @@ bool FACEVTAdaptersTest::RunTest(const FString&)
     TestEqual(TEXT("Linked profile command migrated"),Graph->GetObjectField(TEXT("vt_library"))->GetObjectField(TEXT("b.met"))->GetArrayField(TEXT("vt_meta"))[0]->AsObject()->GetObjectField(TEXT("action"))->GetStringField(TEXT("value")),FString(TEXT("/acueucm meta load A")));
     FFileHelper::SaveStringToFile(CommandMetaFile(TEXT("/vt meta load Missing")),*(Folder/TEXT("B.met")));
     ACEVTProfile::ConvertFile(Folder/TEXT("A.met"),Issues);TestTrue(TEXT("Missing transitive dependency blocks activation"),Issues.Num()>0);
+    TestTrue(TEXT("Names the missing dependency"),Issues.ContainsByPredicate([](const FString& Issue){return Issue.Equals(TEXT("Missing dependency: Missing.met"),ESearchCase::IgnoreCase);}));
+    {
+        auto Write=[&](const FString& Name,const FString& Text){return FFileHelper::SaveStringToFile(Text,*(Folder/Name));};
+        Write(TEXT("Scoped.met"),CommandMetaFile(TEXT("/vt settings loadchar LumChain")));
+        for(const auto* File:{TEXT("--Reawakener_InfiniteLeaftide_LumChain.usd"),TEXT("--Other_Schneenanigans_LumChain.usd"),TEXT("LumChain.usd")})Write(File,TEXT("0\n"));
+        auto Scoped=ACEVTProfile::ConvertFile(Folder/TEXT("Scoped.met"),Issues,TEXT("Reawakener"),TEXT("InfiniteLeaftide"));
+        if(!TestTrue(TEXT("Character archive imports"),Scoped.IsValid()&&Issues.IsEmpty()))return false;
+        auto Library=Scoped->GetObjectField(TEXT("vt_library"));
+        TestTrue(TEXT("Archive contains exactly its own character settings"),Library->Values.Num()==2&&Library->HasField(TEXT("--reawakener_infiniteleaftide_lumchain.usd")));
+        ACEVTProfile::ConvertFile(Folder/TEXT("Scoped.met"),Issues,TEXT("Reawakener"),TEXT("Schneenanigans"));
+        TestTrue(TEXT("Other worlds, characters and global files cannot substitute"),Issues.ContainsByPredicate([](const FString& Issue){return Issue.Contains(TEXT("--reawakener_schneenanigans_lumchain.usd"));}));
+        TArray<FString> Parse;auto Cmd=ACEVTProfile::CompileCommand(TEXT("/vt settings loadchar LumChain"),Parse);
+        TestTrue(TEXT("Compiled runtime command retains character scope"),Parse.IsEmpty()&&Cmd->GetStringField(TEXT("kind"))==TEXT("character_usd"));
+        TestEqual(TEXT("Empty suffix selects character default"),ACEVTProfile::CharacterSettingsFilename(TEXT("Reawakener"),TEXT("Schneenanigans"),TEXT("")),FString(TEXT("--reawakener_schneenanigans.usd")));
+    }
+    // A retail dispatcher can name more than 64 profiles. End in a cycle.
+    for(int32 Index=0;Index<91;++Index)
+    {
+        const FString File=FString::Printf(TEXT("Link%d.met"),Index);
+        const FString Command=FString::Printf(TEXT("/vt meta load Link%d"),(Index+1)%91);
+        FFileHelper::SaveStringToFile(CommandMetaFile(Command),*(Folder/File));
+    }
+    auto Large=ACEVTProfile::ConvertFile(Folder/TEXT("Link0.met"),Issues);
+    TestEqual(TEXT("Ninety-one connected profiles import without recursion"),Issues.Num(),0);
+    const TSharedPtr<FJsonObject>* LargeLibrary=nullptr;
+    if(TestTrue(TEXT("Large dispatcher library exists"),Large->TryGetObjectField(TEXT("vt_library"),LargeLibrary)))
+        TestEqual(TEXT("Each linked profile appears once"),(*LargeLibrary)->Values.Num(),91);
+    // Extend the same chain to the exact graph bound, then add one more file.
+    for(int32 Index=90;Index<=256;++Index)
+    {
+        const FString File=FString::Printf(TEXT("Link%d.met"),Index);
+        const int32 Next=Index>=255?0:Index+1;
+        FFileHelper::SaveStringToFile(CommandMetaFile(FString::Printf(TEXT("/vt meta load Link%d"),Next)),*(Folder/File));
+    }
+    ACEVTProfile::ConvertFile(Folder/TEXT("Link0.met"),Issues);
+    TestEqual(TEXT("All 256 distinct nodes fit"),Issues.Num(),0);
+    FFileHelper::SaveStringToFile(CommandMetaFile(TEXT("/vt meta load Link256")),*(Folder/TEXT("Link255.met")));
+    ACEVTProfile::ConvertFile(Folder/TEXT("Link0.met"),Issues);
+    TestTrue(TEXT("The next distinct file triggers the graph limit"),Issues.Contains(TEXT("Profile graph exceeds 256 files")));
+    {
+        TArray<uint8> Oversized;
+        Oversized.SetNumZeroed(4*1024*1024+1);
+        FFileHelper::SaveArrayToFile(Oversized,*(Folder/TEXT("Oversized.met")));
+        ACEVTProfile::ConvertFile(Folder/TEXT("Oversized.met"),Issues);
+        TestTrue(TEXT("An existing oversized file has a distinct diagnostic"),Issues.Contains(TEXT("Dependency exceeds 4 MiB: Oversized.met")));
+    }
     TArray<FString> Bad;ACEVTProfile::CompileCommand(TEXT("/vt meta load ../outside"),Bad);TestTrue(TEXT("Profile reference cannot escape its import folder"),Bad.Num()>0);
     // Reloading a NAV must reset an old embedded route and its pending action.
     {
@@ -395,4 +543,53 @@ bool FACEVTAdaptersTest::RunTest(const FString&)
     }
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEGearLootObserverTest,"ACE.Plugins.GearLootObserver",EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
+bool FACEGearLootObserverTest::RunTest(const FString&)
+{
+    FString Script,Error;
+    FFileHelper::LoadFileToString(Script,*(IPluginManager::Get().FindPlugin(TEXT("ACEClient"))->GetBaseDir()/TEXT("ClientMods/ucm/main.lua")));
+    for(bool Observe: {false,true}){
+        FACEPluginVM VM;if(!VM.Load(Script,Error,FString(),FACEPluginVM::CompanionSourceLimit)){AddError(Error);return false;}
+        auto P=AdapterJSON(TEXT(R"({"combat":"off","buffing":false,"recovery":false,"looting":true,"loot_rules":[{"action":"keep","label":"Named exception"},{"action":"skip","label":"[3] other"}]})"));
+        auto S=AdapterJSON(TEXT(R"({"time":1,"player":1,"health":100,"max_health":100,"mana":100,"max_mana":100,"pack_slots":10,"inventory":[],"container":50,"container_is_corpse":true,"contents_ready":true,"contents":[{"id":51,"name":"Ring","object_class":4,"identified":true,"wcid":101,"count":1,"int_properties":{"218103822":786432}}]})"));
+        S->SetBoolField(TEXT("gear_dry_run"),Observe);TSharedPtr<FJsonObject> Intent;
+        if(!VM.Step(S,P,Intent,Error) || !Intent){AddError(TEXT("Observer run: ")+Error);return false;}
+        TestEqual(TEXT("Original pickup retained"),int32(Intent->GetNumberField(TEXT("item"))),51);
+        const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+        const bool Received=Intent->TryGetArrayField(TEXT("gear_observations"),Rows);
+        TestEqual(TEXT("Observation is opt in"),Received,Observe);
+        if(Observe){
+            if(!TestTrue(TEXT("One observation for one item"),Received && Rows->Num()==1))return false;
+            const auto Row=(*Rows)[0]->AsObject();
+            TestTrue(TEXT("Earlier named rule protected"),Row->GetBoolField(TEXT("protected")));
+            TestEqual(TEXT("Ring classification"),Row->GetStringField(TEXT("category")),FString(TEXT("Ring")));
+        }
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEVTCorpseLootAttemptsTest,"ACE.Plugins.CorpseLootItemMaxAttempts",EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
+bool FACEVTCorpseLootAttemptsTest::RunTest(const FString&)
+{
+    TArray<FString> Issues;const auto Command=ACEVTProfile::CompileCommand(TEXT("/vt opt set CorpseLootItemMaxAttempts 3"),Issues);
+    if(!TestTrue(TEXT("Retail setting converted"),Command&&Issues.IsEmpty()&&Command->GetStringField(TEXT("key"))==TEXT("corpse_loot_item_max_attempts")))return false;
+    FString Script,Error;FACEPluginVM VM;
+    FFileHelper::LoadFileToString(Script,*(IPluginManager::Get().FindPlugin(TEXT("ACEClient"))->GetBaseDir()/TEXT("ClientMods/ucm/main.lua")));
+    if(!VM.Load(Script,Error,FString(),FACEPluginVM::CompanionSourceLimit)){AddError(Error);return false;}
+    auto P=AdapterJSON(TEXT(R"({"combat":"off","buffing":false,"recovery":false,"looting":true,"corpse_loot_item_max_attempts":2,"loot_rules":[{"action":"keep","label":"test"}]})"));
+    auto S=AdapterJSON(TEXT(R"({"player":1,"health":100,"max_health":100,"mana":100,"max_mana":100,"pack_slots":10,"inventory":[],"container":50,"container_is_corpse":true,"contents_ready":true,"contents":[{"id":51,"name":"First","wcid":100,"count":1},{"id":52,"name":"Second","wcid":101,"count":1}]})"));
+    auto Step=[&](int32 Time,int32 Item)
+    {
+        S->SetNumberField(TEXT("time"),Time);TSharedPtr<FJsonObject> Intent;
+        if(!VM.Step(S,P,Intent,Error)){AddError(Error);return false;}
+        if(!Intent)return false;
+        double Actual=0;Intent->TryGetNumberField(TEXT("item"),Actual);
+        return TestEqual(TEXT("Only chosen item requested"),int32(Actual),Item)&&TestFalse(TEXT("Unconfirmed transfer produced no pickup notice"),Intent->HasField(TEXT("loot_notification")));
+    };
+    if(!Step(1,51)||!Step(2,0)||!Step(12,0)||!Step(13,51)||!Step(24,0)||!Step(25,52))return false;
+    S->SetNumberField(TEXT("container"),0);if(!Step(26,0))return false;
+    S->SetNumberField(TEXT("container"),50);
+    return Step(37,0) && Step(38,51);
+}
+
 #endif

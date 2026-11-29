@@ -24,6 +24,8 @@ struct FACEPluginWorldPlate
     double Opacity=1, BackgroundOpacity=1, VROpacity=-1, VRBackgroundOpacity=-1;
     double OpacityFor(bool VR) const { return VR && VROpacity>=0 ? VROpacity : Opacity; }
     double BackgroundOpacityFor(bool VR) const { return VR && VRBackgroundOpacity>=0 ? VRBackgroundOpacity : BackgroundOpacity; }
+    bool Nametag=false;
+    double NameScale=1, TickerScale=1;
     double Scale=1, OffsetX=0, OffsetY=0;
     TOptional<double> VRScale, VROffsetX, VROffsetY;
     double ScaleFor(bool VR) const { return VR && VRScale.IsSet() ? VRScale.GetValue() : Scale; }
@@ -34,6 +36,7 @@ struct FACEPluginWorldPlate
 
 namespace ACEPluginWorldPlate
 {
+    inline constexpr int32 MaxPerPlugin=12;
     bool Parse(const TArray<TSharedPtr<FJsonValue>>& Values,TArray<FACEPluginWorldPlate>& Out,FString& Error,double Now);
     FString ObjectType(const struct FACEWorldObject& Object);
 }

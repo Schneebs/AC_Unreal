@@ -1,4 +1,5 @@
 #include "ACESession.h"
+#include "Mods/ACEPluginCharacterEvents.h"
 #include "ACEOlthoi.h"
 #include "ACECombatTargeting.h"
 #include "VR/ACEVRLocomotion.h"
@@ -43,7 +44,13 @@ void FACESession::SetState(EACESessionState NewState)
 	{
 		return;
 	}
-	if (NewState != EACESessionState::InWorld) CancelPendingUse(TEXT("left world"));
+	if (NewState != EACESessionState::InWorld)
+	{
+		RetailInventoryActivity.Pending.Reset();
+		WatchNamedDrop(0);
+		PlayerCastDeadline=0.;
+		CancelPendingUse(TEXT("left world"));
+	}
 	if (NewState == EACESessionState::Disconnected || NewState == EACESessionState::Failed)
 	{
 		bCharacterCreationPending = false;
@@ -98,6 +105,7 @@ void FACESession::Disconnect()
 	RecentGiveRequests.Reset();
 	GiveRecipientGuid = 0;
 	Confirmations.Reset();
+	CancelPreparedConfirmation();
 	ServerPopups.Reset();
 	LastServerPacketAt = 0.0;
 	LastServerDatagramAt = LastReceivePortKeepaliveAt = 0.0;
@@ -130,10 +138,13 @@ void FACESession::Disconnect()
 	IssacServer.Reset();
 	Characters.Reset();
 	PreferredCharacterId = 0;
+    ClearNextLogin();
 	ResetReceivedMessages();
 	ChessBoardGuid = 0; ChessJoinPendingUntil = 0.0;
 	WorldObjects.Reset();
 	PlayerPositionQualities.Reset();
+	PlayerDataIds.Reset();
+	PlayerInstanceIds.Reset();
 	bAfkMode=false;
 	EquipmentRemovalEvidence.Reset();
 	ObjectVisibilityDeadlines.Reset();
@@ -267,6 +278,7 @@ void FACESession::RequestLogOff()
 		SendStopMovement();
 		FlushAutonomousPosition(bAutoPosContact);
 		bLogOffPending = true;
+		ACEPluginCharacterEvents::Emit(*this,ACEPluginCharacterEvents::EPhase::Logoff);
 		// CPlayerSystem::RequestLogOff / gmSmartBoxUI::UseTime. The server
 		// drives the character motion; the client drives the portal viewport.
 		const auto* Self = WorldObjects.Find(PlayerGuid);
@@ -287,6 +299,7 @@ void FACESession::ClearWorldState()
 	RecentGiveRequests.Reset();
 	ResetBookEditing();
 	Confirmations.Reset();
+	CancelPreparedConfirmation();
 	ServerPopups.Reset();
 	Book = FACEBookInfo();
 	PendingBookPage = INDEX_NONE;
@@ -314,6 +327,8 @@ void FACESession::ClearWorldState()
 	ChessBoardGuid = 0; ChessJoinPendingUntil = 0.0;
 	WorldObjects.Reset();
 	PlayerPositionQualities.Reset();
+	PlayerDataIds.Reset();
+	PlayerInstanceIds.Reset();
 	bAfkMode=false;
 	EquipmentRemovalEvidence.Reset();
 	ContainerContents.Reset();
@@ -478,6 +493,11 @@ bool FACESession::HasConnectionTimedOut(double Now) const
 void FACESession::Tick(float DeltaSeconds)
 {
 	ACE_PROFILE_SCOPE(Network);
+    if(PreparedConfirmationUntil>0&&FPlatformTime::Seconds()>PreparedConfirmationUntil)
+    {
+        CancelPreparedConfirmation();
+        EmitChatMessage(TEXT("PrepClick: time expired"),FString(),ACEChatMessageType::Plugin);
+    }
 	CheckBookWriteTimeout();
 	for(auto It=PendingInventoryTransfers.CreateIterator();It;++It)
 		if(State!=EACESessionState::InWorld||FPlatformTime::Seconds()>=It.Value())It.RemoveCurrent();
@@ -1880,6 +1900,14 @@ void FACESession::HandleGameMessage(const TArray<uint8>& MessageBytes)
 	case ACEOpcode::PrivateUpdatePropertyInt:
 		HandlePrivateUpdatePropertyInt(Reader);
 		break;
+	case ACEOpcode::PrivateRemoveDataID:
+		HandleRemoveProperty(Reader, ACEOpcode::PrivateUpdatePropertyDataID, false); break;
+	case ACEOpcode::PublicRemoveDataID:
+		HandleRemoveProperty(Reader, ACEOpcode::PrivateUpdatePropertyDataID, true); break;
+	case ACEOpcode::PrivateRemoveInstanceId:
+		HandleRemoveProperty(Reader, ACEOpcode::PrivateUpdateInstanceId, false); break;
+	case ACEOpcode::PublicRemoveInstanceId:
+		HandleRemoveProperty(Reader, ACEOpcode::PrivateUpdateInstanceId, true); break;
 	case ACEOpcode::PrivateRemovePropertyInt:
 		HandleRemoveProperty(Reader, ACEOpcode::PrivateUpdatePropertyInt, false); break;
 	case ACEOpcode::PublicRemovePropertyInt:
@@ -1960,6 +1988,46 @@ void FACESession::HandleGameMessage(const TArray<uint8>& MessageBytes)
 	}
 }
 
+TArray<FACECharacterInfo> FACESession::GetAvailableCharactersAlphabetically() const
+{
+    TArray<FACECharacterInfo> Sorted;
+    for(const auto& Entry:Characters)if(Entry.DeleteSeconds==0)Sorted.Add(Entry);
+    Sorted.StableSort([](const FACECharacterInfo& A,const FACECharacterInfo& B){return A.Name.Compare(B.Name,ESearchCase::IgnoreCase)<0;});
+    return Sorted;
+}
+
+bool FACESession::PrepareNextLogin(const FString& Selector,bool Relative,bool Loop,FString& Message)
+{
+    ClearNextLogin();
+    if(State!=EACESessionState::InWorld || Selector.IsEmpty())
+    {
+        Message=TEXT("Select a character while in world.");return false;
+    }
+    const auto Sorted=GetAvailableCharactersAlphabetically();
+    const FString Trimmed=Selector.TrimStartAndEnd();
+    TCHAR* End=nullptr;
+    const TCHAR* Start=*Trimmed;
+    const int64 Number=FCString::Strtoi64(Start,&End,10);
+    int64 Index=INDEX_NONE;
+    if(End!=Start && *End==0 && Number>=MIN_int32 && Number<=MAX_int32)
+    {
+        Index=Number;
+        if(Relative)
+        {
+            const int32 Current=Sorted.IndexOfByPredicate([this](const auto& Entry){return Entry.CharacterId==PlayerGuid;});
+            if(Current==INDEX_NONE){Message=TEXT("Current character missing from roster.");return false;}
+            Index+=Current;
+        }
+        if(Loop && !Sorted.IsEmpty())Index=((Index%Sorted.Num())+Sorted.Num())%Sorted.Num();
+    }
+    else Index=Sorted.IndexOfByPredicate([&Selector](const auto& Entry){return Entry.Name.Contains(Selector,ESearchCase::IgnoreCase);});
+    if(Index<0 || Index>=Sorted.Num()){Message=TEXT("No matching login. Next login cleared.");return false;}
+    const auto& Entry=Sorted[int32(Index)];
+    NextLoginId=Entry.CharacterId;
+    Message=FString::Printf(TEXT("Logging in as %s next at index %d"),*Entry.Name,int32(Index));
+    return true;
+}
+
 void FACESession::HandleCharacterList(FACEBinaryReader& Reader)
 {
 	const bool bReturningFromWorld =
@@ -1998,6 +2066,12 @@ void FACESession::HandleCharacterList(FACEBinaryReader& Reader)
 	SetState(EACESessionState::CharacterSelect);
 	Log(FString::Printf(TEXT("Character list: %d character(s)"), Characters.Num()));
 	OnCharacterList.Broadcast(Characters, ServerName);
+    if(bReturningFromWorld && NextLoginId!=0)
+    {
+        const int32 Requested=NextLoginId;
+        ClearNextLogin();
+        if(State==EACESessionState::CharacterSelect)EnterWorld(Requested);
+    }
 }
 
 void FACESession::HandlePlayerCreate(FACEBinaryReader& Reader)
@@ -2025,6 +2099,9 @@ void FACESession::UpsertWorldObject(const FACEWorldObject& Object, bool bForceRe
 	ObjectVisibilityDeadlines.Remove(Object.Guid);
 	FACEWorldObject Merged = Object;
 	const FACEWorldObject* Existing = WorldObjects.Find(Object.Guid);
+	// ViewContents can arrive before the first description identifies the root as a corpse.
+	if (!Existing && Merged.IsCorpse() && OpenExternalContainerGuid == Merged.Guid)
+		Merged.bCorpseOpenedByPlayer = true;
 	const bool bWasInventory = Existing && (HasPlayerInventoryState(*Existing)
 		|| (PlayerGuid && Existing->ParentGuid == PlayerGuid));
 	const bool bSameInstance = Existing && (Existing->bPhysicsDescriptionPending
@@ -2055,6 +2132,7 @@ void FACESession::UpsertWorldObject(const FACEWorldObject& Object, bool bForceRe
 				& (ACEObjectDescFlag::Attackable | ACEObjectDescFlag::Vendor | ACEObjectDescFlag::Corpse)) == 0;
 		if (bSameWeenieRole)
 		{
+			Merged.bCorpseOpenedByPlayer = Existing->bCorpseOpenedByPlayer;
 			if (Merged.ItemCurrentMana == -1) Merged.ItemCurrentMana = Existing->ItemCurrentMana;
 			if (Merged.ItemMaximumMana == -1) Merged.ItemMaximumMana = Existing->ItemMaximumMana;
 		}
@@ -2182,6 +2260,7 @@ void FACESession::MaybeEnterWorldComplete()
 		return;
 	}
 	SetState(EACESessionState::InWorld);
+	ACEPluginCharacterEvents::Emit(*this,ACEPluginCharacterEvents::EPhase::InWorld);
 	// Avatar playback is shared by desktop and VR. Negotiate once per world
 	// entry even when no local headset/VR component exists.
 	RequestVRCapabilities(false);
@@ -2648,6 +2727,7 @@ void FACESession::HandlePlayerTeleport(FACEBinaryReader& Reader)
 	{
 		return;
 	}
+	PlayerCastDeadline=0.;
 	const uint16 ObjectTeleportSeq = Reader.ReadUInt16();
 	Reader.Align();
 	Log(FString::Printf(TEXT("PlayerTeleport seq=%u"), ObjectTeleportSeq));
@@ -2698,6 +2778,19 @@ void FACESession::HandlePlayEffect(FACEBinaryReader& Reader)
 
 void FACESession::EmitChatMessage(const FString& Text, const FString& Sender, int32 Type, int32 FilterType)
 {
+	if (State==EACESessionState::InWorld && Sender.IsEmpty() &&
+		(Type==ACEChatMessageType::Magic || Type==ACEChatMessageType::Spellcasting || Type==ACEChatMessageType::System || Type==ACEChatMessageType::Combat))
+	{
+		if (Text.StartsWith(TEXT("You begin to cast")) || Text.StartsWith(TEXT("You prepare to cast")))
+		{
+			if (!IsPlayerCasting()) BeginPlayerCast();
+		}
+		else if (Text.StartsWith(TEXT("You cast ")) || Text.StartsWith(TEXT("You fail to cast")) ||
+			Text.StartsWith(TEXT("Your spell fizzles")) || Text.StartsWith(TEXT("Your spell is interrupted")) ||
+			Text.StartsWith(TEXT("Your spell was interrupted")) || Text.StartsWith(TEXT("Your movement disrupted")) ||
+			Text.StartsWith(TEXT("You are too busy to cast")) || Text.StartsWith(TEXT("The spell consumed")))
+			PlayerCastDeadline=0.;
+	}
 	// Keep protocol categories intact for UCM/metas and third-party chat observers.
 	OnChatMessage.Broadcast(Text, Sender, Type);
 	OnRoutedChatMessage.Broadcast(Text, Sender, Type, FilterType == INDEX_NONE ? Type : FilterType);
@@ -2707,6 +2800,7 @@ void FACESession::HandleServerMessage(FACEBinaryReader& Reader)
 {
 	const FString Text = Reader.ReadString16L();
 	const int32 Type = Reader.CanRead(4) ? Reader.ReadInt32() : 0;
+	ACEPluginCharacterEvents::ObserveSystemLine(*this,Text);
 	EmitChatMessage(Text, TEXT(""), Type);
 }
 
@@ -3218,12 +3312,14 @@ void FACESession::HandleCombatVictimNotification(FACEBinaryReader& Reader)
 	const FString Msg = Reader.ReadString16L();
 	if (!Msg.IsEmpty())
 	{
+		ACEPluginCharacterEvents::Emit(*this,ACEPluginCharacterEvents::EPhase::Victim,Msg);
 		EmitChatMessage(Msg, TEXT(""), ACEChatMessageType::Broadcast);
 	}
 }
 
 void FACESession::HandleCombatKillerNotification(FACEBinaryReader& Reader)
 {
+	++CombatKillSerial;
 	const FString Msg = Reader.ReadString16L();
 	if (!Msg.IsEmpty())
 	{
@@ -3350,6 +3446,7 @@ void FACESession::HandleWeenieError(FACEBinaryReader& Reader)
 	const FString Msg = ACECombatChat::LookupWeenieError(Code);
 	if (!Msg.IsEmpty())
 	{
+		if(Code==0x0504u)ACEPluginCharacterEvents::ObserveSystemLine(*this,Msg);
 		// Retail HandleFailureEvent uses each message's chat destination.
 		EmitChatMessage(Msg, TEXT(""), ACECombatChat::WeenieErrorChatType(Code));
 	}
@@ -3402,10 +3499,7 @@ void FACESession::HandleTell(FACEBinaryReader& Reader)
 	{
 		SenderId = static_cast<int32>(Reader.ReadUInt32());
 	}
-	if (Reader.CanRead(4))
-	{
-		Reader.ReadUInt32(); // targetId
-	}
+	const uint32 TargetId=Reader.CanRead(4)?Reader.ReadUInt32():0;
 	const int32 Type = Reader.CanRead(4)
 		? static_cast<int32>(Reader.ReadUInt32())
 		: ACEChatMessageType::Tell;
@@ -3432,6 +3526,9 @@ void FACESession::HandleTell(FACEBinaryReader& Reader)
 		LastTellSenderName = Sender;
 		OnPlayerTell.Broadcast(Text,Sender,SenderId);
 	}
+    // A tell to oneself has no outgoing echo. ACE sends one ordinary Tell
+    // containing the local player in both GUID fields. Ignore display names.
+    TGuardValue<bool> SelfEcho(bDispatchingSelfTell,Type==ACEChatMessageType::Tell&&PlayerGuid!=0&&SenderId==PlayerGuid&&TargetId==uint32(PlayerGuid));
 	EmitChatMessage(Text, Sender, Type);
 	if (const auto* NPC = WorldObjects.Find(SenderId); NPC && !NPC->bIsPlayer && (NPC->ItemType & ACEItemType::Creature))
 		OnNPCSpeech.Broadcast(SenderId, Text);
@@ -3440,6 +3537,7 @@ void FACESession::HandleTell(FACEBinaryReader& Reader)
 void FACESession::HandlePlayerDescription(FACEBinaryReader& Reader)
 {
 	TMap<uint32,FACEPosition> PositionQualities;
+	TMap<uint32,uint32> DataIds, InstanceIds;
 	// Mirrors ACE GameEventPlayerDescription.WriteEventBody (CACQualities + attribute cache).
 	constexpr uint32 FlagPropertyInt32  = 0x0001;
 	constexpr uint32 FlagPropertyBool   = 0x0002;
@@ -3642,8 +3740,8 @@ void FACESession::HandlePlayerDescription(FACEBinaryReader& Reader)
 		const int32 Count = ReadTableHeader();
 		for (int32 i = 0; i < Count && Reader.CanRead(8); ++i)
 		{
-			Reader.ReadUInt32();
-			Reader.ReadUInt32();
+			const uint32 Key = Reader.ReadUInt32();
+			DataIds.Add(Key, Reader.ReadUInt32());
 		}
 	}
 	if (PropertyFlags & FlagPropertyIid)
@@ -3654,6 +3752,7 @@ void FACESession::HandlePlayerDescription(FACEBinaryReader& Reader)
 		{
 			const uint32 Key = Reader.ReadUInt32();
 			const int32 Value = Reader.ReadInt32();
+			InstanceIds.Add(Key, uint32(Value));
 			if (Key == 11) DescriptionAttackerGuid = Value;
 		}
 	}
@@ -4042,8 +4141,11 @@ void FACESession::HandlePlayerDescription(FACEBinaryReader& Reader)
 	PlayerVitals = Vitals;
 	bAfkMode=Vitals.QualityBools.FindRef(110);
 	PlayerPositionQualities=MoveTemp(PositionQualities);
+	PlayerDataIds=MoveTemp(DataIds);
+	PlayerInstanceIds=MoveTemp(InstanceIds);
 	LastAttackerGuid = DescriptionAttackerGuid;
 	LastAttackerTimeSeconds = 0.0; // A login snapshot is not a new hit.
+	ACEPluginCharacterEvents::Emit(*this,ACEPluginCharacterEvents::EPhase::Description);
 	Log(FString::Printf(TEXT("PlayerDescription: L%d H%d/%d S%d/%d M%d/%d run=%d skills=%d spells=%d"),
 		Vitals.Level, Vitals.Health, Vitals.MaxHealth, Vitals.Stamina, Vitals.MaxStamina,
 		Vitals.Mana, Vitals.MaxMana, Vitals.RunSkillCurrent, Vitals.Skills.Num(), KnownSpells.Num()));
@@ -4464,6 +4566,15 @@ void FACESession::HandlePrivateUpdatePropertyInt64(FACEBinaryReader& Reader, boo
 	const int32 Key = static_cast<int32>(Reader.ReadUInt32());
 	const int64 Value = static_cast<int64>(Reader.ReadUInt64());
 	if (Guid != PlayerGuid) return;
+	if (!bPublic && (Key == 2 || Key == 6))
+	{
+		const int64 Previous = PlayerVitals.QualityInt64s.FindRef(Key);
+		if (Value > Previous)
+		{
+			double& Earned = Key == 2 ? PlayerVitals.ExperienceEarned : PlayerVitals.LuminanceEarned;
+			Earned += double(Value) - double(Previous);
+		}
+	}
 	PlayerVitals.QualityInt64s.Add(Key, Value);
 	if (Key == 1) PlayerVitals.TotalExperience = Value;
 	else if (Key == 2) PlayerVitals.AvailableExperience = Value;
@@ -5093,6 +5204,9 @@ void FACESession::SendPutItemInContainer(int32 ItemGuid, int32 ContainerGuid, in
 	W.WriteUInt32(static_cast<uint32>(ContainerGuid));
 	W.WriteInt32(Placement);
 	SendGameAction(ACEGameAction::PutItemInContainer, W.GetData(), ACEQueue::WeenieQueue);
+	const auto* Moving=WorldObjects.Find(ItemGuid);
+	const bool FromGround=Moving && Moving->bHasPosition && !Moving->ContainerId && !Moving->WielderId && !Moving->ParentGuid;
+	RetailInventoryActivity.Begin(FromGround?EACERetailInventoryMove::Pickup:EACERetailInventoryMove::Move,ItemGuid,ContainerGuid,FPlatformTime::Seconds());
 	PendingInventoryTransfers.Add(ItemGuid,FPlatformTime::Seconds()+5.);
 }
 
@@ -5107,6 +5221,8 @@ void FACESession::SendStackableMerge(int32 MergeFromGuid, int32 MergeToGuid, int
 	W.WriteUInt32(static_cast<uint32>(MergeToGuid));
 	W.WriteInt32(Amount);
 	SendGameAction(ACEGameAction::StackableMerge, W.GetData(), ACEQueue::WeenieQueue);
+	const auto* StackObject=WorldObjects.Find(MergeFromGuid);
+	RetailInventoryActivity.Begin(EACERetailInventoryMove::Merge,MergeFromGuid,MergeToGuid,FPlatformTime::Seconds(),StackObject && StackObject->StackSize>0 ? FMath::Max(0,StackObject->StackSize-Amount) : INDEX_NONE);
 }
 
 void FACESession::SendStackableSplitToContainer(int32 StackGuid, int32 ContainerGuid, int32 Placement, int32 Amount)
@@ -5122,6 +5238,8 @@ void FACESession::SendStackableSplitToContainer(int32 StackGuid, int32 Container
 	W.WriteInt32(Placement);
 	W.WriteInt32(Amount);
 	SendGameAction(ACEGameAction::StackableSplitToContainer, W.GetData(), ACEQueue::WeenieQueue);
+	const auto* StackObject=WorldObjects.Find(StackGuid);
+	RetailInventoryActivity.Begin(EACERetailInventoryMove::Split,StackGuid,ContainerGuid,FPlatformTime::Seconds(),StackObject && StackObject->StackSize>0 ? FMath::Max(0,StackObject->StackSize-Amount) : INDEX_NONE);
 }
 
 void FACESession::SendStackableSplitTo3D(int32 StackGuid, int32 Amount)
@@ -5134,6 +5252,8 @@ void FACESession::SendStackableSplitTo3D(int32 StackGuid, int32 Amount)
 	W.WriteUInt32(static_cast<uint32>(StackGuid));
 	W.WriteInt32(Amount);
 	SendGameAction(ACEGameAction::StackableSplitTo3D, W.GetData(), ACEQueue::WeenieQueue);
+	const auto* StackObject=WorldObjects.Find(StackGuid);
+	RetailInventoryActivity.Begin(EACERetailInventoryMove::Split,StackGuid,0,FPlatformTime::Seconds(),StackObject && StackObject->StackSize>0 ? FMath::Max(0,StackObject->StackSize-Amount) : INDEX_NONE);
 }
 
 void FACESession::SendStackableSplitToWield(int32 StackGuid, int64 WieldLocation, int32 Amount)
@@ -5147,6 +5267,8 @@ void FACESession::SendStackableSplitToWield(int32 StackGuid, int64 WieldLocation
 	W.WriteInt32(static_cast<int32>(WieldLocation));
 	W.WriteInt32(Amount);
 	SendGameAction(ACEGameAction::StackableSplitToWield, W.GetData(), ACEQueue::WeenieQueue);
+	const auto* StackObject=WorldObjects.Find(StackGuid);
+	RetailInventoryActivity.Begin(EACERetailInventoryMove::Split,StackGuid,int32(WieldLocation),FPlatformTime::Seconds(),StackObject && StackObject->StackSize>0 ? FMath::Max(0,StackObject->StackSize-Amount) : INDEX_NONE);
 }
 
 void FACESession::SendUseWithTarget(int32 SourceGuid, int32 TargetGuid)
@@ -5273,6 +5395,7 @@ void FACESession::AdvanceEquipmentSwap()
 	W.WriteInt32(static_cast<int32>(PendingEquipmentLocation));
 	bPendingEquipmentWieldSent = true;
 	SendGameAction(ACEGameAction::GetAndWieldItem, W.GetData(), ACEQueue::WeenieQueue);
+	RetailInventoryActivity.Begin(EACERetailInventoryMove::Equip,PendingEquipmentGuid,int32(PendingEquipmentLocation),FPlatformTime::Seconds());
 }
 
 int32 FACESession::FindEquipmentStowContainer(const TMap<int32, int32>& Reserved) const
@@ -5417,6 +5540,7 @@ void FACESession::SendDropItem(int32 ItemGuid)
 	FACEBinaryWriter W;
 	W.WriteUInt32(static_cast<uint32>(ItemGuid));
 	SendGameAction(ACEGameAction::DropItem, W.GetData(), ACEQueue::WeenieQueue);
+	RetailInventoryActivity.Begin(EACERetailInventoryMove::Drop,ItemGuid,0,FPlatformTime::Seconds());
 	PendingInventoryTransfers.Add(ItemGuid,FPlatformTime::Seconds()+5.);
 }
 
@@ -5817,6 +5941,13 @@ void FACESession::SendRemoveShortcut(int32 SlotIndex)
 	}
 }
 
+void FACESession::SendItemSpell(int32 CasterGuid, int32 TargetGuid)
+{
+	if (State!=EACESessionState::InWorld || !CasterGuid || !TargetGuid) return;
+	SendUseWithTarget(CasterGuid, TargetGuid);
+	BeginPlayerCast();
+}
+
 void FACESession::SendCastSpell(int32 SpellId, int32 TargetGuid)
 {
 	if (State != EACESessionState::InWorld || SpellId == 0)
@@ -5835,6 +5966,7 @@ void FACESession::SendCastSpell(int32 SpellId, int32 TargetGuid)
 		W.WriteUInt32(static_cast<uint32>(SpellId));
 		SendGameAction(ACEGameAction::CastUntargetedSpell, W.GetData(), ACEQueue::WeenieQueue);
 	}
+	BeginPlayerCast();
 	OnSpellCastRequested.Broadcast(SpellId, TargetGuid);
 }
 
@@ -6709,6 +6841,8 @@ void FACESession::HandleViewContents(FACEBinaryReader& Reader)
 			ClearContainerContents(Previous);
 		}
 		OpenExternalContainerGuid = RootGuid;
+		if (auto* Corpse = WorldObjects.Find(RootGuid); Corpse && Corpse->IsCorpse())
+			Corpse->bCorpseOpenedByPlayer = true;
 		OnViewContentsExternal.Broadcast(RootGuid);
 	}
 }
@@ -7186,6 +7320,7 @@ void FACESession::HandleUseDone(FACEBinaryReader& Reader)
 {
 	if (!Reader.CanRead(4)) return;
 	const uint32 Err = Reader.ReadUInt32();
+	PlayerCastDeadline=0.;
 	if (PendingVendorCurrencyCost)
 	{
 		if (!Err) VendorServerFunds = FMath::Max(0, VendorServerFunds - PendingVendorCurrencyCost);
@@ -7528,6 +7663,7 @@ void FACESession::HandleInventoryPutObjInContainer(FACEBinaryReader& Reader)
 
 void FACESession::ApplyInventoryContainment(int32 ItemGuid, int32 ContainerGuid, int32 Placement, int32 ContainerType)
 {
+	RetailInventoryActivity.Contain(ItemGuid,ContainerGuid);
 	++InventoryDataRevision;
 	PendingInventoryTransfers.Remove(ItemGuid);
 	EquipmentRemovalEvidence.Remove(ItemGuid);
@@ -7604,6 +7740,7 @@ void FACESession::HandleWieldItem(FACEBinaryReader& Reader)
 	}
 	const int32 ItemGuid = static_cast<int32>(Reader.ReadUInt32());
 	const int64 Location = static_cast<int64>(Reader.ReadInt32());
+	RetailInventoryActivity.Equip(ItemGuid,int32(Location));
 	EquipmentRemovalEvidence.Remove(ItemGuid);
 	// The ordered receipt changes only this item. Other equipment has its own
 	// ContainID/removal receipt; never guess that it was moved to the main pack.
@@ -7704,6 +7841,8 @@ void FACESession::HandleInventoryPutObjIn3D(FACEBinaryReader& Reader)
 		return;
 	}
 	const int32 ItemGuid = static_cast<int32>(Reader.ReadUInt32());
+	RetailInventoryActivity.Drop(ItemGuid);
+	if(ItemGuid==WatchedNamedDrop)bNamedDropConfirmed=true;
 	EquipmentRemovalEvidence.Remove(ItemGuid);
 	PendingInventoryTransfers.Remove(ItemGuid);
 	FACEPosition SpawnPos;
@@ -7776,6 +7915,7 @@ void FACESession::HandleInventoryServerSaveFailed(FACEBinaryReader& Reader)
 	PendingInventoryTransfers.Remove(ItemGuid);
 	if (ItemGuid == PendingEquipmentGuid || PendingEquipmentRemovals.Contains(ItemGuid)) CancelEquipmentSwap();
 
+	RetailInventoryActivity.Refuse(ItemGuid);
 	InventoryFailureItem = ItemGuid;
 	InventoryFailureError = Reader.CanRead(4) ? Reader.ReadUInt32() : 0;
 	++InventoryFailureSerial;
@@ -7880,6 +8020,7 @@ void FACESession::HandleInventoryRemoveObject(FACEBinaryReader& Reader)
 
 void FACESession::RemoveInventoryObject(int32 ItemGuid)
 {
+	RetailInventoryActivity.Remove(ItemGuid);
 	LogGiveUpdate(ItemGuid, TEXT("RemoveInventoryObject"), 0, 0);
 	EquipmentRemovalEvidence.Remove(ItemGuid);
 	PendingInventoryTransfers.Remove(ItemGuid);
@@ -7955,6 +8096,7 @@ void FACESession::HandleSetStackSize(FACEBinaryReader& Reader)
 	const int32 Guid = static_cast<int32>(Reader.ReadUInt32());
 	const int32 Stack = static_cast<int32>(Reader.ReadUInt32());
 	const int32 Value = static_cast<int32>(Reader.ReadUInt32());
+	RetailInventoryActivity.Stack(Guid,Stack);
 	const auto* GivingItem = WorldObjects.Find(Guid);
 	LogGiveUpdate(Guid, TEXT("SetStackSize"), Stack, GivingItem ? GivingItem->ContainerId : 0);
 	if (FACEWorldObject* Obj = WorldObjects.Find(Guid))
@@ -8171,7 +8313,8 @@ void FACESession::HandlePublicUpdatePropertyDataID(FACEBinaryReader& Reader)
 	const int32 Guid = static_cast<int32>(Reader.ReadUInt32());
 	const uint32 Prop = Reader.ReadUInt32();
 	const uint32 Value = Reader.ReadUInt32();
-	ApplyPropertyDataID(Guid, Prop, Value);
+	if (PlayerGuid && Guid == PlayerGuid) PlayerDataIds.Add(Prop,Value);
+		ApplyPropertyDataID(Guid, Prop, Value);
 }
 
 void FACESession::HandlePrivateUpdatePropertyDataID(FACEBinaryReader& Reader)
@@ -8186,6 +8329,7 @@ void FACESession::HandlePrivateUpdatePropertyDataID(FACEBinaryReader& Reader)
 	const uint32 Value = Reader.ReadUInt32();
 	if (PlayerGuid != 0)
 	{
+		PlayerDataIds.Add(Prop,Value);
 		ApplyPropertyDataID(PlayerGuid, Prop, Value);
 	}
 }
@@ -8247,6 +8391,7 @@ void FACESession::HandlePrivateUpdateInstanceId(FACEBinaryReader& Reader)
 
 void FACESession::ApplyPropertyInstanceId(int32 Guid, uint32 Prop, int32 Value)
 {
+	if (PlayerGuid && Guid == PlayerGuid) PlayerInstanceIds.Add(Prop,uint32(Value));
 	if (Guid == PlayerGuid && Prop == 11)
 	{
 		// ACE sends this only when the attacker changes, including on evade or
@@ -9010,6 +9155,7 @@ void FACESession::HandleUpdateMotion(FACEBinaryReader& Reader)
 	if (FACEWorldObject* Obj = WorldObjects.Find(Guid))
 	{
 		const bool bDeath = Motion.IsDeathMotion();
+		if (bDeath && Guid==PlayerGuid) PlayerCastDeadline=0.;
 		if (Obj->bDying && !Obj->bIsPlayer && !bDeath) return;
 		Obj->bDying = bDeath && !Obj->IsCorpse() && !Obj->AllowsDeadPoseInteraction();
 		if (bDeath)
@@ -9287,6 +9433,7 @@ bool FACESession::EnterWorld(int32 CharacterId)
 	const auto* Character=Characters.FindByPredicate([CharacterId](const FACECharacterInfo& C)
 		{ return C.CharacterId==CharacterId; });
 	if (!Character || Character->DeleteSeconds!=0) return false;
+	ACEPluginCharacterEvents::Emit(*this,ACEPluginCharacterEvents::EPhase::Enter,Character->Name,CharacterId);
 	PendingEnterCharacterId = CharacterId;
 	bEnteredWorldSent = false;
 	SetState(EACESessionState::EnteringWorld);
@@ -9313,6 +9460,7 @@ void FACESession::SendLoginComplete()
 {
 	// Safe to call on every portal exit — ACE OnTeleportComplete clears Teleporting each time.
 	SendGameAction(ACEGameAction::LoginComplete, {}, ACEQueue::ControlQueue);
+	ACEPluginCharacterEvents::Emit(*this,ACEPluginCharacterEvents::EPhase::Materialize);
 	bLoginCompleteSent = true;
 	bPositionReportingSuspended = false;
 	bHaveReportedPosition = false;

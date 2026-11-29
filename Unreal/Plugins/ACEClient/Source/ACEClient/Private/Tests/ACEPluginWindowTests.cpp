@@ -13,6 +13,7 @@
 #include "Mobile/ACEMobileSettings.h"
 #include "Mods/ACEPluginSubsystem.h"
 #include "Mods/ACEPluginDesktop.h"
+#include "Mods/ACEPluginVM.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
@@ -103,6 +104,107 @@ bool FACEPluginWindowTest::RunTest(const FString&)
 
     if(!TestTrue(TEXT("Map entry opens its first desktop frame"),Host->OpenPluginWindow(TEXT("waypoint.map"))))return false;
     const auto Dock=Host->DesktopDock;const auto MapWidget=Dock->Windows.FindChecked(TEXT("waypoint.map")).Widget;
+    {
+        auto UCM=Host->Find(TEXT("ucm"));
+        if(!TestTrue(TEXT("UCM available for meta view fixture"),UCM.IsValid()))return false;
+        UCM->Enabled=true;UCM->Running=true;
+        auto Control=MakeShared<FJsonObject>();
+        Control->SetStringField(TEXT("type"),TEXT("button"));
+        Control->SetStringField(TEXT("name"),TEXT("start"));
+        Control->SetStringField(TEXT("text"),TEXT("Start crafting"));
+        auto View=MakeShared<FJsonObject>();
+        View->SetStringField(TEXT("name"),TEXT("Craft"));
+        auto Second=MakeShared<FJsonObject>(*Control);Second->SetStringField(TEXT("text"),TEXT("Second action"));
+        View->SetArrayField(TEXT("controls"),{MakeShared<FJsonValueObject>(Control),MakeShared<FJsonValueObject>(Second)});
+        UCM->MetaViews={MakeShared<FJsonValueObject>(View)};
+        ++UCM->MetaViewRevision;Dock->SyncMetaViews();
+        const FString Id=TEXT("__ucm_view.Craft");
+        if(!TestTrue(TEXT("Named meta view opened on desktop"),Dock->IsOpen(Id)))return false;
+        const auto Original=Dock->Windows.FindChecked(Id).Widget;
+        auto Button=StaticCastSharedPtr<SButton>(FindPluginControl(Original.ToSharedRef(),TEXT("MetaControl.1")));
+        if(!TestTrue(TEXT("Meta window renders its named button"),Button.IsValid()))return false;
+        const int32 Before=UCM->PluginEvents.Num();
+        Button->SimulateClick();
+        if(!TestTrue(TEXT("Click reaches UCM"),UCM->PluginEvents.Num()==Before+1))return false;
+        auto Event=UCM->PluginEvents.Last()->AsObject();
+        TestTrue(TEXT("Click identifies view and control"),Event->GetStringField(TEXT("type"))==TEXT("meta_view_click") &&
+            Event->GetStringField(TEXT("view"))==TEXT("Craft") && Event->GetStringField(TEXT("control"))==TEXT("start"));
+        TestEqual(TEXT("First button carries first ordinal"),Event->GetNumberField(TEXT("control_index")),1.);
+        auto Twin=StaticCastSharedPtr<SButton>(FindPluginControl(Original.ToSharedRef(),TEXT("MetaControl.2")));
+        if(!TestTrue(TEXT("Duplicate name renders a second independently clickable button"),Twin.IsValid()))return false;
+        Twin->SimulateClick();
+        TestEqual(TEXT("Second duplicate retains its own ordinal"),UCM->PluginEvents.Last()->AsObject()->GetNumberField(TEXT("control_index")),2.);
+        Host->SendMetaViewEvent(TEXT("meta_view_click"),TEXT("Craft"),TEXT("start"),3);
+        TestEqual(TEXT("Nonexistent control index is ignored"),UCM->PluginEvents.Num(),Before+2);
+        {
+            auto Mini=MakeShared<FACEClientPlugin>();
+            Mini->Id=TEXT("utilitybelt");Mini->Api=2;Mini->Companion=true;Mini->Enabled=true;Mini->Running=true;
+            Mini->Permissions.Add(TEXT("ui"));Mini->Profile=MakeShared<FJsonObject>();Mini->Manifest=MakeShared<FJsonObject>();
+            Host->Plugins.Insert(Mini,0);
+            ON_SCOPE_EXIT {Host->Plugins.RemoveSingle(Mini);Dock->SyncMetaViews();};
+            auto Def=MakeShared<FJsonObject>(*View);Def->SetStringField(TEXT("name"),TEXT("MiniRemoteV"));
+            auto Output=MakeShared<FJsonObject>();Output->SetArrayField(TEXT("meta_views"),{MakeShared<FJsonValueObject>(Def)});
+            FString Error;
+            if(!TestTrue(TEXT("Companion publishes its independent MiniRemote"),Host->ApplyPublicOutput(*Mini,Output,Error)))return false;
+            Mini->Permissions.Remove(TEXT("ui"));
+            TestFalse(TEXT("MiniRemote requires UI permission"),Host->ApplyPublicOutput(*Mini,Output,Error));
+            Mini->Permissions.Add(TEXT("ui"));
+            auto Foreign=MakeShared<FJsonObject>(*Def);Foreign->SetStringField(TEXT("name"),TEXT("Craft"));
+            auto Bad=MakeShared<FJsonObject>();Bad->SetArrayField(TEXT("meta_views"),{MakeShared<FJsonValueObject>(Foreign)});
+            TestFalse(TEXT("UtilityBelt may publish only MiniRemote windows"),Host->ApplyPublicOutput(*Mini,Bad,Error));
+            Dock->SyncMetaViews();
+            const FString MiniId=TEXT("__ub_view.MiniRemoteV");
+            if(!TestTrue(TEXT("MiniRemote opens beside UCM"),Dock->IsOpen(MiniId)&&Dock->IsOpen(Id)))return false;
+            auto MiniButton=StaticCastSharedPtr<SButton>(FindPluginControl(Dock->Windows.FindChecked(MiniId).Widget.ToSharedRef(),TEXT("MetaControl.1")));
+            if(!TestTrue(TEXT("MiniRemote button rendered"),MiniButton.IsValid()))return false;
+            MiniButton->SimulateClick();
+            TestTrue(TEXT("MiniRemote click delivered only to UB"),Mini->PluginEvents.Num()==1 && UCM->PluginEvents.Num()==Before+2);
+            Mini->Running=false;Dock->SyncMetaViews();
+            TestTrue(TEXT("Stopping UB leaves UCM window open"),!Dock->IsOpen(MiniId)&&Dock->IsOpen(Id));
+        }
+        auto Other=MakeShared<FJsonObject>(*View);
+        Other->SetStringField(TEXT("name"),TEXT("Second"));
+        UCM->MetaViews.Add(MakeShared<FJsonValueObject>(Other));
+        ++UCM->MetaViewRevision;Dock->SyncMetaViews();
+        TestTrue(TEXT("Opening second view preserves first frame"),Dock->IsOpen(TEXT("__ucm_view.Second")) &&
+            Dock->Windows.FindChecked(Id).Widget==Original);
+        UCM->MetaViews.RemoveAt(0);
+        ++UCM->MetaViewRevision;Dock->SyncMetaViews();
+        Button->SimulateClick();
+        TestTrue(TEXT("Removed view discards stale clicks"),UCM->PluginEvents.Num()==Before+2);
+        UCM->Running=false;Dock->SyncMetaViews();
+        TestFalse(TEXT("Stopping policy removes its meta frames"),Dock->Windows.Contains(Id)||Dock->Windows.Contains(TEXT("__ucm_view.Second")));
+        UCM->MetaViews.Reset();UCM->PluginEvents.Reset();
+        TestEqual(TEXT("Fixture uses bundled UCM policy API"),int32(UCM->Api),1);
+        const auto OriginalProfile=UCM->Profile;
+        UCM->Profile=MakeShared<FJsonObject>(*OriginalProfile);
+        UCM->Profile->SetArrayField(TEXT("vt_meta"),{});
+        UCM->Player=Client->GetPlayerGuid();UCM->Server=Client->GetServerName();
+        UCM->VM=MakeShared<FACEPluginVM>();
+        FString Error;
+        if(!UCM->VM->Load(TEXT(R"(local first=true
+          return function(s)
+            if first then first=false;return {meta_views={{name='RoundTrip',controls={{name='Ok',type='button',text='OK'}}}}} end
+            for _,e in ipairs(s.events or {}) do
+              if e.type=='meta_view_click' and e.view=='RoundTrip' and e.control=='Ok' and e.control_index==1 then
+                return {meta_views={}}
+              end
+            end
+          end)"),Error)){AddError(Error);return false;}
+        UCM->NextAction=0;UCM->NextDecision=0;UCM->Running=true;
+        Host->NextMaintenanceAt=FPlatformTime::Seconds()+60;
+        Host->Tick(.016f);Dock->SyncMetaViews();
+        const FString RoundTrip=TEXT("__ucm_view.RoundTrip");
+        if(!TestTrue(TEXT("API 1 UCM tick publishes window"),Dock->IsOpen(RoundTrip)))return false;
+        auto Ok=StaticCastSharedPtr<SButton>(FindPluginControl(Dock->Windows.FindChecked(RoundTrip).Widget.ToSharedRef(),TEXT("MetaControl.1")));
+        if(!TestTrue(TEXT("Policy-created button exists"),Ok.IsValid()))return false;
+        Ok->SimulateClick();
+        Host->Tick(.016f);Dock->SyncMetaViews();
+        TestTrue(TEXT("API 1 UCM consumed click and closed its last window"),UCM->Running && UCM->MetaViews.IsEmpty() &&
+            UCM->PluginEvents.IsEmpty() && !Dock->IsOpen(RoundTrip));
+        UCM->VM.Reset();UCM->Profile=OriginalProfile;UCM->Running=false;UCM->Enabled=false;
+        Host->NextMaintenanceAt=0;
+    }
     TestTrue(TEXT("Generic plugin opens in another frame"),Host->OpenPluginWindow(Generic->Id));
     const auto GenericWidget=Dock->Windows.FindChecked(Generic->Id).Widget;
     const auto Position=Dock->Windows.FindChecked(TEXT("waypoint.map")).Position;
@@ -202,6 +304,9 @@ bool FACEPluginWindowTest::RunTest(const FString&)
         Host->TogglePluginWindow(TEXT("waypoint.route"));Host->OpenPluginWindow(TEXT("waypoint"));
         TestFalse(TEXT("Reopening NAV does not reopen a deliberately closed route"),Dock->IsOpen(TEXT("waypoint.route")));
         const auto Revision=Host->WaypointItineraryRevision;
+        auto AtlasBack=StaticCastSharedPtr<SButton>(FindPluginControl(MapWidget.ToSharedRef(),TEXT("Waypoint.AtlasBack")));
+        if(!TestTrue(TEXT("Reopening preserves the atlas search view"),AtlasBack.IsValid()))return false;
+        AtlasBack->SimulateClick();
         auto ShowRoute=StaticCastSharedPtr<SButton>(FindPluginControl(MapWidget.ToSharedRef(),TEXT("Waypoint.ShowRoute")));
         if(!TestTrue(TEXT("Main window can reopen current route"),ShowRoute.IsValid()))return false;
         ShowRoute->SimulateClick();

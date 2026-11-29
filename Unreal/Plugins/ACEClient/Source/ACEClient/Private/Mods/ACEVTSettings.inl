@@ -72,6 +72,7 @@ J VTSettings(const J& D,TArray<FString>& Issues)
     Out->SetBoolField(TEXT("idle_buff_topoff"),false);Out->SetNumberField(TEXT("idle_buff_seconds"),1200);
     Out->SetBoolField(TEXT("loot_fellow_corpses"),false);Out->SetBoolField(TEXT("loot_all_corpses"),false);
     Out->SetNumberField(TEXT("monster_attempts"),4);Out->SetNumberField(TEXT("monster_blacklist_seconds"),120);
+    Out->SetNumberField(TEXT("corpse_loot_item_max_attempts"),20);
     Out->SetNumberField(TEXT("corpse_attempts"),30);Out->SetNumberField(TEXT("corpse_blacklist_seconds"),200);
     Out->SetBoolField(TEXT("auto_buffs"),true);Out->SetNumberField(TEXT("attack_spell"),0);Out->SetNumberField(TEXT("damage_type"),0);
     Out->SetNumberField(TEXT("character_damage_version"),2);Out->SetNumberField(TEXT("monster_damage_version"),2);
@@ -83,7 +84,7 @@ J VTSettings(const J& D,TArray<FString>& Issues)
     Out->SetNumberField(TEXT("door_lockpick_margin"),-50);
     Out->SetNumberField(TEXT("health_threshold"),75);Out->SetNumberField(TEXT("stamina_threshold"),50);Out->SetNumberField(TEXT("mana_threshold"),50);
     Out->SetNumberField(TEXT("idle_health_threshold"),1);Out->SetNumberField(TEXT("idle_stamina_threshold"),1);Out->SetNumberField(TEXT("idle_mana_threshold"),1);
-    Out->SetNumberField(TEXT("refresh_seconds"),300);Out->SetNumberField(TEXT("buff_skill_margin"),5);
+    Out->SetNumberField(TEXT("refresh_seconds"),300);Out->SetNumberField(TEXT("buff_skill_margin"),5);Out->SetNumberField(TEXT("skill_margin"),25);
     for(const TCHAR* Key:{TEXT("untrained_life_buff_max_character_level"),
         TEXT("untrained_item_buff_max_character_level"),TEXT("untrained_creature_buff_max_character_level")})
         Out->SetNumberField(Key,80);
@@ -157,7 +158,7 @@ J VTSettings(const J& D,TArray<FString>& Issues)
             else if(Name==TEXT("BuffedItems"))
             {
                 const double Id=N(Row,TEXT("Object")),Spell=N(Row,TEXT("Spell"));
-                if(Id<MIN_int32||Id>MAX_uint32||Id==0||FMath::FloorToDouble(Id)!=Id||Spell<-1||Spell==0||Spell>MAX_int32||FMath::FloorToDouble(Spell)!=Spell)
+                if(Id<MIN_int32||Id>MAX_uint32||Id==0||FMath::FloorToDouble(Id)!=Id||Spell<-1||(Spell==0&&Id==-1)||Spell>MAX_int32||FMath::FloorToDouble(Spell)!=Spell)
                 {Issues.Add(TEXT("Invalid item buff binding"));continue;}
                 const double Guid=Id<0?Id+4294967296.:Id;
                 if(Id!=-1)Equipment.Add(MakeShared<FJsonValueNumber>(Guid));

@@ -11,6 +11,7 @@
 #include "ACERadarVisuals.h"
 #include "UI/ACEChatEntry.h"
 #include "ACEEquipmentRules.h"
+#include "ACEEquipmentLocation.h"
 #include "UI/ACERetailTextEntry.h"
 #include "ACEProfiling.h"
 #include "Misc/ScopeExit.h"
@@ -520,6 +521,7 @@ void UACEUIGameplayBinder::Initialize(UACEClientSubsystem* InClient, UACEUIEleme
 	{
 		TGuardValue<uint8> WindowsScope(Client->CurrentChatWindows, Message.ForcedWindows);
 		TGuardValue<TOptional<FLinearColor>> ColorScope(Client->CurrentChatColor, Message.Color);
+        TGuardValue<TOptional<FACEPluginChatItemLink>> ItemScope(Client->CurrentChatItemLink,Message.ItemLink);
 		HandleChatMessage(Message.Text, Message.Sender, Message.Type, Message.FilterType);
 	}
 }
@@ -4112,6 +4114,11 @@ void UACEUIGameplayBinder::ExpandEnvFloatyForWideContent()
 }
 int64 UACEUIGameplayBinder::ResolveWieldLocation(const FACEWorldObject& Obj, int64 PreferredSlotMask) const
 {
+    return ACEEquipmentLocation::Resolve(Client,Obj,PreferredSlotMask);
+}
+
+int64 ACEEquipmentLocation::Resolve(const UACEClientSubsystem* Client,const FACEWorldObject& Obj,int64 PreferredSlotMask)
+{
 	if (PreferredSlotMask == ACEEquipMask::Shield && ACEEquipmentRules::CanWieldInSlot(Obj, PreferredSlotMask))
 		return ACEEquipMask::Shield;
 	if (Obj.ValidLocations == 0)
@@ -4124,7 +4131,7 @@ int64 UACEUIGameplayBinder::ResolveWieldLocation(const FACEWorldObject& Obj, int
 		return Obj.ValidLocations;
 	}
 
-	auto SlotOccupied = [this](int64 Bit) -> bool
+	auto SlotOccupied = [Client](int64 Bit) -> bool
 	{
 		if (!Client || Bit == 0)
 		{
@@ -5766,6 +5773,8 @@ bool UACEUIGameplayBinder::DropInventoryInWorld(int32 Guid, int32 Amount, const 
 
 bool UACEUIGameplayBinder::TryHandleOverlayClick(FVector2D CanvasLocalPos, bool bRightClick)
 {
+    int32 UnusedButton=0;
+    TGuardValue<int32> ButtonScope(Client?Client->CurrentItemButton:UnusedButton,bRightClick?2:1);
 	if (!Canvas || !Canvas->GetElementLayer())
 	{
 		return false;
@@ -7102,6 +7111,13 @@ bool UACEUIGameplayBinder::TrySendChatFromEntry(const FString* OverrideText, int
 	CloseChatTargetPopup();
 
 	if (auto* Chat = Cast<UACEChatEntry>(Entry)) Chat->RememberSubmitted(Message);
+    // File commands re-enter the chat box, but only an actual user submission runs aliases.
+    if (ActiveChatFiles.IsEmpty())
+    {
+        auto* GI=Client->GetGameInstance();
+        auto* Plugins=GI ? GI->GetSubsystem<UACEPluginSubsystem>() : nullptr;
+        if (Plugins && Plugins->InterceptManualChat(Message)) { Entry->SetText(FText::GetEmpty()); return true; }
+    }
 
 	// Retail pose emote: *bow* / *wave* → ChatPoseTable + SoulEmote (+ local motion).
 	if (Message.StartsWith(TEXT("*")))

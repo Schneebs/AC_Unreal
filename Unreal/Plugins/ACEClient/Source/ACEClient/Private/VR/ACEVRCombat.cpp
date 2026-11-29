@@ -206,7 +206,7 @@ void UACEVRComponent::FireSpell()
 		if (Weapon.SpellDID == SelectedSpell)
 		{
 			if (Client->IsUseBusy()) { SetCastFeedback(TEXT("You're too busy!")); return; }
-			Session->SendUseWithTarget(Weapon.Guid, TargetGuid ? TargetGuid : Client->GetPlayerGuid());
+			Session->SendItemSpell(Weapon.Guid, TargetGuid ? TargetGuid : Client->GetPlayerGuid());
 		}
 		else Session->SendCastSpell(SelectedSpell, TargetGuid);
 		Sent = true;

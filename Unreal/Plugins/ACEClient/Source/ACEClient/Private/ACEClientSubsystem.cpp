@@ -1,4 +1,5 @@
 #include "ACEClientSubsystem.h"
+#include "UI/ACERetailObjectNames.h"
 #include "ACECameraSettings.h"
 #include "ACECharacterOptions.h"
 #include "ACETerrainPresenterComponent.h"
@@ -23,15 +24,37 @@
 static TAutoConsoleVariable<int32> CVarACEFrameHitches(TEXT("ace.Performance.Hitches"),1,
 	TEXT("Log up to 20 slow gameplay frames per session, at least 10 seconds apart. No capture or GPU readback."));
 
-void UACEClientSubsystem::ReceiveChatMessage(const FString& Text, const FString& Sender, int32 Type, int32 FilterType, uint8 ForcedWindows, TOptional<FLinearColor> Color)
+void UACEClientSubsystem::RecordItemClick(int32 Guid,int32 Button)
 {
+    if(!Guid || !Session || (Button!=1 && Button!=2))return;
+    ++LastItemClick.Serial;LastItemClick.Guid=Guid;LastItemClick.Player=GetPlayerGuid();LastItemClick.Session=Session;
+    LastItemClick.Detail=Button==2?TEXT("right"):TEXT("left");
+}
+
+bool UACEClientSubsystem::ResolveChatItemLink(const FACEPluginChatItemLink& L) const
+{
+    if(!Session || Session->GetState()!=EACESessionState::InWorld || L.Session.Pin()!=Session || !L.Guid || !L.WCID ||
+        !L.Player || GetPlayerGuid()!=L.Player || GetServerName()!=L.Server)return false;
+    const auto Matches=[&](const FACEWorldObject& O){return O.Guid==L.Guid && O.WeenieClassId==L.WCID && (O.Name.Equals(L.Name,ESearchCase::CaseSensitive) || ACERetailObjectNames::Name(O).Equals(L.Name,ESearchCase::CaseSensitive));};
+    if(L.Scope==TEXT("vendor"))
+        return L.Merchant!=0 && GetOpenVendorGuid()==L.Merchant && Session->GetVendorMerchandise().ContainsByPredicate(Matches);
+    const auto* O=Session->GetWorldObjects().Find(L.Guid);
+    if(!O || !Matches(*O))return false;
+    if(L.Scope==TEXT("owned"))return IsOwnedInventoryItem(*O) || O->WielderId==L.Player || (O->CurrentWieldedLocation && O->ParentGuid==L.Player);
+    if(L.Scope==TEXT("contents"))return O->ContainerId && O->ContainerId==GetOpenExternalContainerGuid();
+    return L.Scope==TEXT("world") && O->IsSelectableWorldObject();
+}
+
+void UACEClientSubsystem::ReceiveChatMessage(const FString& Text, const FString& Sender, int32 Type, int32 FilterType, uint8 ForcedWindows, TOptional<FLinearColor> Color, TOptional<FACEPluginChatItemLink> ItemLink)
+{
+	TGuardValue<TOptional<FACEPluginChatItemLink>> ItemScope(CurrentChatItemLink,ItemLink);
 	TGuardValue<uint8> WindowsScope(CurrentChatWindows, ForcedWindows);
 	TGuardValue<TOptional<FLinearColor>> ColorScope(CurrentChatColor, Color);
 	// Transient notices should not reappear after changing the HUD.
 	if (!ACEChatMessageType::IsTransientNotice(Type))
 	{
 		if (ChatHistory.Num() >= 256) ChatHistory.RemoveAt(0);
-		ChatHistory.Add({Text.Left(16384), Sender.Left(256), Type, FilterType, ForcedWindows, Color});
+		ChatHistory.Add({Text.Left(16384), Sender.Left(256), Type, FilterType, ForcedWindows, Color,ItemLink});
 	}
 	OnChatMessage.Broadcast(Text, Sender, Type);
 	OnRoutedChatMessage.Broadcast(Text, Sender, Type, FilterType);
@@ -639,6 +662,7 @@ void UACEClientSubsystem::SelectObject(int32 ObjectGuid)
 
 void UACEClientSubsystem::SelectInventoryObject(int32 ObjectGuid)
 {
+	if (CurrentItemButton)RecordItemClick(ObjectGuid,CurrentItemButton);
 	if (Session) Session->SelectObject(ObjectGuid, true);
 }
 
@@ -1360,7 +1384,7 @@ bool UACEClientSubsystem::SendCastSpell(int32 SpellId, int32 CasterItemGuid)
 		{
 			return false;
 		}
-		Session->SendUseWithTarget(CasterItemGuid, Target);
+		Session->SendItemSpell(CasterItemGuid, Target);
 		return true;
 	}
 
