@@ -17,10 +17,12 @@ namespace ACEOutdoorTuning
 	extern const FName MeadowParameter; // terrain: hill tint, meadow cover, turf base shade, colour patches
 	extern const FName GrassParameter;  // blades: brightness, saturation, far-tip lift, far edge (cm)
 	extern const FName LeafParameter;   // broadleaf leaves: brightness, saturation
+	extern const FName BlendParameter;  // grass tiers: handover edge (cm), band width (cm)
 
 	FLinearColor Meadow();
 	FLinearColor Grass();
 	FLinearColor Leaves();
+	FLinearColor Blend();
 
 	/** Sets the tuning parameters on a material instance (unused ones are ignored). */
 	void Apply(UMaterialInstanceDynamic* Material);

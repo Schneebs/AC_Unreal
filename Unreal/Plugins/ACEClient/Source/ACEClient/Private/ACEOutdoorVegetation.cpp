@@ -1552,6 +1552,37 @@ namespace
 		bool bAbandoned = false;
 	};
 
+	// A detailed cell also carries the far tier so the material can trade one for
+	// the other on a circle around the camera instead of at the cell's square edge.
+	// The tier rides in UV.x (+32 near-only, +64 far-only); the material strips it.
+	constexpr float NearTierTag = 32.f, FarTierTag = 64.f;
+
+	void TagCoverTier(FGeneratedGroundCover& Cover, float Tag)
+	{
+		for (FCoverMesh* Mesh : {&Cover.Mesh, &Cover.Meadow[0], &Cover.Meadow[1], &Cover.Meadow[2]})
+			for (FVector2D& UV : Mesh->UVs) UV.X += Tag;
+	}
+
+	void AppendCover(FGeneratedGroundCover& Into, const FGeneratedGroundCover& From)
+	{
+		FCoverMesh* Targets[] = {&Into.Mesh, &Into.Meadow[0], &Into.Meadow[1], &Into.Meadow[2]};
+		const FCoverMesh* Sources[] = {&From.Mesh, &From.Meadow[0], &From.Meadow[1], &From.Meadow[2]};
+		for (int32 Index = 0; Index < UE_ARRAY_COUNT(Targets); ++Index)
+		{
+			FCoverMesh& To = *Targets[Index];
+			const FCoverMesh& Source = *Sources[Index];
+			const int32 Base = To.Positions.Num();
+			To.Positions.Append(Source.Positions);
+			To.Normals.Append(Source.Normals);
+			To.Colors.Append(Source.Colors);
+			To.UVs.Append(Source.UVs);
+			To.RootOffsets.Append(Source.RootOffsets);
+			To.Indices.Reserve(To.Indices.Num() + Source.Indices.Num());
+			for (const int32 Vertex : Source.Indices) To.Indices.Add(Base + Vertex);
+		}
+		Into.bUsedImportedGrass |= From.bUsedImportedGrass;
+	}
+
 	void MakeCellPieces(const FGeneratedGroundCover& Cover, FCellPieces& Out)
 	{
 		Out.bGrassCell = Cover.bGrassCell;
@@ -2049,6 +2080,7 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 		auto* Fibers = NewObject<UMaterialExpressionCustom>(Material);
 		Fibers->OutputType = CMOT_Float3;
 		Fibers->Code = TEXT(R"(
+			UV.x = fmod(UV.x, 32.0);
 			float IsLeaf = step(4.0, UV.x);
 			float IsEarth = step(6.0, UV.x);
 			float2 Local = float2(UV.x - (2.0 + 2.0 * IsLeaf + 2.0 * IsEarth), UV.y);
@@ -2084,12 +2116,12 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 			auto& ColorInput = Fibers->Inputs.AddDefaulted_GetRef();
 			ColorInput.InputName = TEXT("Atlas");
 			ColorInput.Input.Connect(0, Atlas);
-			Fibers->Code = FString(TEXT("if (UV.x >= 8.0) return Paint * Texture2DSample(Atlas, AtlasSampler, UV - float2(8,0)).rgb;\n")) +
+			Fibers->Code = FString(TEXT("UV.x = fmod(UV.x, 32.0);\nif (UV.x >= 8.0) return Paint * Texture2DSample(Atlas, AtlasSampler, UV - float2(8,0)).rgb;\n")) +
 				Fibers->Code;
 
 			auto* Opacity = NewObject<UMaterialExpressionCustom>(Material);
 			Opacity->OutputType = CMOT_Float1;
-			Opacity->Code = TEXT("if (UV.x < 8.0) return 1.0; return Texture2DSample(Atlas, AtlasSampler, UV - float2(8,0)).a;");
+			Opacity->Code = TEXT("UV.x = fmod(UV.x, 32.0); if (UV.x < 8.0) return 1.0; return Texture2DSample(Atlas, AtlasSampler, UV - float2(8,0)).a;");
 			for (const auto& Pair : {TPair<FName, UMaterialExpression*>(TEXT("UV"), BladeUV), {TEXT("Atlas"), Atlas}})
 			{
 				auto& Pin = Opacity->Inputs.AddDefaulted_GetRef();
@@ -2121,6 +2153,10 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 		CamDist->B.Connect(0, Camera);
 		auto* ConnectedTrail = NewObject<UMaterialExpressionScalarParameter>(Material);
 		ConnectedTrail->ParameterName = TEXT("MeadowConnectedTrail");
+		auto* TierBlend = NewObject<UMaterialExpressionVectorParameter>(Material);
+		TierBlend->ParameterName = ACEOutdoorTuning::BlendParameter;
+		TierBlend->DefaultValue = ACEOutdoorTuning::Blend();
+		Editor->ExpressionCollection.AddExpression(TierBlend);
 		Wind->OutputType = CMOT_Float3;
 		Wind->Code = TEXT(R"(
 			float T = Preview >= 0 ? Preview : Clock;
@@ -2141,6 +2177,23 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 			float Spread = 2.0 * smoothstep(1200.0, 9000.0, CamDist) + 5.0 * smoothstep(9000.0, 19000.0, CamDist);
 			Offset.xy -= Anchor * Spread;
 			Offset.z -= 160.0 * smoothstep(Tune.w - 2500.0, Tune.w, CamDist);
+			// Detailed cells hold both tiers. Near-only blades sink away and far-only
+			// blades rise across a band around the camera, so the handover is a soft
+			// circle rather than the square edge of the detailed cells.
+			float Tier = floor(BladeUV.x / 32.0 + 0.001);
+			if (Tier > 0.5 && Blend.y > 0.0)
+			{
+				// Each clump (40 cm root cell) gets its own handover distance, so near
+				// blades thin out one by one across the band while far blades fill in a
+				// little ahead of them: no line, and no bare ring where both are low.
+				float2 Clump = floor(Root / 40.0);
+				float Pick = frac(sin(dot(fmod(Clump, 4096.0), float2(12.9898, 78.233)) + Tier * 7.31) * 43758.5453);
+				float Switch = Blend.x - Blend.y * (Tier < 1.5 ? Pick : 0.25 + Pick);
+				float Hide = smoothstep(Switch - 120.0, Switch + 120.0, CamDist);
+				if (Tier > 1.5) Hide = 1.0 - Hide;
+				Offset.xy += Anchor * Hide;
+				Offset.z -= 130.0 * Hide;
+			}
 			// Pressed grass: a world-space map around the player holds how hard each
 			// spot is pressed (R) and which way the blades lie (GB). Blades hinge at the
 			// root (Flex is 0 there), so tips fold down and over without going under.
@@ -2160,11 +2213,12 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 		)");
 		for (const auto& Pair : {TPair<FName, UMaterialExpression*>(TEXT("P"), Position),
 			{TEXT("Clock"), Clock}, {TEXT("Preview"), Preview}, {TEXT("Flex"), Vertex}, {TEXT("Anchor"), Anchor},
-			{TEXT("Trail"), ConnectedTrail}, {TEXT("CamDist"), CamDist}, {TEXT("Tune"), GrassTune}})
+			{TEXT("Trail"), ConnectedTrail}, {TEXT("CamDist"), CamDist}, {TEXT("Tune"), GrassTune}, {TEXT("BladeUV"), BladeUV},
+			{TEXT("Blend"), TierBlend}})
 		{
 			auto& Pin = Wind->Inputs.AddDefaulted_GetRef();
 			Pin.InputName = Pair.Key;
-			Pin.Input.Connect(Pair.Value == Vertex ? 4 : Pair.Value == GrassTune ? 5 : 0, Pair.Value);
+			Pin.Input.Connect(Pair.Value == Vertex ? 4 : (Pair.Value == GrassTune || Pair.Value == TierBlend) ? 5 : 0, Pair.Value);
 		}
 		auto AddPrintPin = [&](FName Input, FName Name)
 		{
@@ -2753,6 +2807,14 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 					FGeneratedGroundCover Cover;
 					GenerateCellCover(Cover, Heightfield, GroundSnapshot, X, Y, Scale,
 						Next.bDetailedGrass, Next.bDetailedClover, nullptr, false, true);
+					if (Next.bDetailedGrass && Cover.bGrassCell)
+					{
+						FGeneratedGroundCover Far;
+						GenerateCellCover(Far, Heightfield, GroundSnapshot, X, Y, Scale, false, false, nullptr, false, true);
+						TagCoverTier(Cover, NearTierTag);
+						TagCoverTier(Far, FarTierTag);
+						AppendCover(Cover, Far);
+					}
 					TSharedPtr<FCellPieces> Cell = MakeShared<FCellPieces>();
 					MakeCellPieces(Cover, *Cell);
 					AsyncTask(ENamedThreads::GameThread, [WeakDetail, Cell = MoveTemp(Cell), Next, X, Y]() mutable
