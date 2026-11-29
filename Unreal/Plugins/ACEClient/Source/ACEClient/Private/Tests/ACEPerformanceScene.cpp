@@ -350,6 +350,7 @@ public:
   }
   Run->Camera->SetActorLocation(Eye);
   Run->CameraOrigin=Eye;
+  Run->MoveDirection=Forward.GetSafeNormal2D();
   Run->Camera->SetActorRotation(Interior ? Forward.Rotation()
    : (LookAt-Eye).Rotation());
   Run->Camera->GetCameraComponent()->SetFieldOfView(90);
@@ -454,6 +455,7 @@ private:
  TWeakObjectPtr<UWorld> World;
  TWeakObjectPtr<ACameraActor> Camera;
  FVector CameraOrigin=FVector::ZeroVector;
+ FVector MoveDirection=FVector::ForwardVector;
  FString Scene,Directory;
  TOptional<ACERuntimeOptions::EVisualStyle> NextVisualStyle;
  FString PerfResolution=TEXT("1920x1080");
@@ -771,6 +773,20 @@ private:
   TickFacility(Elapsed,Ms);
   if(FParse::Param(FCommandLine::Get(),TEXT("ACEPerfCameraMotion")))
    Camera->SetActorLocation(CameraOrigin+FVector(8*FMath::Sin(Elapsed),8*FMath::Cos(Elapsed),2*FMath::Sin(2*Elapsed)));
+  // -ACEPerfMoveSpeed=<m/s>: the view scene's camera travels forward through the
+  // sample at that speed, 2.5 m over the ground, so streaming runs as it does
+  // for a running player.
+  double MoveSpeed=0;
+  if(Scene==TEXT("view") && bSampling && FParse::Value(FCommandLine::Get(),TEXT("ACEPerfMoveSpeed="),MoveSpeed) && MoveSpeed>0)
+  {
+   FVector P=CameraOrigin+MoveDirection*((Now-SampleStartTime)*MoveSpeed*100);
+   float GroundZ=0;
+   if(auto* Dat=const_cast<UACEDatSubsystem*>(World->GetGameInstance()->GetSubsystem<UACEDatSubsystem>());Dat && Dat->SampleOutdoorGroundZ(P.X,P.Y,100,GroundZ))
+   {
+    static float SmoothZ=GroundZ+250;SmoothZ=FMath::Lerp(SmoothZ,GroundZ+250.f,.08f);P.Z=FMath::Max(SmoothZ,GroundZ+150.f);
+   }
+   Camera->SetActorLocation(P);
+  }
   if(Scene==TEXT("glenden"))
   {
    Camera->SetActorLocation(CameraOrigin+FVector(80*FMath::Sin(Elapsed*.4),80*FMath::Cos(Elapsed*.4),20*FMath::Sin(Elapsed)));

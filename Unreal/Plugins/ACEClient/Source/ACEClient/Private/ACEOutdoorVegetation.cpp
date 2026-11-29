@@ -1793,6 +1793,8 @@ namespace
 				{
 					// The viewer moved away or the landblock went inactive.
 					AbandonGrassCell(GrassUploads[Index]);
+					// RemoveAtSwap moves the last entry here; follow it if it was the pick.
+					if (Best == GrassUploads.Num() - 1) Best = Index;
 					GrassUploads.RemoveAtSwap(Index);
 					continue;
 				}
