@@ -131,6 +131,9 @@ bool FACEPluginVMTest::RunTest(const FString&)
         FACEPluginVM Fits,TooLarge;
         TestTrue(TEXT("Source at the size limit loads"),Fits.Load(AtLimit,Error));
         TestFalse(TEXT("Source over the size limit is rejected"),TooLarge.Load(AtLimit+TEXT(" "),Error));
+        FACEPluginVM Multibyte;
+        const FString Wide=Body+TEXT("--")+FString::ChrN(FACEPluginVM::SourceLimit/2,TCHAR(0x00E9));
+        TestFalse(TEXT("Limit counts UTF-8 bytes, not characters"),Multibyte.Load(Wide,Error));
     }
     FACEPluginVM Broken;
     TestFalse(TEXT("Syntax error isolated"),Broken.Load(TEXT("not valid lua"),Error));
