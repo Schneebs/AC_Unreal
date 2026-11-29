@@ -54,6 +54,10 @@ namespace
 	constexpr double StreamedGrassDetailReleaseDistance = 28.;
 	constexpr double CloverDetailDistance = 7.;
 	constexpr double CloverReleaseDistance = 13.;
+	// Cells this close to the viewer skip the coarse pass and build dense grass
+	// straight away, even on arrival, so the ground under the camera never shows
+	// the sparse far tier.
+	constexpr double ImmediateDetailDistance = 10.;
 	const FName VegetationTag(TEXT("ACEOutdoorGroundVegetation"));
 	const FName RocksTag(TEXT("ACEOutdoorGroundRocks"));
 	const FName LitterTag(TEXT("ACEOutdoorLeafLitter"));
@@ -616,6 +620,27 @@ namespace
 			Mesh.Indices.Append({I, I + 1 + (Edge + 1) % EdgeCount, I + 1 + Edge});
 	}
 
+	// Large patches of lush (x) and dry (y) meadow, in global AC metres. The
+	// terrain shader (ACEOutdoorMeadowPatches in OutdoorGroundSurfaces.ush)
+	// uses the same formula so the ground past the blades matches them.
+	FVector2f MeadowPatches(double X, double Y)
+	{
+		const double Broad = .5 + .5 * (.55 * FMath::Sin(X * .041 + 1.7 * FMath::Sin(Y * .029))
+			+ .45 * FMath::Cos(Y * .037 - 1.3 * FMath::Sin(X * .023 + .8)));
+		const double Local = .5 + .5 * (.6 * FMath::Sin(X * .19 + 1.4 * FMath::Sin(Y * .23 + 2.1))
+			+ .4 * FMath::Cos(Y * .17 - 1.1 * FMath::Sin(X * .13)));
+		const float Lush = FMath::SmoothStep(.38f, .78f, float(.75 * Broad + .25 * Local));
+		const float Dry = FMath::SmoothStep(.58f, .88f, float(.45 * (1. - Broad) + .55 * Local)) * (1.f - Lush);
+		return {Lush, Dry};
+	}
+
+	FLinearColor ApplyMeadowPatches(FLinearColor Color, const FVector2f& Patches)
+	{
+		Color = FMath::Lerp(Color, Color * FLinearColor(.50f, .68f, .55f), Patches.X);
+		Color = FMath::Lerp(Color, FLinearColor(Color.R * 1.55f + .012f, Color.G * 1.06f, Color.B * .55f, Color.A), Patches.Y);
+		return Color;
+	}
+
 	void AddMixedMeadow(FCoverMesh& Mesh, const FVector& Root, const FVector& Normal, double Scale,
 		const FVector2D& Location, const FLinearColor& Ground, int32 Seed, bool bDetailed)
 	{
@@ -625,6 +650,7 @@ namespace
 		const float EdgeVariation = FMath::PerlinNoise2D(Location * .71);
 		const float Stand = FMath::SmoothStep(-.20f, .38f, Neighborhood + .31f * EdgeVariation);
 		const FLinearColor Olive(.162f, .208f, .067f), BlueGreen(.071f, .161f, .068f), Young(.118f, .225f, .043f);
+		const FVector2f Patches = MeadowPatches(Location.X, Location.Y);
 		const int32 BladeCount = bDetailed ? 16 : 5;
 		const int32 TallCount = Random.FRand() < Stand * .78f ? (bDetailed ? 5 : 1) : 0;
 		const double CrownHeading = Random.FRandRange(0.f, float(UE_TWO_PI));
@@ -647,7 +673,7 @@ namespace
 			const float Lean = bLow ? Random.FRandRange(.74f, 1.57f) : Random.FRandRange(.27f, .68f);
 			const FLinearColor Species = bLow ? FMath::Lerp(Olive, Young, Moisture) :
 				bTall ? FMath::Lerp(Olive, BlueGreen, .35f * Moisture) : FMath::Lerp(Young, BlueGreen, Moisture);
-			const FLinearColor Color = FMath::Lerp(Species, Ground, .24f) * Random.FRandRange(.78f, 1.13f);
+			const FLinearColor Color = ApplyMeadowPatches(FMath::Lerp(Species, Ground, .24f), Patches) * Random.FRandRange(.74f, 1.08f);
 			AddMeadowBlade(Mesh, Foot, Along, Normal, Height * Scale, Width * Scale, Color,
 				Lean, bLow ? .22 : .12, bDetailed && bTall ? 3 : 1);
 		}
@@ -1188,7 +1214,7 @@ namespace
 		const bool bDetailedTurf = bDetailedGrass && !bNativeLegionsScale;
 		// Streamed cells trade some tuft roots for a smaller upload. Keep the
 		// layered blades, flowers and the interactive material in the near tier.
-		const int32 CandidateDim = bGrassCell ? (bDetailedTurf ? (bStreamed ? 64 : 90) : (bStreamed ? 36 : 64)) : 56;
+		const int32 CandidateDim = bGrassCell ? (bDetailedTurf ? (bStreamed ? 64 : 90) : (bStreamed ? 42 : 64)) : 56;
 		const float CandidateCompensation = FMath::Square(56.f / CandidateDim);
 		// Each gap triangle needs ten existing turf triangles in this cell to pay for it.
 		constexpr int32 GapBladeCost = 30;
@@ -1972,11 +1998,11 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 	auto* Normal = NewObject<UMaterialExpressionVertexNormalWS>(Material);
 	auto* Base = NewObject<UMaterialExpressionMultiply>(Material);
 	Base->A.Connect(0, Vertex);
-	Base->ConstB = .68f;
+	Base->ConstB = bMeadow ? .60f : .68f;
 	auto* Ambient = NewObject<UMaterialExpressionMultiply>(Material);
 	Ambient->A.Connect(0, Vertex);
 	// A little diffuse fill keeps thin shaded blades and petals readable under the canopy.
-	Ambient->ConstB = bMeadow ? .63f : .34f;
+	Ambient->ConstB = bMeadow ? .44f : .34f;
 	auto* Roughness = NewObject<UMaterialExpressionConstant>(Material);
 	Roughness->R = .94f;
 	auto* Specular = NewObject<UMaterialExpressionConstant>(Material);
@@ -2085,7 +2111,7 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 			// Far blades would shrink below a pixel. Spread each one around its root
 			// with distance so the mid field keeps its coverage without more vertices,
 			// then sink blades into the ground before the streaming edge.
-			float Spread = 3.0 * smoothstep(1200.0, 9000.0, CamDist);
+			float Spread = 2.2 * smoothstep(1200.0, 9000.0, CamDist);
 			Offset.xy -= Anchor * Spread;
 			Offset.z -= 160.0 * smoothstep(11500.0, 14000.0, CamDist);
 			// Pressed grass: a world-space map around the player holds how hard each
@@ -2611,15 +2637,18 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 			bLateHere |= bAsyncCover && bGrass && !Cell && Distance <= FMath::Square(3.);
 			if (InFlight.Contains(Key)) continue;
 			// Put cheap cover in new cells before promoting them to the near mesh.
-			// While arriving, every cell gets coarse cover before any is refined.
-			const bool bDetailedGrass = bGrass && (Cell || !bAsyncCover) && !(bArriving && Cell && !Cell->bDetailedGrass) &&
+			// While arriving, every cell gets coarse cover before any is refined,
+			// except the cells right around the viewer, which go straight to dense.
+			const bool bImmediate = Distance <= FMath::Square(ImmediateDetailDistance);
+			const bool bDetailedGrass = bGrass && (Cell || !bAsyncCover || bImmediate) &&
+				!(bArriving && Cell && !Cell->bDetailedGrass && !bImmediate) &&
 				(bCustomGround || UseLegacyLegionsGrassScale()) && WantsDetailedGrass(Cell, Distance);
 			// Keep clover at the detailed grass tier for live Custom grass. Crossing
 			// the clover-only radius no longer regenerates the entire cell.
 			const bool bDetailedClover = bCustomGround && bDetailedGrass &&
 				(bAsyncCover || WantsDetailedClover(Cell, Distance));
 			if (!Cell || Cell->bDetailedGrass != bDetailedGrass || Cell->bDetailedClover != bDetailedClover)
-				Pending.Add({Key, Priority(X, Y, Distance) + (bAsyncCover && bDetailedGrass ? FMath::Square(34.) : 0.),
+				Pending.Add({Key, Priority(X, Y, Distance) + (bAsyncCover && bDetailedGrass && !bImmediate ? FMath::Square(34.) : 0.),
 					bGrass, bDetailedGrass, bDetailedClover, Cell != nullptr});
 		}
 	}

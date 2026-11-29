@@ -848,7 +848,7 @@ private:
    SnowPhase=(SnowPhase+1)%3;LastEffectTime=Now;
   }
   // The still view waits for every shader so the shot shows final materials.
-  if(!bWarmupCapture && Scene==TEXT("view") && GShaderCompilingManager && GShaderCompilingManager->GetNumRemainingJobs()>0 && Elapsed<240)return true;
+  if(!bWarmupCapture && Scene==TEXT("view") && GShaderCompilingManager && (GShaderCompilingManager->IsCompiling() || GShaderCompilingManager->GetNumRemainingJobs()>0) && Elapsed<300)return true;
   if(!bWarmupCapture && Elapsed>=(Wasps.IsEmpty()?20:26))
   {
    bWarmupCapture=true;Directory=FPaths::ProjectSavedDir()/TEXT("Performance")/Scene;

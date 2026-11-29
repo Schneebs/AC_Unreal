@@ -53,6 +53,8 @@ namespace
 		TArray<double> Areas;
 		/** The texture area each stock leaf triangle used, so cards reuse the painted leaves. */
 		TArray<FBox2f> UVs;
+		/** The stock leaf triangles themselves, kept where a clump survives. */
+		TArray<FTreeMesh::FVertex> Triangles;
 		int32 Slot = INDEX_NONE;
 	};
 
@@ -82,15 +84,18 @@ namespace
 					Corners[Corner].UV = bUVs ? LOD.VertexBuffers.StaticMeshVertexBuffer.GetVertexUV(Source, 0) : FVector2f::ZeroVector;
 					Corners[Corner].Color = FVector4f(1.f, 1.f, 1.f, 1.f);
 				}
-				// The stock sheets stay as the crown's core and keep it joined to the limbs.
-				Out.Triangles.FindOrAdd(Section.MaterialIndex).Append(Corners, 3);
-				if (!bLeaf) continue;
+				if (!bLeaf)
+				{
+					Out.Triangles.FindOrAdd(Section.MaterialIndex).Append(Corners, 3);
+					continue;
+				}
 				Leaves.Slot = Section.MaterialIndex;
 				const FVector A(Corners[0].Position), B(Corners[1].Position), C(Corners[2].Position);
 				const double Area = .5 * FVector::CrossProduct(B - A, C - A).Size();
 				if (Area <= KINDA_SMALL_NUMBER) continue;
 				Leaves.Centers.Add((A + B + C) / 3.);
 				Leaves.Areas.Add(Area);
+				Leaves.Triangles.Append(Corners, 3);
 				FBox2f UV(ForceInit);
 				for (const auto& Corner : Corners) UV += Corner.UV;
 				Leaves.UVs.Add(UV);
@@ -172,6 +177,20 @@ namespace
 		double Total = 0.;
 		for (const FClump& Clump : Clumps) Total += Clump.Weight;
 		Clumps.RemoveAll([Total](const FClump& Clump) { return Clump.Weight <= .025 * Total; });
+		// A clump that touches no other clump hangs in the air beside the crown.
+		if (Clumps.Num() > 2)
+		{
+			TArray<FClump> Joined;
+			for (int32 Index = 0; Index < Clumps.Num(); ++Index)
+			{
+				bool bTouches = false;
+				for (int32 Other = 0; Other < Clumps.Num() && !bTouches; ++Other)
+					bTouches = Other != Index && FVector::Dist(Clumps[Index].Center, Clumps[Other].Center) <=
+						1.6 * (Clumps[Index].Radius + Clumps[Other].Radius);
+				if (bTouches) Joined.Add(Clumps[Index]);
+			}
+			if (Joined.Num() >= 2) Clumps = MoveTemp(Joined);
+		}
 		return Clumps;
 	}
 
@@ -256,6 +275,16 @@ namespace
 		const double Meters = FMath::Max(WorldScale, 1.e-3f);
 		const TArray<FClump> Clumps = FindClumps(Leaves, Meters);
 		if (Clumps.IsEmpty()) return nullptr;
+		// The stock sheets stay as the crown's core and keep it joined to the
+		// limbs, except stray pieces away from every clump, which would float.
+		TArray<FTreeMesh::FVertex>& Sheets = Tree.Triangles.FindOrAdd(Leaves.Slot);
+		for (int32 Leaf = 0; Leaf < Leaves.Centers.Num(); ++Leaf)
+		{
+			bool bInside = false;
+			for (const FClump& Clump : Clumps)
+				bInside |= FVector::DistSquared(Leaves.Centers[Leaf], Clump.Center) <= FMath::Square(1.05 * Clump.Radius);
+			if (bInside) Sheets.Append(&Leaves.Triangles[Leaf * 3], 3);
+		}
 		AddCanopy(Leaves, Clumps, Meters, bBackFaces, SetupId, Tree);
 
 		FMeshDescription Desc;
