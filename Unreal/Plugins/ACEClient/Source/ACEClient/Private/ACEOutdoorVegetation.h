@@ -39,7 +39,8 @@ namespace ACEOutdoorVegetation
 		const FGroundTile* GetTile(int32 CellX, int32 CellY);
 
 	private:
-		FACELandblockMeshBuilder Builder;
+		/** Shared across samplers so its TexMerge and terrain-surface caches stay warm. */
+		FACELandblockMeshBuilder& Builder;
 		const FACEBuiltLandblockMesh& Land;
 		TMap<uint32, const FACEBuiltLandblockSection*> Sections;
 		TMap<uint32, FGroundTile> Tiles;
@@ -102,6 +103,8 @@ private:
 	/** Cells with a worker build or upload outstanding. */
 	TSet<int32> InFlight;
 	TOptional<FVector> LastSettledView;
+	/** One-time debris (rocks, leaf litter, ant mounds), one piece per update so no frame takes all three. */
+	int32 RockBatchStage = 0;
 	bool bBuiltRockBatch = false;
 
 	/** Pilot: grass as instanced clumps, one set of instance lists per cell and thinning level. */

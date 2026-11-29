@@ -2195,6 +2195,18 @@ bool UACEDatSubsystem::PrepareRuntimeMaterials()
 {
 #if WITH_EDITORONLY_DATA
 	// The editor constructs transient material graphs instead of using cooked parents.
+	// Build them all now: each UMaterial::PostEditChange runs a global component
+	// render-state recreate, which costs ~1.3 s per material once the outdoors is
+	// loaded (first particle emitter in view froze the game for 2.7 s).
+	if (!bRuntimeMaterialPreloadStarted)
+	{
+		bRuntimeMaterialPreloadStarted = true;
+		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_BuildEditorRuntimeMaterials);
+		const double Start = FPlatformTime::Seconds();
+		const int32 Count = GetRuntimeMaterialParents().Num();
+		UE_LOG(LogTemp, Log, TEXT("ACE: built %d runtime material parents up front in %.1fms"),
+			Count, (FPlatformTime::Seconds() - Start) * 1000.0);
+	}
 	return true;
 #else
 	check(IsInGameThread());

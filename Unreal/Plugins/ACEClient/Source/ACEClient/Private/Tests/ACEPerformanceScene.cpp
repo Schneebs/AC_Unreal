@@ -880,6 +880,7 @@ private:
    // stall for seconds on a first ES3.1 capture, so finish it before sampling.
    if(!FParse::Param(FCommandLine::Get(),TEXT("ACEPerfNoCapture")))
    {
+    TRACE_CPUPROFILER_EVENT_SCOPE(ACE_PerfWarmupCapture);
     FACERenderAudit::Collect(World.Get()).Log();
     FScreenshotRequest::RequestScreenshot(Directory/TEXT("scene.png"),true,false);
    }

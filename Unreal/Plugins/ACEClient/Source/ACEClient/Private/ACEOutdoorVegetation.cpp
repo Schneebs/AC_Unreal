@@ -1867,8 +1867,30 @@ FLinearColor ACEOutdoorVegetation::FGroundTile::SampleColor(float U, float V) co
 	});
 }
 
+namespace
+{
+	void ResetGroundBakeCaches();
+
+	/** One mesh builder for every ground sampler (game thread), rebuilt if the DAT objects change. */
+	FACELandblockMeshBuilder& SharedGroundBuilder(UACEDatSubsystem& Dat)
+	{
+		check(IsInGameThread());
+		static TUniquePtr<FACELandblockMeshBuilder> Builder;
+		static FACEDatDatabase* Portal = nullptr;
+		static FACEDatTextureResolver* Textures = nullptr;
+		if (!Builder || Portal != Dat.GetPortalDat() || Textures != Dat.GetTextureResolver())
+		{
+			Portal = Dat.GetPortalDat();
+			Textures = Dat.GetTextureResolver();
+			Builder = MakeUnique<FACELandblockMeshBuilder>(Portal, nullptr, Textures);
+			ResetGroundBakeCaches();
+		}
+		return *Builder;
+	}
+}
+
 ACEOutdoorVegetation::FGroundSampler::FGroundSampler(UACEDatSubsystem& Dat, const FACEBuiltLandblockMesh& InLand)
-	: Builder(Dat.GetPortalDat(), nullptr, Dat.GetTextureResolver()), Land(InLand)
+	: Builder(SharedGroundBuilder(Dat)), Land(InLand)
 {
 	for (const FACEBuiltLandblockSection& Section : Land.Sections)
 	{
@@ -1876,8 +1898,40 @@ ACEOutdoorVegetation::FGroundSampler::FGroundSampler(UACEDatSubsystem& Dat, cons
 	}
 }
 
+namespace
+{
+	/**
+	 * Ground-tile bakes depend only on the palette code (and the DAT), but each
+	 * FGroundSampler has a fresh mesh builder whose TexMerge/terrain-surface caches
+	 * start cold, so an uncached bake costs ~14 ms on the game thread. The grass
+	 * streamers make a sampler on every update, so keep the results here.
+	 */
+	struct FCachedGroundBake
+	{
+		bool bValid = false;
+		FLinearColor Types = FLinearColor::Transparent;
+		TArray<FColor> Weights;
+	};
+	struct FCachedPCodeColors
+	{
+		TArray<FColor> Pixels;
+		int32 Width = 0, Height = 0;
+	};
+	TMap<uint32, FCachedGroundBake> GroundBakeCache;
+	TMap<uint32, FCachedPCodeColors> PCodeColorCache;
+	constexpr int32 MaxGroundBakes = 4096;   // 16 KiB each
+	constexpr int32 MaxPCodeColors = 128;    // up to ~256 KiB each
+
+	void ResetGroundBakeCaches()
+	{
+		GroundBakeCache.Reset();
+		PCodeColorCache.Reset();
+	}
+}
+
 const ACEOutdoorVegetation::FGroundTile* ACEOutdoorVegetation::FGroundSampler::GetTile(int32 CellX, int32 CellY)
 {
+	check(IsInGameThread());
 	if (!Land.bHasTerrain || CellX < 0 || CellY < 0 || CellX >= CellDim || CellY >= CellDim) return nullptr;
 	const uint16 A = TerrainCorner(Land, CellX, CellY), B = TerrainCorner(Land, CellX + 1, CellY);
 	const uint16 C = TerrainCorner(Land, CellX + 1, CellY + 1), D = TerrainCorner(Land, CellX, CellY + 1);
@@ -1886,11 +1940,20 @@ const ACEOutdoorVegetation::FGroundTile* ACEOutdoorVegetation::FGroundSampler::G
 	if (const FGroundTile* Cached = Tiles.Find(Code)) return Cached->ColorWidth > 0 ? Cached : nullptr;
 
 	FGroundTile& GroundTile = Tiles.Add(Code);
-	FLinearColor Types;
-	if (!Builder.BakeGroundSurfaceWeights(Code, GroundTile.Weights, Types, TileSize) || GroundTile.Weights.Num() != TileSize * TileSize)
+	const FCachedGroundBake* Bake = GroundBakeCache.Find(Code);
+	if (!Bake)
 	{
-		return nullptr;
+		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_BakeGroundWeights);
+		if (GroundBakeCache.Num() >= MaxGroundBakes) GroundBakeCache.Reset();
+		FCachedGroundBake Fresh;
+		Fresh.bValid = Builder.BakeGroundSurfaceWeights(Code, Fresh.Weights, Fresh.Types, TileSize) &&
+			Fresh.Weights.Num() == TileSize * TileSize;
+		// A failure may be a DAT surface not loaded yet: retry next time.
+		if (!Fresh.bValid) return nullptr;
+		Bake = &GroundBakeCache.Add(Code, MoveTemp(Fresh));
 	}
+	GroundTile.Weights = Bake->Weights;
+	const FLinearColor Types = Bake->Types;
 	GroundTile.Types[0] = int32(Types.R);
 	GroundTile.Types[1] = int32(Types.G);
 	GroundTile.Types[2] = int32(Types.B);
@@ -1929,7 +1992,18 @@ const ACEOutdoorVegetation::FGroundTile* ACEOutdoorVegetation::FGroundSampler::G
 	}
 	else
 	{
-		Builder.BakePCode(Code, GroundTile.OwnedColors, GroundTile.ColorWidth, GroundTile.ColorHeight);
+		const FCachedPCodeColors* Colors = PCodeColorCache.Find(Code);
+		if (!Colors)
+		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(ACE_BakeGroundColors);
+			if (PCodeColorCache.Num() >= MaxPCodeColors) PCodeColorCache.Reset();
+			FCachedPCodeColors Fresh;
+			Builder.BakePCode(Code, Fresh.Pixels, Fresh.Width, Fresh.Height);
+			Colors = &PCodeColorCache.Add(Code, MoveTemp(Fresh));
+		}
+		GroundTile.OwnedColors = Colors->Pixels;
+		GroundTile.ColorWidth = Colors->Width;
+		GroundTile.ColorHeight = Colors->Height;
 	}
 	const int32 ColorCount = GroundTile.SharedColors ? GroundTile.SharedColors->Num() : GroundTile.OwnedColors.Num();
 	if (!ColorCount || ColorCount != GroundTile.ColorWidth * GroundTile.ColorHeight)
@@ -2622,6 +2696,7 @@ void UACEOutdoorVegetationComponent::SetDat(UACEDatSubsystem& InDat)
 
 void UACEOutdoorVegetationComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(ACE_VegetationTick);
 	Super::TickComponent(DeltaTime, TickType, TickFunction);
 	const APlayerController* Controller = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
 	if (!Controller || !Controller->IsLocalController() || !Controller->GetPawn()) return;
@@ -2681,6 +2756,7 @@ void UACEOutdoorVegetationComponent::ForgetCellBuild(int32 Key)
 
 void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, int32 CellBudget)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(ACE_VegUpdateForView);
 	auto* Block = Cast<AACELandblockActor>(GetOwner());
 	auto* DatSubsystem = Dat.Get();
 	if (!Block || !DatSubsystem || Block->WorldScale <= 0.f) return;
@@ -2702,6 +2778,7 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 		const int32 X = It.Key() / CellDim, Y = It.Key() % CellDim;
 		const double ReleaseDistance = It.Value().bGrass ? GrassKeepDistance : CellReleaseDistance;
 		if (BoundsDistanceSquared(View, X, Y, CellSize) <= FMath::Square(ReleaseDistance)) continue;
+		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_VegReleaseCell);
 		It.Value().DestroyMeshes();
 		It.RemoveCurrent();
 	}
@@ -2754,6 +2831,7 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 	};
 	TArray<FPendingCell, TInlineAllocator<16>> Pending;
 	bool bLateHere = false;
+	TRACE_CPUPROFILER_EVENT_SCOPE(ACE_VegRankCells);
 	for (int32 X = 0; X < CellDim; ++X)
 	{
 		for (int32 Y = 0; Y < CellDim; ++Y)
@@ -2808,14 +2886,38 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 	}
 	if (CellBudget == 1 && LastCellAttemptFrame == GFrameCounter) return;
 	if (CellBudget == 1) LastCellAttemptFrame = GFrameCounter;
-	ACEOutdoorVegetation::FGroundSampler Sampler(*DatSubsystem, *Land);
+	TRACE_CPUPROFILER_EVENT_SCOPE(ACE_VegDispatch);
+	ACEOutdoorVegetation::FGroundSampler Sampler = [&]
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_VegGroundSampler);
+		return ACEOutdoorVegetation::FGroundSampler(*DatSubsystem, *Land);
+	}();
 	if (bBuildRocks)
 	{
-		bBuiltRockBatch = true;
+		// Streaming: one piece per update (each is 25-50 ms). A capture builds all at once.
+		const int32 FirstStage = RockBatchStage, LastStage = bAsyncCover ? RockBatchStage : 2;
+		RockBatchStage = LastStage + 1;
+		bBuiltRockBatch = RockBatchStage >= 3;
+		if (!bBuiltRockBatch) LastSettledView.Reset();
 #if WITH_EDITOR
-		ACEOutdoorRocks::Attach(*Block, *Land, Sampler, Block->WorldScale);
-		BuildLeafLitter(*Block, *DatSubsystem, *Land, Sampler);
-		BuildAntMounds(*Block, *Land, Sampler);
+		for (int32 Stage = FirstStage; Stage <= LastStage; ++Stage)
+		{
+			if (Stage == 0)
+			{
+				TRACE_CPUPROFILER_EVENT_SCOPE(ACE_VegRocks);
+				ACEOutdoorRocks::Attach(*Block, *Land, Sampler, Block->WorldScale);
+			}
+			else if (Stage == 1)
+			{
+				TRACE_CPUPROFILER_EVENT_SCOPE(ACE_VegLeafLitter);
+				BuildLeafLitter(*Block, *DatSubsystem, *Land, Sampler);
+			}
+			else
+			{
+				TRACE_CPUPROFILER_EVENT_SCOPE(ACE_VegAntMounds);
+				BuildAntMounds(*Block, *Land, Sampler);
+			}
+		}
 #endif
 		// Space the one-time debris batch apart from grass streaming work.
 		if (bAsyncCover) return;
@@ -2824,9 +2926,10 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 	{
 		const FPendingCell& Next = Pending[Index];
 		const int32 Key = Next.Key, X = Key / CellDim, Y = Key % CellDim;
-		const auto* GroundTile = Sampler.GetTile(X, Y);
+		const auto* GroundTile = [&] { TRACE_CPUPROFILER_EVENT_SCOPE(ACE_VegGetTile); return Sampler.GetTile(X, Y); }();
 		if (bAsyncCover && GroundTile)
 		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(ACE_VegSnapshotAndDispatch);
 			// Snapshot the small heightfield and sampled paint. No worker references
 			// the DAT cache, a landblock component, or a material.
 			FACEBuiltLandblockMesh Heightfield;
@@ -2868,6 +2971,7 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 				});
 			continue;
 		}
+		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_VegSyncCell);
 		FGeneratedGroundCover Cover;
 		if (GroundTile)
 			GenerateCellCover(Cover, *Land, *GroundTile, X, Y, Block->WorldScale,
@@ -2952,6 +3056,7 @@ namespace
 			CachedScale = Scale;
 		}
 		if (UStaticMesh* Mesh = Cache[Variant].Get()) return Mesh;
+		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_BuildGrassClump);
 
 		// Find a spot whose stand height suits the variant and has no colour patch
 		// (instances carry the patch colour), then build the three versions there.
@@ -3235,6 +3340,7 @@ void UACEOutdoorVegetationComponent::UpdateInstancedGrass(const FVector& ViewerW
 	if (!Block || !DatSubsystem || Block->WorldScale <= 0.f) return;
 	const double Now = FPlatformTime::Seconds();
 	if (Now < NextInstancedUpdate) return;
+	TRACE_CPUPROFILER_EVENT_SCOPE(ACE_VegUpdateInstanced);
 	NextInstancedUpdate = Now + .15;
 	const FVector View = ViewInBlock(*Block, ViewerWorld);
 	const double Release = ACEOutdoorTuning::FarReleaseDistance();
@@ -3282,11 +3388,16 @@ void UACEOutdoorVegetationComponent::UpdateInstancedGrass(const FVector& ViewerW
 		}
 	if (Wanted.IsEmpty() || InstancedBuildsInFlight >= InstancedBuildSlots) return;
 	Wanted.Sort([](const FWant& A, const FWant& B) { return A.Distance < B.Distance; });
-	ACEOutdoorVegetation::FGroundSampler Sampler(*DatSubsystem, *Land);
+	ACEOutdoorVegetation::FGroundSampler Sampler = [&]
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_VegGroundSampler);
+		return ACEOutdoorVegetation::FGroundSampler(*DatSubsystem, *Land);
+	}();
 	for (const FWant& Want : Wanted)
 	{
 		if (InstancedBuildsInFlight >= InstancedBuildSlots) break;
 		const int32 X = Want.Key / CellDim, Y = Want.Key % CellDim;
+		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_VegInstancedDispatch);
 		const auto* GroundTile = Sampler.GetTile(X, Y);
 		if (!GroundTile) continue;
 		FACEBuiltLandblockMesh Heightfield;
@@ -3328,6 +3439,7 @@ void UACEOutdoorVegetationComponent::ForgetInstancedBuild(int32 Key, int32 Level
 
 UInstancedStaticMeshComponent* UACEOutdoorVegetationComponent::CreateInstancedPart(int32 Variant, TArray<FTransform>& Transforms, TArray<float>& CustomData)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(ACE_CreateInstancedPart);
 	auto* Block = Cast<AACELandblockActor>(GetOwner());
 	UStaticMesh* Clump = Block ? GetGrassClump(Variant, Block->WorldScale) : nullptr;
 	if (!Clump || Transforms.IsEmpty()) return nullptr;
@@ -3352,7 +3464,10 @@ UInstancedStaticMeshComponent* UACEOutdoorVegetationComponent::CreateInstancedPa
 	else
 		for (int32 Index = 0; Index < Transforms.Num(); ++Index)
 			Component->SetCustomData(Index, MakeArrayView(CustomData.GetData() + Index * 4, 4), false);
-	Component->RegisterComponent();
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_RegisterInstancedPart);
+		Component->RegisterComponent();
+	}
 	return Component;
 }
 
