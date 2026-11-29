@@ -111,7 +111,7 @@ bool UACEPluginSubsystem::StartCompanion(FACEClientPlugin& P)
     if(P.Api>=2&&!ValidatePublicProfile(P.Profile)){P.CompanionStopped=true;P.Status=TEXT("Invalid public profile structures");return false;}
     if(!InitializePluginState(P)){P.CompanionStopped=true;return false;}
     FString Source,Error;auto VM=MakeShared<FACEPluginVM>();
-    if(IFileManager::Get().FileSize(*(P.Directory/TEXT("main.lua")))>256*1024||!FFileHelper::LoadFileToString(Source,*(P.Directory/TEXT("main.lua")))||!VM->Load(Source,Error))
+    if(IFileManager::Get().FileSize(*(P.Directory/TEXT("main.lua")))>FACEPluginVM::SourceLimit||!FFileHelper::LoadFileToString(Source,*(P.Directory/TEXT("main.lua")))||!VM->Load(Source,Error))
     {P.CompanionStopped=true;P.Status=TEXT("Script load failed: ")+Error;return false;}
     P.VM=VM;P.VMSession=C->GetSession();P.Player=C->GetPlayerGuid();P.Server=C->GetServerName();
     P.Running=true;P.CompanionStopped=false;P.NextDecision=0;P.NextCommand=0;P.NextStateSave=FPlatformTime::Seconds()+5;

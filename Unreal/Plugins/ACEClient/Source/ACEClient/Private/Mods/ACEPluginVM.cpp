@@ -340,7 +340,7 @@ FACEPluginVM::~FACEPluginVM() { if (State) lua_close(State); }
 bool FACEPluginVM::Load(const FString& Source, FString& Error, const FString& Policy)
 {
     SpellIndexWork=0;Instructions=0;RegexWork=0;
-    if (!State || Source.Len() > 256 * 1024) { Error = TEXT("Plugin exceeds source/memory limit"); return false; }
+    if (!State || Source.Len() > SourceLimit) { Error = TEXT("Plugin exceeds source/memory limit"); return false; }
     lua_pushcfunction(State, Open);
     if (lua_pcall(State, 0, 0, 0) != LUA_OK) { Error = LuaError(State); return false; }
     lua_sethook(State, Budget, LUA_MASKCOUNT, 1000);

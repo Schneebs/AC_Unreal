@@ -28,8 +28,8 @@ bool UACEPluginSubsystem::StartLocalService(FACEClientPlugin& P)
     { if(!P.Status.StartsWith(TEXT("Plugin configuration:"))) P.Status=TEXT("Requires a client build with the declared local service API and capabilities. Update the client, then re-enable this plugin."); return false; }
     if(P.Running) Stop(P.Id);
     FString Source,Error; const FString Path=P.Directory/TEXT("main.lua");
-    if(IFileManager::Get().FileSize(*Path)>256*1024 || !FFileHelper::LoadFileToString(Source,*Path))
-    { P.Status=TEXT("Cannot read main.lua (maximum 256 KiB)"); return false; }
+    if(IFileManager::Get().FileSize(*Path)>FACEPluginVM::SourceLimit || !FFileHelper::LoadFileToString(Source,*Path))
+    { P.Status=FString::Printf(TEXT("Cannot read main.lua (maximum %d KiB)"),FACEPluginVM::SourceLimit/1024); return false; }
     auto VM=MakeShared<FACEPluginVM>();
     if(!VM->Load(Source,Error)) { P.Status=TEXT("Script load failed: ")+Error; return false; }
     P.VM=VM; P.Running=true; P.LocalServiceStopped=false; P.NextDecision=0; P.Status=TEXT("Starting local cosmetics");

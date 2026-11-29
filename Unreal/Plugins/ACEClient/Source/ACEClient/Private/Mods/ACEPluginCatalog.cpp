@@ -1,5 +1,6 @@
 #include "Mods/ACEPluginCatalog.h"
 #include "Mods/ACEPluginSubsystem.h"
+#include "ACEPluginVM.h"
 #include "ACEUpdateSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "XmlFile.h"
@@ -78,7 +79,7 @@ int32 FileLimit(const FString& Path,const FString& OfficialId)
         (OfficialId==TEXT("thirdeye")&&Path==TEXT("sounds/README.txt"))||
         (OfficialId==TEXT("waypoint")&&(Path==TEXT("MapRegions.xml")||Path==TEXT("locations.xml")||Path==TEXT("LICENSE_GOARROW.txt"))))return 2*1024*1024;
     if(Path.Equals(TEXT("plugin.json"),ESearchCase::CaseSensitive) || Path.Equals(TEXT("default.json"),ESearchCase::CaseSensitive))return 2*1024*1024;
-    if(Path.Equals(TEXT("main.lua"),ESearchCase::CaseSensitive))return 256*1024;
+    if(Path.Equals(TEXT("main.lua"),ESearchCase::CaseSensitive))return FACEPluginVM::SourceLimit;
     FString Dir,Name;
     if(!Path.Split(TEXT("/"),&Dir,&Name) || Name.IsEmpty() || Name.Len()>96 || DeviceName(Name))return 0;
     for(TCHAR C:Name)if(!(C<128&&(FChar::IsAlnum(C)||C=='_'||C=='-'||C=='.'||C==' ')))return 0;

@@ -669,8 +669,8 @@ bool UACEPluginSubsystem::Start(const FString& Id)
     else for(const auto& Other:Plugins) if(Other->Running&&!Other->LocalService&&!Other->Companion) Stop(Other->Id,TEXT("Another plugin started"));
     FString Source, Error;
     const FString Path = P->Directory / TEXT("main.lua");
-    if (IFileManager::Get().FileSize(*Path) > 256 * 1024 || !FFileHelper::LoadFileToString(Source, *Path))
-    { P->Status = TEXT("Cannot read main.lua (maximum 256 KiB)"); LogUCMEvent(*P,P->Status,EACEUCMLogLevel::Error);return false; }
+    if (IFileManager::Get().FileSize(*Path) > FACEPluginVM::SourceLimit || !FFileHelper::LoadFileToString(Source, *Path))
+    { P->Status = FString::Printf(TEXT("Cannot read main.lua (maximum %d KiB)"),FACEPluginVM::SourceLimit/1024); LogUCMEvent(*P,P->Status,EACEUCMLogLevel::Error);return false; }
     if(P->Api>=2 && !InitializePluginState(*P))return false;
     const uint32 SourceHash=GetTypeHash(Source);
     const uint32 ProfileHash=P->Profile->HasField(TEXT("vt_meta"))?GetTypeHash(Encode(P->Profile)):0;

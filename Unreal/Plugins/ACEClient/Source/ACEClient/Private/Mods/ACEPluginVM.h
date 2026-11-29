@@ -10,6 +10,9 @@ public:
     // Includes host-marshalled inventory, spellbook and custom loot rules as
     // well as script state. The former 8 MiB limit could not hold those together.
     static constexpr SIZE_T MemoryLimit = 32 * 1024 * 1024;
+    // Largest Lua source a VM will load (a plugin's main.lua). An anti-bloat cap,
+    // not a technical limit; MemoryLimit and the instruction budget guard run time.
+    static constexpr int32 SourceLimit = 512 * 1024;
     FACEPluginVM();
     ~FACEPluginVM();
     bool Load(const FString& Source, FString& Error, const FString& Policy = FString());
