@@ -717,7 +717,7 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
         TestFalse(TEXT("Customized oversized UCM uses the standard limit"),Modified.Load(Changed,LoadError));
         FACEPluginVM Companion,Standard,TooLarge;
         TestTrue(TEXT("1 MiB companion loads"),Companion.Load(AtLimit,LoadError,FString(),FACEPluginVM::CompanionSourceLimit));
-        TestFalse(TEXT("Standard VM retains 256 KiB limit"),Standard.Load(AtLimit,LoadError));
+        TestFalse(TEXT("Standard VM retains its source limit"),Standard.Load(AtLimit,LoadError));
         TestFalse(TEXT("Oversize companion rejected"),TooLarge.Load(AtLimit+TEXT(" "),LoadError,FString(),FACEPluginVM::CompanionSourceLimit));
     }
     FACEPluginVM Presentation;

@@ -14,7 +14,8 @@ public:
     static constexpr SIZE_T MemoryLimit = 32 * 1024 * 1024;
     explicit FACEPluginVM(UACEDatSubsystem* InDat = nullptr);
     ~FACEPluginVM();
-    static constexpr int32 StandardSourceLimit = 256 * 1024;
+    // Anti-bloat cap for plugin scripts, not a technical limit.
+    static constexpr int32 StandardSourceLimit = 512 * 1024;
     static constexpr int32 CompanionSourceLimit = 1024 * 1024;
     bool Load(const FString& Source, FString& Error, const FString& Policy = FString(), int32 SourceLimit = StandardSourceLimit);
     bool Step(const TSharedPtr<FJsonObject>& Snapshot, const TSharedPtr<FJsonObject>& Profile,
