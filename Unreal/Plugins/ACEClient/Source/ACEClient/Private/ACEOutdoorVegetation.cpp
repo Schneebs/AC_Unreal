@@ -289,6 +289,16 @@ namespace
 			CoverProfile(TerrainType(TerrainCorner(Land, X, Y + 1))).Density > 0.f;
 	}
 
+	/** BarrenRock (0x00) is Dereth's grassy-looking hill texture. The instanced pilot gives it sparse dry clumps. */
+	constexpr int32 BarrenRockType = 0x00;
+	bool HasClumpCorners(const FACEBuiltLandblockMesh& Land, int32 X, int32 Y)
+	{
+		for (const int32 Type : {TerrainType(TerrainCorner(Land, X, Y)), TerrainType(TerrainCorner(Land, X + 1, Y)),
+			TerrainType(TerrainCorner(Land, X + 1, Y + 1)), TerrainType(TerrainCorner(Land, X, Y + 1))})
+			if (IsGrass(Type) || Type == BarrenRockType) return true;
+		return false;
+	}
+
 	bool HasGrassCorners(const FACEBuiltLandblockMesh& Land, int32 X, int32 Y)
 	{
 		return IsGrass(TerrainType(TerrainCorner(Land, X, Y))) ||
@@ -3148,7 +3158,11 @@ namespace
 	{
 		const FVector4f GrassLayers(IsGrass(GroundTile.Types[0]) ? 1.f : 0.f, IsGrass(GroundTile.Types[1]) ? 1.f : 0.f,
 			IsGrass(GroundTile.Types[2]) ? 1.f : 0.f, IsGrass(GroundTile.Types[3]) ? 1.f : 0.f);
-		if (GrassLayers.X + GrassLayers.Y + GrassLayers.Z + GrassLayers.W <= 0.f) return;
+		// Unused layers carry zero coverage, so a 0 type there adds nothing.
+		const auto IsBarren = [&](int32 Index) { return GroundTile.Types[Index] == BarrenRockType ? 1.f : 0.f; };
+		const FVector4f BarrenLayers(IsBarren(0), IsBarren(1), IsBarren(2), IsBarren(3));
+		if (GrassLayers.X + GrassLayers.Y + GrassLayers.Z + GrassLayers.W + BarrenLayers.X + BarrenLayers.Y +
+			BarrenLayers.Z + BarrenLayers.W <= 0.f) return;
 		const float Keep = InstancedLevelKeep[Level];
 		const double WorldX = double(Land.LandblockId >> 24) * BlockSize + CellX * CellSize;
 		const double WorldY = double((Land.LandblockId >> 16) & 255u) * BlockSize + CellY * CellSize;
@@ -3160,6 +3174,15 @@ namespace
 			if (((Land.LandblockId >> 24) + ((Land.LandblockId >> 16) & 255u)) % 2) DebugTint *= .55f;
 		}
 		constexpr int32 Dim = 64;
+		struct FBarrenDebug { int32 Spots = 0, Kept = 0, Fill = 0, Slope = 0, Placed = 0; double Green = 0., FillSum = 0.; } Debug;
+		const bool bDebug = CVarGrassDebugCells.GetValueOnAnyThread() != 0;
+		ON_SCOPE_EXIT
+		{
+			if (bDebug && Debug.Spots > 0)
+				UE_LOG(LogTemp, Display, TEXT("ACE barren clumps %08X cell %d,%d L%d: spots %d kept-rank %d pass-fill %d pass-slope %d placed %d, greenness avg %.3f, fill avg %.3f"),
+					Land.LandblockId, CellX, CellY, Level, Debug.Spots, Debug.Kept, Debug.Fill, Debug.Slope, Debug.Placed,
+					Debug.Green / Debug.Spots, Debug.FillSum / Debug.Spots);
+		};
 		for (int32 Y = 0; Y < Dim; ++Y)
 			for (int32 X = 0; X < Dim; ++X)
 			{
@@ -3170,16 +3193,30 @@ namespace
 				const double Px = WorldX + U * CellSize, Py = WorldY + V * CellSize;
 				const FVector4f Coverage = GroundTile.SampleWeights(U, V);
 				const float Weight = Coverage.X * GrassLayers.X + Coverage.Y * GrassLayers.Y + Coverage.Z * GrassLayers.Z + Coverage.W * GrassLayers.W;
+				const float Barren = Coverage.X * BarrenLayers.X + Coverage.Y * BarrenLayers.Y + Coverage.Z * BarrenLayers.Z + Coverage.W * BarrenLayers.W;
 				const FLinearColor Ground = GroundTile.SampleColor(U, V);
 				const float Greenness = (Ground.G - Ground.R) / (.03f + Ground.G + Ground.R);
 				const float GrassPaint = FMath::SmoothStep(-.08f, .15f, Greenness);
 				const float Growth = float(.52 + .23 * FMath::Sin(Px * .73 + FMath::Sin(Py * .54)) +
 					.19 * FMath::Cos(Py * .58 - FMath::Sin(Px * .32)) + .06 * FMath::Sin((Px + Py) * 1.87));
-				const float Fill = FMath::SmoothStep(.38f, .85f, Weight) * FMath::Lerp(.80f, .98f, GrassPaint) *
+				// Wide ramp so clumps thin out gradually where grass terrain blends into
+				// other terrain, instead of stopping along the (cell-shaped) blend.
+				const float GrassFill = FMath::SmoothStep(.10f, .85f, Weight) * FMath::Lerp(.80f, .98f, GrassPaint) *
 					FMath::Lerp(.87f, 1.f, FMath::SmoothStep(.12f, .78f, Growth));
+				// BarrenRock hills: dry tufts at about half the meadow's density, patchy with
+				// the growth field. (Its paint is a uniform straw, greenness ~ -0.13, so
+				// paint can't steer it.)
+				const float BarrenFill = .50f * FMath::SmoothStep(.05f, .9f, Barren) *
+					FMath::Lerp(.55f, 1.f, FMath::SmoothStep(.25f, .80f, Growth));
+				const float Fill = FMath::Max(GrassFill, BarrenFill);
+				const bool bBarrenSpot = Barren > .5f && Weight < .1f;
+				if (bBarrenSpot) { ++Debug.Spots; ++Debug.Kept; Debug.Green += Greenness; Debug.FillSum += BarrenFill; }
 				// Where the dense meadow would leave a tuft out it still laid groundcover
 				// over strong grass paint; the clumps carry that skirt, so keep them there.
 				if (FillRoll >= FMath::Max(Fill, .92f * FMath::SmoothStep(.54f, .89f, Weight))) continue;
+				if (bBarrenSpot) ++Debug.Fill;
+				// Share of this clump that is a hill tuft (shorter, drier).
+				const float Dry = GrassFill >= BarrenFill ? 0.f : FMath::Clamp(1.f - GrassFill / FMath::Max(BarrenFill, 1e-4f), 0.f, 1.f);
 				const float LocalX = CellX * CellSize + U * CellSize, LocalY = CellY * CellSize + V * CellSize;
 				float Elevation = 0.f;
 				FVector Normal;
@@ -3187,13 +3224,15 @@ namespace
 					Normal.Z < .66 || FACELandblockMeshBuilder::GetWaterDepthAc(Land, LocalX, LocalY) > .11f) continue;
 				Normal.X *= -1.;
 				const FVector2D Location(Px, Py);
+				if (bBarrenSpot) ++Debug.Slope;
 				const float Stand = FMath::SmoothStep(-.20f, .38f, FMath::PerlinNoise2D(Location * .19 + FVector2D(19., -8.)) +
 					.31f * FMath::PerlinNoise2D(Location * .71));
-				const int32 Variant = (Pick < Stand * .78f ? 2 : 0) + (FMath::Frac(Pick * 13.7f) < .5f ? 1 : 0);
+				const int32 Variant = (Dry < .5f && Pick < Stand * .78f ? 2 : 0) + (FMath::Frac(Pick * 13.7f) < .5f ? 1 : 0);
 				const FQuat Tilt = FQuat::FindBetweenNormals(FVector::UpVector, FMath::Lerp(FVector::UpVector, Normal, .7).GetSafeNormal());
 				const FVector Root(-LocalX * Scale, LocalY * Scale, (Elevation - .01f) * Scale);
-				const float Scaled = Size * FMath::Lerp(.86f, 1.10f, FMath::Clamp(Growth, 0.f, 1.f));
+				const float Scaled = Size * FMath::Lerp(.86f, 1.10f, FMath::Clamp(Growth, 0.f, 1.f)) * FMath::Lerp(1.f, .80f, Dry);
 				Out.Transforms[Variant].Emplace(Tilt * FQuat(FVector::UpVector, FMath::DegreesToRadians(Yaw)), Root, FVector(Scaled));
+				if (bBarrenSpot) ++Debug.Placed;
 				// Colour: the same lush/dry patches and terrain paint the per-cell blades use.
 				const FVector2f Patches = MeadowPatches(Px, Py);
 				const FLinearColor Patch = ApplyMeadowPatches(FLinearColor::White, Patches);
@@ -3205,6 +3244,8 @@ namespace
 					Tint.Component(Channel) *= FMath::Lerp(1.f, Ratio, .24f);
 				}
 				Tint.G *= FMath::Lerp(.95f, 1.05f, Moisture);
+				// Hill tufts: towards the straw of the BarrenRock paint.
+				Tint *= FMath::Lerp(FLinearColor::White, FLinearColor(1.12f, .96f, .70f), Dry);
 				Tint *= DebugTint;
 				Out.CustomData[Variant].Append({Tint.R, Tint.G, Tint.B, .002f + .996f * Rank});
 			}
@@ -3375,7 +3416,7 @@ void UACEOutdoorVegetationComponent::UpdateInstancedGrass(const FVector& ViewerW
 		{
 			FString Row;
 			for (int32 X = 0; X < CellDim; ++X)
-				Row += FString::Printf(TEXT(" %c%02X%02X%02X%02X"), HasGrassCorners(*Land, X, Y) ? TEXT('*') : TEXT('.'),
+				Row += FString::Printf(TEXT(" %c%02X%02X%02X%02X"), HasGrassCorners(*Land, X, Y) ? TEXT('*') : HasClumpCorners(*Land, X, Y) ? TEXT('+') : TEXT('.'),
 					TerrainType(TerrainCorner(*Land, X, Y)), TerrainType(TerrainCorner(*Land, X + 1, Y)),
 					TerrainType(TerrainCorner(*Land, X + 1, Y + 1)), TerrainType(TerrainCorner(*Land, X, Y + 1)));
 			UE_LOG(LogTemp, Display, TEXT("ACE grass cells %08X y=%d:%s"), Block->LandblockId, Y, *Row);
@@ -3394,7 +3435,7 @@ void UACEOutdoorVegetationComponent::UpdateInstancedGrass(const FVector& ViewerW
 			const int32 Key = X * CellDim + Y;
 			const double Distance = FMath::Sqrt(BoundsDistanceSquared(View, X, Y, CellSize));
 			FInstancedCell* Cell = InstancedCells.Find(Key);
-			if (Distance > (Cell ? Release : Load) || !HasGrassCorners(*Land, X, Y))
+			if (Distance > (Cell ? Release : Load) || !HasClumpCorners(*Land, X, Y))
 			{
 				if (Cell && Cell->Building < 0)
 				{
