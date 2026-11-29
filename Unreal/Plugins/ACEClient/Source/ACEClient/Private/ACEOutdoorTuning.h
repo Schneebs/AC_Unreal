@@ -1,0 +1,36 @@
+#pragma once
+
+#include "CoreMinimal.h"
+
+class UMaterialInstanceDynamic;
+
+/**
+ * Live console tuning for the outdoor meadow, grass and broadleaf leaves.
+ *
+ * Colour values reach the materials as vector parameters and change on the
+ * next frame. Distance values are read every streaming update. Density
+ * values apply to newly built grass; `ace.Grass.Rebuild` rebuilds it all.
+ * `ace.Outdoor.Tuning` prints every current value, ready to paste back.
+ */
+namespace ACEOutdoorTuning
+{
+	extern const FName MeadowParameter; // terrain: hill tint, meadow cover, turf base shade, colour patches
+	extern const FName GrassParameter;  // blades: brightness, saturation, far-tip lift, far edge (cm)
+	extern const FName LeafParameter;   // broadleaf leaves: brightness, saturation
+
+	FLinearColor Meadow();
+	FLinearColor Grass();
+	FLinearColor Leaves();
+
+	/** Sets the tuning parameters on a material instance (unused ones are ignored). */
+	void Apply(UMaterialInstanceDynamic* Material);
+
+	// Grass streaming (AC metres) and density, read live.
+	float DetailDistance();
+	float DetailReleaseDistance();
+	float FarDistance();
+	float FarReleaseDistance();
+	int32 FarDensity();
+	int32 NearBlades();
+	int32 FarBlades();
+}

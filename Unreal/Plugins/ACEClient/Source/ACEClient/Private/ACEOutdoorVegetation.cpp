@@ -5,6 +5,7 @@
 #include "ACEPlayerController.h"
 #include "ACEOutdoorRocks.h"
 #include "ACEOutdoorStudy.h"
+#include "ACEOutdoorTuning.h"
 #include "ACEVisualStyle.h"
 #include "Async/Async.h"
 #include "Containers/Ticker.h"
@@ -46,12 +47,14 @@ namespace
 	constexpr double CellReleaseDistance = 44.;
 	constexpr double GrassLoadDistance = 80.;
 	constexpr double GrassReleaseDistance = 92.;
-	constexpr double DistantGrassLoadDistance = 140.;
-	constexpr double DistantGrassReleaseDistance = 156.;
+	// Live: ace.Grass.FarDistance / FarRelease (ACEOutdoorTuning).
+	double DistantGrassLoadDistance() { return ACEOutdoorTuning::FarDistance(); }
+	double DistantGrassReleaseDistance() { return ACEOutdoorTuning::FarReleaseDistance(); }
 	constexpr double GrassDetailDistance = 14.;
 	constexpr double GrassDetailReleaseDistance = 20.;
-	constexpr double StreamedGrassDetailDistance = 16.;
-	constexpr double StreamedGrassDetailReleaseDistance = 28.;
+	// Live: ace.Grass.DetailDistance / DetailRelease (ACEOutdoorTuning).
+	double StreamedGrassDetailDistance() { return ACEOutdoorTuning::DetailDistance(); }
+	double StreamedGrassDetailReleaseDistance() { return ACEOutdoorTuning::DetailReleaseDistance(); }
 	constexpr double CloverDetailDistance = 7.;
 	constexpr double CloverReleaseDistance = 13.;
 	// Cells this close to the viewer skip the coarse pass and build dense grass
@@ -344,7 +347,8 @@ namespace
 	}
 
 	FVector AddMeadowBlade(FCoverMesh& Mesh, const FVector& Root, const FVector& Bend, const FVector& GroundNormal,
-		double Height, double Width, const FLinearColor& Color, double Arch, double TipDrop, int32 Segments = 4)
+		double Height, double Width, const FLinearColor& Color, double Arch, double TipDrop, int32 Segments = 4,
+		bool bDistant = false)
 	{
 		const FVector Side(-Bend.Y, Bend.X, 0.);
 		const FVector Tip = Root + Height * (Arch * Bend + (1. - TipDrop) * FVector::UpVector);
@@ -355,7 +359,9 @@ namespace
 				(T - TipDrop * T * T * T) * FVector::UpVector);
 			const double HalfWidth = Width * (1. - T) * (.64 + 1.12 * T);
 			const FVector Normal = (GroundNormal + Bend * (.14 + T * .20)).GetSafeNormal();
-			const float Light = FMath::Lerp(.54f, 1.08f, float(T));
+			// Far blades are a few pixels tall; give them the near grass's sunlit
+			// tips over a darker base so the field reads as turf, not stubble.
+			const float Light = bDistant ? FMath::Lerp(.78f, 1.32f, float(T)) : FMath::Lerp(.54f, 1.08f, float(T));
 			const double Wind = MeadowWindWeight(Height, T);
 			const FVector Left = Center - Side * HalfWidth, Right = Center + Side * HalfWidth;
 			const int32 I = Mesh.Add(Left, (Normal - Side * .17).GetSafeNormal(),
@@ -364,7 +370,7 @@ namespace
 				Color * (Light * 1.09f), Wind, FVector2D(3., T), FVector2D(Root - Right));
 			if (Slice > 0) Mesh.Indices.Append({I - 2, I, I - 1, I - 1, I, I + 1});
 		}
-		const int32 End = Mesh.Add(Tip, (GroundNormal + Bend * .37).GetSafeNormal(), Color * 1.18f,
+		const int32 End = Mesh.Add(Tip, (GroundNormal + Bend * .37).GetSafeNormal(), Color * (bDistant ? 1.42f : 1.18f),
 			MeadowWindWeight(Height, 1.), FVector2D(2.5, 1.), FVector2D(Root - Tip));
 		Mesh.Indices.Append({End - 2, End, End - 1});
 		return Tip;
@@ -637,7 +643,7 @@ namespace
 	FLinearColor ApplyMeadowPatches(FLinearColor Color, const FVector2f& Patches)
 	{
 		Color = FMath::Lerp(Color, Color * FLinearColor(.50f, .68f, .55f), Patches.X);
-		Color = FMath::Lerp(Color, FLinearColor(Color.R * 1.55f + .012f, Color.G * 1.06f, Color.B * .55f, Color.A), Patches.Y);
+		Color = FMath::Lerp(Color, FLinearColor(Color.R * 1.30f + .008f, Color.G * 1.04f, Color.B * .70f, Color.A), Patches.Y);
 		return Color;
 	}
 
@@ -649,9 +655,10 @@ namespace
 		const float Neighborhood = FMath::PerlinNoise2D(Location * .19 + FVector2D(19., -8.));
 		const float EdgeVariation = FMath::PerlinNoise2D(Location * .71);
 		const float Stand = FMath::SmoothStep(-.20f, .38f, Neighborhood + .31f * EdgeVariation);
-		const FLinearColor Olive(.162f, .208f, .067f), BlueGreen(.071f, .161f, .068f), Young(.118f, .225f, .043f);
+		// Darker than the first pass; the meadow read as too light.
+		const FLinearColor Olive(.133f, .171f, .055f), BlueGreen(.058f, .132f, .056f), Young(.097f, .185f, .035f);
 		const FVector2f Patches = MeadowPatches(Location.X, Location.Y);
-		const int32 BladeCount = bDetailed ? 16 : 5;
+		const int32 BladeCount = bDetailed ? ACEOutdoorTuning::NearBlades() : ACEOutdoorTuning::FarBlades();
 		const int32 TallCount = Random.FRand() < Stand * .78f ? (bDetailed ? 5 : 1) : 0;
 		const double CrownHeading = Random.FRandRange(0.f, float(UE_TWO_PI));
 		const double CrownHeight = Random.FRandRange(.63f, FMath::Lerp(.85f, 1.14f, Stand));
@@ -675,7 +682,7 @@ namespace
 				bTall ? FMath::Lerp(Olive, BlueGreen, .35f * Moisture) : FMath::Lerp(Young, BlueGreen, Moisture);
 			const FLinearColor Color = ApplyMeadowPatches(FMath::Lerp(Species, Ground, .24f), Patches) * Random.FRandRange(.74f, 1.08f);
 			AddMeadowBlade(Mesh, Foot, Along, Normal, Height * Scale, Width * Scale, Color,
-				Lean, bLow ? .22 : .12, bDetailed && bTall ? 3 : 1);
+				Lean, bLow ? .22 : .12, bDetailed && bTall ? 3 : 1, !bDetailed);
 		}
 		if (bDetailed && TallCount > 0 && Random.FRand() < .24f * Stand)
 		{
@@ -1214,7 +1221,7 @@ namespace
 		const bool bDetailedTurf = bDetailedGrass && !bNativeLegionsScale;
 		// Streamed cells trade some tuft roots for a smaller upload. Keep the
 		// layered blades, flowers and the interactive material in the near tier.
-		const int32 CandidateDim = bGrassCell ? (bDetailedTurf ? (bStreamed ? 64 : 90) : (bStreamed ? 42 : 64)) : 56;
+		const int32 CandidateDim = bGrassCell ? (bDetailedTurf ? (bStreamed ? 64 : 90) : (bStreamed ? ACEOutdoorTuning::FarDensity() : 64)) : 56;
 		const float CandidateCompensation = FMath::Square(56.f / CandidateDim);
 		// Each gap triangle needs ten existing turf triangles in this cell to pay for it.
 		constexpr int32 GapBladeCost = 30;
@@ -1496,7 +1503,7 @@ namespace
 		Component->SetGenerateOverlapEvents(false);
 		Component->SetCanEverAffectNavigation(false);
 		Component->SetCastShadow(false);
-		const double GrassCull = bDistantGrass ? DistantGrassReleaseDistance : GrassReleaseDistance;
+		const double GrassCull = bDistantGrass ? DistantGrassReleaseDistance() : GrassReleaseDistance;
 		Component->SetCullDistance((bGrassCell ? GrassCull + CellSize : 58.) * Block.WorldScale);
 		// Every grass tier shares the meadow material so lighting, wind and
 		// trampling stay continuous from the near blades to the far ones.
@@ -1739,8 +1746,8 @@ namespace
 				const double Distance = Owner && Owner->WorldScale > 0.f && Detail->IsComponentTickEnabled() ?
 					BoundsDistanceSquared(ViewInBlock(*Owner, GrassViewMotion.Position * Owner->WorldScale), Upload.X, Upload.Y, CellSize) :
 					TNumericLimits<double>::Max();
-				const double ReleaseDistance = Upload.bDetailedGrass ? StreamedGrassDetailReleaseDistance :
-					Upload.bGrass ? DistantGrassReleaseDistance : CellReleaseDistance;
+				const double ReleaseDistance = Upload.bDetailedGrass ? StreamedGrassDetailReleaseDistance() :
+					Upload.bGrass ? DistantGrassReleaseDistance() : CellReleaseDistance;
 				if (Upload.Cell->bAbandoned || Distance > FMath::Square(ReleaseDistance))
 				{
 					// The viewer moved away or the landblock went inactive.
@@ -2022,6 +2029,20 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 		Grain->Texture = Package ? LoadObject<UTexture2D>(nullptr, TEXT("/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture")) :
 			MakeMeadowSurfaceTexture();
 		Grain->SamplerType = Package ? SAMPLERTYPE_Color : SAMPLERTYPE_LinearColor;
+		auto* GrassTune = NewObject<UMaterialExpressionVectorParameter>(Material);
+		GrassTune->ParameterName = ACEOutdoorTuning::GrassParameter;
+		GrassTune->DefaultValue = ACEOutdoorTuning::Grass();
+		Editor->ExpressionCollection.AddExpression(GrassTune);
+		auto* FiberDistance = NewObject<UMaterialExpressionDistance>(Material);
+		{
+			auto* FiberPosition = NewObject<UMaterialExpressionWorldPosition>(Material);
+			auto* FiberCamera = NewObject<UMaterialExpressionCameraPositionWS>(Material);
+			FiberDistance->A.Connect(0, FiberPosition);
+			FiberDistance->B.Connect(0, FiberCamera);
+			Editor->ExpressionCollection.AddExpression(FiberPosition);
+			Editor->ExpressionCollection.AddExpression(FiberCamera);
+			Editor->ExpressionCollection.AddExpression(FiberDistance);
+		}
 		auto* DetailAmount = NewObject<UMaterialExpressionScalarParameter>(Material);
 		DetailAmount->ParameterName = TEXT("MeadowPigmentDetail");
 		DetailAmount->DefaultValue = 1.f;
@@ -2039,14 +2060,20 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 				lerp(smoothstep(0.56, 0.98, Local.y), 0.35, IsLeaf);
 			float3 Color = Paint * lerp(0.43, 1.58, Pigment);
 			Color = lerp(Color, Color * float3(1.29, 0.84, 0.67), 0.64 * Weathering);
-			return lerp(Paint, Color, Amount);
+			float3 Result = lerp(Paint, Color, Amount);
+			// Live tuning (ace.Grass.*): far tip lift, saturation, brightness.
+			Result *= lerp(1.0, Tune.z, smoothstep(1500.0, 4000.0, CamDist) * saturate(Local.y));
+			Result = lerp(dot(Result, float3(0.3, 0.59, 0.11)).xxx, Result, Tune.y);
+			return Result * Tune.x;
 		)");
 		for (const auto& Pair : {TPair<FName, UMaterialExpression*>(TEXT("UV"), BladeUV), {TEXT("Paint"), Vertex},
-			{TEXT("GrainMap"), Grain}, {TEXT("DetailLevel"), DetailAmount}})
+			{TEXT("GrainMap"), Grain}, {TEXT("DetailLevel"), DetailAmount},
+			{TEXT("Tune"), GrassTune}, {TEXT("CamDist"), FiberDistance}})
 		{
 			auto& Pin = Fibers->Inputs.AddDefaulted_GetRef();
 			Pin.InputName = Pair.Key;
-			Pin.Input.Connect(0, Pair.Value);
+			// Vector parameters: output 5 is RGBA.
+			Pin.Input.Connect(Pair.Value == GrassTune ? 5 : 0, Pair.Value);
 		}
 		if (GrassAtlas || Package)
 		{
@@ -2111,9 +2138,9 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 			// Far blades would shrink below a pixel. Spread each one around its root
 			// with distance so the mid field keeps its coverage without more vertices,
 			// then sink blades into the ground before the streaming edge.
-			float Spread = 2.2 * smoothstep(1200.0, 9000.0, CamDist);
+			float Spread = 2.0 * smoothstep(1200.0, 9000.0, CamDist) + 5.0 * smoothstep(9000.0, 19000.0, CamDist);
 			Offset.xy -= Anchor * Spread;
-			Offset.z -= 160.0 * smoothstep(11500.0, 14000.0, CamDist);
+			Offset.z -= 160.0 * smoothstep(Tune.w - 2500.0, Tune.w, CamDist);
 			// Pressed grass: a world-space map around the player holds how hard each
 			// spot is pressed (R) and which way the blades lie (GB). Blades hinge at the
 			// root (Flex is 0 there), so tips fold down and over without going under.
@@ -2133,11 +2160,11 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 		)");
 		for (const auto& Pair : {TPair<FName, UMaterialExpression*>(TEXT("P"), Position),
 			{TEXT("Clock"), Clock}, {TEXT("Preview"), Preview}, {TEXT("Flex"), Vertex}, {TEXT("Anchor"), Anchor},
-			{TEXT("Trail"), ConnectedTrail}, {TEXT("CamDist"), CamDist}})
+			{TEXT("Trail"), ConnectedTrail}, {TEXT("CamDist"), CamDist}, {TEXT("Tune"), GrassTune}})
 		{
 			auto& Pin = Wind->Inputs.AddDefaulted_GetRef();
 			Pin.InputName = Pair.Key;
-			Pin.Input.Connect(Pair.Value == Vertex ? 4 : 0, Pair.Value);
+			Pin.Input.Connect(Pair.Value == Vertex ? 4 : Pair.Value == GrassTune ? 5 : 0, Pair.Value);
 		}
 		auto AddPrintPin = [&](FName Input, FName Name)
 		{
@@ -2231,6 +2258,7 @@ UMaterialInterface* UACEMeadowFootprints::GetMaterial(UMaterialInterface* Base)
 		Material->SetScalarParameterValue(TEXT("MeadowConnectedTrail"), ACEOutdoorStudy::IsGroundStudy() ? 1.f : 0.f);
 		if (auto* Atlas = GetLegionsGrassAtlas()) Material->SetTextureParameterValue(TEXT("LegionsGrassAtlas"), Atlas);
 		if (TrampleMap) Material->SetTextureParameterValue(TrampleMapName, TrampleMap);
+		ACEOutdoorTuning::Apply(Material);
 	}
 	return Material ? Material.Get() : Base;
 }
@@ -2542,6 +2570,13 @@ void UACEOutdoorVegetationComponent::AdoptCellMeshes(int32 Key, TArrayView<const
 	LastSettledView.Reset();
 }
 
+void UACEOutdoorVegetationComponent::RebuildCells()
+{
+	for (auto& Pair : Cells) Pair.Value.DestroyMeshes();
+	Cells.Reset();
+	LastSettledView.Reset();
+}
+
 void UACEOutdoorVegetationComponent::ForgetCellBuild(int32 Key)
 {
 	InFlight.Remove(Key);
@@ -2564,8 +2599,8 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 	constexpr bool bSynchronousCover = false;
 #endif
 	const bool bAsyncCover = !bCapture && !bSynchronousCover && bCustomGround && !ImportedGrass;
-	const double LoadDistance = bAsyncCover ? DistantGrassLoadDistance : GrassLoadDistance;
-	const double GrassKeepDistance = bAsyncCover ? DistantGrassReleaseDistance : GrassReleaseDistance;
+	const double LoadDistance = bAsyncCover ? DistantGrassLoadDistance() : GrassLoadDistance;
+	const double GrassKeepDistance = bAsyncCover ? DistantGrassReleaseDistance() : GrassReleaseDistance;
 	for (auto It = Cells.CreateIterator(); It; ++It)
 	{
 		const int32 X = It.Key() / CellDim, Y = It.Key() % CellDim;
@@ -2604,7 +2639,7 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 	{
 		const bool bHasDetail = Cell && Cell->bDetailedGrass;
 		const double Threshold = bAsyncCover ?
-			(bHasDetail ? StreamedGrassDetailReleaseDistance : StreamedGrassDetailDistance) :
+			(bHasDetail ? StreamedGrassDetailReleaseDistance() : StreamedGrassDetailDistance()) :
 			(bHasDetail ? GrassDetailReleaseDistance : GrassDetailDistance);
 		return Distance <= FMath::Square(Threshold);
 	};

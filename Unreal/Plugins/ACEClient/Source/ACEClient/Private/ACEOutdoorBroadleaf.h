@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 
+class AActor;
 class UACEDatSubsystem;
 class UInstancedStaticMeshComponent;
 
@@ -19,4 +20,9 @@ namespace ACEOutdoorBroadleaf
 	bool IsBroadleaf(uint32 SetupId);
 	UInstancedStaticMeshComponent* CreateVisual(UACEDatSubsystem& Dat, UInstancedStaticMeshComponent& Stock,
 		float WorldScale, uint32 SetupId, int32 PlacementId);
+	/**
+	 * Swaying broadleaves are live actors, so they keep their authored sheets;
+	 * their leaves switch to the tinted foliage material.
+	 */
+	void RefineLiveTree(UACEDatSubsystem& Dat, AActor& Tree, uint32 SetupId);
 }

@@ -67,6 +67,8 @@ public:
 		bool bGrass, bool bDetailedGrass, bool bDetailedClover);
 	/** Drops a worker build the queue discarded, so the cell can be requested again. */
 	void ForgetCellBuild(int32 Key);
+	/** Drops every streamed cell so it is rebuilt with the current tuning (ace.Grass.Rebuild). */
+	void RebuildCells();
 
 protected:
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction) override;

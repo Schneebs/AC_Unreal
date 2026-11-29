@@ -254,6 +254,12 @@ float4 ACEOutdoorMeadowSubstrate(float2 P, float Footprint)
 	return float4(Shape, Grit.x * GritWeight);
 }
 
+// Live meadow tuning (ace.Meadow.*): x hill tint, y meadow cover, z turf base
+// shade, w patch strength. The land material's custom node sets it per pixel.
+static float4 ACEMeadowTune = float4(.60, .90, .22, 1.0);
+// Grass-stroke texture samples at 3 m (x) and 9 m (y) tiles, set by the land material.
+static float2 ACEMeadowStrokes = float2(.35, .35);
+
 // How much a grass-painted texel should read as a grass canopy. Near the
 // viewer the streamed blades supply the grass and the soil shows between
 // them; past the blades the ground itself takes on the meadow's colour so the
@@ -263,7 +269,9 @@ float ACEOutdoorMeadowCanopy(float3 Stock, FACEOutdoorGroundBlend Blend, float F
 {
 	[branch] if (Blend.BladeCover <= 0.0 || Amount <= 0.0) return 0.0;
 	float Green = smoothstep(-.06, .23, (Stock.g - Stock.r) / max(.015, Stock.g));
-	return saturate(Blend.BladeCover * lerp(.55, 1.0, Green) * smoothstep(.8, 4.0, Footprint) * saturate(Amount));
+	// Blend.BladeCover counts most grass types as partial (.64); any grass paint
+	// should read fully as meadow once the blades no longer reach it.
+	return saturate(saturate(Blend.BladeCover * 1.7) * lerp(.6, 1.0, Green) * smoothstep(.8, 4.0, Footprint) * saturate(Amount));
 }
 
 // Lush (x) and dry (y) meadow patches in global AC metres. Must match
@@ -282,7 +290,7 @@ float2 ACEOutdoorMeadowPatches(float2 AC)
 float3 ACEOutdoorApplyMeadowPatches(float3 Color, float2 Patches)
 {
 	Color = lerp(Color, Color * float3(.50, .68, .55), Patches.x);
-	return lerp(Color, float3(Color.r * 1.55 + .012, Color.g * 1.06, Color.b * .55), Patches.y);
+	return lerp(Color, float3(Color.r * 1.30 + .008, Color.g * 1.04, Color.b * .70), Patches.y);
 }
 
 float3 ACEOutdoorMeadowCanopyColor(float3 Stock, float2 P, float3 Normal, float3 View, float Footprint, float Canopy)
@@ -293,18 +301,29 @@ float3 ACEOutdoorMeadowCanopyColor(float3 Stock, float2 P, float3 Normal, float3
 	float Growth = .52 + .23 * sin(AC.x * .73 + sin(AC.y * .54))
 		+ .19 * cos(AC.y * .58 - sin(AC.x * .32)) + .06 * sin((AC.x + AC.y) * 1.87);
 	float Patch = ACEOutdoorGroundNoiseAtScale(P + float2(913, 177), 2300.0).x;
-	float3 Tint = lerp(float3(.150, .215, .060), float3(.095, .190, .066), saturate(.5 + 1.6 * Patch));
-	Tint = ACEOutdoorApplyMeadowPatches(Tint, ACEOutdoorMeadowPatches(AC));
+	// Matched to how the near blades read on screen (olive to blue-green), darker.
+	float3 Tint = lerp(float3(.106, .160, .066), float3(.072, .146, .068), saturate(.5 + 1.6 * Patch));
+	Tint = ACEOutdoorApplyMeadowPatches(Tint, saturate(ACEOutdoorMeadowPatches(AC) * ACEMeadowTune.w));
 	// Blades carry an ambient term in their material; lift the ground a little to match.
-	float3 Meadow = lerp(Stock, Tint * .96, .80) * (.78 + .30 * Growth);
+	float3 Meadow = lerp(Stock, Tint * ACEMeadowTune.x, ACEMeadowTune.y) * (.76 + .28 * Growth);
 	// Wind-combed streaks at two scales, each faded before it reaches a pixel.
-	float Streaks = .16 * ACEOutdoorGroundNoiseAtScale(P + float2(37, 411), 35.0).x * ACEOutdoorGroundVisibility(Footprint, 3.0, 10.0)
-		+ .20 * ACEOutdoorGroundNoiseAtScale(P + float2(271, 59), 140.0).x * ACEOutdoorGroundVisibility(Footprint, 10.0, 40.0)
-		+ .12 * ACEOutdoorGroundNoiseAtScale(P + float2(511, 733), 900.0).x;
+	// Grass tufts in the ground itself: lit clump tops and dark gaps at three
+	// scales, each fading out before it shrinks below a pixel, so grass terrain
+	// reads as grass out to the horizon rather than as flat colour.
+	float Tuft = ACEOutdoorGroundNoiseAtScale(P + float2(37, 411), 45.0).x;
+	float Clump = ACEOutdoorGroundNoiseAtScale(P + float2(271, 59), 160.0).x;
+	float Sward = ACEOutdoorGroundNoiseAtScale(P + float2(511, 733), 900.0).x;
+	float Streaks = .42 * Tuft * ACEOutdoorGroundVisibility(Footprint, 4.0, 14.0)
+		+ .34 * Clump * ACEOutdoorGroundVisibility(Footprint, 12.0, 45.0)
+		+ .20 * Sward;
+	// Blade strokes: bright tips over dark gaps, so slopes show grass, not paint.
+	Streaks += 1.15 * (ACEMeadowStrokes.x - .35) * ACEOutdoorGroundVisibility(Footprint, 8.0, 24.0)
+		+ .80 * (ACEMeadowStrokes.y - .35) * ACEOutdoorGroundVisibility(Footprint, 22.0, 70.0);
+	Streaks = clamp(Streaks, -.50, .45);
 	// Under the streamed blades (to about 140 m) the ground is the shaded base
 	// of the turf, darker than the blade tips; it eases back toward the horizon.
 	float UnderBlades = smoothstep(.8, 3.0, Footprint) * (1.0 - smoothstep(14.0, 40.0, Footprint));
-	Meadow *= (1.0 + Streaks) * (1.0 - .22 * UnderBlades);
+	Meadow *= (1.0 + Streaks) * (1.0 - ACEMeadowTune.z * UnderBlades);
 	// Grass seen edge-on on hill crests looks soft and lighter.
 	[branch] if (dot(View, View) > .5)
 	{

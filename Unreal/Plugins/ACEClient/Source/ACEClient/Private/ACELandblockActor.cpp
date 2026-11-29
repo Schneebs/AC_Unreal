@@ -1089,6 +1089,9 @@ void AACELandblockActor::RefreshMatchingSceneryBatch(
 		}
 	}
 	const bool bShow = bEnabled && Visual->GetInstanceCount() == Stock.GetInstanceCount();
+	if (bBroadleaf)
+		UE_LOG(LogTemp, Verbose, TEXT("ACE broadleaf %08X batch: visual %d / stock %d instances, showing %s"), Setup,
+			Visual->GetInstanceCount(), Stock.GetInstanceCount(), bShow ? TEXT("refined") : TEXT("stock"));
 	Stock.SetRenderInMainPass(!bShow);
 	Stock.SetRenderInDepthPass(!bShow);
 	Visual->SetRenderInMainPass(bShow);
@@ -1368,6 +1371,7 @@ bool AACELandblockActor::TrySpawnOneScenery(UACEDatSubsystem* Dat, const FPendin
 			return false;
 		}
 		Scenery->SetActorRelativeTransform(RelXform);
+		if (ACEOutdoorBroadleaf::IsBroadleaf(Item.ModelId)) ACEOutdoorBroadleaf::RefineLiveTree(*Dat, *Scenery, Item.ModelId);
 		if (UACECharacterAppearanceComponent* App = Scenery->Appearance)
 		{
 			App->SetPartsCastShadow(false, /*bInset*/ false);

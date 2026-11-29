@@ -847,8 +847,14 @@ private:
    UE_LOG(LogTemp,Display,TEXT("ACE PerfScene Snow Tusker lifecycle phase=%d"),SnowPhase);
    SnowPhase=(SnowPhase+1)%3;LastEffectTime=Now;
   }
-  // The still view waits for every shader so the shot shows final materials.
-  if(!bWarmupCapture && Scene==TEXT("view") && GShaderCompilingManager && (GShaderCompilingManager->IsCompiling() || GShaderCompilingManager->GetNumRemainingJobs()>0) && Elapsed<300)return true;
+  // The still view waits until the shader queue has stayed empty for 20 s
+  // (batches arrive in waves) so the shot shows final materials.
+  if(!bWarmupCapture && Scene==TEXT("view") && GShaderCompilingManager)
+  {
+   static double LastBusy=0;
+   if(GShaderCompilingManager->GetNumRemainingJobs()>0 || LastBusy==0)LastBusy=Elapsed;
+   if((Elapsed<90 || Elapsed-LastBusy<20) && Elapsed<600)return true;
+  }
   if(!bWarmupCapture && Elapsed>=(Wasps.IsEmpty()?20:26))
   {
    bWarmupCapture=true;Directory=FPaths::ProjectSavedDir()/TEXT("Performance")/Scene;

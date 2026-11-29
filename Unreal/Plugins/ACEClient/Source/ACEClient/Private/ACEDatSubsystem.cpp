@@ -1,6 +1,7 @@
 #include "ACEDatSubsystem.h"
 #include "ACEFacilityMaterialPilot.h"
 #include "ACEOutdoorBushStudy.h"
+#include "ACEOutdoorTuning.h"
 #include "ACEOutdoorStudy.h"
 #include "ACERuntimeOptions.h"
 #include "Sky/ACELegionsSkyRenderer.h"
@@ -609,6 +610,57 @@ namespace
 		return false;
 	}
 
+	/**
+	 * Tileable grass strokes for meadow terrain past the blades: tapered blades
+	 * (bright tips, darker roots) over dark gaps. Sampled at 3 m and 9 m tiles so
+	 * grassy slopes show blade texture at any distance; mips keep it from shimmering.
+	 */
+	UTexture2D* GetMeadowStrokeTexture()
+	{
+		static TWeakObjectPtr<UTexture2D> Cached;
+		if (UTexture2D* Existing = Cached.Get()) return Existing;
+		constexpr int32 Size = 512;
+		TArray<float> Light;
+		Light.Init(0.f, Size * Size);
+		FRandomStream Random(0x0ACE6A55);
+		for (int32 Stroke = 0; Stroke < 2600; ++Stroke)
+		{
+			const float X = Random.FRand() * Size, Y = Random.FRand() * Size;
+			const float Angle = Random.FRand() * UE_TWO_PI;
+			const float Length = Random.FRandRange(28.f, 72.f);
+			const float Width = Random.FRandRange(1.4f, 3.2f);
+			const float Shade = Random.FRandRange(.55f, 1.f);
+			const FVector2f Along(FMath::Cos(Angle), FMath::Sin(Angle));
+			for (float T = 0.f; T <= 1.f; T += .4f / Length)
+			{
+				const float Half = Width * (1.f - .8f * T);
+				const float Cx = X + Along.X * Length * T, Cy = Y + Along.Y * Length * T;
+				for (int32 Dy = -4; Dy <= 4; ++Dy)
+					for (int32 Dx = -4; Dx <= 4; ++Dx)
+					{
+						const float Px = FMath::FloorToFloat(Cx) + Dx + .5f, Py = FMath::FloorToFloat(Cy) + Dy + .5f;
+						const float Distance = FMath::Sqrt(FMath::Square(Px - Cx) + FMath::Square(Py - Cy));
+						const float Cover = FMath::Clamp(1.f - Distance / FMath::Max(Half, .5f), 0.f, 1.f);
+						if (Cover <= 0.f) continue;
+						const int32 Ix = ((int32(Px) % Size) + Size) % Size, Iy = ((int32(Py) % Size) + Size) % Size;
+						float& Value = Light[Iy * Size + Ix];
+						Value = FMath::Max(Value, Cover * Shade * (.45f + .55f * T));
+					}
+			}
+		}
+		TArray<FColor> Pixels;
+		Pixels.SetNumUninitialized(Size * Size);
+		for (int32 Index = 0; Index < Size * Size; ++Index)
+		{
+			const uint8 Value = uint8(FMath::Clamp(Light[Index], 0.f, 1.f) * 255.f + .5f);
+			Pixels[Index] = FColor(Value, Value, Value, 255);
+		}
+		UTexture2D* Texture = FACEDatTextureResolver::CreateTransientRgbaWithMips(Size, Size, Pixels, false,
+			TA_Wrap, TA_Wrap, false, false, 0, TF_Trilinear, false);
+		Cached = Texture;
+		return Texture;
+	}
+
 	UMaterialExpression* WireOutdoorGround(UMaterial* Material, UMaterialEditorOnlyData* Editor,
 		UMaterialExpression* Paint, UMaterialExpression* Roughness, UMaterialExpression* Specular, bool bGroundStudy)
 	{
@@ -623,6 +675,14 @@ namespace
 		Substrate->DefaultValue = 1.f;
 		auto* Types = NewObject<UMaterialExpressionVectorParameter>(Material);
 		Types->ParameterName = TEXT("OutdoorGroundTypes");
+		// Live meadow tuning (ace.Meadow.*), pushed to every land instance.
+		auto* MeadowTune = NewObject<UMaterialExpressionVectorParameter>(Material);
+		MeadowTune->ParameterName = ACEOutdoorTuning::MeadowParameter;
+		MeadowTune->DefaultValue = ACEOutdoorTuning::Meadow();
+		auto* Strokes = NewObject<UMaterialExpressionTextureObjectParameter>(Material);
+		Strokes->ParameterName = TEXT("MeadowGrassStrokes");
+		Strokes->Texture = GetMeadowStrokeTexture();
+		Strokes->SamplerType = SAMPLERTYPE_LinearColor;
 		auto* Weights = NewObject<UMaterialExpressionTextureObjectParameter>(Material);
 		Weights->ParameterName = TEXT("OutdoorGroundWeights");
 		auto* EmptyWeights = UTexture2D::CreateTransient(1, 1, PF_B8G8R8A8);
@@ -656,7 +716,7 @@ namespace
 			Normal = NewObject<UMaterialExpressionVertexNormalWS>(Material);
 			Editor->ExpressionCollection.AddExpression(Normal);
 		}
-		for (auto* Expression : TArray<UMaterialExpression*>{Amount, Soil, Substrate, Types, Weights, UV, Position, View, Clock})
+		for (auto* Expression : TArray<UMaterialExpression*>{Amount, Soil, Substrate, Types, MeadowTune, Strokes, Weights, UV, Position, View, Clock})
 			Editor->ExpressionCollection.AddExpression(Expression);
 		auto Make = [&](ECustomMaterialOutputType Type, const TCHAR* Code, bool bWaterMotion = false)
 		{
@@ -667,13 +727,16 @@ namespace
 			for (const auto& Entry : {TPair<const TCHAR*, UMaterialExpression*>(TEXT("Control"), Weights),
 				{TEXT("Amount"), Amount}, {TEXT("Types"), Types}, {TEXT("UV"), UV}, {TEXT("P"), Position},
 				{TEXT("N"), Normal}, {TEXT("Paint"), Paint}, {TEXT("Rough"), Roughness}, {TEXT("Spec"), Specular},
-				{TEXT("V"), View}, {TEXT("Clock"), Clock}, {TEXT("Soil"), Soil}, {TEXT("Substrate"), Substrate}})
+				{TEXT("V"), View}, {TEXT("Clock"), Clock}, {TEXT("Soil"), Soil}, {TEXT("Substrate"), Substrate},
+				{TEXT("MeadowTune"), MeadowTune}, {TEXT("Strokes"), Strokes}})
 			{
 				auto& Pin = Node->Inputs.AddDefaulted_GetRef();
 				Pin.InputName = Entry.Key;
-				Pin.Input.Connect(Entry.Value == Types ? 5 : 0, Entry.Value);
+				Pin.Input.Connect(Entry.Value == Types || Entry.Value == MeadowTune ? 5 : 0, Entry.Value);
 			}
-			Node->Code = TEXT("float4 W=Texture2DSample(Control,ControlSampler,UV); float2 Depth=float2(0,0); ");
+			Node->Code = TEXT("ACEMeadowTune=MeadowTune; ")
+				TEXT("ACEMeadowStrokes=float2(Texture2DSample(Strokes,StrokesSampler,P.xy/300.).r,Texture2DSample(Strokes,StrokesSampler,P.xy/900.+.37).r); ")
+				TEXT("float4 W=Texture2DSample(Control,ControlSampler,UV); float2 Depth=float2(0,0); ");
 			Node->Code += bGroundStudy ? TEXT("float GroundAmount=Amount; ") : TEXT("float GroundAmount=0.; ");
 			if (bWaterMotion)
 			{
@@ -5617,6 +5680,7 @@ UMaterialInterface* UACEDatSubsystem::GetOrCreateLandMaterial(uint32 PCode, cons
 				MID->SetTextureParameterValue(TEXT("OutdoorGroundWeights"), Texture);
 				MID->SetVectorParameterValue(TEXT("OutdoorGroundTypes"), Types);
 				MID->SetScalarParameterValue(TEXT("OutdoorGroundStudy"), 1.f);
+				ACEOutdoorTuning::Apply(MID);
 			}
 		}
 	}
