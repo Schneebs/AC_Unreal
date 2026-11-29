@@ -105,6 +105,7 @@ private:
 	TOptional<FVector> LastSettledView;
 	/** One-time debris (rocks, leaf litter, ant mounds), one piece per update so no frame takes all three. */
 	int32 RockBatchStage = 0;
+	bool bLoggedDebugCells = false;
 	bool bBuiltRockBatch = false;
 
 	/** Pilot: grass as instanced clumps, one set of instance lists per cell and thinning level. */

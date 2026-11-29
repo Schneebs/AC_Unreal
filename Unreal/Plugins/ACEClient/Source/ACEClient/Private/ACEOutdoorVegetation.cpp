@@ -3367,6 +3367,20 @@ void UACEOutdoorVegetationComponent::UpdateInstancedGrass(const FVector& ViewerW
 	}
 	const auto* Land = DatSubsystem->FindLandblockMesh(Block->LandblockId);
 	if (!Land || !Land->bHasHeights || !Land->bHasTerrain) return;
+	if (CVarGrassDebugCells.GetValueOnGameThread() != 0 && !bLoggedDebugCells)
+	{
+		// One line per cell row (Y): each cell's corner terrain types (hex), '*' = has a grass corner.
+		bLoggedDebugCells = true;
+		for (int32 Y = CellDim - 1; Y >= 0; --Y)
+		{
+			FString Row;
+			for (int32 X = 0; X < CellDim; ++X)
+				Row += FString::Printf(TEXT(" %c%02X%02X%02X%02X"), HasGrassCorners(*Land, X, Y) ? TEXT('*') : TEXT('.'),
+					TerrainType(TerrainCorner(*Land, X, Y)), TerrainType(TerrainCorner(*Land, X + 1, Y)),
+					TerrainType(TerrainCorner(*Land, X + 1, Y + 1)), TerrainType(TerrainCorner(*Land, X, Y + 1)));
+			UE_LOG(LogTemp, Display, TEXT("ACE grass cells %08X y=%d:%s"), Block->LandblockId, Y, *Row);
+		}
+	}
 	struct FWant
 	{
 		int32 Key;
