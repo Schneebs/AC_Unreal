@@ -36,6 +36,7 @@ private:
     void PushInventory(lua_State* L,const TArray<TSharedPtr<FJsonValue>>& Rows);
     static int PushUCMArgument(lua_State* L);
     static int PushClassicLootRule(lua_State* L);
+    FORCENOINLINE const char* ResolveClassicLootRule(lua_State* L,const char* Id,long long Row);
     FString ClassicProfileId, ClassicFilename, ClassicFolder;
     TSharedPtr<FJsonObject> ClassicActivation;
     TSharedPtr<const ACEClassicLootStream::FRuntimeIndex> ClassicIndex;

@@ -39,6 +39,11 @@
 #include "HAL/IConsoleManager.h"
 #include "ACEGameEngine.h"
 
+// One long scenario test; MSVC refuses to optimize a function this size.
+#ifdef _MSC_VER
+#pragma warning(disable:4883)
+#endif
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEPluginRequestsTest,"ACE.Plugins.RouteAndTellRequests",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
 bool FACEPluginRequestsTest::RunTest(const FString&)

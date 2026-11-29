@@ -715,22 +715,31 @@ void FACEPluginVM::SetClassicLootIndex(const FString& Id,TSharedPtr<const ACECla
     ClassicRule.Reset();
     ClassicOrdinal=INDEX_NONE;
 }
+const char* FACEPluginVM::ResolveClassicLootRule(lua_State* L,const char* Id,lua_Integer Row)
+{
+    if(!ClassicIndex || ClassicProfileId!=UTF8_TO_TCHAR(Id) || Row<1 || Row>ClassicIndex->Rules.Num())
+        return "Unknown Classic loot profile or rule";
+    const int32 Ordinal=int32(Row-1);
+    if(ClassicOrdinal!=Ordinal)
+    {
+        TArray<FString> Issues;
+        ClassicRule=ClassicIndex->ConvertRule(Ordinal,Issues);
+        ClassicOrdinal=Ordinal;
+    }
+    if(!ClassicRule) return "Classic loot rule could not be converted";
+    PushObject(L,ClassicRule.Get(),0);
+    return nullptr;
+}
 int FACEPluginVM::PushClassicLootRule(lua_State* L)
 {
+    // Lua errors longjmp. Raise them only from this frame, which holds no C++
+    // objects; the FString/TArray work lives in ResolveClassicLootRule. With the
+    // two mixed, MSVC could abort while unwinding (seen in ClassicLootStream).
     auto* VM=static_cast<FACEPluginVM*>(lua_touserdata(L,lua_upvalueindex(1)));
     const char* Id=luaL_checkstring(L,1);
     const lua_Integer Row=luaL_checkinteger(L,2);
-    if(!VM->ClassicIndex || VM->ClassicProfileId!=UTF8_TO_TCHAR(Id) || Row<1 || Row>VM->ClassicIndex->Rules.Num())
-        return luaL_error(L,"Unknown Classic loot profile or rule");
-    const int32 Ordinal=int32(Row-1);
-    if(VM->ClassicOrdinal!=Ordinal)
-    {
-        TArray<FString> Issues;
-        VM->ClassicRule=VM->ClassicIndex->ConvertRule(Ordinal,Issues);
-        VM->ClassicOrdinal=Ordinal;
-    }
-    if(!VM->ClassicRule) return luaL_error(L,"Classic loot rule could not be converted");
-    PushObject(L,VM->ClassicRule.Get(),0);
+    const char* Failure=VM->ResolveClassicLootRule(L,Id,Row);
+    if(Failure) return luaL_error(L,"%s",Failure);
     return 1;
 }
 FACEPluginVM::~FACEPluginVM() { if (State) lua_close(State); }
