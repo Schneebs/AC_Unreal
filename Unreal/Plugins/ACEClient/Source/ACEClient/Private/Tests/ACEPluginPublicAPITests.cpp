@@ -319,7 +319,11 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
         TestFalse(TEXT("XP request rejects an amount above the balance"), Spend(TEXT("attribute"), 1, 10, 2500));
     }
     {
-        const auto UCM = H->Find(TEXT("ucm"));
+        // Upstream runs this fixture with no official plugins installed; stand in a
+        // bare UCM entry for the UB settings reads and remove it afterwards.
+        TSharedPtr<FACEClientPlugin> UCM=H->Find(TEXT("ucm"));const bool bTempUCM=!UCM.IsValid();
+        if(bTempUCM){UCM=MakeShared<FACEClientPlugin>();UCM->Id=TEXT("ucm");UCM->Profile=MakeShared<FJsonObject>();H->Plugins.Add(UCM);}
+        ON_SCOPE_EXIT{if(bTempUCM)H->Plugins.Remove(UCM);};
         if (!TestTrue(TEXT("Built-in UCM is available for settings reads"), UCM.IsValid())) return false;
         TGuardValue<TSharedPtr<FJsonObject>> RestoreProfile(UCM->Profile, MakeShared<FJsonObject>());
         UCM->Profile->SetNumberField(TEXT("radius"), 60);
@@ -1129,7 +1133,11 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
         TestEqual(TEXT("Rejected batches preserve prior contents"),Logged,FString(TEXT("one") LINE_TERMINATOR TEXT("two") LINE_TERMINATOR));
     }
     {
-        const auto UCM=H->Find(TEXT("ucm"));
+        // Upstream runs this fixture with no official plugins installed; stand in a
+        // bare UCM entry for the UB settings reads and remove it afterwards.
+        TSharedPtr<FACEClientPlugin> UCM=H->Find(TEXT("ucm"));const bool bTempUCM=!UCM.IsValid();
+        if(bTempUCM){UCM=MakeShared<FACEClientPlugin>();UCM->Id=TEXT("ucm");UCM->Profile=MakeShared<FJsonObject>();H->Plugins.Add(UCM);}
+        ON_SCOPE_EXIT{if(bTempUCM)H->Plugins.Remove(UCM);};
         if(!TestTrue(TEXT("UCM exists for meta control requests"),UCM.IsValid()))return false;
         TGuardValue<bool> Enabled(UCM->Enabled,true),Running(UCM->Running,true);
         TGuardValue<decltype(UCM->MetaViews)> Views(UCM->MetaViews,{});
@@ -1163,7 +1171,11 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
         TestEqual(TEXT("Rejected edits do not reach UCM"),UCM->PluginEvents.Num(),1);
     }
     {
-        const auto UCM=H->Find(TEXT("ucm"));
+        // Upstream runs this fixture with no official plugins installed; stand in a
+        // bare UCM entry for the UB settings reads and remove it afterwards.
+        TSharedPtr<FACEClientPlugin> UCM=H->Find(TEXT("ucm"));const bool bTempUCM=!UCM.IsValid();
+        if(bTempUCM){UCM=MakeShared<FACEClientPlugin>();UCM->Id=TEXT("ucm");UCM->Profile=MakeShared<FJsonObject>();H->Plugins.Add(UCM);}
+        ON_SCOPE_EXIT{if(bTempUCM)H->Plugins.Remove(UCM);};
         if(!TestTrue(TEXT("UCM exists for active loot profile requests"),UCM.IsValid()))return false;
         TGuardValue<decltype(UCM->Profile)> RestoreProfile(UCM->Profile,MakeShared<FJsonObject>());
         TGuardValue<decltype(P->Permissions)> RestorePermissions(P->Permissions,P->Permissions);

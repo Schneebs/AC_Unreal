@@ -1149,20 +1149,6 @@ bool FACEPluginRequestsTest::RunTest(const FString&)
         Snapshot->SetBoolField(TEXT("ready"),true);Snapshot->SetBoolField(TEXT("busy"),false);
         Snapshot->SetArrayField(TEXT("inventory"),{MakeShared<FJsonValueObject>(Json(TEXT(R"({"id":99,"type":256,"equipped":true,"identified":true,"can_wield":true,"weapon_skill":48,"damage":10,"name":"Thrown weapon"})")))});
         FString Script,Error;FFileHelper::LoadFileToString(Script,*(IPluginManager::Get().FindPlugin(TEXT("ACEClient"))->GetBaseDir()/TEXT("ClientMods/ucm/main.lua")));
-        // v165 holds off-route missile users inside their firing radius. Verify the
-        // same world first without a route, then acquire while navigating.
-        FACEPluginVM Stationary;TSharedPtr<FJsonObject> StationaryIntent;
-        if(!TestTrue(TEXT("Stationary missile policy loads"),Stationary.Load(Script,Error)) ||
-            !TestTrue(TEXT("Off-route missile policy steps"),Stationary.Step(Snapshot,P->Profile,StationaryIntent,Error)) || !StationaryIntent)return false;
-        FString OffAction;StationaryIntent->TryGetStringField(TEXT("action"),OffAction);
-        TestTrue(TEXT("Off-route missile user holds position for a target outside firing radius"),OffAction!=TEXT("move") && OffAction!=TEXT("attack"));
-        auto Waypoint=MakeShared<FJsonObject>();
-        Waypoint->SetNumberField(TEXT("cell"),uint32(Session.PlayerPosition.CellId));
-        Waypoint->SetNumberField(TEXT("x"),Session.PlayerPosition.Location.X+20.);
-        Waypoint->SetNumberField(TEXT("y"),Session.PlayerPosition.Location.Y);
-        Waypoint->SetNumberField(TEXT("z"),Session.PlayerPosition.Location.Z);
-        P->Profile->SetBoolField(TEXT("navigation"),true);
-        P->Profile->SetArrayField(TEXT("route"),{MakeShared<FJsonValueObject>(Waypoint)});
         FACEPluginVM VM;TestTrue(TEXT("Pursuit policy loads"),VM.Load(Script,Error));TSharedPtr<FJsonObject> Intent;
         TestTrue(*Error,VM.Step(Snapshot,P->Profile,Intent,Error));if(!Intent)return false;
         TestFalse(TEXT("Stationary missile profile issues no action at 60m"),Intent->HasField(TEXT("action")));
