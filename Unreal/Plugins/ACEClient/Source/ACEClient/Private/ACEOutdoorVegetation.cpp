@@ -3110,6 +3110,124 @@ void UACEOutdoorVegetationComponent::ClearInstancedGrass()
 	InstancedCells.Reset();
 }
 
+namespace
+{
+	/**
+	 * A finished worker placement waiting for its game-thread components. Each
+	 * clump list is one ISM (register + GPU scene upload, ~0.2 ms); a cell has up
+	 * to four. They are created within a small per-frame budget, nearest cell
+	 * first, and the old cell stays drawn until all of its replacement exists.
+	 */
+	struct FInstancedAdopt
+	{
+		TWeakObjectPtr<UACEOutdoorVegetationComponent> Detail;
+		TSharedPtr<FInstancedBuild> Build;
+		int32 Key = 0;
+		int32 Level = 0;
+		int32 NextVariant = 0;
+		TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>, TInlineAllocator<ClumpVariants>> Built;
+	};
+	TArray<FInstancedAdopt> InstancedAdopts;
+	constexpr double InstancedAdoptBudgetSeconds = .001;
+	struct FInstancedStats
+	{
+		int32 Cells = 0, Parts = 0, Clumps = 0, Discarded = 0, MaxQueued = 0;
+		double Seconds = 0., MaxSeconds = 0., NextReport = 0.;
+	} InstancedStats;
+
+	void DiscardInstancedAdopt(FInstancedAdopt& Adopt)
+	{
+		for (const auto& Part : Adopt.Built)
+			if (UInstancedStaticMeshComponent* Component = Part.Get()) Component->DestroyComponent();
+		Adopt.Built.Reset();
+		if (auto* Detail = Adopt.Detail.Get()) Detail->ForgetInstancedBuild(Adopt.Key, Adopt.Level);
+		--InstancedBuildsInFlight;
+		++InstancedStats.Discarded;
+	}
+
+	bool DrainInstancedAdopts(float DeltaTime)
+	{
+		const double Now = FPlatformTime::Seconds();
+		if (Now >= InstancedStats.NextReport)
+		{
+			if (InstancedStats.Parts > 0)
+				UE_LOG(LogTemp, Display, TEXT("ACE instanced grass: %d cells, %d parts (%d clumps) adopted, avg %.2f ms max %.2f ms per part, %d discarded, queue max %d"),
+					InstancedStats.Cells, InstancedStats.Parts, InstancedStats.Clumps, 1000. * InstancedStats.Seconds / InstancedStats.Parts,
+					1000. * InstancedStats.MaxSeconds, InstancedStats.Discarded, InstancedStats.MaxQueued);
+			InstancedStats = {};
+			InstancedStats.NextReport = Now + 15.;
+		}
+		if (InstancedAdopts.IsEmpty()) return true;
+		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_DrainInstancedAdopts);
+		InstancedStats.MaxQueued = FMath::Max(InstancedStats.MaxQueued, InstancedAdopts.Num());
+		// A slow frame still makes progress, one list at a time.
+		const double Budget = DeltaTime > 1.f / 32.f ? 0. : InstancedAdoptBudgetSeconds;
+		while (!InstancedAdopts.IsEmpty())
+		{
+			int32 Best = INDEX_NONE;
+			double BestScore = TNumericLimits<double>::Max();
+			for (int32 Index = InstancedAdopts.Num() - 1; Index >= 0; --Index)
+			{
+				FInstancedAdopt& Adopt = InstancedAdopts[Index];
+				auto* Detail = Adopt.Detail.Get();
+				auto* Owner = Detail ? Cast<AACELandblockActor>(Detail->GetOwner()) : nullptr;
+				const double Distance = Owner && Owner->WorldScale > 0.f ?
+					BoundsDistanceSquared(ViewInBlock(*Owner, GrassViewMotion.Position * Owner->WorldScale),
+						Adopt.Key / CellDim, Adopt.Key % CellDim, CellSize) : TNumericLimits<double>::Max();
+				if (!Detail || !Detail->WantsInstancedBuild(Adopt.Key, Adopt.Level) ||
+					Distance > FMath::Square(ACEOutdoorTuning::FarReleaseDistance()))
+				{
+					DiscardInstancedAdopt(Adopt);
+					if (Best == InstancedAdopts.Num() - 1) Best = Index;
+					InstancedAdopts.RemoveAtSwap(Index);
+					continue;
+				}
+				// Finish a cell already partly built before starting the next one.
+				const double Score = Distance - (Adopt.Built.IsEmpty() ? 0. : 1.e12);
+				if (Score < BestScore)
+				{
+					BestScore = Score;
+					Best = Index;
+				}
+			}
+			if (Best == INDEX_NONE) break;
+			FInstancedAdopt& Adopt = InstancedAdopts[Best];
+			FInstancedBuild& Build = *Adopt.Build;
+			while (Adopt.NextVariant < ClumpVariants && Build.Transforms[Adopt.NextVariant].IsEmpty()) ++Adopt.NextVariant;
+			if (Adopt.NextVariant < ClumpVariants)
+			{
+				const double Start = FPlatformTime::Seconds();
+				const int32 Variant = Adopt.NextVariant++;
+				InstancedStats.Clumps += Build.Transforms[Variant].Num();
+				if (UInstancedStaticMeshComponent* Part = Adopt.Detail->CreateInstancedPart(Variant,
+					Build.Transforms[Variant], Build.CustomData[Variant])) Adopt.Built.Add(Part);
+				Build.Transforms[Variant].Empty();
+				const double Elapsed = FPlatformTime::Seconds() - Start;
+				++InstancedStats.Parts;
+				InstancedStats.Seconds += Elapsed;
+				InstancedStats.MaxSeconds = FMath::Max(InstancedStats.MaxSeconds, Elapsed);
+			}
+			while (Adopt.NextVariant < ClumpVariants && Build.Transforms[Adopt.NextVariant].IsEmpty()) ++Adopt.NextVariant;
+			if (Adopt.NextVariant >= ClumpVariants)
+			{
+				Adopt.Detail->AdoptInstancedCell(Adopt.Key, Adopt.Level, Adopt.Built);
+				--InstancedBuildsInFlight;
+				++InstancedStats.Cells;
+				InstancedAdopts.RemoveAtSwap(Best);
+			}
+			if (FPlatformTime::Seconds() - Now >= Budget) break;
+		}
+		return true;
+	}
+
+	void QueueInstancedAdopt(FInstancedAdopt&& Adopt)
+	{
+		static const FTSTicker::FDelegateHandle Drain =
+			FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&DrainInstancedAdopts));
+		InstancedAdopts.Add(MoveTemp(Adopt));
+	}
+}
+
 void UACEOutdoorVegetationComponent::UpdateInstancedGrass(const FVector& ViewerWorld)
 {
 	auto* Block = Cast<AACELandblockActor>(GetOwner());
@@ -3191,63 +3309,67 @@ void UACEOutdoorVegetationComponent::UpdateInstancedGrass(const FVector& ViewerW
 				PlaceGrassClumps(*Build, Heightfield, Ground, X, Y, Scale, Level);
 				AsyncTask(ENamedThreads::GameThread, [WeakThis, Build, Key, Level]
 				{
-					--InstancedBuildsInFlight;
-					if (auto* This = WeakThis.Get()) This->AdoptInstancedCell(Key, Level, Build->Transforms, Build->CustomData);
+					QueueInstancedAdopt({WeakThis, Build, Key, Level});
 				});
 			});
 	}
 }
 
-void UACEOutdoorVegetationComponent::AdoptInstancedCell(int32 Key, int32 Level, TArray<FTransform> (&Transforms)[4], TArray<float> (&CustomData)[4])
+bool UACEOutdoorVegetationComponent::WantsInstancedBuild(int32 Key, int32 Level) const
+{
+	const FInstancedCell* Cell = InstancedCells.Find(Key);
+	return Cell && Cell->Building == Level && Cast<AACELandblockActor>(GetOwner()) && ACEOutdoorTuning::InstancedGrass();
+}
+
+void UACEOutdoorVegetationComponent::ForgetInstancedBuild(int32 Key, int32 Level)
+{
+	if (FInstancedCell* Cell = InstancedCells.Find(Key); Cell && Cell->Building == Level) Cell->Building = -1;
+}
+
+UInstancedStaticMeshComponent* UACEOutdoorVegetationComponent::CreateInstancedPart(int32 Variant, TArray<FTransform>& Transforms, TArray<float>& CustomData)
+{
+	auto* Block = Cast<AACELandblockActor>(GetOwner());
+	UStaticMesh* Clump = Block ? GetGrassClump(Variant, Block->WorldScale) : nullptr;
+	if (!Clump || Transforms.IsEmpty()) return nullptr;
+	UMaterialInterface* Material = GetCoverMaterial(true);
+	if (auto* Footprints = GetWorld()->GetSubsystem<UACEMeadowFootprints>()) Material = Footprints->GetMaterial(Material);
+	auto* Component = NewObject<UInstancedStaticMeshComponent>(Block, NAME_None, RF_Transient);
+	Component->ComponentTags.Add(VegetationTag);
+	Component->SetupAttachment(Block->GetRootComponent());
+	Component->SetStaticMesh(Clump);
+	Component->SetMaterial(0, Material);
+	Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Component->SetGenerateOverlapEvents(false);
+	Component->SetCanEverAffectNavigation(false);
+	Component->SetCastShadow(false);
+	Component->bAffectDistanceFieldLighting = false;
+	Component->SetCullDistances(0, int32(ACEOutdoorTuning::FarReleaseDistance() * Block->WorldScale));
+	Component->SetNumCustomDataFloats(4);
+	Component->AddInstances(Transforms, false, false, false);
+	// Not registered yet: hand over the custom data in one go.
+	if (Component->PerInstanceSMCustomData.Num() == CustomData.Num())
+		Component->PerInstanceSMCustomData = MoveTemp(CustomData);
+	else
+		for (int32 Index = 0; Index < Transforms.Num(); ++Index)
+			Component->SetCustomData(Index, MakeArrayView(CustomData.GetData() + Index * 4, 4), false);
+	Component->RegisterComponent();
+	return Component;
+}
+
+void UACEOutdoorVegetationComponent::AdoptInstancedCell(int32 Key, int32 Level, TArrayView<const TWeakObjectPtr<UInstancedStaticMeshComponent>> Parts)
 {
 	FInstancedCell* Cell = InstancedCells.Find(Key);
-	auto* Block = Cast<AACELandblockActor>(GetOwner());
-	if (!Cell || Cell->Building != Level || !Block || !ACEOutdoorTuning::InstancedGrass())
+	if (!Cell || Cell->Building != Level)
 	{
-		if (Cell && Cell->Building == Level) Cell->Building = -1;
+		for (const auto& Part : Parts)
+			if (UInstancedStaticMeshComponent* Component = Part.Get()) Component->DestroyComponent();
 		return;
 	}
-	const double Start = FPlatformTime::Seconds();
 	Cell->Destroy();
 	Cell->Building = -1;
 	Cell->Level = Level;
-	UMaterialInterface* Material = GetCoverMaterial(true);
-	if (auto* Footprints = GetWorld()->GetSubsystem<UACEMeadowFootprints>()) Material = Footprints->GetMaterial(Material);
-	int32 Count = 0;
-	for (int32 Variant = 0; Variant < ClumpVariants; ++Variant)
-	{
-		if (Transforms[Variant].IsEmpty()) continue;
-		UStaticMesh* Clump = GetGrassClump(Variant, Block->WorldScale);
-		if (!Clump) continue;
-		auto* Component = NewObject<UInstancedStaticMeshComponent>(Block, NAME_None, RF_Transient);
-		Component->ComponentTags.Add(VegetationTag);
-		Component->SetupAttachment(Block->GetRootComponent());
-		Component->SetStaticMesh(Clump);
-		Component->SetMaterial(0, Material);
-		Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-		Component->SetGenerateOverlapEvents(false);
-		Component->SetCanEverAffectNavigation(false);
-		Component->SetCastShadow(false);
-		Component->bAffectDistanceFieldLighting = false;
-		Component->SetCullDistances(0, int32(ACEOutdoorTuning::FarReleaseDistance() * Block->WorldScale));
-		Component->SetNumCustomDataFloats(4);
-		Component->AddInstances(Transforms[Variant], false, false, false);
-		// Not registered yet: hand over the custom data in one go.
-		if (Component->PerInstanceSMCustomData.Num() == CustomData[Variant].Num())
-			Component->PerInstanceSMCustomData = MoveTemp(CustomData[Variant]);
-		else
-			for (int32 Index = 0; Index < Transforms[Variant].Num(); ++Index)
-				Component->SetCustomData(Index, MakeArrayView(CustomData[Variant].GetData() + Index * 4, 4), false);
-		Component->RegisterComponent();
-		Cell->Parts.Add(Component);
-		Count += Transforms[Variant].Num();
-	}
-	static double Seconds = 0.;
-	static int32 BuiltCells = 0, BuiltClumps = 0;
-	Seconds += FPlatformTime::Seconds() - Start;
-	BuiltClumps += Count;
-	if (++BuiltCells % 50 == 0)
-		UE_LOG(LogTemp, Display, TEXT("ACE instanced grass: %d cells, %d clumps, adopt avg %.2f ms"), BuiltCells, BuiltClumps, 1000. * Seconds / BuiltCells);
+	for (const auto& Part : Parts)
+		if (Part.IsValid()) Cell->Parts.Add(Part);
 }
 
 void ACEOutdoorVegetation::Attach(AACELandblockActor& Block, UACEDatSubsystem& Dat)

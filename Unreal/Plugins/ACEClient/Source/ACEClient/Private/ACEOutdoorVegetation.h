@@ -70,8 +70,14 @@ public:
 	void ForgetCellBuild(int32 Key);
 	/** Drops every streamed cell so it is rebuilt with the current tuning (ace.Grass.Rebuild). */
 	void RebuildCells();
-	/** Pilot: takes a worker-built instanced grass cell. */
-	void AdoptInstancedCell(int32 Key, int32 Level, TArray<FTransform> (&Transforms)[4], TArray<float> (&CustomData)[4]);
+	/** Pilot: whether a worker build for this cell and thinning level is still wanted. */
+	bool WantsInstancedBuild(int32 Key, int32 Level) const;
+	/** Pilot: creates and registers one clump list of a worker-built cell (game thread, budgeted). */
+	UInstancedStaticMeshComponent* CreateInstancedPart(int32 Variant, TArray<FTransform>& Transforms, TArray<float>& CustomData);
+	/** Pilot: swaps a cell's clump lists for a finished replacement. */
+	void AdoptInstancedCell(int32 Key, int32 Level, TArrayView<const TWeakObjectPtr<UInstancedStaticMeshComponent>> Parts);
+	/** Pilot: drops a worker build the adoption queue discarded. */
+	void ForgetInstancedBuild(int32 Key, int32 Level);
 
 protected:
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction) override;
