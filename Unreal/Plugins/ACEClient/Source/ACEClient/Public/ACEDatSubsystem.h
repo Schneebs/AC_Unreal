@@ -51,6 +51,8 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UACEUIResourceResolver> SharedUiResources;
 	TSharedPtr<FStreamableHandle> RuntimeMaterialPreload;
 	bool bRuntimeMaterialPreloadStarted = false;
+	/** Editor: runtime material parents built up front. Held so GC can't free one and force a lazy rebuild (global render-state recreate). */
+	UPROPERTY(Transient) TArray<TObjectPtr<UMaterialInterface>> EditorRuntimeMaterials;
 	TSharedPtr<ISceneViewExtension, ESPMode::ThreadSafe> RetailParticleView;
 	TSharedPtr<ISceneViewExtension, ESPMode::ThreadSafe> DisplayView;
 public:

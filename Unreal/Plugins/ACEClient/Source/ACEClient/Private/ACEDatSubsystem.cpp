@@ -2194,19 +2194,8 @@ TArray<UMaterialInterface*> UACEDatSubsystem::GetRuntimeMaterialParents()
 bool UACEDatSubsystem::PrepareRuntimeMaterials()
 {
 #if WITH_EDITORONLY_DATA
-	// The editor constructs transient material graphs instead of using cooked parents.
-	// Build them all now: each UMaterial::PostEditChange runs a global component
-	// render-state recreate, which costs ~1.3 s per material once the outdoors is
-	// loaded (first particle emitter in view froze the game for 2.7 s).
-	if (!bRuntimeMaterialPreloadStarted)
-	{
-		bRuntimeMaterialPreloadStarted = true;
-		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_BuildEditorRuntimeMaterials);
-		const double Start = FPlatformTime::Seconds();
-		const int32 Count = GetRuntimeMaterialParents().Num();
-		UE_LOG(LogTemp, Log, TEXT("ACE: built %d runtime material parents up front in %.1fms"),
-			Count, (FPlatformTime::Seconds() - Start) * 1000.0);
-	}
+	// The editor constructs transient material graphs instead of using cooked parents
+	// (built up front once the portal DAT is installed, see InstallBackgroundLoadResult).
 	return true;
 #else
 	check(IsInGameThread());
@@ -2255,7 +2244,6 @@ void UACEDatSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
 	DisplayView = CreateACEDisplayView(GetGameInstance());
-	PrepareRuntimeMaterials();
 #if PLATFORM_ANDROID || PLATFORM_LINUX
     // DAT files are supplied separately in the app's writable saved-data folder.
 	DatDirectory = FPaths::ProjectSavedDir() / TEXT("DAT");
@@ -2270,6 +2258,7 @@ void UACEDatSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 		DatDirectory = FPaths::ConvertRelativePathToFull(SessionDatDirectory);
 		UE_LOG(LogTemp, Display, TEXT("Facility Hub session DAT directory: %s"), *DatDirectory);
 	}
+	PrepareRuntimeMaterials();
 	if (bAutoLoadOnInitialize)
 	{
 		BeginBackgroundLoad();
@@ -2893,6 +2882,26 @@ void UACEDatSubsystem::InstallBackgroundLoadResult(TSharedRef<FBackgroundLoadRes
 	TryStartDiskCacheMaintenance();
 
 	UE_LOG(LogTemp, Log, TEXT("ACEDat: portal install complete (game thread)"));
+#if WITH_EDITORONLY_DATA
+	// The editor builds runtime material parents as transient graphs. Each
+	// UMaterial::PostEditChange runs a global component render-state recreate:
+	// ~1.3 s per material once the outdoors is loaded (the first particle emitter
+	// in view froze the game for 2.7 s). Build them all now, while the scene is
+	// nearly empty. Not at Initialize: some of them read the DAT, and doing that
+	// before the install raced the background load (crash in ReadFile).
+	if (!bRuntimeMaterialPreloadStarted)
+	{
+		bRuntimeMaterialPreloadStarted = true;
+		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_BuildEditorRuntimeMaterials);
+		const double Start = FPlatformTime::Seconds();
+		EditorRuntimeMaterials.Reset();
+		for (UMaterialInterface* Material : GetRuntimeMaterialParents())
+			if (Material) EditorRuntimeMaterials.Add(Material);
+		const int32 Count = EditorRuntimeMaterials.Num();
+		UE_LOG(LogTemp, Log, TEXT("ACE: built %d runtime material parents up front in %.1fms"),
+			Count, (FPlatformTime::Seconds() - Start) * 1000.0);
+	}
+#endif
 }
 
 void UACEDatSubsystem::TryStartDiskCacheMaintenance()
