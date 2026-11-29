@@ -1,4 +1,5 @@
 #include "ACEOutdoorVegetation.h"
+#include "HAL/IConsoleManager.h"
 
 #include "ACEDatSubsystem.h"
 #include "ACELandblockActor.h"
@@ -2992,6 +2993,8 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 namespace
 {
 	constexpr int32 ClumpVariants = 4;
+	TAutoConsoleVariable<int32> CVarGrassDebugCells(TEXT("ace.Grass.DebugCells"), 0,
+		TEXT("Instanced grass pilot diagnostic: 1 tints each 24 m cell in a red/blue checkerboard and darkens alternate landblocks (then ace.Grass.Rebuild)."));
 	constexpr double InstancedLevelEdges[] = {44., 84.};
 	constexpr float InstancedLevelKeep[] = {1.f, .45f, .2f};
 	int32 InstancedBuildsInFlight = 0;
@@ -3150,6 +3153,12 @@ namespace
 		const double WorldX = double(Land.LandblockId >> 24) * BlockSize + CellX * CellSize;
 		const double WorldY = double((Land.LandblockId >> 16) & 255u) * BlockSize + CellY * CellSize;
 		FRandomStream Random(int32(Land.LandblockId ^ uint32((CellX * CellDim + CellY + 1) * 0x2C1B3C6Du)));
+		FLinearColor DebugTint = FLinearColor::White;
+		if (CVarGrassDebugCells.GetValueOnAnyThread() != 0)
+		{
+			DebugTint = (CellX + CellY) % 2 ? FLinearColor(1.6f, .6f, .6f) : FLinearColor(.6f, .8f, 1.7f);
+			if (((Land.LandblockId >> 24) + ((Land.LandblockId >> 16) & 255u)) % 2) DebugTint *= .55f;
+		}
 		constexpr int32 Dim = 64;
 		for (int32 Y = 0; Y < Dim; ++Y)
 			for (int32 X = 0; X < Dim; ++X)
@@ -3196,6 +3205,7 @@ namespace
 					Tint.Component(Channel) *= FMath::Lerp(1.f, Ratio, .24f);
 				}
 				Tint.G *= FMath::Lerp(.95f, 1.05f, Moisture);
+				Tint *= DebugTint;
 				Out.CustomData[Variant].Append({Tint.R, Tint.G, Tint.B, .002f + .996f * Rank});
 			}
 	}
