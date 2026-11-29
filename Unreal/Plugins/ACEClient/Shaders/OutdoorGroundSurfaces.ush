@@ -254,13 +254,51 @@ float4 ACEOutdoorMeadowSubstrate(float2 P, float Footprint)
 	return float4(Shape, Grit.x * GritWeight);
 }
 
+// How much a grass-painted texel should read as a grass canopy. Near the
+// viewer the streamed blades supply the grass and the soil shows between
+// them; past the blades the ground itself takes on the meadow's colour so the
+// field reads as grass all the way to the horizon. Footprint is the pixel
+// size in cm, which grows with distance (about 1 cm at 8 m, 4 cm at 30 m).
+float ACEOutdoorMeadowCanopy(float3 Stock, FACEOutdoorGroundBlend Blend, float Footprint, float Amount)
+{
+	[branch] if (Blend.BladeCover <= 0.0 || Amount <= 0.0) return 0.0;
+	float Green = smoothstep(-.06, .23, (Stock.g - Stock.r) / max(.015, Stock.g));
+	return saturate(Blend.BladeCover * lerp(.55, 1.0, Green) * smoothstep(.8, 4.0, Footprint) * saturate(Amount));
+}
+
+float3 ACEOutdoorMeadowCanopyColor(float3 Stock, float2 P, float3 Normal, float3 View, float Footprint, float Canopy)
+{
+	[branch] if (Canopy <= 0.0) return Stock;
+	// Mean of the blade species colours (olive, young, blue-green) in the C++.
+	float2 AC = P * float2(-.01, .01);
+	float Growth = .52 + .23 * sin(AC.x * .73 + sin(AC.y * .54))
+		+ .19 * cos(AC.y * .58 - sin(AC.x * .32)) + .06 * sin((AC.x + AC.y) * 1.87);
+	float Patch = ACEOutdoorGroundNoiseAtScale(P + float2(913, 177), 2300.0).x;
+	float3 Tint = lerp(float3(.150, .215, .060), float3(.095, .190, .066), saturate(.5 + 1.6 * Patch));
+	// Blades get a strong ambient term in their material; lift the ground to match.
+	float3 Meadow = lerp(Stock, Tint * 1.35, .62) * (.82 + .36 * Growth);
+	// Wind-combed streaks at two scales, each faded before it reaches a pixel.
+	float Streaks = .10 * ACEOutdoorGroundNoiseAtScale(P + float2(37, 411), 35.0).x * ACEOutdoorGroundVisibility(Footprint, 3.0, 10.0)
+		+ .14 * ACEOutdoorGroundNoiseAtScale(P + float2(271, 59), 140.0).x * ACEOutdoorGroundVisibility(Footprint, 10.0, 40.0);
+	Meadow *= 1.0 + Streaks;
+	// Grass seen edge-on on hill crests looks soft and lighter.
+	[branch] if (dot(View, View) > .5)
+	{
+		float NoV = saturate(dot(normalize(Normal), normalize(View)));
+		Meadow += Tint * (.12 * pow(1.0 - NoV, 3.0));
+	}
+	return lerp(Stock, Meadow, Canopy);
+}
+
 float3 ACEOutdoorGroundColor(float3 Stock, float3 Position, float3 Normal, float3 View, float4 Weights,
 	float4 Types, float Amount, float SoilAmount, float SubstrateAmount)
 {
 	float Footprint = max(length(ddx(Position)), length(ddy(Position)));
-	[branch] if (Amount <= 0.0 || Footprint >= 105.0) return Stock;
+	[branch] if (Amount <= 0.0) return Stock;
 	FACEOutdoorGroundBlend Blend = ACEOutdoorGroundBlend(Weights, Types);
-	[branch] if (Blend.Relief <= 0.0) return Stock;
+	const float Canopy = ACEOutdoorMeadowCanopy(Stock, Blend, Footprint, Amount);
+	[branch] if (Footprint >= 105.0 || Blend.Relief <= 0.0)
+		return ACEOutdoorMeadowCanopyColor(Stock, Position.xy, Normal, View, Footprint, Canopy);
 	float4 Detail = ACEOutdoorGroundParallax(Position.xy, normalize(Normal), View, Blend, Footprint, saturate(Amount));
 	float Variation = Detail.x * Blend.Contrast / max(1.0, Blend.Relief);
 	float Occlusion = saturate(Detail.w / max(1.0, .62 * Blend.Relief));
@@ -311,7 +349,8 @@ float3 ACEOutdoorGroundColor(float3 Stock, float3 Position, float3 Normal, float
 	float Shadow = 1.0 - smoothstep(.004, .020, Peak);
 	float Crust = Blend.DarkStone * Shadow * ACEOutdoorGroundVisibility(Footprint, 28.0, 105.0)
 		* (.004 + .019 * saturate(.43 + 2.0 * Variation - .30 * Occlusion));
-	return Stock * (1.0 + Shade * saturate(Amount)) + CrustTint * (Crust * saturate(Amount));
+	Stock = Stock * (1.0 + Shade * saturate(Amount) * (1.0 - .6 * Canopy)) + CrustTint * (Crust * saturate(Amount));
+	return ACEOutdoorMeadowCanopyColor(Stock, Position.xy, Normal, View, Footprint, Canopy);
 }
 
 float3 ACEOutdoorGroundNormal(float3 Position, float3 Normal, float3 View, float4 Weights, float4 Types,

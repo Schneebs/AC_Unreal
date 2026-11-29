@@ -265,11 +265,11 @@ namespace
 		auto* Scale = NewObject<UMaterialExpressionScalarParameter>(Material);
 		Scale->ParameterName = RockScaleParameter;
 		Scale->DefaultValue = 100.f;
-		auto* Surface = NewObject<UMaterialExpressionCustom>(Material);
-		Surface->OutputType = CMOT_Float3;
-		Surface->AdditionalOutputs.Add({TEXT("ShadedNormal"), CMOT_Float3});
-		Surface->AdditionalOutputs.Add({TEXT("Ambient"), CMOT_Float3});
-		Surface->Code = TEXT(R"(
+		auto* Stone = NewObject<UMaterialExpressionCustom>(Material);
+		Stone->OutputType = CMOT_Float3;
+		Stone->AdditionalOutputs.Add({TEXT("ShadedNormal"), CMOT_Float3});
+		Stone->AdditionalOutputs.Add({TEXT("Ambient"), CMOT_Float3});
+		Stone->Code = TEXT(R"(
 			// World-projected stone, so the stock image no longer stretches across the boulder.
 			float3 W = LWCToFloat(P) / UnitsPerMeter;
 			float3 n = normalize(N);
@@ -314,20 +314,20 @@ namespace
 		for (const auto& Pair : {TPair<FName, UMaterialExpression*>(TEXT("Tex"), Texture), {TEXT("P"), Position},
 			{TEXT("N"), Normal}, {TEXT("Paint"), Vertex}, {TEXT("UnitsPerMeter"), Scale}})
 		{
-			auto& Pin = Surface->Inputs.AddDefaulted_GetRef();
+			auto& Pin = Stone->Inputs.AddDefaulted_GetRef();
 			Pin.InputName = Pair.Key;
 			Pin.Input.Connect(0, Pair.Value);
 		}
-		Surface->RebuildOutputs();
+		Stone->RebuildOutputs();
 		auto* Roughness = NewObject<UMaterialExpressionConstant>(Material);
 		Roughness->R = .86f;
 		auto* Specular = NewObject<UMaterialExpressionConstant>(Material);
 		Specular->R = .28f;
-		for (auto* Expression : TArray<UMaterialExpression*>{Texture, Position, Normal, Vertex, Scale, Surface, Roughness, Specular})
+		for (auto* Expression : TArray<UMaterialExpression*>{Texture, Position, Normal, Vertex, Scale, Stone, Roughness, Specular})
 			Editor->ExpressionCollection.AddExpression(Expression);
-		Editor->BaseColor.Connect(0, Surface);
-		Editor->Normal.Connect(1, Surface);
-		Editor->EmissiveColor.Connect(2, Surface);
+		Editor->BaseColor.Connect(0, Stone);
+		Editor->Normal.Connect(1, Stone);
+		Editor->EmissiveColor.Connect(2, Stone);
 		Editor->Roughness.Connect(0, Roughness);
 		Editor->Specular.Connect(0, Specular);
 		Material->PostEditChange();

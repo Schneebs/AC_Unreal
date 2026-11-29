@@ -1,4 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "ShaderCompiler.h"
 #include "ACEClientSubsystem.h"
 #include "ACEDatSubsystem.h"
 #include "ACEPlayerController.h"
@@ -90,7 +91,7 @@ public:
    return;
   }
   const FString Scene=Args.Num()?Args[0]:TEXT("outdoor");
-  if(Scene!=TEXT("outdoor") && Scene!=TEXT("a1a3") && Scene!=TEXT("indoor") && Scene!=TEXT("effects") && Scene!=TEXT("caul") && Scene!=TEXT("swarm") && Scene!=TEXT("wasps") && Scene!=TEXT("frozen") && Scene!=TEXT("frozen-tuskers") && Scene!=TEXT("glenden") && Scene!=TEXT("facility"))return;
+  if(Scene!=TEXT("outdoor") && Scene!=TEXT("a1a3") && Scene!=TEXT("indoor") && Scene!=TEXT("effects") && Scene!=TEXT("caul") && Scene!=TEXT("swarm") && Scene!=TEXT("wasps") && Scene!=TEXT("frozen") && Scene!=TEXT("frozen-tuskers") && Scene!=TEXT("glenden") && Scene!=TEXT("facility") && Scene!=TEXT("view"))return;
   FString LegionsSource,NextStyle,UserDirectory;
   const bool bLinkLegions=FParse::Value(FCommandLine::Get(),TEXT("ACEPerfLinkLegions="),LegionsSource);
   const bool bSaveStyle=FParse::Value(FCommandLine::Get(),TEXT("ACEPerfNextVisualStyle="),NextStyle);
@@ -144,6 +145,18 @@ public:
   {
    // 83.7N, 4.5W: use the reported location, with authored region scenery.
    const FVector Global((101.95-4.5)*240.,(101.95+83.7)*240.,0);
+   const int32 X=FMath::FloorToInt(Global.X/192.),Y=FMath::FloorToInt(Global.Y/192.);
+   Spawn.CellId=(uint32(X)<<24)|(uint32(Y)<<16)|1;
+   Spawn.Location=Global-FVector(X*192,Y*192,0);
+  }
+  // ace.PerfScene view <lat> <lon> <heading>: a still shot from behind the
+  // player at a map location (south and west negative, heading clockwise from north).
+  double ViewHeading=0;
+  if(Scene==TEXT("view"))
+  {
+   const double Lat=Args.Num()>1?FCString::Atod(*Args[1]):0,Lon=Args.Num()>2?FCString::Atod(*Args[2]):0;
+   ViewHeading=Args.Num()>3?FCString::Atod(*Args[3]):0;
+   const FVector Global((101.95+Lon)*240.,(101.95+Lat)*240.,0);
    const int32 X=FMath::FloorToInt(Global.X/192.),Y=FMath::FloorToInt(Global.Y/192.);
    Spawn.CellId=(uint32(X)<<24)|(uint32(Y)<<16)|1;
    Spawn.Location=Global-FVector(X*192,Y*192,0);
@@ -230,7 +243,7 @@ public:
   // A static camera benchmark has no walking input. Keep the reported cell
   // while the asynchronous dungeon loads instead of predicting a fall in it.
   if(Scene==TEXT("wasps") || Scene==TEXT("glenden") || Scene==TEXT("facility"))PC->bSyncPossessedPawn=false;
-  int32 Count=(Scene==TEXT("frozen") || Scene==TEXT("facility") || Scene==TEXT("a1a3"))?0:Scene==TEXT("frozen-tuskers")?12:Scene==TEXT("swarm")?64:(Scene==TEXT("indoor") || Scene==TEXT("glenden"))?8:32;
+  int32 Count=(Scene==TEXT("frozen") || Scene==TEXT("view") || Scene==TEXT("facility") || Scene==TEXT("a1a3"))?0:Scene==TEXT("frozen-tuskers")?12:Scene==TEXT("swarm")?64:(Scene==TEXT("indoor") || Scene==TEXT("glenden"))?8:32;
   if(Scene==TEXT("a1a3"))
   {
    Run->bPlayerMotion=true;
@@ -312,15 +325,19 @@ public:
   }
   Run->Camera=World->SpawnActor<ACameraActor>();
   const FVector Center=Spawn.ToUnrealLocation(100);
-  const FVector Forward=FACEPosition::AceVectorToUnreal(FVector(Scene==TEXT("wasps")?-1:1,0,0),1);
+  const FVector Forward=Scene==TEXT("view")
+   ? FACEPosition::AceVectorToUnreal(FVector(FMath::Sin(FMath::DegreesToRadians(ViewHeading)),FMath::Cos(FMath::DegreesToRadians(ViewHeading)),0),1).GetSafeNormal()
+   : FACEPosition::AceVectorToUnreal(FVector(Scene==TEXT("wasps")?-1:1,0,0),1);
   // The standalone fixture has a full desktop avatar. An eye at its head clips
   // through the model and hides much of the measured scene. Keep outdoor runs
   // behind/above it, looking over the synthetic crowd. The indoor eye sits
   // just in front of the avatar, still inside the same authored room.
   const bool Interior=Scene==TEXT("indoor") || Scene==TEXT("glenden") || Scene==TEXT("swarm") || Scene==TEXT("wasps") || Scene==TEXT("facility");
+  // The view scene matches the default third-person chase camera.
+  const bool bChase=Scene==TEXT("view");
   FVector Eye=Interior ? Center+Forward*100+FVector(0,0,170)
-   : Center-Forward*900+FVector(0,0,600);
-  const FVector LookAt=Center+Forward*800+FVector(0,0,100);
+   : bChase ? Center-Forward*420+FVector(0,0,330) : Center-Forward*900+FVector(0,0,600);
+  const FVector LookAt=bChase ? Center+Forward*1600+FVector(0,0,-40) : Center+Forward*800+FVector(0,0,100);
   if(!Interior)
   {
    // Caul is steep enough that a fixed backward offset can put the camera
@@ -328,7 +345,7 @@ public:
    for(int32 I=0;I<=8;++I)
    {
     const FVector P=FMath::Lerp(Eye,LookAt,I/8.f); float GroundZ=0;
-    if(Dat->SampleOutdoorGroundZ(P.X,P.Y,100,GroundZ)) Eye.Z=FMath::Max(Eye.Z,GroundZ+600.f);
+    if(Dat->SampleOutdoorGroundZ(P.X,P.Y,100,GroundZ)) Eye.Z=FMath::Max(Eye.Z,GroundZ+(bChase?250.f:600.f));
    }
   }
   Run->Camera->SetActorLocation(Eye);
@@ -830,6 +847,8 @@ private:
    UE_LOG(LogTemp,Display,TEXT("ACE PerfScene Snow Tusker lifecycle phase=%d"),SnowPhase);
    SnowPhase=(SnowPhase+1)%3;LastEffectTime=Now;
   }
+  // The still view waits for every shader so the shot shows final materials.
+  if(!bWarmupCapture && Scene==TEXT("view") && GShaderCompilingManager && GShaderCompilingManager->GetNumRemainingJobs()>0 && Elapsed<240)return true;
   if(!bWarmupCapture && Elapsed>=(Wasps.IsEmpty()?20:26))
   {
    bWarmupCapture=true;Directory=FPaths::ProjectSavedDir()/TEXT("Performance")/Scene;

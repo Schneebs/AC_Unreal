@@ -79,7 +79,8 @@ namespace ACEOutdoorStudy
 		return IsTreeRefinement() &&
 			FMath::Abs(int32(Landblock >> 24) - int32(TreeStudyBlock >> 24)) <= 1 &&
 			FMath::Abs(int32((Landblock >> 16) & 0xFF) - int32((TreeStudyBlock >> 16) & 0xFF)) <= 1 &&
-			(ConiferProfile(Setup) || Setup == BroadleafSetup);
+			// The broadleaf is drawn everywhere by ACEOutdoorBroadleaf's shared canopy.
+			ConiferProfile(Setup);
 	}
 
 	inline uint32 Block()

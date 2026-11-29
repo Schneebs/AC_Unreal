@@ -107,8 +107,25 @@ public:
 
 private:
 	void UpdateMaterial(double Now);
+	/** Presses grass at the feet every frame and decays the pressed map toward upright. */
+	void UpdateTrample(const FVector& Feet, bool bGrounded, double Now);
+	void StampTrample(const FVector2D& Center, double Radius, const FVector2D& Lie, bool bRadial);
+	void UploadTrample();
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> Material;
+	UPROPERTY(Transient)
+	TObjectPtr<class UTexture2D> TrampleMap;
+	/** Pressure (0..2: above 1 holds the grass down longer) and lie direction per texel. */
+	TArray<float> TramplePressure;
+	TArray<FVector2f> TrampleLie;
+	/** World texel coordinate of the map's first texel. */
+	FIntPoint TrampleOrigin = FIntPoint::ZeroValue;
+	bool bTrampleValid = false;
+	bool bTrampleDirty = false;
+	bool bTrampleActive = false;
+	double LastTrampleUpdate = -1.;
+	double NextTrampleUpload = 0.;
+	TOptional<FVector2D> LastTrampleFeet;
 	TWeakObjectPtr<const AActor> LastWalker;
 	TOptional<FVector> Previous;
 	FVector LastStep = FVector::ZeroVector;

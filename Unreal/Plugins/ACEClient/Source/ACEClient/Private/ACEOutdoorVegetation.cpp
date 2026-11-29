@@ -19,8 +19,10 @@
 #include "UObject/Package.h"
 
 #if WITH_EDITORONLY_DATA
+#include "Materials/MaterialExpressionCameraPositionWS.h"
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionCustom.h"
+#include "Materials/MaterialExpressionDistance.h"
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
@@ -44,12 +46,12 @@ namespace
 	constexpr double CellReleaseDistance = 44.;
 	constexpr double GrassLoadDistance = 80.;
 	constexpr double GrassReleaseDistance = 92.;
-	constexpr double DistantGrassLoadDistance = 108.;
-	constexpr double DistantGrassReleaseDistance = 124.;
+	constexpr double DistantGrassLoadDistance = 140.;
+	constexpr double DistantGrassReleaseDistance = 156.;
 	constexpr double GrassDetailDistance = 14.;
 	constexpr double GrassDetailReleaseDistance = 20.;
-	constexpr double StreamedGrassDetailDistance = 9.;
-	constexpr double StreamedGrassDetailReleaseDistance = 24.;
+	constexpr double StreamedGrassDetailDistance = 16.;
+	constexpr double StreamedGrassDetailReleaseDistance = 28.;
 	constexpr double CloverDetailDistance = 7.;
 	constexpr double CloverReleaseDistance = 13.;
 	const FName VegetationTag(TEXT("ACEOutdoorGroundVegetation"));
@@ -59,11 +61,19 @@ namespace
 	const FName NestTag(TEXT("ACEOutdoorAntMounds"));
 	const FName TreeBranchesTag(TEXT("ACEOutdoorTreeBranches"));
 	const FName FootprintBounds(TEXT("MeadowFootprintBounds"));
+	const FName TrampleMapName(TEXT("MeadowTrampleMap"));
+	const FName TrampleWindowName(TEXT("MeadowTrampleWindow"));
 	const FName FootprintPins[] = { TEXT("MeadowStep0"), TEXT("MeadowStep1"), TEXT("MeadowStep2"),
 		TEXT("MeadowStep3"), TEXT("MeadowStep4"), TEXT("MeadowStep5"), TEXT("MeadowStep6"), TEXT("MeadowStep7"),
 		TEXT("MeadowStep8"), TEXT("MeadowStep9"), TEXT("MeadowStep10"), TEXT("MeadowStep11"),
 		TEXT("MeadowStep12"), TEXT("MeadowStep13"), TEXT("MeadowStep14"), TEXT("MeadowStep15") };
 	constexpr int32 InstantFootprintCount = 8;
+	// Pressed-grass map: 128 x 128 texels of 25 cm, a 32 m window around the player.
+	constexpr int32 TrampleSize = 128;
+	constexpr double TrampleTexel = 25.;
+	// Pressure falls by this much per second. One pass (1.0) recovers in about
+	// 30 s; standing or repeated passes build up to 2.0 and hold for a minute.
+	constexpr double TrampleRecoveryPerSecond = 1. / 30.;
 	uint64 LastCellAttemptFrame = MAX_uint64;
 	// Live Custom grass builds cells on worker threads. Two builds normally run
 	// at once; arrival after a teleport or login briefly allows more so the
@@ -615,7 +625,7 @@ namespace
 		const float EdgeVariation = FMath::PerlinNoise2D(Location * .71);
 		const float Stand = FMath::SmoothStep(-.20f, .38f, Neighborhood + .31f * EdgeVariation);
 		const FLinearColor Olive(.162f, .208f, .067f), BlueGreen(.071f, .161f, .068f), Young(.118f, .225f, .043f);
-		const int32 BladeCount = bDetailed ? 16 : 4;
+		const int32 BladeCount = bDetailed ? 16 : 5;
 		const int32 TallCount = Random.FRand() < Stand * .78f ? (bDetailed ? 5 : 1) : 0;
 		const double CrownHeading = Random.FRandRange(0.f, float(UE_TWO_PI));
 		const double CrownHeight = Random.FRandRange(.63f, FMath::Lerp(.85f, 1.14f, Stand));
@@ -1178,7 +1188,7 @@ namespace
 		const bool bDetailedTurf = bDetailedGrass && !bNativeLegionsScale;
 		// Streamed cells trade some tuft roots for a smaller upload. Keep the
 		// layered blades, flowers and the interactive material in the near tier.
-		const int32 CandidateDim = bGrassCell ? (bDetailedTurf ? (bStreamed ? 64 : 90) : (bStreamed ? 27 : 64)) : 56;
+		const int32 CandidateDim = bGrassCell ? (bDetailedTurf ? (bStreamed ? 64 : 90) : (bStreamed ? 36 : 64)) : 56;
 		const float CandidateCompensation = FMath::Square(56.f / CandidateDim);
 		// Each gap triangle needs ten existing turf triangles in this cell to pay for it.
 		constexpr int32 GapBladeCost = 30;
@@ -1462,8 +1472,10 @@ namespace
 		Component->SetCastShadow(false);
 		const double GrassCull = bDistantGrass ? DistantGrassReleaseDistance : GrassReleaseDistance;
 		Component->SetCullDistance((bGrassCell ? GrassCull + CellSize : 58.) * Block.WorldScale);
-		auto* Material = bImportedOnly ? GetLegionsGrassMaterial() : GetCoverMaterial(bGrassCell && !bDistantGrass);
-		if (bGrassCell && !bDistantGrass)
+		// Every grass tier shares the meadow material so lighting, wind and
+		// trampling stay continuous from the near blades to the far ones.
+		auto* Material = bImportedOnly ? GetLegionsGrassMaterial() : GetCoverMaterial(bGrassCell);
+		if (bGrassCell)
 			if (auto* Footprints = Block.GetWorld()->GetSubsystem<UACEMeadowFootprints>())
 				Material = Footprints->GetMaterial(Material);
 		Component->SetMaterial(0, Material);
@@ -2050,6 +2062,10 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 		auto* Anchor = NewObject<UMaterialExpressionTextureCoordinate>(Material);
 		Anchor->CoordinateIndex = 1;
 		auto* Wind = NewObject<UMaterialExpressionCustom>(Material);
+		auto* Camera = NewObject<UMaterialExpressionCameraPositionWS>(Material);
+		auto* CamDist = NewObject<UMaterialExpressionDistance>(Material);
+		CamDist->A.Connect(0, Position);
+		CamDist->B.Connect(0, Camera);
 		auto* ConnectedTrail = NewObject<UMaterialExpressionScalarParameter>(Material);
 		ConnectedTrail->ParameterName = TEXT("MeadowConnectedTrail");
 		Wind->OutputType = CMOT_Float3;
@@ -2066,40 +2082,32 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 			float Bend = (1.2 + 12.0 * Pulse + 1.0 * Flutter) * Flex;
 			float Crosswind = 1.8 * sin(Across * 0.95 - T * 2.0) * Flex;
 			float3 Offset = float3(Bend * Direction + Crosswind * float2(-0.57, 0.82), -0.17 * Bend);
-			float2 Local = Root - Bounds.xy;
-			if (Flex > 0.0 && Bounds.z > 0.0 && dot(Local, Local) < Bounds.z)
+			// Far blades would shrink below a pixel. Spread each one around its root
+			// with distance so the mid field keeps its coverage without more vertices,
+			// then sink blades into the ground before the streaming edge.
+			float Spread = 3.0 * smoothstep(1200.0, 9000.0, CamDist);
+			Offset.xy -= Anchor * Spread;
+			Offset.z -= 160.0 * smoothstep(11500.0, 14000.0, CamDist);
+			// Pressed grass: a world-space map around the player holds how hard each
+			// spot is pressed (R) and which way the blades lie (GB). Blades hinge at the
+			// root (Flex is 0 there), so tips fold down and over without going under.
+			if (Flex > 0.0 && Window.w > 0.0)
 			{
-				float4 Steps[16] = { Mark0, Mark1, Mark2, Mark3, Mark4, Mark5, Mark6, Mark7,
-					Mark8, Mark9, Mark10, Mark11, Mark12, Mark13, Mark14, Mark15 };
-				float Pressure = 0.0;
-				float2 Scuff = 0.0;
-				const float Reach = lerp(31.0, 54.0, Trail);
-				const int StepCount = Trail > 0.5 ? 16 : 8;
-				[loop] for (int I = 0; I < StepCount; ++I)
+				float2 TrampleUV = (Root - Window.xy) * Window.z;
+				if (all(TrampleUV > 0.0) && all(TrampleUV < 1.0))
 				{
-					float2 Delta = Root - Steps[I].xy;
-					if (Steps[I].w <= 0.0 || dot(Delta, Delta) > Reach * Reach) continue;
-					float S, C;
-					sincos(Steps[I].z, S, C);
-					float2 Forward = float2(C, S);
-					float2 Side = float2(-S, C);
-					float2 Axis = float2(dot(Delta, Forward) / lerp(30.0, 53.0, Trail), dot(Delta, Side) / lerp(16.0, 28.0, Trail));
-					float Weight = Steps[I].w * (1.0 - smoothstep(lerp(0.32, 0.46, Trail), 1.0, dot(Axis, Axis)));
-					if (Weight <= Pressure) continue;
-					Pressure = Weight;
-					float Splay = 2.0 * smoothstep(-0.37, 0.37, Axis.y) - 1.0;
-					Scuff = (Forward * lerp(7.0, 38.0, Trail) + Side * (Trail * 9.0 * Splay)) * Weight;
+					float4 Press = Texture2DSampleLevel(TrampleMap, TrampleMapSampler, TrampleUV, 0);
+					float Pressure = Press.r;
+					float2 Lie = Press.gb * 2.0 - 1.0;
+					Offset *= 1.0 - 0.8 * Pressure;
+					Offset += float3(Lie * 40.0, -38.0) * (Pressure * Flex);
 				}
-				Offset *= (1.0 - 0.74 * Pressure);
-				// Lean along the trail. Keep vertical compression below the rise of the
-				// flexible tips so short blades stay above their roots under full pressure.
-				Offset += float3(Scuff, -lerp(35.0, 26.0, Trail) * Pressure) * Flex;
 			}
 			return Offset;
 		)");
 		for (const auto& Pair : {TPair<FName, UMaterialExpression*>(TEXT("P"), Position),
 			{TEXT("Clock"), Clock}, {TEXT("Preview"), Preview}, {TEXT("Flex"), Vertex}, {TEXT("Anchor"), Anchor},
-			{TEXT("Trail"), ConnectedTrail}})
+			{TEXT("Trail"), ConnectedTrail}, {TEXT("CamDist"), CamDist}})
 		{
 			auto& Pin = Wind->Inputs.AddDefaulted_GetRef();
 			Pin.InputName = Pair.Key;
@@ -2115,10 +2123,18 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 			Pin.InputName = Input;
 			Pin.Input.Connect(5, Parameter);
 		};
-		AddPrintPin(TEXT("Bounds"), FootprintBounds);
-		for (int32 Index = 0; Index < UE_ARRAY_COUNT(FootprintPins); ++Index)
-			AddPrintPin(FName(*FString::Printf(TEXT("Mark%d"), Index)), FootprintPins[Index]);
-		for (auto* Expression : TArray<UMaterialExpression*>{Clock, Preview, Position, Anchor, ConnectedTrail, Wind})
+		AddPrintPin(TEXT("Window"), TrampleWindowName);
+		{
+			auto* Trample = NewObject<UMaterialExpressionTextureObjectParameter>(Material);
+			Trample->ParameterName = TrampleMapName;
+			Trample->Texture = LoadObject<UTexture2D>(nullptr, TEXT("/Engine/EngineResources/Black.Black"));
+			Trample->SamplerType = SAMPLERTYPE_LinearColor;
+			Editor->ExpressionCollection.AddExpression(Trample);
+			auto& Pin = Wind->Inputs.AddDefaulted_GetRef();
+			Pin.InputName = TEXT("TrampleMap");
+			Pin.Input.Connect(0, Trample);
+		}
+		for (auto* Expression : TArray<UMaterialExpression*>{Clock, Preview, Position, Anchor, ConnectedTrail, Camera, CamDist, Wind})
 			Editor->ExpressionCollection.AddExpression(Expression);
 		Editor->WorldPositionOffset.Connect(0, Wind);
 	}
@@ -2188,12 +2204,156 @@ UMaterialInterface* UACEMeadowFootprints::GetMaterial(UMaterialInterface* Base)
 		Material = UMaterialInstanceDynamic::Create(Base, this);
 		Material->SetScalarParameterValue(TEXT("MeadowConnectedTrail"), ACEOutdoorStudy::IsGroundStudy() ? 1.f : 0.f);
 		if (auto* Atlas = GetLegionsGrassAtlas()) Material->SetTextureParameterValue(TEXT("LegionsGrassAtlas"), Atlas);
+		if (TrampleMap) Material->SetTextureParameterValue(TrampleMapName, TrampleMap);
 	}
 	return Material ? Material.Get() : Base;
 }
 
+void UACEMeadowFootprints::StampTrample(const FVector2D& Center, double Radius, const FVector2D& Lie, bool bRadial)
+{
+	const int32 MinX = FMath::FloorToInt((Center.X - Radius) / TrampleTexel) - TrampleOrigin.X;
+	const int32 MaxX = FMath::CeilToInt((Center.X + Radius) / TrampleTexel) - TrampleOrigin.X;
+	const int32 MinY = FMath::FloorToInt((Center.Y - Radius) / TrampleTexel) - TrampleOrigin.Y;
+	const int32 MaxY = FMath::CeilToInt((Center.Y + Radius) / TrampleTexel) - TrampleOrigin.Y;
+	for (int32 Y = FMath::Max(MinY, 0); Y <= FMath::Min(MaxY, TrampleSize - 1); ++Y)
+		for (int32 X = FMath::Max(MinX, 0); X <= FMath::Min(MaxX, TrampleSize - 1); ++X)
+		{
+			const FVector2D Texel((TrampleOrigin.X + X + .5) * TrampleTexel, (TrampleOrigin.Y + Y + .5) * TrampleTexel);
+			const FVector2D Delta = Texel - Center;
+			const double Distance = Delta.Size();
+			if (Distance > Radius) continue;
+			// Full pressure in the middle, softening to the edge of the contact.
+			const float Weight = 1.f - FMath::SmoothStep(.55f, 1.f, float(Distance / Radius));
+			const int32 Index = Y * TrampleSize + X;
+			float& Pressure = TramplePressure[Index];
+			const float Before = Pressure;
+			// Pressing an already flattened spot holds it down longer.
+			Pressure = FMath::Min(2.f, FMath::Max(Pressure, Weight) + (Before > .6f ? .02f * Weight : 0.f));
+			const FVector2D Direction = bRadial ? (Distance > 1. ? Delta / Distance : FVector2D::ZeroVector) : Lie;
+			FVector2f& Stored = TrampleLie[Index];
+			Stored = FMath::Lerp(Stored, FVector2f(Direction), FMath::Clamp(Weight, 0.f, 1.f) * .5f);
+		}
+	bTrampleDirty = true;
+}
+
+void UACEMeadowFootprints::UpdateTrample(const FVector& Feet, bool bGrounded, double Now)
+{
+	if (!TrampleMap)
+	{
+		TrampleMap = UTexture2D::CreateTransient(TrampleSize, TrampleSize, PF_B8G8R8A8);
+		if (!TrampleMap) return;
+		TrampleMap->SRGB = false;
+		TrampleMap->NeverStream = true;
+		TrampleMap->AddressX = TrampleMap->AddressY = TA_Clamp;
+		TrampleMap->Filter = TF_Bilinear;
+		TrampleMap->UpdateResource();
+		TramplePressure.Init(0.f, TrampleSize * TrampleSize);
+		TrampleLie.Init(FVector2f::ZeroVector, TrampleSize * TrampleSize);
+		if (Material) Material->SetTextureParameterValue(TrampleMapName, TrampleMap);
+	}
+	const FVector2D Foot(Feet);
+	// Keep the window centred on the player, moving it in whole texels.
+	const FIntPoint Wanted(FMath::FloorToInt(Foot.X / TrampleTexel) - TrampleSize / 2,
+		FMath::FloorToInt(Foot.Y / TrampleTexel) - TrampleSize / 2);
+	const FIntPoint Shift = Wanted - TrampleOrigin;
+	if (!bTrampleValid || FMath::Abs(Shift.X) >= TrampleSize || FMath::Abs(Shift.Y) >= TrampleSize)
+	{
+		TrampleOrigin = Wanted;
+		for (float& Pressure : TramplePressure) Pressure = 0.f;
+		bTrampleValid = true;
+		bTrampleDirty = true;
+	}
+	else if (FMath::Abs(Shift.X) > TrampleSize / 8 || FMath::Abs(Shift.Y) > TrampleSize / 8)
+	{
+		TArray<float> Pressure;
+		TArray<FVector2f> Lie;
+		Pressure.Init(0.f, TrampleSize * TrampleSize);
+		Lie.Init(FVector2f::ZeroVector, TrampleSize * TrampleSize);
+		for (int32 Y = 0; Y < TrampleSize; ++Y)
+			for (int32 X = 0; X < TrampleSize; ++X)
+			{
+				const int32 FromX = X + Shift.X, FromY = Y + Shift.Y;
+				if (FromX < 0 || FromY < 0 || FromX >= TrampleSize || FromY >= TrampleSize) continue;
+				Pressure[Y * TrampleSize + X] = TramplePressure[FromY * TrampleSize + FromX];
+				Lie[Y * TrampleSize + X] = TrampleLie[FromY * TrampleSize + FromX];
+			}
+		TramplePressure = MoveTemp(Pressure);
+		TrampleLie = MoveTemp(Lie);
+		TrampleOrigin = Wanted;
+		bTrampleDirty = true;
+	}
+
+	const double Elapsed = LastTrampleUpdate < 0. ? 0. : FMath::Clamp(Now - LastTrampleUpdate, 0., .5);
+	LastTrampleUpdate = Now;
+	if (bTrampleActive && Elapsed > 0.)
+	{
+		const float Recovery = float(Elapsed * TrampleRecoveryPerSecond);
+		bool bAny = false;
+		for (float& Pressure : TramplePressure)
+		{
+			if (Pressure <= 0.f) continue;
+			Pressure = FMath::Max(0.f, Pressure - Recovery);
+			bAny |= Pressure > 0.f;
+		}
+		bTrampleActive = bAny;
+		bTrampleDirty = true;
+	}
+	if (bGrounded)
+	{
+		// The body presses a ring of grass outward wherever it stands.
+		StampTrample(Foot, 52., FVector2D::ZeroVector, true);
+		if (LastTrampleFeet.IsSet())
+		{
+			const FVector2D Travel = Foot - LastTrampleFeet.GetValue();
+			const double Length = Travel.Size();
+			if (Length > 2. && Length < 400.)
+			{
+				// Grass along the path lies down in the direction of travel.
+				const FVector2D Direction = Travel / Length;
+				for (double Along = 0.; Along < Length; Along += TrampleTexel * .5)
+					StampTrample(LastTrampleFeet.GetValue() + Direction * Along, 40., Direction, false);
+			}
+		}
+		LastTrampleFeet = Foot;
+		bTrampleActive = true;
+	}
+	else LastTrampleFeet.Reset();
+	if (bTrampleDirty && Now >= NextTrampleUpload)
+	{
+		UploadTrample();
+		NextTrampleUpload = Now + 1. / 15.;
+	}
+}
+
+void UACEMeadowFootprints::UploadTrample()
+{
+	if (!TrampleMap || !TrampleMap->GetResource()) return;
+	bTrampleDirty = false;
+	auto* Pixels = new FColor[TrampleSize * TrampleSize];
+	for (int32 Index = 0; Index < TrampleSize * TrampleSize; ++Index)
+	{
+		// Shown pressure eases in so a one-pass trail starts fully flat and springs back late.
+		const float Shown = FMath::Clamp(TramplePressure[Index] * 1.25f, 0.f, 1.f);
+		const FVector2f Lie = TrampleLie[Index].GetClampedToMaxSize(1.f);
+		// FColor is stored BGRA, so R, G and B read back as written here.
+		Pixels[Index] = FColor(uint8(Shown * 255.f + .5f), uint8((Lie.X * .5f + .5f) * 255.f + .5f),
+			uint8((Lie.Y * .5f + .5f) * 255.f + .5f), 255);
+	}
+	auto* Region = new FUpdateTextureRegion2D(0, 0, 0, 0, TrampleSize, TrampleSize);
+	TrampleMap->UpdateTextureRegions(0, 1, Region, TrampleSize * sizeof(FColor), sizeof(FColor),
+		reinterpret_cast<uint8*>(Pixels), [](uint8* Data, const FUpdateTextureRegion2D* Regions)
+		{
+			delete[] reinterpret_cast<FColor*>(Data);
+			delete Regions;
+		});
+	if (Material)
+		Material->SetVectorParameterValue(TrampleWindowName, FLinearColor(float(TrampleOrigin.X * TrampleTexel),
+			float(TrampleOrigin.Y * TrampleTexel), float(1. / (TrampleSize * TrampleTexel)), 1.f));
+}
+
 void UACEMeadowFootprints::Reset()
 {
+	LastTrampleFeet.Reset();
 	if (!Previous.IsSet() && !LastWalker.IsValid() && !bHasActiveSteps) return;
 	Previous.Reset();
 	LastWalker.Reset();
@@ -2237,6 +2397,7 @@ void UACEMeadowFootprints::Sample(const FVector& Feet, bool bGrounded, const AAc
 	const double Now = GetWorld()->GetTimeSeconds();
 	if (LastWalker.Get() != Walker) Reset();
 	LastWalker = Walker;
+	UpdateTrample(Feet, bGrounded && Walker, Now);
 	if (bHasActiveSteps && Now >= NextUpdate)
 	{
 		UpdateMaterial(Now);
