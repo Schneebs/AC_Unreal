@@ -33,6 +33,8 @@ namespace ACEOutdoorTuningValues
 	int32 FarDensity = 42;
 	int32 NearBlades = 16;
 	int32 FarBlades = 5;
+	// Pilot: grass as instanced clumps (one look at every distance) instead of per-cell meshes.
+	int32 Instanced = 0;
 
 	void ApplyEverywhere()
 	{
@@ -69,6 +71,7 @@ namespace ACEOutdoorTuningValues
 	ACE_TUNE("ace.Grass.BlendBand", BlendBand, "Metres over which detailed grass hands over to far grass, ending 1 m inside DetailDistance (default 10).");
 	ACE_TUNE("ace.Grass.FarDensity", FarDensity, "Far grass clumps per cell side, 16-90 (default 42; ace.Grass.Rebuild to see).");
 	ACE_TUNE("ace.Grass.NearBlades", NearBlades, "Blades per near clump, 4-32 (default 16; ace.Grass.Rebuild to see).");
+	ACE_TUNE("ace.Grass.Instanced", Instanced, "1 draws grass as instanced clumps at every distance (pilot; ace.Grass.Rebuild to apply).");
 	ACE_TUNE("ace.Grass.FarBlades", FarBlades, "Blades per far clump, 1-12 (default 5; ace.Grass.Rebuild to see).");
 #undef ACE_TUNE
 
@@ -88,7 +91,7 @@ namespace ACEOutdoorTuningValues
 				TEXT("ace.Meadow.Patches"), TEXT("ace.Grass.Brightness"), TEXT("ace.Grass.Saturation"), TEXT("ace.Grass.FarTips"),
 				TEXT("ace.Trees.LeafBrightness"), TEXT("ace.Trees.LeafSaturation"), TEXT("ace.Grass.DetailDistance"),
 				TEXT("ace.Grass.DetailRelease"), TEXT("ace.Grass.FarDistance"), TEXT("ace.Grass.FarRelease"), TEXT("ace.Grass.BlendBand"),
-				TEXT("ace.Grass.FarDensity"), TEXT("ace.Grass.NearBlades"), TEXT("ace.Grass.FarBlades")})
+				TEXT("ace.Grass.FarDensity"), TEXT("ace.Grass.NearBlades"), TEXT("ace.Grass.FarBlades"), TEXT("ace.Grass.Instanced")})
 				if (IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(Name))
 					UE_LOG(LogTemp, Display, TEXT("%s %s"), Name, *Variable->GetString());
 		}));
@@ -142,3 +145,8 @@ float ACEOutdoorTuning::FarReleaseDistance() { return FMath::Max(ACEOutdoorTunin
 int32 ACEOutdoorTuning::FarDensity() { return FMath::Clamp(ACEOutdoorTuningValues::FarDensity, 16, 90); }
 int32 ACEOutdoorTuning::NearBlades() { return FMath::Clamp(ACEOutdoorTuningValues::NearBlades, 4, 32); }
 int32 ACEOutdoorTuning::FarBlades() { return FMath::Clamp(ACEOutdoorTuningValues::FarBlades, 1, 12); }
+bool ACEOutdoorTuning::InstancedGrass()
+{
+	static const bool bCommandLine = FParse::Param(FCommandLine::Get(), TEXT("ACEInstancedGrass"));
+	return bCommandLine || ACEOutdoorTuningValues::Instanced != 0;
+}

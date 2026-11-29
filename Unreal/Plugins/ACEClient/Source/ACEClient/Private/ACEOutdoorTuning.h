@@ -35,4 +35,6 @@ namespace ACEOutdoorTuning
 	int32 FarDensity();
 	int32 NearBlades();
 	int32 FarBlades();
+	/** Pilot: grass drawn as instanced clumps (-ACEInstancedGrass or ace.Grass.Instanced 1). */
+	bool InstancedGrass();
 }

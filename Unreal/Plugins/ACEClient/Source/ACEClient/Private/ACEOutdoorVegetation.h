@@ -10,6 +10,7 @@ class UACEDatSubsystem;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
 class UProceduralMeshComponent;
+class UInstancedStaticMeshComponent;
 
 namespace ACEOutdoorVegetation
 {
@@ -69,6 +70,8 @@ public:
 	void ForgetCellBuild(int32 Key);
 	/** Drops every streamed cell so it is rebuilt with the current tuning (ace.Grass.Rebuild). */
 	void RebuildCells();
+	/** Pilot: takes a worker-built instanced grass cell. */
+	void AdoptInstancedCell(int32 Key, int32 Level, TArray<FTransform> (&Transforms)[4], TArray<float> (&CustomData)[4]);
 
 protected:
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction) override;
@@ -94,6 +97,19 @@ private:
 	TSet<int32> InFlight;
 	TOptional<FVector> LastSettledView;
 	bool bBuiltRockBatch = false;
+
+	/** Pilot: grass as instanced clumps, one set of instance lists per cell and thinning level. */
+	struct FInstancedCell
+	{
+		TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>, TInlineAllocator<4>> Parts;
+		int32 Level = -1;
+		int32 Building = -1;
+		void Destroy();
+	};
+	TMap<int32, FInstancedCell> InstancedCells;
+	double NextInstancedUpdate = 0.;
+	void UpdateInstancedGrass(const FVector& ViewerWorld);
+	void ClearInstancedGrass();
 };
 
 /** Recent local boot contacts shared by the opt-in meadow material for this world. */

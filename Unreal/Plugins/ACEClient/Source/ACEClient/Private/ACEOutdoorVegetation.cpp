@@ -8,6 +8,11 @@
 #include "ACEOutdoorTuning.h"
 #include "ACEVisualStyle.h"
 #include "Async/Async.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "MeshDescription.h"
+#include "StaticMeshAttributes.h"
+#include "StaticMeshResources.h"
 #include "Containers/Ticker.h"
 #include "Engine/World.h"
 #include "Engine/Texture2D.h"
@@ -25,6 +30,8 @@
 #include "Materials/MaterialExpressionCustom.h"
 #include "Materials/MaterialExpressionDistance.h"
 #include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionObjectPositionWS.h"
+#include "Materials/MaterialExpressionPerInstanceCustomData.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionTextureObject.h"
@@ -1185,6 +1192,7 @@ namespace
 		const bool bLayeredMeadow = !bImportedOnly && !ImportedGrass && !bLegacyCustom;
 		const bool bDenseMeadow = bLayeredMeadow && !bPreviousDensity;
 		const bool bMixedMeadow = bDenseMeadow && !bPreviousLook;
+		const bool bInstancedPilot = bStreamed && bLayeredMeadow && ACEOutdoorTuning::InstancedGrass();
 		const FVector4f GrassLayers(IsGrass(GroundTile.Types[0]) ? 1.f : 0.f, IsGrass(GroundTile.Types[1]) ? 1.f : 0.f,
 			IsGrass(GroundTile.Types[2]) ? 1.f : 0.f, IsGrass(GroundTile.Types[3]) ? 1.f : 0.f);
 		const bool bNativeLegionsScale = ImportedGrass && !UseLegacyLegionsGrassScale();
@@ -1261,6 +1269,8 @@ namespace
 					}
 				}
 				const bool bGap = Layer == INDEX_NONE;
+				// The instanced pilot draws the grass itself; keep only the other cover here.
+				if (bInstancedPilot && (bGap || IsGrass(GroundTile.Types[Layer]))) continue;
 				const float GrassWeight = bMixedMeadow && bDetailedGrass ?
 					FMath::SmoothStep(.54f, .89f, GrassCoverageAt(Coverage)) : 0.f;
 				bool bGroundcoverOnly = false;
@@ -2054,6 +2064,9 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 	Editor->EmissiveColor.Connect(0, Ambient);
 	if (bMeadow)
 	{
+		// The instanced grass pilot draws the same material on clump meshes.
+		Material->SetUsageByFlag(MATUSAGE_InstancedStaticMeshes, true);
+		Material->DitheredLODTransition = true;
 		Editor->SubsurfaceColor.Connect(0, Base);
 		auto* BladeUV = NewObject<UMaterialExpressionTextureCoordinate>(Material);
 		auto* Grain = NewObject<UMaterialExpressionTextureObject>(Material);
@@ -2096,11 +2109,15 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 			// Live tuning (ace.Grass.*): far tip lift, saturation, brightness.
 			Result *= lerp(1.0, Tune.z, smoothstep(1500.0, 4000.0, CamDist) * saturate(Local.y));
 			Result = lerp(dot(Result, float3(0.3, 0.59, 0.11)).xxx, Result, Tune.y);
-			return Result * Tune.x;
+			return Result * Tune.x * InstTint;
 		)");
+		auto* InstTint = NewObject<UMaterialExpressionPerInstanceCustomData3Vector>(Material);
+		InstTint->DataIndex = 0;
+		InstTint->ConstDefaultValue = FLinearColor::White;
+		Editor->ExpressionCollection.AddExpression(InstTint);
 		for (const auto& Pair : {TPair<FName, UMaterialExpression*>(TEXT("UV"), BladeUV), {TEXT("Paint"), Vertex},
 			{TEXT("GrainMap"), Grain}, {TEXT("DetailLevel"), DetailAmount},
-			{TEXT("Tune"), GrassTune}, {TEXT("CamDist"), FiberDistance}})
+			{TEXT("Tune"), GrassTune}, {TEXT("CamDist"), FiberDistance}, {TEXT("InstTint"), InstTint}})
 		{
 			auto& Pin = Fibers->Inputs.AddDefaulted_GetRef();
 			Pin.InputName = Pair.Key;
@@ -2153,6 +2170,12 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 		CamDist->B.Connect(0, Camera);
 		auto* ConnectedTrail = NewObject<UMaterialExpressionScalarParameter>(Material);
 		ConnectedTrail->ParameterName = TEXT("MeadowConnectedTrail");
+		auto* InstHash = NewObject<UMaterialExpressionPerInstanceCustomData>(Material);
+		InstHash->DataIndex = 3;
+		InstHash->ConstDefaultValue = 0.f;
+		auto* ObjPos = NewObject<UMaterialExpressionObjectPositionWS>(Material);
+		Editor->ExpressionCollection.AddExpression(InstHash);
+		Editor->ExpressionCollection.AddExpression(ObjPos);
 		auto* TierBlend = NewObject<UMaterialExpressionVectorParameter>(Material);
 		TierBlend->ParameterName = ACEOutdoorTuning::BlendParameter;
 		TierBlend->DefaultValue = ACEOutdoorTuning::Blend();
@@ -2209,12 +2232,25 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 					Offset += float3(Lie * 40.0, -38.0) * (Pressure * Flex);
 				}
 			}
+			// Instanced clumps (pilot): custom data 3 is each clump's thinning rank.
+			// Past 32 m, then 72 m, the higher ranks sink away and the rest widen to
+			// keep cover; cells are built without the ranks that are hidden there.
+			if (InstHash > 0.0)
+			{
+				float Keep = lerp(1.0, 0.45, smoothstep(3200.0, 4400.0, CamDist));
+				Keep = lerp(Keep, 0.2, smoothstep(7200.0, 8400.0, CamDist));
+				float Hide = smoothstep(Keep - 0.03, Keep + 0.03, InstHash);
+				float2 Center = LWCToFloat(ObjPos).xy;
+				float2 Here = LWCToFloat(P).xy;
+				Offset.xy += (Here - Center) * (0.6 * (rsqrt(Keep) - 1.0) - Hide);
+				Offset.z -= 150.0 * Hide;
+			}
 			return Offset;
 		)");
 		for (const auto& Pair : {TPair<FName, UMaterialExpression*>(TEXT("P"), Position),
 			{TEXT("Clock"), Clock}, {TEXT("Preview"), Preview}, {TEXT("Flex"), Vertex}, {TEXT("Anchor"), Anchor},
 			{TEXT("Trail"), ConnectedTrail}, {TEXT("CamDist"), CamDist}, {TEXT("Tune"), GrassTune}, {TEXT("BladeUV"), BladeUV},
-			{TEXT("Blend"), TierBlend}})
+			{TEXT("Blend"), TierBlend}, {TEXT("InstHash"), InstHash}, {TEXT("ObjPos"), ObjPos}})
 		{
 			auto& Pin = Wind->Inputs.AddDefaulted_GetRef();
 			Pin.InputName = Pair.Key;
@@ -2595,12 +2631,15 @@ void UACEOutdoorVegetationComponent::TickComponent(float DeltaTime, ELevelTick T
 	if (const auto* Block = Cast<AACELandblockActor>(GetOwner()))
 		GrassViewMotion.Update(Camera, Rotation, Block->WorldScale, bTransition, FPlatformTime::Seconds());
 	if (bTransition) return;
+	if (ACEOutdoorTuning::InstancedGrass()) UpdateInstancedGrass(Camera);
+	else if (!InstancedCells.IsEmpty()) ClearInstancedGrass();
 	UpdateForView(Camera, 1);
 }
 
 void UACEOutdoorVegetationComponent::OnUnregister()
 {
 	ClearGrassBid(this);
+	ClearInstancedGrass();
 	Super::OnUnregister();
 }
 
@@ -2626,6 +2665,7 @@ void UACEOutdoorVegetationComponent::AdoptCellMeshes(int32 Key, TArrayView<const
 
 void UACEOutdoorVegetationComponent::RebuildCells()
 {
+	ClearInstancedGrass();
 	for (auto& Pair : Cells) Pair.Value.DestroyMeshes();
 	Cells.Reset();
 	LastSettledView.Reset();
@@ -2807,7 +2847,7 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 					FGeneratedGroundCover Cover;
 					GenerateCellCover(Cover, Heightfield, GroundSnapshot, X, Y, Scale,
 						Next.bDetailedGrass, Next.bDetailedClover, nullptr, false, true);
-					if (Next.bDetailedGrass && Cover.bGrassCell)
+					if (Next.bDetailedGrass && Cover.bGrassCell && !ACEOutdoorTuning::InstancedGrass())
 					{
 						FGeneratedGroundCover Far;
 						GenerateCellCover(Far, Heightfield, GroundSnapshot, X, Y, Scale, false, false, nullptr, false, true);
@@ -2834,6 +2874,378 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 		AdoptCellMeshes(Key, Mesh.IsValid() ? TArrayView<const TWeakObjectPtr<UProceduralMeshComponent>>(&Mesh, 1) :
 			TArrayView<const TWeakObjectPtr<UProceduralMeshComponent>>(), Next.bGrass, Next.bDetailedGrass, Next.bDetailedClover);
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Instanced grass (pilot). Grass is a few clump meshes, made once in the meadow
+// style with three versions each (full blades, single-segment blades, a few
+// wide blades). Cells only hold instance lists, so loading is cheap and the
+// same clumps reach the far edge. Past 32 m and 72 m the material sinks the
+// higher thinning ranks and widens the rest; cells there are built without them.
+// ---------------------------------------------------------------------------
+namespace
+{
+	constexpr int32 ClumpVariants = 4;
+	constexpr double InstancedLevelEdges[] = {44., 84.};
+	constexpr float InstancedLevelKeep[] = {1.f, .45f, .2f};
+	int32 InstancedBuildsInFlight = 0;
+	constexpr int32 InstancedBuildSlots = 4;
+	const FLinearColor ClumpGround(.20f, .25f, .10f);
+
+	// Static meshes store vertex colour sRGB-encoded and the material reads it raw.
+	// Decode first so the bytes match the procedural meshes' linear colours.
+	FVector4f StaticVertexColor(const FLinearColor& Color)
+	{
+		const FLinearColor Decoded = FLinearColor::FromSRGBColor(Color.ToFColor(false));
+		return FVector4f(Decoded.R, Decoded.G, Decoded.B, Color.A);
+	}
+
+	void CoverToDescription(const FCoverMesh& Mesh, FMeshDescription& Desc)
+	{
+		FStaticMeshAttributes Attr(Desc);
+		Attr.Register();
+		auto Positions = Attr.GetVertexPositions();
+		auto Normals = Attr.GetVertexInstanceNormals();
+		auto Colors = Attr.GetVertexInstanceColors();
+		auto UVs = Attr.GetVertexInstanceUVs();
+		UVs.SetNumChannels(2);
+		const FPolygonGroupID Group = Desc.CreatePolygonGroup();
+		Attr.GetPolygonGroupMaterialSlotNames()[Group] = TEXT("Grass");
+		TArray<FVertexInstanceID> Instances;
+		Instances.SetNum(Mesh.Positions.Num());
+		for (int32 Index = 0; Index < Mesh.Positions.Num(); ++Index)
+		{
+			const FVertexID Vertex = Desc.CreateVertex();
+			Positions[Vertex] = FVector3f(Mesh.Positions[Index]);
+			const FVertexInstanceID Instance = Desc.CreateVertexInstance(Vertex);
+			Normals[Instance] = FVector3f(Mesh.Normals[Index]);
+			Colors[Instance] = StaticVertexColor(Mesh.Colors[Index]);
+			UVs.Set(Instance, 0, FVector2f(Mesh.UVs[Index]));
+			UVs.Set(Instance, 1, FVector2f(Mesh.RootOffsets[Index]));
+			Instances[Index] = Instance;
+		}
+		for (int32 Index = 0; Index + 2 < Mesh.Indices.Num(); Index += 3)
+		{
+			const int32 A = Mesh.Indices[Index], B = Mesh.Indices[Index + 1], C = Mesh.Indices[Index + 2];
+			if (A == B || B == C || A == C) continue;
+			Desc.CreateTriangle(Group, {Instances[A], Instances[B], Instances[C]});
+		}
+	}
+
+	bool HasFlower(const FCoverMesh& Mesh)
+	{
+		for (const FLinearColor& Color : Mesh.Colors)
+			if (Color.R > .5f) return true;
+		return false;
+	}
+
+	/** Builds clump variant meshes once: 0-1 short stands, 2-3 with a tall crown. */
+	UStaticMesh* GetGrassClump(int32 Variant, double Scale)
+	{
+		static TWeakObjectPtr<UStaticMesh> Cache[ClumpVariants];
+		static double CachedScale = 0.;
+		if (CachedScale != Scale)
+		{
+			for (auto& Entry : Cache) Entry.Reset();
+			CachedScale = Scale;
+		}
+		if (UStaticMesh* Mesh = Cache[Variant].Get()) return Mesh;
+
+		// Find a spot whose stand height suits the variant and has no colour patch
+		// (instances carry the patch colour), then build the three versions there.
+		const bool bTall = Variant >= 2;
+		FVector2D Location(17.3 + Variant * 101.7, 41.9 + Variant * 57.1);
+		for (int32 Try = 0; Try < 4000; ++Try)
+		{
+			const FVector2D Candidate(17.3 + Variant * 101.7 + Try * 3.71, 41.9 + Variant * 57.1 + Try * 1.93);
+			const float Neighborhood = FMath::PerlinNoise2D(Candidate * .19 + FVector2D(19., -8.));
+			const float Stand = FMath::SmoothStep(-.20f, .38f, Neighborhood + .31f * FMath::PerlinNoise2D(Candidate * .71));
+			const FVector2f Patches = MeadowPatches(Candidate.X, Candidate.Y);
+			if (Patches.X > .05f || Patches.Y > .05f || (bTall ? Stand < .8f : Stand > .25f)) continue;
+			Location = Candidate;
+			break;
+		}
+		const FVector Up = FVector::UpVector;
+		FCoverMesh Lods[3];
+		int32 Seed = 0x51ed27 + Variant * 7919;
+		for (int32 Try = 0; Try < 512; ++Try, Seed += 131)
+		{
+			FCoverMesh Under;
+			AddMeadowGroundcover(Under, FVector::ZeroVector, Up, Location, ClumpGround, Scale, 1.f, .8f, Seed ^ 0x2f);
+			if (HasFlower(Under)) continue;
+			FCoverMesh Full;
+			AddMixedMeadow(Full, FVector::ZeroVector, Up, Scale, Location, ClumpGround, Seed, true);
+			if (HasFlower(Full)) continue;
+			// A tall-crown variant needs its crown (the mixed meadow rolls for it).
+			if (bTall && Full.Positions.Num() < 120 && Try < 500) continue;
+			Lods[0] = MoveTemp(Full);
+			FGeneratedGroundCover Into, From;
+			Into.Mesh = MoveTemp(Lods[0]);
+			// Two more low sprays either side fill the clump's skirt, as the dense
+			// meadow's groundcover-only spots did.
+			From.Mesh = MoveTemp(Under);
+			AppendCover(Into, From);
+			for (const FVector& Offset : {FVector(.16 * Scale, .05 * Scale, 0.), FVector(-.09 * Scale, -.15 * Scale, 0.)})
+			{
+				FGeneratedGroundCover Skirt;
+				AddMeadowGroundcover(Skirt.Mesh, Offset, Up, Location, ClumpGround, Scale * .85, 1.f, .8f, Seed ^ int32(Offset.X * 7.));
+				if (!HasFlower(Skirt.Mesh)) AppendCover(Into, Skirt);
+			}
+			Lods[0] = MoveTemp(Into.Mesh);
+			break;
+		}
+		AddMixedMeadow(Lods[1], FVector::ZeroVector, Up, Scale * 1.12, Location, ClumpGround, Seed, false);
+		AddMixedMeadow(Lods[1], FVector::ZeroVector, Up, Scale * 1.12, Location + FVector2D(.37, .11), ClumpGround, Seed ^ 0x77, false);
+		AddMixedMeadow(Lods[2], FVector::ZeroVector, Up, Scale * 1.34, Location, ClumpGround, Seed, false);
+		if (Lods[0].Indices.IsEmpty() || Lods[1].Indices.IsEmpty() || Lods[2].Indices.IsEmpty())
+		{
+			UE_LOG(LogTemp, Warning, TEXT("ACE instanced grass: clump %d could not be built"), Variant);
+			return nullptr;
+		}
+
+		FMeshDescription Descriptions[3];
+		for (int32 Lod = 0; Lod < 3; ++Lod) CoverToDescription(Lods[Lod], Descriptions[Lod]);
+		auto* Mesh = NewObject<UStaticMesh>(GetTransientPackage(), NAME_None, RF_Transient);
+		Mesh->GetStaticMaterials().Add(FStaticMaterial(GetCoverMaterial(true), TEXT("Grass"), TEXT("Grass")));
+		UStaticMesh::FBuildMeshDescriptionsParams Params;
+		Params.bBuildSimpleCollision = false;
+		Params.bFastBuild = true;
+		Params.bMarkPackageDirty = false;
+		Mesh->BuildFromMeshDescriptions({&Descriptions[0], &Descriptions[1], &Descriptions[2]}, Params);
+		FStaticMeshRenderData* Render = Mesh->GetRenderData();
+		if (!Render || Render->LODResources.Num() < 3) return nullptr;
+		// Screen size is about radius / distance at 90 degrees: full blades to
+		// 16 m, single blades to 40 m, then the wide few.
+		const float Radius = FMath::Max(float(Render->Bounds.SphereRadius), 1.f);
+		Render->ScreenSize[0].Default = 1.f;
+		Render->ScreenSize[1].Default = Radius / float(16. * Scale);
+		Render->ScreenSize[2].Default = Radius / float(40. * Scale);
+		UE_LOG(LogTemp, Display, TEXT("ACE instanced grass: clump %d (%s) verts %d / %d / %d, radius %.0f"), Variant,
+			bTall ? TEXT("tall") : TEXT("short"), Lods[0].Positions.Num(), Lods[1].Positions.Num(), Lods[2].Positions.Num(), Radius);
+		Cache[Variant] = Mesh;
+		return Mesh;
+	}
+
+	struct FInstancedBuild
+	{
+		TArray<FTransform> Transforms[ClumpVariants];
+		TArray<float> CustomData[ClumpVariants];
+	};
+
+	/** Worker: clump placements for one cell, using the dense meadow's fill rules. */
+	void PlaceGrassClumps(FInstancedBuild& Out, const FACEBuiltLandblockMesh& Land,
+		const ACEOutdoorVegetation::FGroundTile& GroundTile, int32 CellX, int32 CellY, double Scale, int32 Level)
+	{
+		const FVector4f GrassLayers(IsGrass(GroundTile.Types[0]) ? 1.f : 0.f, IsGrass(GroundTile.Types[1]) ? 1.f : 0.f,
+			IsGrass(GroundTile.Types[2]) ? 1.f : 0.f, IsGrass(GroundTile.Types[3]) ? 1.f : 0.f);
+		if (GrassLayers.X + GrassLayers.Y + GrassLayers.Z + GrassLayers.W <= 0.f) return;
+		const float Keep = InstancedLevelKeep[Level];
+		const double WorldX = double(Land.LandblockId >> 24) * BlockSize + CellX * CellSize;
+		const double WorldY = double((Land.LandblockId >> 16) & 255u) * BlockSize + CellY * CellSize;
+		FRandomStream Random(int32(Land.LandblockId ^ uint32((CellX * CellDim + CellY + 1) * 0x2C1B3C6Du)));
+		constexpr int32 Dim = 64;
+		for (int32 Y = 0; Y < Dim; ++Y)
+			for (int32 X = 0; X < Dim; ++X)
+			{
+				const float U = (X + Random.FRand()) / Dim, V = (Y + Random.FRand()) / Dim;
+				const float FillRoll = Random.FRand(), Rank = Random.FRand(), Pick = Random.FRand();
+				const float Yaw = Random.FRandRange(0.f, 360.f), Size = Random.FRandRange(.84f, 1.16f), Shade = Random.FRandRange(.90f, 1.07f);
+				if (Rank >= Keep) continue;
+				const double Px = WorldX + U * CellSize, Py = WorldY + V * CellSize;
+				const FVector4f Coverage = GroundTile.SampleWeights(U, V);
+				const float Weight = Coverage.X * GrassLayers.X + Coverage.Y * GrassLayers.Y + Coverage.Z * GrassLayers.Z + Coverage.W * GrassLayers.W;
+				const FLinearColor Ground = GroundTile.SampleColor(U, V);
+				const float Greenness = (Ground.G - Ground.R) / (.03f + Ground.G + Ground.R);
+				const float GrassPaint = FMath::SmoothStep(-.08f, .15f, Greenness);
+				const float Growth = float(.52 + .23 * FMath::Sin(Px * .73 + FMath::Sin(Py * .54)) +
+					.19 * FMath::Cos(Py * .58 - FMath::Sin(Px * .32)) + .06 * FMath::Sin((Px + Py) * 1.87));
+				const float Fill = FMath::SmoothStep(.38f, .85f, Weight) * FMath::Lerp(.80f, .98f, GrassPaint) *
+					FMath::Lerp(.87f, 1.f, FMath::SmoothStep(.12f, .78f, Growth));
+				// Where the dense meadow would leave a tuft out it still laid groundcover
+				// over strong grass paint; the clumps carry that skirt, so keep them there.
+				if (FillRoll >= FMath::Max(Fill, .92f * FMath::SmoothStep(.54f, .89f, Weight))) continue;
+				const float LocalX = CellX * CellSize + U * CellSize, LocalY = CellY * CellSize + V * CellSize;
+				float Elevation = 0.f;
+				FVector Normal;
+				if (!FACELandblockMeshBuilder::SampleHeightAc(Land, LocalX, LocalY, Elevation, &Normal) ||
+					Normal.Z < .66 || FACELandblockMeshBuilder::GetWaterDepthAc(Land, LocalX, LocalY) > .11f) continue;
+				Normal.X *= -1.;
+				const FVector2D Location(Px, Py);
+				const float Stand = FMath::SmoothStep(-.20f, .38f, FMath::PerlinNoise2D(Location * .19 + FVector2D(19., -8.)) +
+					.31f * FMath::PerlinNoise2D(Location * .71));
+				const int32 Variant = (Pick < Stand * .78f ? 2 : 0) + (FMath::Frac(Pick * 13.7f) < .5f ? 1 : 0);
+				const FQuat Tilt = FQuat::FindBetweenNormals(FVector::UpVector, FMath::Lerp(FVector::UpVector, Normal, .7).GetSafeNormal());
+				const FVector Root(-LocalX * Scale, LocalY * Scale, (Elevation - .01f) * Scale);
+				const float Scaled = Size * FMath::Lerp(.86f, 1.10f, FMath::Clamp(Growth, 0.f, 1.f));
+				Out.Transforms[Variant].Emplace(Tilt * FQuat(FVector::UpVector, FMath::DegreesToRadians(Yaw)), Root, FVector(Scaled));
+				// Colour: the same lush/dry patches and terrain paint the per-cell blades use.
+				const FVector2f Patches = MeadowPatches(Px, Py);
+				const FLinearColor Patch = ApplyMeadowPatches(FLinearColor::White, Patches);
+				const float Moisture = FMath::SmoothStep(-.36f, .36f, FMath::PerlinNoise2D(Location * .21));
+				FLinearColor Tint = Patch * Shade;
+				for (int32 Channel = 0; Channel < 3; ++Channel)
+				{
+					const float Ratio = FMath::Clamp(Ground.Component(Channel) / FMath::Max(ClumpGround.Component(Channel), .02f), .55f, 1.6f);
+					Tint.Component(Channel) *= FMath::Lerp(1.f, Ratio, .24f);
+				}
+				Tint.G *= FMath::Lerp(.95f, 1.05f, Moisture);
+				Out.CustomData[Variant].Append({Tint.R, Tint.G, Tint.B, .002f + .996f * Rank});
+			}
+	}
+}
+
+void UACEOutdoorVegetationComponent::FInstancedCell::Destroy()
+{
+	for (const auto& Part : Parts)
+		if (UInstancedStaticMeshComponent* Component = Part.Get()) Component->DestroyComponent();
+	Parts.Reset();
+	Level = -1;
+}
+
+void UACEOutdoorVegetationComponent::ClearInstancedGrass()
+{
+	for (auto& Pair : InstancedCells) Pair.Value.Destroy();
+	InstancedCells.Reset();
+}
+
+void UACEOutdoorVegetationComponent::UpdateInstancedGrass(const FVector& ViewerWorld)
+{
+	auto* Block = Cast<AACELandblockActor>(GetOwner());
+	auto* DatSubsystem = Dat.Get();
+	if (!Block || !DatSubsystem || Block->WorldScale <= 0.f) return;
+	const double Now = FPlatformTime::Seconds();
+	if (Now < NextInstancedUpdate) return;
+	NextInstancedUpdate = Now + .15;
+	const FVector View = ViewInBlock(*Block, ViewerWorld);
+	const double Release = ACEOutdoorTuning::FarReleaseDistance();
+	const double Load = ACEOutdoorTuning::FarDistance();
+	if (BoundsDistanceSquared(View, 0, 0, BlockSize) > FMath::Square(Load))
+	{
+		for (auto It = InstancedCells.CreateIterator(); It; ++It)
+			if (It.Value().Building < 0)
+			{
+				It.Value().Destroy();
+				It.RemoveCurrent();
+			}
+		return;
+	}
+	const auto* Land = DatSubsystem->FindLandblockMesh(Block->LandblockId);
+	if (!Land || !Land->bHasHeights || !Land->bHasTerrain) return;
+	struct FWant
+	{
+		int32 Key;
+		int32 Level;
+		double Distance;
+	};
+	TArray<FWant, TInlineAllocator<64>> Wanted;
+	for (int32 X = 0; X < CellDim; ++X)
+		for (int32 Y = 0; Y < CellDim; ++Y)
+		{
+			const int32 Key = X * CellDim + Y;
+			const double Distance = FMath::Sqrt(BoundsDistanceSquared(View, X, Y, CellSize));
+			FInstancedCell* Cell = InstancedCells.Find(Key);
+			if (Distance > (Cell ? Release : Load) || !HasGrassCorners(*Land, X, Y))
+			{
+				if (Cell && Cell->Building < 0)
+				{
+					Cell->Destroy();
+					InstancedCells.Remove(Key);
+				}
+				continue;
+			}
+			// Hysteresis of 4 m on the thinning levels.
+			const int32 Current = Cell ? Cell->Level : -1;
+			int32 Level = Distance < InstancedLevelEdges[0] ? 0 : Distance < InstancedLevelEdges[1] ? 1 : 2;
+			if (Current >= 0 && Level > Current && Distance < InstancedLevelEdges[Current] + 4.) Level = Current;
+			if (Cell && (Cell->Level == Level || Cell->Building >= 0)) continue;
+			Wanted.Add({Key, Level, Distance});
+		}
+	if (Wanted.IsEmpty() || InstancedBuildsInFlight >= InstancedBuildSlots) return;
+	Wanted.Sort([](const FWant& A, const FWant& B) { return A.Distance < B.Distance; });
+	ACEOutdoorVegetation::FGroundSampler Sampler(*DatSubsystem, *Land);
+	for (const FWant& Want : Wanted)
+	{
+		if (InstancedBuildsInFlight >= InstancedBuildSlots) break;
+		const int32 X = Want.Key / CellDim, Y = Want.Key % CellDim;
+		const auto* GroundTile = Sampler.GetTile(X, Y);
+		if (!GroundTile) continue;
+		FACEBuiltLandblockMesh Heightfield;
+		Heightfield.LandblockId = Land->LandblockId;
+		Heightfield.bHasHeights = Land->bHasHeights;
+		Heightfield.bHasTerrain = Land->bHasTerrain;
+		Heightfield.bHasCellWater = Land->bHasCellWater;
+		Heightfield.BlockWaterType = Land->BlockWaterType;
+		FMemory::Memcpy(Heightfield.HeightsAc, Land->HeightsAc, sizeof(Heightfield.HeightsAc));
+		FMemory::Memcpy(Heightfield.Terrain, Land->Terrain, sizeof(Heightfield.Terrain));
+		FMemory::Memcpy(Heightfield.CellWaterType, Land->CellWaterType, sizeof(Heightfield.CellWaterType));
+		InstancedCells.FindOrAdd(Want.Key).Building = Want.Level;
+		++InstancedBuildsInFlight;
+		const double Scale = Block->WorldScale;
+		const TWeakObjectPtr<UACEOutdoorVegetationComponent> WeakThis(this);
+		AsyncTask(ENamedThreads::AnyBackgroundThreadNormalTask,
+			[WeakThis, Heightfield = MoveTemp(Heightfield), Ground = SnapshotGroundTile(*GroundTile), Key = Want.Key, Level = Want.Level, X, Y, Scale]
+			{
+				TSharedRef<FInstancedBuild> Build = MakeShared<FInstancedBuild>();
+				PlaceGrassClumps(*Build, Heightfield, Ground, X, Y, Scale, Level);
+				AsyncTask(ENamedThreads::GameThread, [WeakThis, Build, Key, Level]
+				{
+					--InstancedBuildsInFlight;
+					if (auto* This = WeakThis.Get()) This->AdoptInstancedCell(Key, Level, Build->Transforms, Build->CustomData);
+				});
+			});
+	}
+}
+
+void UACEOutdoorVegetationComponent::AdoptInstancedCell(int32 Key, int32 Level, TArray<FTransform> (&Transforms)[4], TArray<float> (&CustomData)[4])
+{
+	FInstancedCell* Cell = InstancedCells.Find(Key);
+	auto* Block = Cast<AACELandblockActor>(GetOwner());
+	if (!Cell || Cell->Building != Level || !Block || !ACEOutdoorTuning::InstancedGrass())
+	{
+		if (Cell && Cell->Building == Level) Cell->Building = -1;
+		return;
+	}
+	const double Start = FPlatformTime::Seconds();
+	Cell->Destroy();
+	Cell->Building = -1;
+	Cell->Level = Level;
+	UMaterialInterface* Material = GetCoverMaterial(true);
+	if (auto* Footprints = GetWorld()->GetSubsystem<UACEMeadowFootprints>()) Material = Footprints->GetMaterial(Material);
+	int32 Count = 0;
+	for (int32 Variant = 0; Variant < ClumpVariants; ++Variant)
+	{
+		if (Transforms[Variant].IsEmpty()) continue;
+		UStaticMesh* Clump = GetGrassClump(Variant, Block->WorldScale);
+		if (!Clump) continue;
+		auto* Component = NewObject<UInstancedStaticMeshComponent>(Block, NAME_None, RF_Transient);
+		Component->ComponentTags.Add(VegetationTag);
+		Component->SetupAttachment(Block->GetRootComponent());
+		Component->SetStaticMesh(Clump);
+		Component->SetMaterial(0, Material);
+		Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Component->SetGenerateOverlapEvents(false);
+		Component->SetCanEverAffectNavigation(false);
+		Component->SetCastShadow(false);
+		Component->bAffectDistanceFieldLighting = false;
+		Component->SetCullDistances(0, int32(ACEOutdoorTuning::FarReleaseDistance() * Block->WorldScale));
+		Component->SetNumCustomDataFloats(4);
+		Component->AddInstances(Transforms[Variant], false, false, false);
+		// Not registered yet: hand over the custom data in one go.
+		if (Component->PerInstanceSMCustomData.Num() == CustomData[Variant].Num())
+			Component->PerInstanceSMCustomData = MoveTemp(CustomData[Variant]);
+		else
+			for (int32 Index = 0; Index < Transforms[Variant].Num(); ++Index)
+				Component->SetCustomData(Index, MakeArrayView(CustomData[Variant].GetData() + Index * 4, 4), false);
+		Component->RegisterComponent();
+		Cell->Parts.Add(Component);
+		Count += Transforms[Variant].Num();
+	}
+	static double Seconds = 0.;
+	static int32 BuiltCells = 0, BuiltClumps = 0;
+	Seconds += FPlatformTime::Seconds() - Start;
+	BuiltClumps += Count;
+	if (++BuiltCells % 50 == 0)
+		UE_LOG(LogTemp, Display, TEXT("ACE instanced grass: %d cells, %d clumps, adopt avg %.2f ms"), BuiltCells, BuiltClumps, 1000. * Seconds / BuiltCells);
 }
 
 void ACEOutdoorVegetation::Attach(AACELandblockActor& Block, UACEDatSubsystem& Dat)
