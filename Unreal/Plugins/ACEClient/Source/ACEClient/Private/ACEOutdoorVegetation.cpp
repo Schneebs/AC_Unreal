@@ -2196,15 +2196,64 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 			// Live tuning (ace.Grass.*): far tip lift, saturation, brightness.
 			Result *= lerp(1.0, Tune.z, smoothstep(1500.0, 4000.0, CamDist) * saturate(Local.y));
 			Result = lerp(dot(Result, float3(0.3, 0.59, 0.11)).xxx, Result, Tune.y);
-			return Result * Tune.x * InstTint;
+			Result *= Tune.x * InstTint;
+			// Instanced clumps: the lower blade takes the terrain colour under it, and
+			// with distance the whole clump leans to it, so the far edge of the grass
+			// and the cell edges blend into the ground. Base colour is scaled by 0.6
+			// afterwards, so divide that out to match the terrain's albedo.
+			if (InstHash > 0.0)
+			{
+				float Height = saturate(Local.y);
+				float Far = smoothstep(2500.0, 8000.0, CamDist);
+				float RootShare = max(1.0 - smoothstep(0.0, 0.6, Height), 0.7 * Far);
+				Result = lerp(Result, RootColor / 0.6, RootShare);
+			}
+			return Result;
 		)");
 		auto* InstTint = NewObject<UMaterialExpressionPerInstanceCustomData3Vector>(Material);
 		InstTint->DataIndex = 0;
 		InstTint->ConstDefaultValue = FLinearColor::White;
 		Editor->ExpressionCollection.AddExpression(InstTint);
+		auto* RootRank = NewObject<UMaterialExpressionPerInstanceCustomData>(Material);
+		RootRank->DataIndex = 3;
+		RootRank->ConstDefaultValue = 0.f;
+		Editor->ExpressionCollection.AddExpression(RootRank);
+		auto* RootColor = NewObject<UMaterialExpressionPerInstanceCustomData3Vector>(Material);
+		RootColor->DataIndex = 4;
+		RootColor->ConstDefaultValue = FLinearColor::White;
+		Editor->ExpressionCollection.AddExpression(RootColor);
+		auto* GroundNormal = NewObject<UMaterialExpressionPerInstanceCustomData3Vector>(Material);
+		GroundNormal->DataIndex = 7;
+		GroundNormal->ConstDefaultValue = FLinearColor(0.f, 0.f, 1.f);
+		Editor->ExpressionCollection.AddExpression(GroundNormal);
+		// Instanced clumps are lit with the ground's normal (more so with distance)
+		// instead of each blade's own, like the terrain they stand on.
+		auto* LitNormal = NewObject<UMaterialExpressionCustom>(Material);
+		LitNormal->OutputType = CMOT_Float3;
+		LitNormal->Code = TEXT(R"(
+			if (InstHash <= 0.0) return N;
+			float Share = lerp(0.6, 0.9, smoothstep(1500.0, 6000.0, CamDist));
+			return normalize(lerp(N, normalize(Up), Share));
+		)");
+		// Per-cell meshes keep the old diffuse fill; instanced clumps get a little,
+		// so they follow the sun and shadow like the ground.
+		auto* Fill = NewObject<UMaterialExpressionCustom>(Material);
+		Fill->OutputType = CMOT_Float3;
+		Fill->Code = TEXT("return InstHash > 0.0 ? Color * 0.2 : Color;");
+		for (const auto& Pair : {TPair<FName, UMaterialExpression*>(TEXT("N"), Normal), {TEXT("Up"), GroundNormal},
+			{TEXT("InstHash"), RootRank}, {TEXT("CamDist"), FiberDistance}})
+		{
+			auto& Pin = LitNormal->Inputs.AddDefaulted_GetRef();
+			Pin.InputName = Pair.Key;
+			Pin.Input.Connect(0, Pair.Value);
+		}
+		Editor->ExpressionCollection.AddExpression(LitNormal);
+		Editor->ExpressionCollection.AddExpression(Fill);
+		Editor->Normal.Connect(0, LitNormal);
 		for (const auto& Pair : {TPair<FName, UMaterialExpression*>(TEXT("UV"), BladeUV), {TEXT("Paint"), Vertex},
 			{TEXT("GrainMap"), Grain}, {TEXT("DetailLevel"), DetailAmount},
-			{TEXT("Tune"), GrassTune}, {TEXT("CamDist"), FiberDistance}, {TEXT("InstTint"), InstTint}})
+			{TEXT("Tune"), GrassTune}, {TEXT("CamDist"), FiberDistance}, {TEXT("InstTint"), InstTint},
+			{TEXT("InstHash"), RootRank}, {TEXT("RootColor"), RootColor}})
 		{
 			auto& Pin = Fibers->Inputs.AddDefaulted_GetRef();
 			Pin.InputName = Pair.Key;
@@ -2241,7 +2290,15 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 		Editor->ExpressionCollection.AddExpression(DetailAmount);
 		Editor->ExpressionCollection.AddExpression(Fibers);
 		Base->A.Connect(0, Fibers);
-		Ambient->A.Connect(0, Fibers);
+		{
+			auto& Pin = Fill->Inputs.AddDefaulted_GetRef();
+			Pin.InputName = TEXT("Color");
+			Pin.Input.Connect(0, Fibers);
+			auto& Hash = Fill->Inputs.AddDefaulted_GetRef();
+			Hash.InputName = TEXT("InstHash");
+			Hash.Input.Connect(0, RootRank);
+		}
+		Ambient->A.Connect(0, Fill);
 		auto* Clock = NewObject<UMaterialExpressionTime>(Material);
 		auto* Preview = NewObject<UMaterialExpressionScalarParameter>(Material);
 		Preview->ParameterName = TEXT("OutdoorWindPreviewTime");
@@ -3003,6 +3060,8 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 namespace
 {
 	constexpr int32 ClumpVariants = 4;
+	// Per clump: tint (3), thinning rank, root ground colour (3), ground normal (3).
+	constexpr int32 InstancedCustomFloats = 10;
 	TAutoConsoleVariable<int32> CVarGrassDebugCells(TEXT("ace.Grass.DebugCells"), 0,
 		TEXT("Instanced grass pilot diagnostic: 1 tints each 24 m cell in a red/blue checkerboard and darkens alternate landblocks (then ace.Grass.Rebuild)."));
 	constexpr double InstancedLevelEdges[] = {44., 84.};
@@ -3247,7 +3306,13 @@ namespace
 				// Hill tufts: towards the straw of the BarrenRock paint.
 				Tint *= FMath::Lerp(FLinearColor::White, FLinearColor(1.12f, .96f, .70f), Dry);
 				Tint *= DebugTint;
-				Out.CustomData[Variant].Append({Tint.R, Tint.G, Tint.B, .002f + .996f * Rank});
+				// Step 1 of the grass review: the roots take the terrain's own colour
+				// (with the same lush/dry patches) and the blades are lit with the
+				// ground's normal, so the grass and the ground read as one surface.
+				const FLinearColor RootGround = Ground * Patch * DebugTint;
+				const FVector Up = Normal.GetSafeNormal();
+				Out.CustomData[Variant].Append({Tint.R, Tint.G, Tint.B, .002f + .996f * Rank,
+					RootGround.R, RootGround.G, RootGround.B, float(Up.X), float(Up.Y), float(Up.Z)});
 			}
 	}
 }
@@ -3521,14 +3586,14 @@ UInstancedStaticMeshComponent* UACEOutdoorVegetationComponent::CreateInstancedPa
 	Component->SetCastShadow(false);
 	Component->bAffectDistanceFieldLighting = false;
 	Component->SetCullDistances(0, int32(ACEOutdoorTuning::FarReleaseDistance() * Block->WorldScale));
-	Component->SetNumCustomDataFloats(4);
+	Component->SetNumCustomDataFloats(InstancedCustomFloats);
 	Component->AddInstances(Transforms, false, false, false);
 	// Not registered yet: hand over the custom data in one go.
 	if (Component->PerInstanceSMCustomData.Num() == CustomData.Num())
 		Component->PerInstanceSMCustomData = MoveTemp(CustomData);
 	else
 		for (int32 Index = 0; Index < Transforms.Num(); ++Index)
-			Component->SetCustomData(Index, MakeArrayView(CustomData.GetData() + Index * 4, 4), false);
+			Component->SetCustomData(Index, MakeArrayView(CustomData.GetData() + Index * InstancedCustomFloats, InstancedCustomFloats), false);
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_RegisterInstancedPart);
 		Component->RegisterComponent();
