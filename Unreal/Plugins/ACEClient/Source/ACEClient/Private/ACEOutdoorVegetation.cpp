@@ -2209,11 +2209,15 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 				// only the lowest third takes the ground colour.
 				float Near = 1.0 - Far;
 				Result *= lerp(1.0, lerp(0.70, 1.15, smoothstep(0.0, 0.85, Height)), Near);
-				float RootShare = max(1.0 - smoothstep(0.0, lerp(0.30, 0.60, Far), Height), 0.7 * Far);
+				float RootShare = max(1.0 - smoothstep(0.0, lerp(0.30, 0.60, Far), Height), Look.x * Far);
 				Result = lerp(Result, RootColor / 0.6, RootShare);
 			}
 			return Result;
 		)");
+		auto* GrassLook = NewObject<UMaterialExpressionVectorParameter>(Material);
+		GrassLook->ParameterName = ACEOutdoorTuning::LookParameter;
+		GrassLook->DefaultValue = ACEOutdoorTuning::Look();
+		Editor->ExpressionCollection.AddExpression(GrassLook);
 		auto* InstTint = NewObject<UMaterialExpressionPerInstanceCustomData3Vector>(Material);
 		InstTint->DataIndex = 0;
 		InstTint->ConstDefaultValue = FLinearColor::White;
@@ -2258,12 +2262,12 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 		for (const auto& Pair : {TPair<FName, UMaterialExpression*>(TEXT("UV"), BladeUV), {TEXT("Paint"), Vertex},
 			{TEXT("GrainMap"), Grain}, {TEXT("DetailLevel"), DetailAmount},
 			{TEXT("Tune"), GrassTune}, {TEXT("CamDist"), FiberDistance}, {TEXT("InstTint"), InstTint},
-			{TEXT("InstHash"), RootRank}, {TEXT("RootColor"), RootColor}})
+			{TEXT("InstHash"), RootRank}, {TEXT("RootColor"), RootColor}, {TEXT("Look"), GrassLook}})
 		{
 			auto& Pin = Fibers->Inputs.AddDefaulted_GetRef();
 			Pin.InputName = Pair.Key;
 			// Vector parameters: output 5 is RGBA.
-			Pin.Input.Connect(Pair.Value == GrassTune ? 5 : 0, Pair.Value);
+			Pin.Input.Connect((Pair.Value == GrassTune || Pair.Value == GrassLook) ? 5 : 0, Pair.Value);
 		}
 		if (GrassAtlas || Package)
 		{
@@ -2329,6 +2333,10 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 		TierBlend->ParameterName = ACEOutdoorTuning::BlendParameter;
 		TierBlend->DefaultValue = ACEOutdoorTuning::Blend();
 		Editor->ExpressionCollection.AddExpression(TierBlend);
+		auto* Thinning = NewObject<UMaterialExpressionVectorParameter>(Material);
+		Thinning->ParameterName = ACEOutdoorTuning::ThinParameter;
+		Thinning->DefaultValue = ACEOutdoorTuning::Thin();
+		Editor->ExpressionCollection.AddExpression(Thinning);
 		Wind->OutputType = CMOT_Float3;
 		Wind->Code = TEXT(R"(
 			float T = Preview >= 0 ? Preview : Clock;
@@ -2386,12 +2394,20 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 			// keep cover; cells are built without the ranks that are hidden there.
 			if (InstHash > 0.0)
 			{
-				float Keep = lerp(1.0, 0.45, smoothstep(3200.0, 4400.0, CamDist));
-				Keep = lerp(Keep, 0.2, smoothstep(7200.0, 8400.0, CamDist));
+				// Thin.xy: thinning edges (cm), each faded in over the 12 m before it;
+				// Thin.zw: shares kept past them (ace.Grass.MidEdge/FarEdge/MidKeep/FarKeep).
+				float Keep = lerp(1.0, Thin.z, smoothstep(Thin.x - 1200.0, Thin.x, CamDist));
+				Keep = lerp(Keep, Thin.w, smoothstep(Thin.y - 1200.0, Thin.y, CamDist));
 				float Hide = smoothstep(Keep - 0.03, Keep + 0.03, InstHash);
-				float2 Center = LWCToFloat(ObjPos).xy;
-				float2 Here = LWCToFloat(P).xy;
-				Offset.xy += (Here - Center) * (0.6 * (rsqrt(Keep) - 1.0) - Hide);
+				float3 Center3 = LWCToFloat(ObjPos);
+				float3 Here3 = LWCToFloat(P);
+				float2 Center = Center3.xy;
+				float2 Here = Here3.xy;
+				Offset.xy += (Here - Center) * (Look.y * (rsqrt(Keep) - 1.0) - Hide);
+				// Far clumps grow (Look.z, ace.Grass.FarGrow) so their blades stay a few
+				// pixels wide instead of dissolving into the ground colour.
+				float Grow = Look.z * smoothstep(3000.0, 15000.0, CamDist);
+				Offset += (Here3 - Center3) * Grow;
 				Offset.z -= 150.0 * Hide;
 			}
 			return Offset;
@@ -2399,11 +2415,13 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 		for (const auto& Pair : {TPair<FName, UMaterialExpression*>(TEXT("P"), Position),
 			{TEXT("Clock"), Clock}, {TEXT("Preview"), Preview}, {TEXT("Flex"), Vertex}, {TEXT("Anchor"), Anchor},
 			{TEXT("Trail"), ConnectedTrail}, {TEXT("CamDist"), CamDist}, {TEXT("Tune"), GrassTune}, {TEXT("BladeUV"), BladeUV},
-			{TEXT("Blend"), TierBlend}, {TEXT("InstHash"), InstHash}, {TEXT("ObjPos"), ObjPos}})
+			{TEXT("Blend"), TierBlend}, {TEXT("InstHash"), InstHash}, {TEXT("ObjPos"), ObjPos}, {TEXT("Thin"), Thinning},
+			{TEXT("Look"), GrassLook}})
 		{
 			auto& Pin = Wind->Inputs.AddDefaulted_GetRef();
 			Pin.InputName = Pair.Key;
-			Pin.Input.Connect(Pair.Value == Vertex ? 4 : (Pair.Value == GrassTune || Pair.Value == TierBlend) ? 5 : 0, Pair.Value);
+			Pin.Input.Connect(Pair.Value == Vertex ? 4 :
+				(Pair.Value == GrassTune || Pair.Value == TierBlend || Pair.Value == Thinning || Pair.Value == GrassLook) ? 5 : 0, Pair.Value);
 		}
 		auto AddPrintPin = [&](FName Input, FName Name)
 		{
@@ -3069,8 +3087,9 @@ namespace
 	constexpr int32 InstancedCustomFloats = 10;
 	TAutoConsoleVariable<int32> CVarGrassDebugCells(TEXT("ace.Grass.DebugCells"), 0,
 		TEXT("Instanced grass pilot diagnostic: 1 tints each 24 m cell in a red/blue checkerboard and darkens alternate landblocks (then ace.Grass.Rebuild)."));
-	constexpr double InstancedLevelEdges[] = {44., 84.};
-	constexpr float InstancedLevelKeep[] = {1.f, .45f, .2f};
+	// Thinning levels (ace.Grass.MidEdge/FarEdge/MidKeep/FarKeep): full, mid, far.
+	double InstancedLevelEdge(int32 Index) { return Index == 0 ? ACEOutdoorTuning::ThinMidEdge() : ACEOutdoorTuning::ThinFarEdge(); }
+	float InstancedLevelKeep(int32 Level) { return Level == 0 ? 1.f : Level == 1 ? ACEOutdoorTuning::ThinMidKeep() : ACEOutdoorTuning::ThinFarKeep(); }
 	int32 InstancedBuildsInFlight = 0;
 	constexpr int32 InstancedBuildSlots = 4;
 	const FLinearColor ClumpGround(.20f, .25f, .10f);
@@ -3227,7 +3246,7 @@ namespace
 		const FVector4f BarrenLayers(IsBarren(0), IsBarren(1), IsBarren(2), IsBarren(3));
 		if (GrassLayers.X + GrassLayers.Y + GrassLayers.Z + GrassLayers.W + BarrenLayers.X + BarrenLayers.Y +
 			BarrenLayers.Z + BarrenLayers.W <= 0.f) return;
-		const float Keep = InstancedLevelKeep[Level];
+		const float Keep = InstancedLevelKeep(Level);
 		const double WorldX = double(Land.LandblockId >> 24) * BlockSize + CellX * CellSize;
 		const double WorldY = double((Land.LandblockId >> 16) & 255u) * BlockSize + CellY * CellSize;
 		FRandomStream Random(int32(Land.LandblockId ^ uint32((CellX * CellDim + CellY + 1) * 0x2C1B3C6Du)));
@@ -3256,8 +3275,13 @@ namespace
 				if (Rank >= Keep) continue;
 				const double Px = WorldX + U * CellSize, Py = WorldY + V * CellSize;
 				const FVector4f Coverage = GroundTile.SampleWeights(U, V);
-				const float Weight = Coverage.X * GrassLayers.X + Coverage.Y * GrassLayers.Y + Coverage.Z * GrassLayers.Z + Coverage.W * GrassLayers.W;
-				const float Barren = Coverage.X * BarrenLayers.X + Coverage.Y * BarrenLayers.Y + Coverage.Z * BarrenLayers.Z + Coverage.W * BarrenLayers.W;
+				// Roads take coverage from every layer over a wide soft ramp (see
+				// BladeCover in OutdoorGroundSurfaces.ush): measure grass against the
+				// non-road ground and stop only at the visible ribbon.
+				const float NotRoad = FMath::Clamp(Coverage.X + Coverage.Y + Coverage.Z + Coverage.W, 0.f, 1.f);
+				const float RoadScale = (1.f - FMath::SmoothStep(.30f, .55f, 1.f - NotRoad)) / FMath::Max(NotRoad, .05f);
+				const float Weight = RoadScale * (Coverage.X * GrassLayers.X + Coverage.Y * GrassLayers.Y + Coverage.Z * GrassLayers.Z + Coverage.W * GrassLayers.W);
+				const float Barren = RoadScale * (Coverage.X * BarrenLayers.X + Coverage.Y * BarrenLayers.Y + Coverage.Z * BarrenLayers.Z + Coverage.W * BarrenLayers.W);
 				const FLinearColor Ground = GroundTile.SampleColor(U, V);
 				const float Greenness = (Ground.G - Ground.R) / (.03f + Ground.G + Ground.R);
 				const float GrassPaint = FMath::SmoothStep(-.08f, .15f, Greenness);
@@ -3270,7 +3294,7 @@ namespace
 				// BarrenRock hills: dry tufts at about half the meadow's density, patchy with
 				// the growth field. (Its paint is a uniform straw, greenness ~ -0.13, so
 				// paint can't steer it.)
-				const float BarrenFill = .50f * FMath::SmoothStep(.05f, .9f, Barren) *
+				const float BarrenFill = ACEOutdoorTuning::HillFill() * FMath::SmoothStep(.05f, .9f, Barren) *
 					FMath::Lerp(.55f, 1.f, FMath::SmoothStep(.25f, .80f, Growth));
 				const float Fill = FMath::Max(GrassFill, BarrenFill);
 				const bool bBarrenSpot = Barren > .5f && Weight < .1f;
@@ -3280,7 +3304,7 @@ namespace
 				if (FillRoll >= FMath::Max(Fill, .92f * FMath::SmoothStep(.54f, .89f, Weight))) continue;
 				if (bBarrenSpot) ++Debug.Fill;
 				// Share of this clump that is a hill tuft (shorter, drier).
-				const float Dry = GrassFill >= BarrenFill ? 0.f : FMath::Clamp(1.f - GrassFill / FMath::Max(BarrenFill, 1e-4f), 0.f, 1.f);
+				const float Dry = ACEOutdoorTuning::HillDry() * (GrassFill >= BarrenFill ? 0.f : FMath::Clamp(1.f - GrassFill / FMath::Max(BarrenFill, 1e-4f), 0.f, 1.f));
 				const float LocalX = CellX * CellSize + U * CellSize, LocalY = CellY * CellSize + V * CellSize;
 				float Elevation = 0.f;
 				FVector Normal;
@@ -3291,7 +3315,9 @@ namespace
 				if (bBarrenSpot) ++Debug.Slope;
 				const float Stand = FMath::SmoothStep(-.20f, .38f, FMath::PerlinNoise2D(Location * .19 + FVector2D(19., -8.)) +
 					.31f * FMath::PerlinNoise2D(Location * .71));
-				const int32 Variant = (Dry < .5f && Pick < Stand * .78f ? 2 : 0) + (FMath::Frac(Pick * 13.7f) < .5f ? 1 : 0);
+				// Far cells (level 2) use one short and one tall variant: the pairs look alike
+				// at that range, and half the parts halves the components the 400 m ring adds.
+				const int32 Variant = (Dry < .5f && Pick < Stand * .78f ? 2 : 0) + (Level < 2 && FMath::Frac(Pick * 13.7f) < .5f ? 1 : 0);
 				const FQuat Tilt = FQuat::FindBetweenNormals(FVector::UpVector, FMath::Lerp(FVector::UpVector, Normal, .7).GetSafeNormal());
 				const FVector Root(-LocalX * Scale, LocalY * Scale, (Elevation - .01f) * Scale);
 				const float Scaled = Size * FMath::Lerp(.86f, 1.10f, FMath::Clamp(Growth, 0.f, 1.f)) * FMath::Lerp(1.f, .80f, Dry);
@@ -3516,8 +3542,8 @@ void UACEOutdoorVegetationComponent::UpdateInstancedGrass(const FVector& ViewerW
 			}
 			// Hysteresis of 4 m on the thinning levels.
 			const int32 Current = Cell ? Cell->Level : -1;
-			int32 Level = Distance < InstancedLevelEdges[0] ? 0 : Distance < InstancedLevelEdges[1] ? 1 : 2;
-			if (Current >= 0 && Level > Current && Distance < InstancedLevelEdges[Current] + 4.) Level = Current;
+			int32 Level = Distance < InstancedLevelEdge(0) ? 0 : Distance < InstancedLevelEdge(1) ? 1 : 2;
+			if (Current >= 0 && Current < 2 && Level > Current && Distance < InstancedLevelEdge(Current) + 4.) Level = Current;
 			if (Cell && (Cell->Level == Level || Cell->Building >= 0)) continue;
 			Wanted.Add({Key, Level, Distance});
 		}

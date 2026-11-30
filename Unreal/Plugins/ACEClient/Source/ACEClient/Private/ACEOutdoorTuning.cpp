@@ -9,11 +9,13 @@ const FName ACEOutdoorTuning::MeadowParameter(TEXT("ACEMeadowTune"));
 const FName ACEOutdoorTuning::GrassParameter(TEXT("ACEGrassTune"));
 const FName ACEOutdoorTuning::LeafParameter(TEXT("ACELeafTune"));
 const FName ACEOutdoorTuning::BlendParameter(TEXT("ACEGrassBlend"));
+const FName ACEOutdoorTuning::ThinParameter(TEXT("ACEGrassThin"));
+const FName ACEOutdoorTuning::LookParameter(TEXT("ACEGrassLook"));
 
 namespace ACEOutdoorTuningValues
 {
 	// Terrain past the blades.
-	float HillTint = .60f;
+	float HillTint = .72f;
 	float HillCover = .90f;
 	float TurfShade = .22f;
 	float Patches = 1.f;
@@ -27,14 +29,25 @@ namespace ACEOutdoorTuningValues
 	// Streaming and density.
 	float DetailDistance = 30.f;
 	float DetailRelease = 40.f;
-	float FarDistance = 200.f;
-	float FarRelease = 216.f;
+	float FarDistance = 400.f;
+	float FarRelease = 420.f;
 	float BlendBand = 10.f;
 	int32 FarDensity = 42;
 	int32 NearBlades = 16;
 	int32 FarBlades = 5;
 	// Pilot: grass as instanced clumps (one look at every distance) instead of per-cell meshes.
-	int32 Instanced = 0;
+	int32 Instanced = 1;
+	// Pilot thinning: share of clumps kept past each edge (AC metres).
+	float MidEdge = 44.f;
+	float FarEdge = 84.f;
+	float MidKeep = .45f;
+	float FarKeep = .2f;
+	// Pilot far look: how far clumps lean to the ground colour, and how much survivors widen.
+	float FarGround = .3f;
+	float FarWiden = .6f;
+	float FarGrow = 2.f;
+	float HillFill = .9f;
+	float HillDry = .4f;
 
 	void ApplyEverywhere()
 	{
@@ -44,18 +57,25 @@ namespace ACEOutdoorTuningValues
 
 	FAutoConsoleVariableSink ColourSink(FConsoleCommandDelegate::CreateLambda([]
 	{
-		static FLinearColor Last[4] = {FLinearColor(-1, -1, -1, -1), FLinearColor(-1, -1, -1, -1), FLinearColor(-1, -1, -1, -1), FLinearColor(-1, -1, -1, -1)};
-		const FLinearColor Now[4] = {ACEOutdoorTuning::Meadow(), ACEOutdoorTuning::Grass(), ACEOutdoorTuning::Leaves(), ACEOutdoorTuning::Blend()};
-		if (Now[0] == Last[0] && Now[1] == Last[1] && Now[2] == Last[2] && Now[3] == Last[3]) return;
-		const bool bFirst = Last[0].R < 0.f;
-		for (int32 Index = 0; Index < 4; ++Index) Last[Index] = Now[Index];
-		if (!bFirst) ApplyEverywhere();
+		constexpr int32 Count = 6;
+		static FLinearColor Last[Count];
+		static bool bFirst = true;
+		const FLinearColor Now[Count] = {ACEOutdoorTuning::Meadow(), ACEOutdoorTuning::Grass(), ACEOutdoorTuning::Leaves(),
+			ACEOutdoorTuning::Blend(), ACEOutdoorTuning::Thin(), ACEOutdoorTuning::Look()};
+		bool bSame = !bFirst;
+		for (int32 Index = 0; Index < Count; ++Index) bSame &= Now[Index] == Last[Index];
+		if (bSame) return;
+		const bool bWasFirst = bFirst;
+		bFirst = false;
+		for (int32 Index = 0; Index < Count; ++Index) Last[Index] = Now[Index];
+		if (bWasFirst) return;
+		ApplyEverywhere();
 	}));
 
 #define ACE_TUNE(Name, Variable, Help) \
 	FAutoConsoleVariableRef CVar##Variable(TEXT(Name), Variable, TEXT(Help), ECVF_Default)
 
-	ACE_TUNE("ace.Meadow.HillTint", HillTint, "Brightness of the meadow colour on hills past the blades (default .60).");
+	ACE_TUNE("ace.Meadow.HillTint", HillTint, "Brightness of the meadow colour on hills past the blades (default .72).");
 	ACE_TUNE("ace.Meadow.HillCover", HillCover, "How fully grass terrain takes the meadow colour, 0-1 (default .90).");
 	ACE_TUNE("ace.Meadow.TurfShade", TurfShade, "How much darker the ground is under the far blades, 0-1 (default .22).");
 	ACE_TUNE("ace.Meadow.Patches", Patches, "Strength of the lush and dry colour patches, 0-2 (default 1).");
@@ -66,12 +86,21 @@ namespace ACEOutdoorTuningValues
 	ACE_TUNE("ace.Trees.LeafSaturation", LeafSaturation, "Broadleaf leaf saturation, 0 grey to 2 vivid (default 1).");
 	ACE_TUNE("ace.Grass.DetailDistance", DetailDistance, "Metres within which grass is fully detailed (default 30).");
 	ACE_TUNE("ace.Grass.DetailRelease", DetailRelease, "Metres beyond which detailed grass drops back (default 40).");
-	ACE_TUNE("ace.Grass.FarDistance", FarDistance, "Metres to which grass blades are drawn (default 200).");
-	ACE_TUNE("ace.Grass.FarRelease", FarRelease, "Metres beyond which grass blades are removed (default 216).");
+	ACE_TUNE("ace.Grass.FarDistance", FarDistance, "Metres to which grass blades are drawn (default 400).");
+	ACE_TUNE("ace.Grass.FarRelease", FarRelease, "Metres beyond which grass blades are removed (default 420).");
 	ACE_TUNE("ace.Grass.BlendBand", BlendBand, "Metres over which detailed grass hands over to far grass, ending 1 m inside DetailDistance (default 10).");
 	ACE_TUNE("ace.Grass.FarDensity", FarDensity, "Far grass clumps per cell side, 16-90 (default 42; ace.Grass.Rebuild to see).");
 	ACE_TUNE("ace.Grass.NearBlades", NearBlades, "Blades per near clump, 4-32 (default 16; ace.Grass.Rebuild to see).");
 	ACE_TUNE("ace.Grass.Instanced", Instanced, "1 draws grass as instanced clumps at every distance (pilot; ace.Grass.Rebuild to apply).");
+	ACE_TUNE("ace.Grass.MidEdge", MidEdge, "Pilot: metres past which only MidKeep of the clumps are drawn (default 44; ace.Grass.Rebuild to apply).");
+	ACE_TUNE("ace.Grass.FarEdge", FarEdge, "Pilot: metres past which only FarKeep of the clumps are drawn (default 84; ace.Grass.Rebuild to apply).");
+	ACE_TUNE("ace.Grass.MidKeep", MidKeep, "Pilot: share of clumps kept past MidEdge, .05-1 (default .45; ace.Grass.Rebuild to apply).");
+	ACE_TUNE("ace.Grass.FarKeep", FarKeep, "Pilot: share of clumps kept past FarEdge, .05-1 (default .2; ace.Grass.Rebuild to apply).");
+	ACE_TUNE("ace.Grass.FarGround", FarGround, "Pilot: how far distant clumps take the ground colour, 0-1 (default .3).");
+	ACE_TUNE("ace.Grass.FarWiden", FarWiden, "Pilot: how much thinned clumps widen to keep cover, 0-2 (default .6).");
+	ACE_TUNE("ace.Grass.FarGrow", FarGrow, "Pilot: extra clump size far away (0 none, 1 = twice the size by 150 m; default 2).");
+	ACE_TUNE("ace.Grass.HillFill", HillFill, "Pilot: clump density on grassy BarrenRock hills, 0-1 (default .9; ace.Grass.Rebuild to apply).");
+	ACE_TUNE("ace.Grass.HillDry", HillDry, "Pilot: how dry and short hill clumps are, 0-1 (default .4; ace.Grass.Rebuild to apply).");
 	ACE_TUNE("ace.Grass.FarBlades", FarBlades, "Blades per far clump, 1-12 (default 5; ace.Grass.Rebuild to see).");
 #undef ACE_TUNE
 
@@ -91,7 +120,9 @@ namespace ACEOutdoorTuningValues
 				TEXT("ace.Meadow.Patches"), TEXT("ace.Grass.Brightness"), TEXT("ace.Grass.Saturation"), TEXT("ace.Grass.FarTips"),
 				TEXT("ace.Trees.LeafBrightness"), TEXT("ace.Trees.LeafSaturation"), TEXT("ace.Grass.DetailDistance"),
 				TEXT("ace.Grass.DetailRelease"), TEXT("ace.Grass.FarDistance"), TEXT("ace.Grass.FarRelease"), TEXT("ace.Grass.BlendBand"),
-				TEXT("ace.Grass.FarDensity"), TEXT("ace.Grass.NearBlades"), TEXT("ace.Grass.FarBlades"), TEXT("ace.Grass.Instanced")})
+				TEXT("ace.Grass.FarDensity"), TEXT("ace.Grass.NearBlades"), TEXT("ace.Grass.FarBlades"), TEXT("ace.Grass.Instanced"),
+				TEXT("ace.Grass.MidEdge"), TEXT("ace.Grass.FarEdge"), TEXT("ace.Grass.MidKeep"), TEXT("ace.Grass.FarKeep"),
+				TEXT("ace.Grass.FarGround"), TEXT("ace.Grass.FarWiden"), TEXT("ace.Grass.FarGrow"), TEXT("ace.Grass.HillFill"), TEXT("ace.Grass.HillDry")})
 				if (IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(Name))
 					UE_LOG(LogTemp, Display, TEXT("%s %s"), Name, *Variable->GetString());
 		}));
@@ -119,6 +150,16 @@ FLinearColor ACEOutdoorTuning::Blend()
 	return FLinearColor(Edge * 100.f, Band * 100.f, 0.f, 0.f);
 }
 
+FLinearColor ACEOutdoorTuning::Thin()
+{
+	return FLinearColor(ThinMidEdge() * 100.f, ThinFarEdge() * 100.f, ThinMidKeep(), ThinFarKeep());
+}
+
+FLinearColor ACEOutdoorTuning::Look()
+{
+	return FLinearColor(FMath::Clamp(ACEOutdoorTuningValues::FarGround, 0.f, 1.f), FMath::Clamp(ACEOutdoorTuningValues::FarWiden, 0.f, 2.f), FMath::Clamp(ACEOutdoorTuningValues::FarGrow, 0.f, 3.f), 0.f);
+}
+
 FLinearColor ACEOutdoorTuning::Leaves()
 {
 	return FLinearColor(FMath::Max(ACEOutdoorTuningValues::LeafBrightness, 0.f), FMath::Clamp(ACEOutdoorTuningValues::LeafSaturation, 0.f, 2.f), 0.f, 0.f);
@@ -136,6 +177,10 @@ void ACEOutdoorTuning::Apply(UMaterialInstanceDynamic* Material)
 		Material->SetVectorParameterValue(LeafParameter, Leaves());
 	if (Material->GetVectorParameterValue(FHashedMaterialParameterInfo(BlendParameter), Ignored))
 		Material->SetVectorParameterValue(BlendParameter, Blend());
+	if (Material->GetVectorParameterValue(FHashedMaterialParameterInfo(ThinParameter), Ignored))
+		Material->SetVectorParameterValue(ThinParameter, Thin());
+	if (Material->GetVectorParameterValue(FHashedMaterialParameterInfo(LookParameter), Ignored))
+		Material->SetVectorParameterValue(LookParameter, Look());
 }
 
 float ACEOutdoorTuning::DetailDistance() { return FMath::Max(ACEOutdoorTuningValues::DetailDistance, 0.f); }
@@ -150,3 +195,12 @@ bool ACEOutdoorTuning::InstancedGrass()
 	static const bool bCommandLine = FParse::Param(FCommandLine::Get(), TEXT("ACEInstancedGrass"));
 	return bCommandLine || ACEOutdoorTuningValues::Instanced != 0;
 }
+
+// The material fades each level in over the 12 m before its edge, so edges stay
+// at least that far apart, and keeps never rise with distance.
+float ACEOutdoorTuning::HillFill() { return FMath::Clamp(ACEOutdoorTuningValues::HillFill, 0.f, 1.f); }
+float ACEOutdoorTuning::HillDry() { return FMath::Clamp(ACEOutdoorTuningValues::HillDry, 0.f, 1.f); }
+float ACEOutdoorTuning::ThinMidEdge() { return FMath::Clamp(ACEOutdoorTuningValues::MidEdge, 14.f, 400.f); }
+float ACEOutdoorTuning::ThinFarEdge() { return FMath::Clamp(ACEOutdoorTuningValues::FarEdge, ThinMidEdge() + 12.f, 412.f); }
+float ACEOutdoorTuning::ThinMidKeep() { return FMath::Clamp(ACEOutdoorTuningValues::MidKeep, .05f, 1.f); }
+float ACEOutdoorTuning::ThinFarKeep() { return FMath::Clamp(ACEOutdoorTuningValues::FarKeep, .05f, ThinMidKeep()); }

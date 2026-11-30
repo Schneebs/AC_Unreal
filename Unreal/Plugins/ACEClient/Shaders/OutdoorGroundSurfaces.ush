@@ -203,6 +203,11 @@ FACEOutdoorGroundBlend ACEOutdoorGroundBlend(float4 Weights, float4 Types)
 		if (IDs[Channel] == 0x06 || IDs[Channel] == 0x19)
 			Blend.DarkStone += Weight;
 	}
+	// A road's alpha ramp is wide and soft, and it removes coverage from every
+	// layer, so grass beside the visible ribbon read as partial cover and the
+	// meadow stopped a few metres short of the road on both sides. Count grass
+	// against the ground that isn't road, and fade it only at the ribbon itself.
+	Blend.BladeCover *= (1.0 - smoothstep(.30, .55, Road)) / max(1.0 - Road, .05);
 	return Blend;
 }
 
@@ -320,9 +325,12 @@ float3 ACEOutdoorMeadowCanopyColor(float3 Stock, float2 P, float3 Normal, float3
 	Streaks += 1.15 * (ACEMeadowStrokes.x - .35) * ACEOutdoorGroundVisibility(Footprint, 8.0, 24.0)
 		+ .80 * (ACEMeadowStrokes.y - .35) * ACEOutdoorGroundVisibility(Footprint, 22.0, 70.0);
 	Streaks = clamp(Streaks, -.50, .45);
-	// Under the streamed blades (to about 140 m) the ground is the shaded base
-	// of the turf, darker than the blade tips; it eases back toward the horizon.
-	float UnderBlades = smoothstep(.8, 3.0, Footprint) * (1.0 - smoothstep(14.0, 40.0, Footprint));
+	// Under the blades the ground is the shaded base of the turf, darker than the
+	// blade tips. Clumps reach about 200 m, where a flat-ground pixel covers some
+	// 15 m (footprint grows with distance squared at grazing angles), so the shade
+	// holds until then; easing out at 40 cm left the ground past 35 m lighter than
+	// the grass on it.
+	float UnderBlades = smoothstep(.8, 3.0, Footprint) * (1.0 - smoothstep(600.0, 2400.0, Footprint));
 	Meadow *= (1.0 + Streaks) * (1.0 - ACEMeadowTune.z * UnderBlades);
 	// Grass seen edge-on on hill crests looks soft and lighter.
 	[branch] if (dot(View, View) > .5)

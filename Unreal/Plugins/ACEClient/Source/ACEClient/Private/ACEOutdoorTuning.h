@@ -18,11 +18,15 @@ namespace ACEOutdoorTuning
 	extern const FName GrassParameter;  // blades: brightness, saturation, far-tip lift, far edge (cm)
 	extern const FName LeafParameter;   // broadleaf leaves: brightness, saturation
 	extern const FName BlendParameter;  // grass tiers: handover edge (cm), band width (cm)
+	extern const FName ThinParameter;   // instanced pilot thinning: mid edge (cm), far edge (cm), mid keep, far keep
+	extern const FName LookParameter;   // instanced pilot far look: ground colour share, widening
 
 	FLinearColor Meadow();
 	FLinearColor Grass();
 	FLinearColor Leaves();
 	FLinearColor Blend();
+	FLinearColor Thin();
+	FLinearColor Look();
 
 	/** Sets the tuning parameters on a material instance (unused ones are ignored). */
 	void Apply(UMaterialInstanceDynamic* Material);
@@ -37,4 +41,11 @@ namespace ACEOutdoorTuning
 	int32 FarBlades();
 	/** Pilot: grass drawn as instanced clumps (-ACEInstancedGrass or ace.Grass.Instanced 1). */
 	bool InstancedGrass();
+	/** Pilot thinning: clumps kept past the mid and far edges (AC metres, share 0-1). */
+	float HillFill();
+	float HillDry();
+	float ThinMidEdge();
+	float ThinFarEdge();
+	float ThinMidKeep();
+	float ThinFarKeep();
 }
