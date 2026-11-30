@@ -2205,7 +2205,11 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 			{
 				float Height = saturate(Local.y);
 				float Far = smoothstep(2500.0, 8000.0, CamDist);
-				float RootShare = max(1.0 - smoothstep(0.0, 0.6, Height), 0.7 * Far);
+				// Up close each blade keeps its own shading (darker base, brighter tip) and
+				// only the lowest third takes the ground colour.
+				float Near = 1.0 - Far;
+				Result *= lerp(1.0, lerp(0.70, 1.15, smoothstep(0.0, 0.85, Height)), Near);
+				float RootShare = max(1.0 - smoothstep(0.0, lerp(0.30, 0.60, Far), Height), 0.7 * Far);
 				Result = lerp(Result, RootColor / 0.6, RootShare);
 			}
 			return Result;
@@ -2232,7 +2236,8 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 		LitNormal->OutputType = CMOT_Float3;
 		LitNormal->Code = TEXT(R"(
 			if (InstHash <= 0.0) return N;
-			float Share = lerp(0.6, 0.9, smoothstep(1500.0, 6000.0, CamDist));
+			// Below about 0.45 the seed heads facing away from the sun go almost black.
+			float Share = lerp(0.45, 0.9, smoothstep(800.0, 5000.0, CamDist));
 			return normalize(lerp(N, normalize(Up), Share));
 		)");
 		// Per-cell meshes keep the old diffuse fill; instanced clumps get a little,
