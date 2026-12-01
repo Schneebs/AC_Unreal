@@ -338,7 +338,21 @@ public:
   FVector Eye=Interior ? Center+Forward*100+FVector(0,0,170)
    : bChase ? Center-Forward*420+FVector(0,0,330) : Center-Forward*900+FVector(0,0,600);
   const FVector LookAt=bChase ? Center+Forward*1600+FVector(0,0,-40) : Center+Forward*800+FVector(0,0,100);
-  if(!Interior)
+  // -ACEPerfViewHeight=<m> [-ACEPerfViewPitch=<deg down, default 60>]: the view scene
+  // looks at the player from this height above the ground (overhead look checks).
+  double ViewHeight=0,ViewPitch=60;FVector OverheadFocus=LookAt;
+  const bool bOverhead=bChase && FParse::Value(FCommandLine::Get(),TEXT("ACEPerfViewHeight="),ViewHeight) && ViewHeight>0;
+  if(bOverhead)
+  {
+   FParse::Value(FCommandLine::Get(),TEXT("ACEPerfViewPitch="),ViewPitch);
+   const double Pitch=FMath::DegreesToRadians(FMath::Clamp(ViewPitch,10.,89.5));
+   float GroundZ=Center.Z;Dat->SampleOutdoorGroundZ(Center.X,Center.Y,100,GroundZ);
+   const FVector Focus(Center.X,Center.Y,GroundZ);
+   const double H=ViewHeight*100.;
+   Eye=Focus-Forward*(H/FMath::Tan(Pitch))+FVector(0,0,H);
+   OverheadFocus=Focus;
+  }
+  if(!Interior && !bOverhead)
   {
    // Caul is steep enough that a fixed backward offset can put the camera
    // inside a hillside. Clear the sampled ground along the viewing segment.
@@ -352,7 +366,7 @@ public:
   Run->CameraOrigin=Eye;
   Run->MoveDirection=Forward.GetSafeNormal2D();
   Run->Camera->SetActorRotation(Interior ? Forward.Rotation()
-   : (LookAt-Eye).Rotation());
+   : ((bOverhead?OverheadFocus:LookAt)-Eye).Rotation());
   Run->Camera->GetCameraComponent()->SetFieldOfView(90);
   Run->Camera->GetCameraComponent()->bConstrainAspectRatio=false;
   PC->SetViewTarget(Run->Camera.Get());
