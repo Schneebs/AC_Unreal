@@ -3170,7 +3170,7 @@ namespace
 	double InstancedLevelEdge(int32 Index) { return Index == 0 ? ACEOutdoorTuning::ThinMidEdge() : ACEOutdoorTuning::ThinFarEdge(); }
 	float InstancedLevelKeep(int32 Level) { return Level == 0 ? 1.f : Level == 1 ? ACEOutdoorTuning::ThinMidKeep() : ACEOutdoorTuning::ThinFarKeep(); }
 	int32 InstancedBuildsInFlight = 0;
-	constexpr int32 InstancedBuildSlots = 4;
+	constexpr int32 InstancedBuildSlots = 6;
 	const FLinearColor ClumpGround(.20f, .25f, .10f);
 
 	// Static meshes store vertex colour sRGB-encoded and the material reads it raw.
@@ -3616,6 +3616,13 @@ void UACEOutdoorVegetationComponent::UpdateInstancedGrass(const FVector& ViewerW
 		double Distance;
 	};
 	TArray<FWant, TInlineAllocator<64>> Wanted;
+	// Pick each cell's level from the nearer of the viewer and where it is heading,
+	// less a margin, so the denser level is built before the viewer gets there (a
+	// jump or run otherwise landed on cells still filling in). The material thins
+	// clumps by distance, so a denser level built early looks the same until needed.
+	constexpr double LevelLeadMargin = 10.;
+	const FVector LevelLead = (GrassViewMotion.Velocity * LookAheadSeconds).GetClampedToMaxSize2D(LookAheadMaxMeters);
+	const FVector LevelAhead = ViewInBlock(*Block, ViewerWorld + LevelLead * Block->WorldScale);
 	for (int32 X = 0; X < CellDim; ++X)
 		for (int32 Y = 0; Y < CellDim; ++Y)
 		{
@@ -3631,12 +3638,13 @@ void UACEOutdoorVegetationComponent::UpdateInstancedGrass(const FVector& ViewerW
 				}
 				continue;
 			}
-			// Hysteresis of 4 m on the thinning levels.
+			// Hysteresis of 6 m on the thinning levels.
+			const double Lead = FMath::Min(Distance, FMath::Sqrt(BoundsDistanceSquared(LevelAhead, X, Y, CellSize))) - LevelLeadMargin;
 			const int32 Current = Cell ? Cell->Level : -1;
-			int32 Level = Distance < InstancedLevelEdge(0) ? 0 : Distance < InstancedLevelEdge(1) ? 1 : 2;
-			if (Current >= 0 && Current < 2 && Level > Current && Distance < InstancedLevelEdge(Current) + 4.) Level = Current;
+			int32 Level = Lead < InstancedLevelEdge(0) ? 0 : Lead < InstancedLevelEdge(1) ? 1 : 2;
+			if (Current >= 0 && Current < 2 && Level > Current && Lead < InstancedLevelEdge(Current) + 6.) Level = Current;
 			if (Cell && (Cell->Level == Level || Cell->Building >= 0)) continue;
-			Wanted.Add({Key, Level, Distance});
+			Wanted.Add({Key, Level, Lead});
 		}
 	if (Wanted.IsEmpty() || InstancedBuildsInFlight >= InstancedBuildSlots) return;
 	Wanted.Sort([](const FWant& A, const FWant& B) { return A.Distance < B.Distance; });

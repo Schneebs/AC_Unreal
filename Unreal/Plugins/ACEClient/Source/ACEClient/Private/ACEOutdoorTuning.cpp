@@ -16,8 +16,8 @@ namespace ACEOutdoorTuningValues
 {
 	// Terrain past the blades.
 	float HillTint = .72f;
-	float HillCover = .90f;
-	float TurfShade = .22f;
+	float HillCover = .35f;
+	float TurfShade = 0.f;
 	float Patches = 1.f;
 	// Blades.
 	float GrassBrightness = 1.f;
@@ -78,8 +78,8 @@ namespace ACEOutdoorTuningValues
 	FAutoConsoleVariableRef CVar##Variable(TEXT(Name), Variable, TEXT(Help), ECVF_Default)
 
 	ACE_TUNE("ace.Meadow.HillTint", HillTint, "Brightness of the meadow colour on hills past the blades (default .72).");
-	ACE_TUNE("ace.Meadow.HillCover", HillCover, "How fully grass terrain takes the meadow colour, 0-1 (default .90).");
-	ACE_TUNE("ace.Meadow.TurfShade", TurfShade, "How much darker the ground is under the far blades, 0-1 (default .22).");
+	ACE_TUNE("ace.Meadow.HillCover", HillCover, "How fully grass terrain takes the meadow colour, 0-1 (default .35).");
+	ACE_TUNE("ace.Meadow.TurfShade", TurfShade, "How much darker the ground is under the far blades, 0-1 (default 0).");
 	ACE_TUNE("ace.Meadow.Patches", Patches, "Strength of the lush and dry colour patches, 0-2 (default 1).");
 	ACE_TUNE("ace.Grass.Brightness", GrassBrightness, "Grass blade brightness multiplier (default 1).");
 	ACE_TUNE("ace.Grass.Saturation", GrassSaturation, "Grass blade saturation, 0 grey to 2 vivid (default 1).");
