@@ -2127,6 +2127,8 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 	}
 	Material->SetShadingModel(bMeadow ? MSM_TwoSidedFoliage : MSM_DefaultLit);
 	Material->TwoSided = true;
+	// Cross-fade clump LODs instead of swapping whole cells in one frame.
+	Material->DitheredLODTransition = true;
 	Material->bTangentSpaceNormal = false;
 	auto* Editor = Material->GetEditorOnlyData();
 	auto* Vertex = NewObject<UMaterialExpressionVertexColor>(Material);
@@ -2396,8 +2398,12 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 			{
 				// Thin.xy: thinning edges (cm), each faded in over the 12 m before it;
 				// Thin.zw: shares kept past them (ace.Grass.MidEdge/FarEdge/MidKeep/FarKeep).
-				float Keep = lerp(1.0, Thin.z, smoothstep(Thin.x - 1200.0, Thin.x, CamDist));
-				Keep = lerp(Keep, Thin.w, smoothstep(Thin.y - 1200.0, Thin.y, CamDist));
+				// Thinning and growth go by the clump's ground distance from the camera,
+				// not the 3D distance: a jump or a raised camera must not sink, resurface
+				// or resize clumps (whole bands of them changed at once).
+				float FlatDist = length(LWCToFloat(ObjPos).xy - LWCToFloat(CamPos).xy);
+				float Keep = lerp(1.0, Thin.z, smoothstep(Thin.x - 1200.0, Thin.x, FlatDist));
+				Keep = lerp(Keep, Thin.w, smoothstep(Thin.y - 1200.0, Thin.y, FlatDist));
 				float Hide = smoothstep(Keep - 0.03, Keep + 0.03, InstHash);
 				float3 Center3 = LWCToFloat(ObjPos);
 				float3 Here3 = LWCToFloat(P);
@@ -2406,7 +2412,7 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 				Offset.xy += (Here - Center) * (Look.y * (rsqrt(Keep) - 1.0) - Hide);
 				// Far clumps grow (Look.z, ace.Grass.FarGrow) so their blades stay a few
 				// pixels wide instead of dissolving into the ground colour.
-				float Grow = Look.z * smoothstep(3000.0, 15000.0, CamDist);
+				float Grow = Look.z * smoothstep(3000.0, 15000.0, FlatDist);
 				Offset += (Here3 - Center3) * Grow;
 				Offset.z -= 150.0 * Hide;
 			}
@@ -2416,7 +2422,7 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 			{TEXT("Clock"), Clock}, {TEXT("Preview"), Preview}, {TEXT("Flex"), Vertex}, {TEXT("Anchor"), Anchor},
 			{TEXT("Trail"), ConnectedTrail}, {TEXT("CamDist"), CamDist}, {TEXT("Tune"), GrassTune}, {TEXT("BladeUV"), BladeUV},
 			{TEXT("Blend"), TierBlend}, {TEXT("InstHash"), InstHash}, {TEXT("ObjPos"), ObjPos}, {TEXT("Thin"), Thinning},
-			{TEXT("Look"), GrassLook}})
+			{TEXT("Look"), GrassLook}, {TEXT("CamPos"), Camera}})
 		{
 			auto& Pin = Wind->Inputs.AddDefaulted_GetRef();
 			Pin.InputName = Pair.Key;
@@ -3617,6 +3623,9 @@ UInstancedStaticMeshComponent* UACEOutdoorVegetationComponent::CreateInstancedPa
 	Component->SetCastShadow(false);
 	Component->bAffectDistanceFieldLighting = false;
 	Component->SetCullDistances(0, int32(ACEOutdoorTuning::FarReleaseDistance() * Block->WorldScale));
+	// Skip occlusion culling: a fast camera move (a jump) left last frame's depth
+	// hiding clumps that had just come into view, so they blinked in a frame late.
+	Component->bTreatAsBackgroundForOcclusion = true;
 	Component->SetNumCustomDataFloats(InstancedCustomFloats);
 	Component->AddInstances(Transforms, false, false, false);
 	// Not registered yet: hand over the custom data in one go.
