@@ -2084,13 +2084,66 @@ UTexture2D* MakeMeadowSurfaceTexture()
 }
 #endif
 
+UTexture2D* MakeAtlasTexture(const ACELegionsSky::FGrass& Grass);
+
 UTexture2D* GetLegionsGrassAtlas()
 {
 	static TWeakObjectPtr<UTexture2D> Cached;
 	if (auto* Atlas = Cached.Get()) return Atlas;
 	const auto* Grass = LegionsGrass();
 	if (!Grass) return nullptr;
-	const auto& Image = Grass->Atlas;
+	UTexture2D* Atlas = MakeAtlasTexture(*Grass);
+	Cached = Atlas;
+	return Atlas;
+}
+
+// The AC2 grass atlas for the instanced clump blades (ace.Grass.AC2Tex), loaded
+// without turning on the AC2 turf meshes: the active AC2 folder, else the saved
+// one, else the project's A1A3GrassSources copy.
+const ACELegionsSky::FGrass* AC2BladeGrass()
+{
+	static const auto Grass = []() -> TOptional<ACELegionsSky::FGrass>
+	{
+		if (const auto* Active = LegionsGrass()) return TOptional<ACELegionsSky::FGrass>(*Active);
+		for (const FString& Directory : {ACERuntimeOptions::SavedLegionsDirectory(),
+			FPaths::ProjectSavedDir() / TEXT("Automation/A1A3GrassSources")})
+		{
+			ACELegionsSky::FGrass Import;
+			if (!Directory.IsEmpty() && ACELegionsSky::ReadGrass(Directory, Import))
+			{
+				UE_LOG(LogTemp, Display, TEXT("AC2 blade atlas %dx%d from %s"), Import.Atlas.Width, Import.Atlas.Height, *Directory);
+				return TOptional<ACELegionsSky::FGrass>(MoveTemp(Import));
+			}
+		}
+		return {};
+	}();
+	return Grass.IsSet() ? &Grass.GetValue() : nullptr;
+}
+
+UTexture2D* GetAC2BladeAtlas()
+{
+	static TWeakObjectPtr<UTexture2D> Cached;
+	if (auto* Atlas = Cached.Get()) return Atlas;
+	const auto* Grass = AC2BladeGrass();
+	UTexture2D* Atlas = Grass ? MakeAtlasTexture(*Grass) : nullptr;
+	if (Atlas) Atlas->AddToRoot();
+	Cached = Atlas;
+	return Atlas;
+}
+
+// Atlas rectangle the AC2 frill mesh uses (xy origin, zw size), or zero.
+FLinearColor AC2BladeRect()
+{
+	const auto* Grass = AC2BladeGrass();
+	if (!Grass || Grass->UVs.IsEmpty()) return FLinearColor::Transparent;
+	FVector2D Min(1.e9), Max(-1.e9);
+	for (const FVector2D& UV : Grass->UVs) { Min = FVector2D::Min(Min, UV); Max = FVector2D::Max(Max, UV); }
+	return FLinearColor(Min.X, Min.Y, Max.X - Min.X, Max.Y - Min.Y);
+}
+
+UTexture2D* MakeAtlasTexture(const ACELegionsSky::FGrass& Grass)
+{
+	const auto& Image = Grass.Atlas;
 	auto* Atlas = UTexture2D::CreateTransient(Image.Width, Image.Height, Image.Format);
 	if (!Atlas || !Atlas->GetPlatformData() || Atlas->GetPlatformData()->Mips.IsEmpty()) return nullptr;
 	Atlas->SRGB = true;
@@ -2111,7 +2164,6 @@ UTexture2D* GetLegionsGrassAtlas()
 		Mip.BulkData.Unlock();
 	}
 	Atlas->UpdateResource();
-	Cached = Atlas;
 	return Atlas;
 }
 
@@ -2211,11 +2263,31 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 				// only the lowest third takes the ground colour.
 				float Near = 1.0 - Far;
 				Result *= lerp(1.0, lerp(0.70, 1.15, smoothstep(0.0, 0.85, Height)), Near);
+				// AC2 grass texture (Look.w): each blade samples a thin vertical strip of
+				// the AC2 frill card, root at the bottom, offset per clump and per blade.
+				if (Look.w > 0.0 && AC2Rect.z > 0.0 && UV.x >= 2.0 && UV.x < 4.0)
+				{
+					float2 Strip = float2(frac(Local.x * 0.12 + InstHash * 7.31), 1.0 - Height);
+					float4 Card = Texture2DSample(AC2Atlas, AC2AtlasSampler, AC2Rect.xy + AC2Rect.zw * Strip);
+					float3 Painted = (Card.rgb / 0.6) * InstTint * lerp(0.75, 1.10, Height);
+					Result = lerp(Result, Painted, Look.w * smoothstep(0.15, 0.6, Card.a));
+				}
 				float RootShare = max(1.0 - smoothstep(0.0, lerp(0.30, 0.60, Far), Height), Look.x * Far);
 				Result = lerp(Result, RootColor / 0.6, RootShare);
 			}
 			return Result;
 		)");
+		// AC2 grass texture on instanced blades (ace.Grass.AC2Tex = Look.w).
+		auto* AC2Atlas = NewObject<UMaterialExpressionTextureObjectParameter>(Material);
+		AC2Atlas->ParameterName = TEXT("ACEGrassAC2Atlas");
+		UTexture2D* AC2Texture = bMeadow ? GetAC2BladeAtlas() : nullptr;
+		AC2Atlas->Texture = AC2Texture ? AC2Texture : LoadObject<UTexture2D>(nullptr, TEXT("/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture"));
+		AC2Atlas->SamplerType = SAMPLERTYPE_Color;
+		Editor->ExpressionCollection.AddExpression(AC2Atlas);
+		auto* AC2Rect = NewObject<UMaterialExpressionVectorParameter>(Material);
+		AC2Rect->ParameterName = TEXT("ACEGrassAC2Rect");
+		AC2Rect->DefaultValue = AC2Texture ? AC2BladeRect() : FLinearColor::Transparent;
+		Editor->ExpressionCollection.AddExpression(AC2Rect);
 		auto* GrassLook = NewObject<UMaterialExpressionVectorParameter>(Material);
 		GrassLook->ParameterName = ACEOutdoorTuning::LookParameter;
 		GrassLook->DefaultValue = ACEOutdoorTuning::Look();
@@ -2264,12 +2336,13 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 		for (const auto& Pair : {TPair<FName, UMaterialExpression*>(TEXT("UV"), BladeUV), {TEXT("Paint"), Vertex},
 			{TEXT("GrainMap"), Grain}, {TEXT("DetailLevel"), DetailAmount},
 			{TEXT("Tune"), GrassTune}, {TEXT("CamDist"), FiberDistance}, {TEXT("InstTint"), InstTint},
-			{TEXT("InstHash"), RootRank}, {TEXT("RootColor"), RootColor}, {TEXT("Look"), GrassLook}})
+			{TEXT("InstHash"), RootRank}, {TEXT("RootColor"), RootColor}, {TEXT("Look"), GrassLook},
+			{TEXT("AC2Atlas"), AC2Atlas}, {TEXT("AC2Rect"), AC2Rect}})
 		{
 			auto& Pin = Fibers->Inputs.AddDefaulted_GetRef();
 			Pin.InputName = Pair.Key;
 			// Vector parameters: output 5 is RGBA.
-			Pin.Input.Connect((Pair.Value == GrassTune || Pair.Value == GrassLook) ? 5 : 0, Pair.Value);
+			Pin.Input.Connect((Pair.Value == GrassTune || Pair.Value == GrassLook || Pair.Value == AC2Rect) ? 5 : 0, Pair.Value);
 		}
 		if (GrassAtlas || Package)
 		{
