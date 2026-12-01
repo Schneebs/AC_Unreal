@@ -3373,8 +3373,16 @@ namespace
 				// BarrenRock hills: dry tufts at about half the meadow's density, patchy with
 				// the growth field. (Its paint is a uniform straw, greenness ~ -0.13, so
 				// paint can't steer it.)
-				const float BarrenFill = ACEOutdoorTuning::HillFill() * FMath::SmoothStep(.05f, .9f, Barren) *
-					FMath::Lerp(.55f, 1.f, FMath::SmoothStep(.25f, .80f, Growth));
+				// Hills grow in tussocks: dense clumps a couple of metres across with near
+				// bare gaps between, in drier and greener patches about 15 m across. Even
+				// density read as velvet ("peach fuzz") from a distance.
+				const FVector2D HillAt(Px, Py);
+				const float Tussock = FMath::SmoothStep(-.05f, .50f, FMath::PerlinNoise2D(HillAt * .42 + FVector2D(7.1, 3.3)) +
+					.45f * FMath::PerlinNoise2D(HillAt * 1.30 + FVector2D(-2.7, 9.4)));
+				const float HillPatch = FMath::SmoothStep(-.35f, .35f, FMath::PerlinNoise2D(HillAt * .065 + FVector2D(41., -17.)));
+				const float Clumping = FMath::Lerp(FMath::Lerp(.55f, 1.f, FMath::SmoothStep(.25f, .80f, Growth)),
+					FMath::Lerp(.05f, 1.35f, Tussock) * FMath::Lerp(.65f, 1.1f, HillPatch), ACEOutdoorTuning::HillClump());
+				const float BarrenFill = ACEOutdoorTuning::HillFill() * FMath::SmoothStep(.05f, .9f, Barren) * Clumping;
 				const float Fill = FMath::Max(GrassFill, BarrenFill);
 				const bool bBarrenSpot = Barren > .5f && Weight < .1f;
 				if (bBarrenSpot) { ++Debug.Spots; ++Debug.Kept; Debug.Green += Greenness; Debug.FillSum += BarrenFill; }
@@ -3399,7 +3407,8 @@ namespace
 				const int32 Variant = (Dry < .5f && Pick < Stand * .78f ? 2 : 0) + (Level < 2 && FMath::Frac(Pick * 13.7f) < .5f ? 1 : 0);
 				const FQuat Tilt = FQuat::FindBetweenNormals(FVector::UpVector, FMath::Lerp(FVector::UpVector, Normal, .7).GetSafeNormal());
 				const FVector Root(-LocalX * Scale, LocalY * Scale, (Elevation - .01f) * Scale);
-				const float Scaled = Size * FMath::Lerp(.86f, 1.10f, FMath::Clamp(Growth, 0.f, 1.f)) * FMath::Lerp(1.f, .80f, Dry);
+				const float Scaled = Size * FMath::Lerp(.86f, 1.10f, FMath::Clamp(Growth, 0.f, 1.f)) * FMath::Lerp(1.f, .80f, Dry) *
+					FMath::Lerp(1.f, FMath::Lerp(.80f, 1.20f, Tussock), Dry * ACEOutdoorTuning::HillClump());
 				Out.Transforms[Variant].Emplace(Tilt * FQuat(FVector::UpVector, FMath::DegreesToRadians(Yaw)), Root, FVector(Scaled));
 				if (bBarrenSpot) ++Debug.Placed;
 				// Colour: the same lush/dry patches and terrain paint the per-cell blades use.
@@ -3415,6 +3424,9 @@ namespace
 				Tint.G *= FMath::Lerp(.95f, 1.05f, Moisture);
 				// Hill tufts: towards the straw of the BarrenRock paint.
 				Tint *= FMath::Lerp(FLinearColor::White, FLinearColor(1.12f, .96f, .70f), Dry);
+				// Hill patches: darker olive where greener, paler straw where drier.
+				Tint *= FMath::Lerp(FLinearColor::White, FMath::Lerp(FLinearColor(.80f, .92f, .74f), FLinearColor(1.10f, 1.f, .82f), HillPatch),
+					Dry * ACEOutdoorTuning::HillClump());
 				Tint *= DebugTint;
 				// Step 1 of the grass review: the roots take the terrain's own colour
 				// (with the same lush/dry patches) and the blades are lit with the

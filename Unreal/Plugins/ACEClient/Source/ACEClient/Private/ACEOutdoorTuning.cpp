@@ -49,6 +49,7 @@ namespace ACEOutdoorTuningValues
 	float HillFill = .9f;
 	float HillDry = .4f;
 	float AC2Tex = 0.f;
+	float HillClump = 1.f;
 
 	void ApplyEverywhere()
 	{
@@ -102,6 +103,7 @@ namespace ACEOutdoorTuningValues
 	ACE_TUNE("ace.Grass.FarGrow", FarGrow, "Pilot: extra clump size far away (0 none, 1 = twice the size by 150 m; default 2).");
 	ACE_TUNE("ace.Grass.HillFill", HillFill, "Pilot: clump density on grassy BarrenRock hills, 0-1 (default .9; ace.Grass.Rebuild to apply).");
 	ACE_TUNE("ace.Grass.HillDry", HillDry, "Pilot: how dry and short hill clumps are, 0-1 (default .4; ace.Grass.Rebuild to apply).");
+	ACE_TUNE("ace.Grass.HillClump", HillClump, "Pilot: how patchy hill grass is (tussocks and bare gaps), 0-1 (default 1; ace.Grass.Rebuild to apply).");
 	ACE_TUNE("ace.Grass.AC2Tex", AC2Tex, "Pilot: how much the instanced blades take the AC2 grass texture, 0-1 (default 0; needs AC2 portal.dat).");
 	ACE_TUNE("ace.Grass.FarBlades", FarBlades, "Blades per far clump, 1-12 (default 5; ace.Grass.Rebuild to see).");
 #undef ACE_TUNE
@@ -124,7 +126,7 @@ namespace ACEOutdoorTuningValues
 				TEXT("ace.Grass.DetailRelease"), TEXT("ace.Grass.FarDistance"), TEXT("ace.Grass.FarRelease"), TEXT("ace.Grass.BlendBand"),
 				TEXT("ace.Grass.FarDensity"), TEXT("ace.Grass.NearBlades"), TEXT("ace.Grass.FarBlades"), TEXT("ace.Grass.Instanced"),
 				TEXT("ace.Grass.MidEdge"), TEXT("ace.Grass.FarEdge"), TEXT("ace.Grass.MidKeep"), TEXT("ace.Grass.FarKeep"),
-				TEXT("ace.Grass.FarGround"), TEXT("ace.Grass.FarWiden"), TEXT("ace.Grass.FarGrow"), TEXT("ace.Grass.HillFill"), TEXT("ace.Grass.HillDry"), TEXT("ace.Grass.AC2Tex")})
+				TEXT("ace.Grass.FarGround"), TEXT("ace.Grass.FarWiden"), TEXT("ace.Grass.FarGrow"), TEXT("ace.Grass.HillFill"), TEXT("ace.Grass.HillDry"), TEXT("ace.Grass.AC2Tex"), TEXT("ace.Grass.HillClump")})
 				if (IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(Name))
 					UE_LOG(LogTemp, Display, TEXT("%s %s"), Name, *Variable->GetString());
 		}));
@@ -201,6 +203,7 @@ bool ACEOutdoorTuning::InstancedGrass()
 // The material fades each level in over the 12 m before its edge, so edges stay
 // at least that far apart, and keeps never rise with distance.
 float ACEOutdoorTuning::HillFill() { return FMath::Clamp(ACEOutdoorTuningValues::HillFill, 0.f, 1.f); }
+float ACEOutdoorTuning::HillClump() { return FMath::Clamp(ACEOutdoorTuningValues::HillClump, 0.f, 1.f); }
 float ACEOutdoorTuning::HillDry() { return FMath::Clamp(ACEOutdoorTuningValues::HillDry, 0.f, 1.f); }
 float ACEOutdoorTuning::ThinMidEdge() { return FMath::Clamp(ACEOutdoorTuningValues::MidEdge, 14.f, 400.f); }
 float ACEOutdoorTuning::ThinFarEdge() { return FMath::Clamp(ACEOutdoorTuningValues::FarEdge, ThinMidEdge() + 12.f, 412.f); }

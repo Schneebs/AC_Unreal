@@ -44,6 +44,7 @@ namespace ACEOutdoorTuning
 	/** Pilot thinning: clumps kept past the mid and far edges (AC metres, share 0-1). */
 	float HillFill();
 	float HillDry();
+	float HillClump();
 	float ThinMidEdge();
 	float ThinFarEdge();
 	float ThinMidKeep();
