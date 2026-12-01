@@ -169,6 +169,7 @@ class ACECLIENT_API UACEPluginSubsystem : public UGameInstanceSubsystem
     friend class FACEPluginClientMessagingTest;
     friend class FACEPluginHostTest;
     friend class FACEPluginCatalogTest;
+    friend class FACEPluginCatalogCompanionSizeTest;
     TSharedPtr<ACEPluginCatalog::FLegacyRestore> LegacyRestore;
 #if WITH_DEV_AUTOMATION_TESTS
     bool bCatalogOnlyTest=false;
