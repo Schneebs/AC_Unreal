@@ -298,7 +298,8 @@ float3 ACEOutdoorApplyMeadowPatches(float3 Color, float2 Patches)
 	return lerp(Color, float3(Color.r * 1.30 + .008, Color.g * 1.04, Color.b * .70), Patches.y);
 }
 
-float3 ACEOutdoorMeadowCanopyColor(float3 Stock, float2 P, float3 Normal, float3 View, float Footprint, float Canopy)
+float3 ACEOutdoorMeadowCanopyColor(float3 Stock, float2 P, float3 Normal, float3 View, float Footprint, float Canopy,
+	float Overhead = 0.0)
 {
 	[branch] if (Canopy <= 0.0) return Stock;
 	// Mean of the blade species colours (olive, young, blue-green) in the C++.
@@ -310,7 +311,13 @@ float3 ACEOutdoorMeadowCanopyColor(float3 Stock, float2 P, float3 Normal, float3
 	float3 Tint = lerp(float3(.106, .160, .066), float3(.072, .146, .068), saturate(.5 + 1.6 * Patch));
 	Tint = ACEOutdoorApplyMeadowPatches(Tint, saturate(ACEOutdoorMeadowPatches(AC) * ACEMeadowTune.w));
 	// Blades carry an ambient term in their material; lift the ground a little to match.
-	float3 Meadow = lerp(Stock, Tint * ACEMeadowTune.x, ACEMeadowTune.y) * (.76 + .28 * Growth);
+	// Seen from above the gaps between clumps should read as turf, not the stock
+	// paint's dirt blotches, so the meadow cover rises toward full.
+	// The turf between clumps is lit from above there too: lift it toward the
+	// blades' olive so the gaps don't read as dark moss under bright tips.
+	float Cover = lerp(ACEMeadowTune.y, .92, Overhead);
+	float3 Turf = Tint * ACEMeadowTune.x * lerp(1.0, float3(1.55, 1.38, 1.12), Overhead);
+	float3 Meadow = lerp(Stock, Turf, Cover) * (.76 + .28 * Growth);
 	// Wind-combed streaks at two scales, each faded before it reaches a pixel.
 	// Grass tufts in the ground itself: lit clump tops and dark gaps at three
 	// scales, each fading out before it shrinks below a pixel, so grass terrain
@@ -341,15 +348,29 @@ float3 ACEOutdoorMeadowCanopyColor(float3 Stock, float2 P, float3 Normal, float3
 	return lerp(Stock, Meadow, Canopy);
 }
 
+// How steeply the camera looks down: 0 level, 1 straight down. Kept out of the
+// functions below, whose View parameter would hide the view uniform buffer.
+float ACEOutdoorViewDown()
+{
+	return saturate(-View.ViewForward.z);
+}
+
 float3 ACEOutdoorGroundColor(float3 Stock, float3 Position, float3 Normal, float3 View, float4 Weights,
 	float4 Types, float Amount, float SoilAmount, float SubstrateAmount)
 {
 	float Footprint = max(length(ddx(Position)), length(ddy(Position)));
 	[branch] if (Amount <= 0.0) return Stock;
 	FACEOutdoorGroundBlend Blend = ACEOutdoorGroundBlend(Weights, Types);
-	const float Canopy = ACEOutdoorMeadowCanopy(Stock, Blend, Footprint, Amount);
+	float Canopy = ACEOutdoorMeadowCanopy(Stock, Blend, Footprint, Amount);
+	// Looking steeply down (an orbit camera pulled up), the ground between the
+	// clumps fills most of the screen and should read as turf. This goes by the
+	// camera's pitch, the same for every pixel, so it can't draw a ring; the chase
+	// camera (about 12 degrees down) keeps the soil look.
+	float Overhead = smoothstep(.45, .80, ACEOutdoorViewDown());
+	[branch] if (Overhead > 0.0 && Blend.BladeCover > 0.0)
+		Canopy = max(Canopy, Overhead * saturate(Blend.BladeCover * 1.7) * saturate(Amount));
 	[branch] if (Footprint >= 105.0 || Blend.Relief <= 0.0)
-		return ACEOutdoorMeadowCanopyColor(Stock, Position.xy, Normal, View, Footprint, Canopy);
+		return ACEOutdoorMeadowCanopyColor(Stock, Position.xy, Normal, View, Footprint, Canopy, Overhead);
 	float4 Detail = ACEOutdoorGroundParallax(Position.xy, normalize(Normal), View, Blend, Footprint, saturate(Amount));
 	float Variation = Detail.x * Blend.Contrast / max(1.0, Blend.Relief);
 	float Occlusion = saturate(Detail.w / max(1.0, .62 * Blend.Relief));
@@ -401,7 +422,7 @@ float3 ACEOutdoorGroundColor(float3 Stock, float3 Position, float3 Normal, float
 	float Crust = Blend.DarkStone * Shadow * ACEOutdoorGroundVisibility(Footprint, 28.0, 105.0)
 		* (.004 + .019 * saturate(.43 + 2.0 * Variation - .30 * Occlusion));
 	Stock = Stock * (1.0 + Shade * saturate(Amount) * (1.0 - .6 * Canopy)) + CrustTint * (Crust * saturate(Amount));
-	return ACEOutdoorMeadowCanopyColor(Stock, Position.xy, Normal, View, Footprint, Canopy);
+	return ACEOutdoorMeadowCanopyColor(Stock, Position.xy, Normal, View, Footprint, Canopy, Overhead);
 }
 
 float3 ACEOutdoorGroundNormal(float3 Position, float3 Normal, float3 View, float4 Weights, float4 Types,
