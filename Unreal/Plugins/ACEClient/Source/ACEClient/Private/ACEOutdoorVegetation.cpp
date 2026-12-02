@@ -2414,6 +2414,13 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 		Thinning->ParameterName = ACEOutdoorTuning::ThinParameter;
 		Thinning->DefaultValue = ACEOutdoorTuning::Thin();
 		Editor->ExpressionCollection.AddExpression(Thinning);
+		auto* BladeThin = NewObject<UMaterialExpressionVectorParameter>(Material);
+		BladeThin->ParameterName = ACEOutdoorTuning::BladeThinParameter;
+		BladeThin->DefaultValue = ACEOutdoorTuning::BladeThin();
+		Editor->ExpressionCollection.AddExpression(BladeThin);
+		auto* BladeRank = NewObject<UMaterialExpressionTextureCoordinate>(Material);
+		BladeRank->CoordinateIndex = 2;
+		Editor->ExpressionCollection.AddExpression(BladeRank);
 		Wind->OutputType = CMOT_Float3;
 		Wind->Code = TEXT(R"(
 			float T = Preview >= 0 ? Preview : Clock;
@@ -2490,6 +2497,18 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 				float Grow = Look.z * smoothstep(3000.0, 15000.0, FlatDist);
 				Offset += (Here3 - Center3) * Grow;
 				Offset.z -= 150.0 * Hide;
+				// Per-blade thinning (UV2: rank, clump detail level). Full clumps lose
+				// blades one by one with distance, down to about the single-blade level's
+				// count, so the swap at the full-blade distance shows no change. The kept
+				// blades spread around their roots to keep the cover.
+				if (Rank.y < 3.5 && BladeThin.y > 0.0)
+				{
+					float BladeKeep = lerp(1.0, BladeThin.z, smoothstep(BladeThin.x, BladeThin.y, FlatDist));
+					float Gone = smoothstep(BladeKeep - 0.04, BladeKeep + 0.04, Rank.x);
+					float Widen = BladeThin.w * (rsqrt(max(BladeKeep, 0.02)) - 1.0) * (1.0 - Gone);
+					Offset.xy += Anchor * (Gone - Widen);
+					Offset.z -= 150.0 * Gone;
+				}
 			}
 			return Offset;
 		)");
@@ -2497,12 +2516,12 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 			{TEXT("Clock"), Clock}, {TEXT("Preview"), Preview}, {TEXT("Flex"), Vertex}, {TEXT("Anchor"), Anchor},
 			{TEXT("Trail"), ConnectedTrail}, {TEXT("CamDist"), CamDist}, {TEXT("Tune"), GrassTune}, {TEXT("BladeUV"), BladeUV},
 			{TEXT("Blend"), TierBlend}, {TEXT("InstHash"), InstHash}, {TEXT("ObjPos"), ObjPos}, {TEXT("Thin"), Thinning},
-			{TEXT("Look"), GrassLook}, {TEXT("CamPos"), Camera}})
+			{TEXT("Look"), GrassLook}, {TEXT("CamPos"), Camera}, {TEXT("BladeThin"), BladeThin}, {TEXT("Rank"), BladeRank}})
 		{
 			auto& Pin = Wind->Inputs.AddDefaulted_GetRef();
 			Pin.InputName = Pair.Key;
 			Pin.Input.Connect(Pair.Value == Vertex ? 4 :
-				(Pair.Value == GrassTune || Pair.Value == TierBlend || Pair.Value == Thinning || Pair.Value == GrassLook) ? 5 : 0, Pair.Value);
+				(Pair.Value == GrassTune || Pair.Value == TierBlend || Pair.Value == Thinning || Pair.Value == GrassLook || Pair.Value == BladeThin) ? 5 : 0, Pair.Value);
 		}
 		auto AddPrintPin = [&](FName Input, FName Name)
 		{
@@ -3182,7 +3201,7 @@ namespace
 		TEXT("Instanced grass pilot diagnostic: 1 tints each 24 m cell in a red/blue checkerboard and darkens alternate landblocks (then ace.Grass.Rebuild)."));
 	// Thinning levels (ace.Grass.MidEdge/FarEdge/MidKeep/FarKeep): full, mid, far.
 	double InstancedLevelEdge(int32 Index) { return Index == 0 ? ACEOutdoorTuning::ThinMidEdge() : ACEOutdoorTuning::ThinFarEdge(); }
-	TAutoConsoleVariable<int32> CVarGrassHierarchical(TEXT("ace.Grass.Hierarchical"), 1,
+	TAutoConsoleVariable<int32> CVarGrassHierarchical(TEXT("ace.Grass.Hierarchical"), 0,
 		TEXT("Instanced grass pilot: 1 = hierarchical parts that pick the clump detail level per small cluster (no 24 m cells switching at once); 0 = one level per cell part. New parts only (ace.Grass.Rebuild)."));
 	TAutoConsoleVariable<int32> CVarGrassShowEdges(TEXT("ace.Grass.ShowEdges"), 0,
 		TEXT("Draws grass distance rings on the ground around the camera: green = full density ends (MidEdge), yellow = FarEdge, red = FarDistance."));
@@ -3225,7 +3244,77 @@ namespace
 		return FVector4f(Decoded.R, Decoded.G, Decoded.B, Color.A);
 	}
 
-	void CoverToDescription(const FCoverMesh& Mesh, FMeshDescription& Desc)
+	// Each blade's thinning rank: a hash of its root (vertex + root offset), so all of
+	// a blade's vertices share it. The material sinks high ranks by distance, and the
+	// lower clump detail levels keep only the low ranks, so a swap shows no change.
+	// Clump detail levels 0..LastRankedLod are rank subsets of the full clump; then two far sprays.
+	constexpr int32 LastRankedLod = 3;
+	constexpr float LodRankKeep[LastRankedLod + 1] = {1.f, .6f, .3f, .14f};
+	constexpr int32 ClumpLods = LastRankedLod + 3;
+
+	/** Per-vertex blade rank: each connected piece (a blade) gets one value, hashed from
+	 *  its lowest vertex position, so a subset of the mesh gets the same ranks. */
+	TArray<float> BladeRanks(const FCoverMesh& Mesh)
+	{
+		const int32 Count = Mesh.Positions.Num();
+		TArray<int32> Parent;
+		Parent.SetNumUninitialized(Count);
+		for (int32 Index = 0; Index < Count; ++Index) Parent[Index] = Index;
+		auto Find = [&Parent](int32 V) { while (Parent[V] != V) V = Parent[V] = Parent[Parent[V]]; return V; };
+		for (int32 Index = 0; Index + 2 < Mesh.Indices.Num(); Index += 3)
+		{
+			const int32 A = Find(Mesh.Indices[Index]);
+			Parent[Find(Mesh.Indices[Index + 1])] = A;
+			Parent[Find(Mesh.Indices[Index + 2])] = A;
+		}
+		auto Less = [](const FVector& L, const FVector& R) { return L.X != R.X ? L.X < R.X : L.Y != R.Y ? L.Y < R.Y : L.Z < R.Z; };
+		TMap<int32, FVector> Lowest;
+		for (int32 Index = 0; Index < Count; ++Index)
+		{
+			FVector& Low = Lowest.FindOrAdd(Find(Index), Mesh.Positions[Index]);
+			if (Less(Mesh.Positions[Index], Low)) Low = Mesh.Positions[Index];
+		}
+		TArray<float> Ranks;
+		Ranks.SetNumUninitialized(Count);
+		for (int32 Index = 0; Index < Count; ++Index)
+		{
+			const FVector& Low = Lowest[Find(Index)];
+			const uint32 Hash = HashCombineFast(HashCombineFast(GetTypeHash(FMath::RoundToInt(Low.X * 8.)), GetTypeHash(FMath::RoundToInt(Low.Y * 8.))),
+				GetTypeHash(FMath::RoundToInt(Low.Z * 8.)));
+			Ranks[Index] = float(Hash % 65521u) / 65521.f;
+		}
+		return Ranks;
+	}
+
+	/** The blades of Full whose rank is below Keep. */
+	FCoverMesh RankSubset(const FCoverMesh& Full, float Keep)
+	{
+		const TArray<float> Ranks = BladeRanks(Full);
+		FCoverMesh Out;
+		TArray<int32> Remap;
+		Remap.Init(INDEX_NONE, Full.Positions.Num());
+		for (int32 Index = 0; Index + 2 < Full.Indices.Num(); Index += 3)
+		{
+			const int32 Tri[3] = {Full.Indices[Index], Full.Indices[Index + 1], Full.Indices[Index + 2]};
+			if (Ranks[Tri[0]] >= Keep) continue; // one blade: all three share the rank
+			for (int32 V : Tri)
+			{
+				if (Remap[V] == INDEX_NONE)
+				{
+					Remap[V] = Out.Positions.Num();
+					Out.Positions.Add(Full.Positions[V]);
+					Out.Normals.Add(Full.Normals[V]);
+					Out.Colors.Add(Full.Colors[V]);
+					Out.UVs.Add(Full.UVs[V]);
+					Out.RootOffsets.Add(Full.RootOffsets[V]);
+				}
+				Out.Indices.Add(Remap[V]);
+			}
+		}
+		return Out;
+	}
+
+	void CoverToDescription(const FCoverMesh& Mesh, FMeshDescription& Desc, int32 Lod = -1)
 	{
 		FStaticMeshAttributes Attr(Desc);
 		Attr.Register();
@@ -3233,7 +3322,8 @@ namespace
 		auto Normals = Attr.GetVertexInstanceNormals();
 		auto Colors = Attr.GetVertexInstanceColors();
 		auto UVs = Attr.GetVertexInstanceUVs();
-		UVs.SetNumChannels(2);
+		UVs.SetNumChannels(Lod >= 0 ? 3 : 2);
+		const TArray<float> Ranks = Lod >= 0 && Lod <= LastRankedLod ? BladeRanks(Mesh) : TArray<float>();
 		const FPolygonGroupID Group = Desc.CreatePolygonGroup();
 		Attr.GetPolygonGroupMaterialSlotNames()[Group] = TEXT("Grass");
 		TArray<FVertexInstanceID> Instances;
@@ -3247,6 +3337,11 @@ namespace
 			Colors[Instance] = StaticVertexColor(Mesh.Colors[Index]);
 			UVs.Set(Instance, 0, FVector2f(Mesh.UVs[Index]));
 			UVs.Set(Instance, 1, FVector2f(Mesh.RootOffsets[Index]));
+			if (Lod >= 0)
+			{
+				// The far sprays (last level) are not part of the full clump: never thinned.
+				UVs.Set(Instance, 2, FVector2f(Lod <= LastRankedLod ? Ranks[Index] : 0.f, float(Lod)));
+			}
 			Instances[Index] = Instance;
 		}
 		for (int32 Index = 0; Index + 2 < Mesh.Indices.Num(); Index += 3)
@@ -3292,7 +3387,7 @@ namespace
 			break;
 		}
 		const FVector Up = FVector::UpVector;
-		FCoverMesh Lods[3];
+		FCoverMesh Lods[ClumpLods];
 		int32 Seed = 0x51ed27 + Variant * 7919;
 		for (int32 Try = 0; Try < 512; ++Try, Seed += 131)
 		{
@@ -3320,34 +3415,53 @@ namespace
 			Lods[0] = MoveTemp(Into.Mesh);
 			break;
 		}
-		AddMixedMeadow(Lods[1], FVector::ZeroVector, Up, Scale * 1.12, Location, ClumpGround, Seed, false);
-		AddMixedMeadow(Lods[1], FVector::ZeroVector, Up, Scale * 1.12, Location + FVector2D(.37, .11), ClumpGround, Seed ^ 0x77, false);
-		AddMixedMeadow(Lods[2], FVector::ZeroVector, Up, Scale * 1.34, Location, ClumpGround, Seed, false);
-		if (Lods[0].Indices.IsEmpty() || Lods[1].Indices.IsEmpty() || Lods[2].Indices.IsEmpty())
-		{
-			UE_LOG(LogTemp, Warning, TEXT("ACE instanced grass: clump %d could not be built"), Variant);
-			return nullptr;
-		}
+		for (int32 Lod = 1; Lod <= LastRankedLod; ++Lod) Lods[Lod] = RankSubset(Lods[0], LodRankKeep[Lod]);
+		constexpr int32 Sprays = LastRankedLod + 1;
+		AddMixedMeadow(Lods[Sprays], FVector::ZeroVector, Up, Scale * 1.12, Location, ClumpGround, Seed, false);
+		AddMixedMeadow(Lods[Sprays], FVector::ZeroVector, Up, Scale * 1.12, Location + FVector2D(.37, .11), ClumpGround, Seed ^ 0x77, false);
+		AddMixedMeadow(Lods[Sprays + 1], FVector::ZeroVector, Up, Scale * 1.34, Location, ClumpGround, Seed, false);
+		for (int32 Lod = 0; Lod < ClumpLods; ++Lod)
+			if (Lods[Lod].Indices.IsEmpty())
+			{
+				UE_LOG(LogTemp, Warning, TEXT("ACE instanced grass: clump %d level %d could not be built"), Variant, Lod);
+				return nullptr;
+			}
 
-		FMeshDescription Descriptions[3];
-		for (int32 Lod = 0; Lod < 3; ++Lod) CoverToDescription(Lods[Lod], Descriptions[Lod]);
+		FMeshDescription Descriptions[ClumpLods];
+		for (int32 Lod = 0; Lod < ClumpLods; ++Lod) CoverToDescription(Lods[Lod], Descriptions[Lod], Lod);
 		auto* Mesh = NewObject<UStaticMesh>(GetTransientPackage(), NAME_None, RF_Transient);
 		Mesh->GetStaticMaterials().Add(FStaticMaterial(GetCoverMaterial(true), TEXT("Grass"), TEXT("Grass")));
 		UStaticMesh::FBuildMeshDescriptionsParams Params;
 		Params.bBuildSimpleCollision = false;
 		Params.bFastBuild = true;
 		Params.bMarkPackageDirty = false;
-		Mesh->BuildFromMeshDescriptions({&Descriptions[0], &Descriptions[1], &Descriptions[2]}, Params);
+		TArray<const FMeshDescription*> DescriptionPtrs;
+		for (const FMeshDescription& Description : Descriptions) DescriptionPtrs.Add(&Description);
+		Mesh->BuildFromMeshDescriptions(DescriptionPtrs, Params);
 		FStaticMeshRenderData* Render = Mesh->GetRenderData();
-		if (!Render || Render->LODResources.Num() < 3) return nullptr;
-		// Screen size is about radius / distance at 90 degrees: full blades to
-		// 16 m, single blades to 40 m, then the wide few.
+		if (!Render || Render->LODResources.Num() < ClumpLods) return nullptr;
+		// Screen size is about radius / distance (m) at 90 degrees. Each rank subset
+		// takes over where the material's per-blade thinning has hidden the blades it
+		// drops; the sprays take over at 24 m and 40 m (x ace.Grass.LodScale).
 		const float Radius = FMath::Max(float(Render->Bounds.SphereRadius), 1.f);
-		Render->ScreenSize[0].Default = 1.f;
-		Render->ScreenSize[1].Default = Radius / float(16. * Scale);
-		Render->ScreenSize[2].Default = Radius / float(40. * Scale);
-		UE_LOG(LogTemp, Display, TEXT("ACE instanced grass: clump %d (%s) verts %d / %d / %d, radius %.0f"), Variant,
-			bTall ? TEXT("tall") : TEXT("short"), Lods[0].Positions.Num(), Lods[1].Positions.Num(), Lods[2].Positions.Num(), Radius);
+		const FLinearColor Thin = ACEOutdoorTuning::BladeThin();
+		auto KeepDistance = [&Thin](float Keep)
+		{
+			const float F = FMath::Clamp((1.f - Keep) / FMath::Max(1.f - Thin.B, .01f), 0.f, 1.f);
+			const float T = .5f - FMath::Sin(FMath::Asin(1.f - 2.f * F) / 3.f); // inverse smoothstep
+			return (Thin.R + T * (Thin.G - Thin.R)) / 100.f;
+		};
+		const float LodScale = ACEOutdoorTuning::LodScale();
+		FString Counts;
+		for (int32 Lod = 0; Lod < ClumpLods; ++Lod)
+		{
+			const float Meters = Lod == 0 ? 0.f : Lod <= LastRankedLod ? KeepDistance(LodRankKeep[Lod]) :
+				(Lod == LastRankedLod + 1 ? 24.f : 40.f) * LodScale;
+			Render->ScreenSize[Lod].Default = Lod == 0 ? 1.f : Radius / float(FMath::Max(Meters, 1.f) * Scale);
+			Counts += FString::Printf(TEXT(" %d@%.0fm"), Lods[Lod].Positions.Num(), Meters);
+		}
+		UE_LOG(LogTemp, Display, TEXT("ACE instanced grass: clump %d (%s) verts@from%s, radius %.0f"), Variant,
+			bTall ? TEXT("tall") : TEXT("short"), *Counts, Radius);
 		Cache[Variant] = Mesh;
 		return Mesh;
 	}

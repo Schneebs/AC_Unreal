@@ -11,6 +11,7 @@ const FName ACEOutdoorTuning::LeafParameter(TEXT("ACELeafTune"));
 const FName ACEOutdoorTuning::BlendParameter(TEXT("ACEGrassBlend"));
 const FName ACEOutdoorTuning::ThinParameter(TEXT("ACEGrassThin"));
 const FName ACEOutdoorTuning::LookParameter(TEXT("ACEGrassLook"));
+const FName ACEOutdoorTuning::BladeThinParameter(TEXT("ACEGrassBladeThin"));
 
 namespace ACEOutdoorTuningValues
 {
@@ -48,6 +49,10 @@ namespace ACEOutdoorTuningValues
 	float FarGround = .3f;
 	float FarWiden = .6f;
 	float FarGrow = 2.f;
+	float LodScale = 5.f;
+	float BladeStart = .25f;
+	float BladeKeep = .12f;
+	float BladeWiden = .5f;
 	float HillFill = .9f;
 	float HillDry = .4f;
 	float AC2Tex = 0.f;
@@ -61,11 +66,11 @@ namespace ACEOutdoorTuningValues
 
 	FAutoConsoleVariableSink ColourSink(FConsoleCommandDelegate::CreateLambda([]
 	{
-		constexpr int32 Count = 6;
+		constexpr int32 Count = 7;
 		static FLinearColor Last[Count];
 		static bool bFirst = true;
 		const FLinearColor Now[Count] = {ACEOutdoorTuning::Meadow(), ACEOutdoorTuning::Grass(), ACEOutdoorTuning::Leaves(),
-			ACEOutdoorTuning::Blend(), ACEOutdoorTuning::Thin(), ACEOutdoorTuning::Look()};
+			ACEOutdoorTuning::Blend(), ACEOutdoorTuning::Thin(), ACEOutdoorTuning::Look(), ACEOutdoorTuning::BladeThin()};
 		bool bSame = !bFirst;
 		for (int32 Index = 0; Index < Count; ++Index) bSame &= Now[Index] == Last[Index];
 		if (bSame) return;
@@ -104,6 +109,10 @@ namespace ACEOutdoorTuningValues
 	ACE_TUNE("ace.Grass.FarKeep", FarKeep, "Pilot: share of clumps kept past FarEdge, .05-1 (default 1; ace.Grass.Rebuild to apply).");
 	ACE_TUNE("ace.Grass.FarGround", FarGround, "Pilot: how far distant clumps take the ground colour, 0-1 (default .3).");
 	ACE_TUNE("ace.Grass.FarWiden", FarWiden, "Pilot: how much thinned clumps widen to keep cover, 0-2 (default .6).");
+	ACE_TUNE("ace.Grass.LodScale", LodScale, "Pilot: clump detail distances x this (full blades 16 m, single blades 40 m at 1), 1-10 (default 5; needs a restart).");
+	ACE_TUNE("ace.Grass.BladeStart", BladeStart, "Pilot: share of the full-blade distance where full clumps start thinning blade by blade, 0-.9 (default .25).");
+	ACE_TUNE("ace.Grass.BladeKeep", BladeKeep, "Pilot: share of blades a full clump keeps when it hands over to single blades, .02-1 (default .12).");
+	ACE_TUNE("ace.Grass.BladeWiden", BladeWiden, "Pilot: how much the kept blades spread to cover for thinned ones, 0-1 (default .5).");
 	ACE_TUNE("ace.Grass.FarGrow", FarGrow, "Pilot: extra clump size far away (0 none, 1 = twice the size by 150 m; default 2).");
 	ACE_TUNE("ace.Grass.HillFill", HillFill, "Pilot: clump density on grassy BarrenRock hills, 0-1 (default .9; ace.Grass.Rebuild to apply).");
 	ACE_TUNE("ace.Grass.HillDry", HillDry, "Pilot: how dry and short hill clumps are, 0-1 (default .4; ace.Grass.Rebuild to apply).");
@@ -163,6 +172,16 @@ FLinearColor ACEOutdoorTuning::Thin()
 	return FLinearColor(ThinMidEdge() * 100.f, ThinFarEdge() * 100.f, ThinMidKeep(), ThinFarKeep());
 }
 
+FLinearColor ACEOutdoorTuning::BladeThin()
+{
+	// Thinning ends a little before the full-blade distance, so the swap to single blades shows no change.
+	const float End = LodScale() * 16.f * 100.f * .9f;
+	return FLinearColor(End * FMath::Clamp(ACEOutdoorTuningValues::BladeStart, 0.f, .9f), End,
+		FMath::Clamp(ACEOutdoorTuningValues::BladeKeep, .02f, 1.f), FMath::Clamp(ACEOutdoorTuningValues::BladeWiden, 0.f, 1.f));
+}
+
+float ACEOutdoorTuning::LodScale() { return FMath::Clamp(ACEOutdoorTuningValues::LodScale, 1.f, 10.f); }
+
 FLinearColor ACEOutdoorTuning::Look()
 {
 	return FLinearColor(FMath::Clamp(ACEOutdoorTuningValues::FarGround, 0.f, 1.f), FMath::Clamp(ACEOutdoorTuningValues::FarWiden, 0.f, 2.f), FMath::Clamp(ACEOutdoorTuningValues::FarGrow, 0.f, 3.f), FMath::Clamp(ACEOutdoorTuningValues::AC2Tex, 0.f, 1.f));
@@ -189,6 +208,8 @@ void ACEOutdoorTuning::Apply(UMaterialInstanceDynamic* Material)
 		Material->SetVectorParameterValue(ThinParameter, Thin());
 	if (Material->GetVectorParameterValue(FHashedMaterialParameterInfo(LookParameter), Ignored))
 		Material->SetVectorParameterValue(LookParameter, Look());
+	if (Material->GetVectorParameterValue(FHashedMaterialParameterInfo(BladeThinParameter), Ignored))
+		Material->SetVectorParameterValue(BladeThinParameter, BladeThin());
 }
 
 float ACEOutdoorTuning::DetailDistance() { return FMath::Max(ACEOutdoorTuningValues::DetailDistance, 0.f); }

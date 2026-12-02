@@ -19,6 +19,7 @@ namespace ACEOutdoorTuning
 	extern const FName LeafParameter;   // broadleaf leaves: brightness, saturation
 	extern const FName BlendParameter;  // grass tiers: handover edge (cm), band width (cm)
 	extern const FName ThinParameter;   // instanced pilot thinning: mid edge (cm), far edge (cm), mid keep, far keep
+	extern const FName BladeThinParameter; // instanced pilot per-blade thinning: start (cm), end (cm), blades kept at end, widening
 	extern const FName LookParameter;   // instanced pilot far look: ground colour share, widening
 
 	FLinearColor Meadow();
@@ -27,6 +28,9 @@ namespace ACEOutdoorTuning
 	FLinearColor Blend();
 	FLinearColor Thin();
 	FLinearColor Look();
+	FLinearColor BladeThin();
+	/** Multiplies the clump detail distances (full blades 16 m, single blades 40 m at 1). */
+	float LodScale();
 
 	/** Sets the tuning parameters on a material instance (unused ones are ignored). */
 	void Apply(UMaterialInstanceDynamic* Material);
