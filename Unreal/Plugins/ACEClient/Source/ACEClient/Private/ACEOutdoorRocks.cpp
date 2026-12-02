@@ -55,6 +55,45 @@ void ACEOutdoorRocks::Attach(AACELandblockActor& Block, const FACEBuiltLandblock
 	TArray<int32> Triangles;
 	TArray<FLinearColor> Colors;
 	int32 Count = 0;
+	// A faceted stone: Sides points at ground level (sunk by Bury x height) and a smaller top ring.
+	// Moss greens the faces that look up.
+	auto AddRock = [&](const FVector& Center, const FVector& Up, float Size, float TopHeight, const FLinearColor& Tone,
+		float Angle, float Flatten, int32 Sides, float Moss, float Bury)
+	{
+		const FMatrix Axes = FRotationMatrix::MakeFromZ(Up);
+		const FVector East = Axes.GetUnitAxis(EAxis::X), North = Axes.GetUnitAxis(EAxis::Y);
+		const FLinearColor MossTone(.045f, .075f, .022f);
+		FVector Rock[16];
+		for (int32 Side = 0; Side < Sides; ++Side)
+		{
+			const float Direction = Angle + Side * (UE_TWO_PI / Sides) + Random.FRandRange(-.17f, .17f);
+			const FVector Radial = East * FMath::Cos(Direction) + North * (FMath::Sin(Direction) * Flatten);
+			const FVector Edge = Radial * (Size * Random.FRandRange(.79f, 1.18f));
+			Rock[Side] = Center + Edge - Up * (TopHeight * Bury);
+			Rock[Side + Sides] = Center + Edge * Random.FRandRange(.45f, .74f) +
+				Up * (TopHeight * Random.FRandRange(.66f, 1.2f));
+		}
+		auto Face = [&](int32 A, int32 B, int32 C)
+		{
+			const FVector Normal = FVector::CrossProduct(Rock[B] - Rock[A], Rock[C] - Rock[A]).GetSafeNormal();
+			const float Facing = FMath::Max(0., FVector::DotProduct(Normal, Up));
+			const FLinearColor FaceColor = FMath::Lerp(Tone, MossTone, Moss * FMath::SmoothStep(.35f, .9f, Facing)) * (.82f + .18f * Facing);
+			for (int32 I : {A, C, B})
+			{
+				Triangles.Add(Positions.Num());
+				Positions.Add(Rock[I]);
+				Normals.Add((Normal + Up * .19).GetSafeNormal());
+				Colors.Add(FaceColor);
+			}
+		};
+		for (int32 Side = 0; Side < Sides; ++Side)
+		{
+			const int32 Next = (Side + 1) % Sides;
+			Face(Side, Next, Next + Sides);
+			Face(Side, Next + Sides, Side + Sides);
+		}
+		for (int32 Corner = Sides + 1; Corner < 2 * Sides - 1; ++Corner) Face(Sides, Corner, Corner + 1);
+	};
 	for (int32 Candidate = 0; Candidate < Candidates && Count < MaxStones; ++Candidate)
 	{
 		// A coprime stride visits the grid without concentrating the cap in one corner.
@@ -92,8 +131,6 @@ void ACEOutdoorRocks::Attach(AACELandblockActor& Block, const FACEBuiltLandblock
 
 		const FVector Center = FACEPosition::AceVectorToUnreal(FVector(X, Y, Height), WorldScale);
 		const FVector Up = FACEPosition::AceVectorToUnreal(NormalAc, 1.f).GetSafeNormal();
-		const FMatrix Axes = FRotationMatrix::MakeFromZ(Up);
-		const FVector East = Axes.GetUnitAxis(EAxis::X), North = Axes.GetUnitAxis(EAxis::Y);
 		const float Size = FMath::Lerp(Profile.MinRadius, Profile.MaxRadius, FMath::Square(Random.FRand())) * WorldScale;
 		const float TopHeight = Size * Random.FRandRange(.30f, .67f);
 		const float Angle = Random.FRandRange(0.f, UE_TWO_PI);
@@ -103,36 +140,66 @@ void ACEOutdoorRocks::Attach(AACELandblockActor& Block, const FACEBuiltLandblock
 		const FLinearColor Neutral = bDark ? FLinearColor(.036f, .041f, .052f) :
 			FLinearColor(.16f, .145f, .115f) * FMath::Clamp(.75f + Lightness, .75f, 1.5f);
 		const FLinearColor Tone = FMath::Lerp(Paint, Neutral, .40f) * Random.FRandRange(.75f, 1.35f);
-		FVector Rock[10];
-		for (int32 Side = 0; Side < 5; ++Side)
-		{
-			const float Direction = Angle + Side * (UE_TWO_PI / 5.f) + Random.FRandRange(-.17f, .17f);
-			const FVector Radial = East * FMath::Cos(Direction) + North * (FMath::Sin(Direction) * Flatten);
-			const FVector Edge = Radial * (Size * Random.FRandRange(.79f, 1.18f));
-			Rock[Side] = Center + Edge - Up * (TopHeight * .23f);
-			Rock[Side + 5] = Center + Edge * Random.FRandRange(.45f, .74f) +
-				Up * (TopHeight * Random.FRandRange(.66f, 1.2f));
-		}
-		auto Face = [&](int32 A, int32 B, int32 C)
-		{
-			const FVector Normal = FVector::CrossProduct(Rock[B] - Rock[A], Rock[C] - Rock[A]).GetSafeNormal();
-			const FLinearColor FaceColor = Tone * (.82f + .18f * FMath::Max(0., FVector::DotProduct(Normal, Up)));
-			for (int32 I : {A, C, B})
-			{
-				Triangles.Add(Positions.Num());
-				Positions.Add(Rock[I]);
-				Normals.Add((Normal + Up * .19).GetSafeNormal());
-				Colors.Add(FaceColor);
-			}
-		};
-		for (int32 Side = 0; Side < 5; ++Side)
-		{
-			const int32 Next = (Side + 1) % 5;
-			Face(Side, Next, Next + 5);
-			Face(Side, Next + 5, Side + 5);
-		}
-		for (int32 Corner = 6; Corner < 9; ++Corner) Face(5, Corner, Corner + 1);
+		AddRock(Center, Up, Size, TopHeight, Tone, Angle, Flatten, 5, 0.f, .23f);
 		++Count;
+	}
+	// Grassland stones: stony patches tens of metres across (and a thin scatter elsewhere) hold
+	// clusters of fist- to brick-sized stones and the odd half-buried, mossy rock that shows above the grass.
+	{
+		FRandomStream Field(int32(HashCombineFast(BlockSeed, 0x2c1b3c6du)));
+		constexpr int32 GrassAxis = 48, MaxGrassStones = 900;
+		constexpr float GrassGap = FACELandblockMeshBuilder::LandblockSize / GrassAxis;
+		const FVector2D Origin = FVector2D(double((Block.LandblockId >> 24) & 255u), double((Block.LandblockId >> 16) & 255u)) *
+			FACELandblockMeshBuilder::LandblockSize;
+		int32 GrassStones = 0;
+		for (int32 Index = 0; Index < GrassAxis * GrassAxis && GrassStones < MaxGrassStones; ++Index)
+		{
+			const float X = (Index / GrassAxis + Field.FRandRange(.05f, .95f)) * GrassGap;
+			const float Y = (Index % GrassAxis + Field.FRandRange(.05f, .95f)) * GrassGap;
+			const float Roll = Field.FRand(), BigRoll = Field.FRand();
+			const FVector2D World = Origin + FVector2D(X, Y);
+			const float Stony = FMath::SmoothStep(.18f, .55f, FMath::PerlinNoise2D(World * .021 + FVector2D(13.7, -4.1)) +
+				.35f * FMath::PerlinNoise2D(World * .09 + FVector2D(-8.2, 2.9)));
+			// Clusters per 4 m square: about one in three inside stony patches, one in thirty elsewhere.
+			if (Roll >= FMath::Lerp(.035f, .34f, Stony)) continue;
+			const float TX = X / FACELandblockMeshBuilder::CellSize, TY = Y / FACELandblockMeshBuilder::CellSize;
+			const int32 CellX = int32(TX), CellY = int32(TY);
+			const auto* GroundTile = Sampler.GetTile(CellX, CellY);
+			if (!GroundTile) continue;
+			const float U = TX - CellX, V = TY - CellY;
+			const FVector4f W = GroundTile->SampleWeights(U, V);
+			if (W.X + W.Y + W.Z + W.W < .95f) continue;
+			float Grassy = 0.f;
+			for (int32 Layer = 0; Layer < 4; ++Layer)
+			{
+				const uint32 T = GroundTile->Types[Layer];
+				if (T == 0x01 || T == 0x03 || T == 0x09 || T == 0x15) Grassy += W[Layer];
+			}
+			if (Grassy < .6f) continue;
+			const bool bBig = BigRoll < FMath::Lerp(.06f, .22f, Stony);
+			const int32 Pieces = bBig ? 1 + Field.RandRange(0, 2) : Field.RandRange(2, 6);
+			const FLinearColor Stone = FMath::Lerp(FLinearColor(.105f, .102f, .095f), FLinearColor(.14f, .122f, .098f), Field.FRand());
+			for (int32 Piece = 0; Piece < Pieces; ++Piece)
+			{
+				const bool bMain = bBig && Piece == 0;
+				const float Spread = bMain ? 0.f : Field.FRandRange(.15f, bBig ? .7f : .9f);
+				const float Around = Field.FRandRange(0.f, UE_TWO_PI);
+				const float SX = X + Spread * FMath::Cos(Around), SY = Y + Spread * FMath::Sin(Around);
+				float Height = 0.f;
+				FVector NormalAc;
+				if (!FACELandblockMeshBuilder::SampleHeightAc(Land, SX, SY, Height, &NormalAc) || NormalAc.Z < .72f) continue;
+				const FVector Center = FACEPosition::AceVectorToUnreal(FVector(SX, SY, Height), WorldScale);
+				const FVector Up = FACEPosition::AceVectorToUnreal(NormalAc, 1.f).GetSafeNormal();
+				const float Radius = bMain ? FMath::Lerp(.28f, .62f, FMath::Square(Field.FRand())) : FMath::Lerp(.04f, .13f, FMath::Square(Field.FRand()));
+				const float Size = Radius * WorldScale;
+				const FLinearColor Tone = Stone * Field.FRandRange(.8f, 1.2f);
+				AddRock(Center, Up, Size, Size * Field.FRandRange(bMain ? .70f : .45f, bMain ? 1.05f : .80f), Tone,
+					Field.FRandRange(0.f, UE_TWO_PI), Field.FRandRange(.65f, 1.f), bMain ? 7 : 5,
+					bMain ? Field.FRandRange(.25f, .7f) : Field.FRandRange(0.f, .2f), bMain ? .22f : .20f);
+				++GrassStones;
+			}
+		}
+		UE_LOG(LogTemp, Verbose, TEXT("ACE ground rocks %08X: %d stones, %d in grass"), Block.LandblockId, Count, GrassStones);
 	}
 	if (Triangles.IsEmpty()) return;
 
@@ -142,7 +209,7 @@ void ACEOutdoorRocks::Attach(AACELandblockActor& Block, const FACEBuiltLandblock
 	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Mesh->SetGenerateOverlapEvents(false);
 	Mesh->SetCanEverAffectNavigation(false);
-	Mesh->SetCastShadow(false);
+	Mesh->SetCastShadow(true); // Grounds the half-buried rocks in the grass.
 	Mesh->SetCullDistance(FACELandblockMeshBuilder::LandblockSize * WorldScale);
 	Mesh->SetMaterial(0, Material);
 	Mesh->CreateMeshSection_LinearColor(0, Positions, Triangles, Normals, {}, Colors, {}, false, false);
