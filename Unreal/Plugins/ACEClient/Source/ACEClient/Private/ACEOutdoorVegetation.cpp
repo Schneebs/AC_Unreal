@@ -660,6 +660,17 @@ namespace
 		return {Lush, Dry};
 	}
 
+	/** 0 = thin, short stand, 1 = lush, thick stand. Follows the lush/dry colour
+	 *  patches (so the ground colour agrees) plus pockets about 20 m across. */
+	float MeadowLushness(double X, double Y)
+	{
+		const FVector2f Patches = MeadowPatches(X, Y);
+		const FVector2D At(X, Y);
+		const float Pockets = FMath::PerlinNoise2D(At * .047 + FVector2D(-31.7, 12.9)) +
+			.45f * FMath::PerlinNoise2D(At * .13 + FVector2D(5.3, -44.1));
+		return FMath::Clamp(.55f + .40f * Patches.X - .50f * Patches.Y + .55f * Pockets, 0.f, 1.f);
+	}
+
 	FLinearColor ApplyMeadowPatches(FLinearColor Color, const FVector2f& Patches)
 	{
 		Color = FMath::Lerp(Color, Color * FLinearColor(.50f, .68f, .55f), Patches.X);
@@ -3566,7 +3577,11 @@ namespace
 				if (bBarrenSpot) { ++Debug.Spots; ++Debug.Kept; Debug.Green += Greenness; Debug.FillSum += BarrenFill; }
 				// Where the dense meadow would leave a tuft out it still laid groundcover
 				// over strong grass paint; the clumps carry that skirt, so keep them there.
-				if (FillRoll >= FMath::Max(Fill, .92f * FMath::SmoothStep(.54f, .89f, Weight))) continue;
+				// Lush and thin stands (tens of metres across, with smaller pockets): meadow
+				// clumps are densest and tallest in the lush ones, sparse and short in thin ones.
+				const float Lush = MeadowLushness(Px, Py);
+				const float Thicken = FMath::Lerp(1.f, FMath::Lerp(.52f, 1.f, Lush), 1.f - FMath::Clamp(BarrenFill * 2.f, 0.f, 1.f));
+				if (FillRoll >= Thicken * FMath::Max(Fill, .92f * FMath::SmoothStep(.54f, .89f, Weight))) continue;
 				if (bBarrenSpot) ++Debug.Fill;
 				// Share of this clump that is a hill tuft (shorter, drier).
 				const float Dry = ACEOutdoorTuning::HillDry() * (GrassFill >= BarrenFill ? 0.f : FMath::Clamp(1.f - GrassFill / FMath::Max(BarrenFill, 1e-4f), 0.f, 1.f));
@@ -3586,6 +3601,7 @@ namespace
 				const FQuat Tilt = FQuat::FindBetweenNormals(FVector::UpVector, FMath::Lerp(FVector::UpVector, Normal, .7).GetSafeNormal());
 				const FVector Root(-LocalX * Scale, LocalY * Scale, (Elevation - .01f) * Scale);
 				const float Scaled = Size * FMath::Lerp(.86f, 1.10f, FMath::Clamp(Growth, 0.f, 1.f)) * FMath::Lerp(1.f, .80f, Dry) *
+					FMath::Lerp(.80f, 1.24f, Lush) *
 					FMath::Lerp(1.f, FMath::Lerp(.80f, 1.20f, Tussock), Dry * ACEOutdoorTuning::HillClump());
 				Out.Transforms[Variant].Emplace(Tilt * FQuat(FVector::UpVector, FMath::DegreesToRadians(Yaw)), Root, FVector(Scaled));
 				if (bBarrenSpot) ++Debug.Placed;
@@ -3600,6 +3616,8 @@ namespace
 					Tint.Component(Channel) *= FMath::Lerp(1.f, Ratio, .24f);
 				}
 				Tint.G *= FMath::Lerp(.95f, 1.05f, Moisture);
+				// Thin stands are paler and drier, lush stands a deeper green.
+				Tint *= FMath::Lerp(FLinearColor(1.08f, 1.03f, .84f), FLinearColor(.90f, 1.f, .92f), Lush);
 				// Hill tufts: towards the straw of the BarrenRock paint.
 				Tint *= FMath::Lerp(FLinearColor::White, FLinearColor(1.12f, .96f, .70f), Dry);
 				// Hill patches: darker olive where greener, paler straw where drier.
