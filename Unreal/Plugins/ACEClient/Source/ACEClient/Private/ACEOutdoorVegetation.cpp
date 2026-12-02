@@ -3377,8 +3377,8 @@ namespace
 
 	/** Extra plants over a short stand for the species variants (Kind 0 clover and
 	 *  flowers, 1 dry seed heads, 2 broad-leaf weeds). */
-	TAutoConsoleVariable<int32> CVarGrassStyle(TEXT("ace.Grass.Style"), 0,
-		TEXT("Instanced grass look: 0 current, 1 stylized (AC painterly: fewer wide blades, dark root to warm tip, soft light), 2 realistic (deep roots, mixed dead blades, fine tips). Needs a restart."));
+	TAutoConsoleVariable<int32> CVarGrassStyle(TEXT("ace.Grass.Style"), 2,
+		TEXT("Instanced grass look (default 2, picked 2026-12-02): 0 previous, 1 stylized (AC painterly: fewer wide blades, dark root to warm tip, soft light), 2 realistic (deep roots, mixed dead blades, fine tips). Needs a restart."));
 	int32 GrassStyle() { return FMath::Clamp(CVarGrassStyle.GetValueOnAnyThread(), 0, 2); }
 
 	/** Restyles a built clump level in place (ace.Grass.Style). */
@@ -3539,7 +3539,8 @@ namespace
 		// material widens thinned blades) to cover the same ground.
 		{
 			// The stylized look keeps half as many blades again, twice as wide.
-			const float Keep = FMath::Max(NearBladeKeep() * (GrassStyle() == 1 ? .45f : 1.f), .2f);
+			// Realistic keeps a fifth more (players asked for thicker grass).
+			const float Keep = FMath::Clamp(NearBladeKeep() * (GrassStyle() == 1 ? .45f : GrassStyle() == 2 ? 1.2f : 1.f), .2f, 1.f);
 			const double Widen = GrassStyle() == 1 ? 1.6 : .5 * (1. / FMath::Sqrt(Keep) - 1.) + .04;
 			Lods[0] = RankSubset(Lods[0], Keep);
 			for (int32 Index = 0; Index < Lods[0].Positions.Num(); ++Index)
@@ -3687,7 +3688,8 @@ namespace
 				// Lush and thin stands (tens of metres across, with smaller pockets): meadow
 				// clumps are densest and tallest in the lush ones, sparse and short in thin ones.
 				const float Lush = MeadowLushness(Px, Py);
-				const float Thicken = FMath::Lerp(1.f, FMath::Lerp(.52f, 1.f, Lush), 1.f - FMath::Clamp(BarrenFill * 2.f, 0.f, 1.f));
+				const bool bRealistic = GrassStyle() == 2;
+				const float Thicken = FMath::Lerp(1.f, FMath::Lerp(bRealistic ? .74f : .52f, 1.f, Lush), 1.f - FMath::Clamp(BarrenFill * 2.f, 0.f, 1.f));
 				if (FillRoll >= Thicken * FMath::Max(Fill, .92f * FMath::SmoothStep(.54f, .89f, Weight))) continue;
 				if (bBarrenSpot) ++Debug.Fill;
 				// Share of this clump that is a hill tuft (shorter, drier).
@@ -3727,7 +3729,9 @@ namespace
 				const float Scaled = Size * FMath::Lerp(.86f, 1.10f, FMath::Clamp(Growth, 0.f, 1.f)) * FMath::Lerp(1.f, .80f, Dry) *
 					FMath::Lerp(.80f, 1.24f, Lush) *
 					FMath::Lerp(1.f, FMath::Lerp(.80f, 1.20f, Tussock), Dry * ACEOutdoorTuning::HillClump());
-				Out.Transforms[Variant].Emplace(Tilt * FQuat(FVector::UpVector, FMath::DegreesToRadians(Yaw)), Root, FVector(Scaled));
+				// Realistic clumps spread 15% wider so less bare ground shows between them.
+				const float Spread = bRealistic ? 1.15f : 1.f;
+				Out.Transforms[Variant].Emplace(Tilt * FQuat(FVector::UpVector, FMath::DegreesToRadians(Yaw)), Root, FVector(Scaled * Spread, Scaled * Spread, Scaled));
 				if (bBarrenSpot) ++Debug.Placed;
 				// Colour: the same lush/dry patches and terrain paint the per-cell blades use.
 				const FVector2f Patches = MeadowPatches(Px, Py);
