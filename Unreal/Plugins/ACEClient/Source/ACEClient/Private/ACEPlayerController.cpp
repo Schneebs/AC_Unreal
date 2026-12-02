@@ -753,6 +753,10 @@ void AACEPlayerController::SetupInputComponent()
 	// keys even when an older Saved/Input.ini still contains those defaults.
 	if (PlayerInput) PlayerInput->DebugExecBindings.Reset();
 	GetMutableDefault<UInputSettings>()->ConsoleKeys.Reset();
+#if !UE_BUILD_SHIPPING
+	// Developer console on Pause/Break (no game binding); ` stays combat mode.
+	GetMutableDefault<UInputSettings>()->ConsoleKeys.Add(EKeys::Pause);
+#endif
 	// WASD is polled in PlayerTick so no DefaultInput.ini mappings are required.
 }
 

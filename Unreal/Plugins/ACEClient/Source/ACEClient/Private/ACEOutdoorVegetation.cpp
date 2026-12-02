@@ -24,6 +24,7 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Sky/ACELegionsSky.h"
 #include "UObject/Package.h"
+#include "DrawDebugHelpers.h"
 
 #if WITH_EDITORONLY_DATA
 #include "Materials/MaterialExpressionCameraPositionWS.h"
@@ -2864,6 +2865,8 @@ void UACEOutdoorVegetationComponent::SetDat(UACEDatSubsystem& InDat)
 	Dat = &InDat;
 }
 
+namespace { void DrawGrassEdgeRings(UWorld& World, const FVector& Camera, float WorldScale); }
+
 void UACEOutdoorVegetationComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(ACE_VegetationTick);
@@ -2878,6 +2881,7 @@ void UACEOutdoorVegetationComponent::TickComponent(float DeltaTime, ELevelTick T
 	if (const auto* Block = Cast<AACELandblockActor>(GetOwner()))
 		GrassViewMotion.Update(Camera, Rotation, Block->WorldScale, bTransition, FPlatformTime::Seconds());
 	if (bTransition) return;
+	if (const auto* Block = Cast<AACELandblockActor>(GetOwner())) DrawGrassEdgeRings(*GetWorld(), Camera, Block->WorldScale);
 	if (ACEOutdoorTuning::InstancedGrass()) UpdateInstancedGrass(Camera);
 	else if (!InstancedCells.IsEmpty()) ClearInstancedGrass();
 	// Beyond the full-detail ring only the far instanced grass runs.
@@ -3177,6 +3181,35 @@ namespace
 		TEXT("Instanced grass pilot diagnostic: 1 tints each 24 m cell in a red/blue checkerboard and darkens alternate landblocks (then ace.Grass.Rebuild)."));
 	// Thinning levels (ace.Grass.MidEdge/FarEdge/MidKeep/FarKeep): full, mid, far.
 	double InstancedLevelEdge(int32 Index) { return Index == 0 ? ACEOutdoorTuning::ThinMidEdge() : ACEOutdoorTuning::ThinFarEdge(); }
+	TAutoConsoleVariable<int32> CVarGrassShowEdges(TEXT("ace.Grass.ShowEdges"), 0,
+		TEXT("Draws grass distance rings on the ground around the camera: green = full density ends (MidEdge), yellow = FarEdge, red = FarDistance."));
+	void DrawGrassEdgeRings(UWorld& World, const FVector& Camera, float WorldScale)
+	{
+#if ENABLE_DRAW_DEBUG
+		static uint64 LastFrame = 0;
+		if (CVarGrassShowEdges.GetValueOnGameThread() == 0 || LastFrame == GFrameCounter || WorldScale <= 0.f) return;
+		LastFrame = GFrameCounter;
+		const double Radii[] = { InstancedLevelEdge(0), InstancedLevelEdge(1), ACEOutdoorTuning::FarDistance() };
+		const FColor Colors[] = { FColor::Green, FColor::Yellow, FColor::Red };
+		constexpr int32 Segments = 96;
+		FCollisionQueryParams Query(SCENE_QUERY_STAT(ACEGrassEdgeRings), false);
+		for (int32 R = 0; R < 3; ++R)
+		{
+			FVector Previous;
+			for (int32 I = 0; I <= Segments; ++I)
+			{
+				const double Angle = 2. * PI * I / Segments;
+				FVector Point = Camera + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.) * Radii[R] * WorldScale;
+				FHitResult Hit;
+				if (World.LineTraceSingleByChannel(Hit, Point + FVector(0, 0, 500. * WorldScale), Point - FVector(0, 0, 500. * WorldScale), ECC_Visibility, Query))
+					Point = Hit.ImpactPoint;
+				Point.Z += 1.5 * WorldScale;
+				if (I > 0) DrawDebugLine(&World, Previous, Point, Colors[R], false, -1.f, SDPG_World, 8.f + 4.f * R);
+				Previous = Point;
+			}
+		}
+#endif
+	}
 	float InstancedLevelKeep(int32 Level) { return Level == 0 ? 1.f : Level == 1 ? ACEOutdoorTuning::ThinMidKeep() : ACEOutdoorTuning::ThinFarKeep(); }
 	int32 InstancedBuildsInFlight = 0;
 	const FLinearColor ClumpGround(.20f, .25f, .10f);
