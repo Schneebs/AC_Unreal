@@ -10,6 +10,7 @@
 #include "ACEVisualStyle.h"
 #include "Async/Async.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "MeshDescription.h"
 #include "StaticMeshAttributes.h"
@@ -3181,6 +3182,8 @@ namespace
 		TEXT("Instanced grass pilot diagnostic: 1 tints each 24 m cell in a red/blue checkerboard and darkens alternate landblocks (then ace.Grass.Rebuild)."));
 	// Thinning levels (ace.Grass.MidEdge/FarEdge/MidKeep/FarKeep): full, mid, far.
 	double InstancedLevelEdge(int32 Index) { return Index == 0 ? ACEOutdoorTuning::ThinMidEdge() : ACEOutdoorTuning::ThinFarEdge(); }
+	TAutoConsoleVariable<int32> CVarGrassHierarchical(TEXT("ace.Grass.Hierarchical"), 1,
+		TEXT("Instanced grass pilot: 1 = hierarchical parts that pick the clump detail level per small cluster (no 24 m cells switching at once); 0 = one level per cell part. New parts only (ace.Grass.Rebuild)."));
 	TAutoConsoleVariable<int32> CVarGrassShowEdges(TEXT("ace.Grass.ShowEdges"), 0,
 		TEXT("Draws grass distance rings on the ground around the camera: green = full density ends (MidEdge), yellow = FarEdge, red = FarDistance."));
 	void DrawGrassEdgeRings(UWorld& World, const FVector& Camera, float WorldScale)
@@ -3784,7 +3787,12 @@ UInstancedStaticMeshComponent* UACEOutdoorVegetationComponent::CreateInstancedPa
 	if (!Clump || Transforms.IsEmpty()) return nullptr;
 	UMaterialInterface* Material = GetCoverMaterial(true);
 	if (auto* Footprints = GetWorld()->GetSubsystem<UACEMeadowFootprints>()) Material = Footprints->GetMaterial(Material);
-	auto* Component = NewObject<UInstancedStaticMeshComponent>(Block, NAME_None, RF_Transient);
+	// A plain ISM picks one detail level for the whole 24 m cell, so whole cells
+	// switched blades at once (seen as patches when jumping). HISM picks per cluster.
+	const bool bHierarchical = CVarGrassHierarchical.GetValueOnGameThread() != 0;
+	UInstancedStaticMeshComponent* Component = bHierarchical ?
+		NewObject<UHierarchicalInstancedStaticMeshComponent>(Block, NAME_None, RF_Transient) :
+		NewObject<UInstancedStaticMeshComponent>(Block, NAME_None, RF_Transient);
 	Component->ComponentTags.Add(VegetationTag);
 	Component->SetupAttachment(Block->GetRootComponent());
 	Component->SetStaticMesh(Clump);
@@ -3809,6 +3817,7 @@ UInstancedStaticMeshComponent* UACEOutdoorVegetationComponent::CreateInstancedPa
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_RegisterInstancedPart);
 		Component->RegisterComponent();
+		if (bHierarchical) static_cast<UHierarchicalInstancedStaticMeshComponent*>(Component)->BuildTreeIfOutdated(true, false);
 	}
 	return Component;
 }
