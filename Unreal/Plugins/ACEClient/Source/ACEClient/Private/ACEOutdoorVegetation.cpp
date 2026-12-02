@@ -3205,7 +3205,9 @@ void UACEOutdoorVegetationComponent::UpdateForView(const FVector& ViewerWorld, i
 // ---------------------------------------------------------------------------
 namespace
 {
-	constexpr int32 ClumpVariants = 4;
+	constexpr int32 ClumpVariants = 7;
+	/** Variants from here on are species clumps (clover and flowers, seed heads, weeds). */
+	constexpr int32 SpeciesVariant = 4;
 	// Per clump: tint (3), thinning rank, root ground colour (3), ground normal (3).
 	constexpr int32 InstancedCustomFloats = 10;
 	TAutoConsoleVariable<int32> CVarGrassDebugCells(TEXT("ace.Grass.DebugCells"), 0,
@@ -3373,7 +3375,68 @@ namespace
 		return false;
 	}
 
-	/** Builds clump variant meshes once: 0-1 short stands, 2-3 with a tall crown. */
+	/** Extra plants over a short stand for the species variants (Kind 0 clover and
+	 *  flowers, 1 dry seed heads, 2 broad-leaf weeds). */
+	void AddSpecialClump(FCoverMesh& Mesh, int32 Kind, double Scale, int32 Seed)
+	{
+		FRandomStream Random(Seed ^ 0x6d2b79f5);
+		const FVector Up = FVector::UpVector;
+		auto Spot = [&](float Spread) { return Scale * FVector(Random.FRandRange(-Spread, Spread), Random.FRandRange(-Spread, Spread), -.012); };
+		auto Heading = [&]() { const float A = Random.FRandRange(0.f, float(UE_TWO_PI)); return FVector(FMath::Cos(A), FMath::Sin(A), 0.); };
+		if (Kind == 0)
+		{
+			// White clover mat with a few yellow flowers and a seed clock.
+			const FLinearColor Clover(.071f, .160f, .058f);
+			for (int32 Plant = 0; Plant < 6; ++Plant)
+			{
+				const FVector Crown = Spot(.22f) + Up * (Scale * Random.FRandRange(.035f, .07f));
+				const FVector Along = Heading();
+				for (int32 Leaf = 0; Leaf < 3; ++Leaf)
+				{
+					const FVector Dir = Along.RotateAngleAxis(Leaf * 120.f + Random.FRandRange(-12.f, 12.f), Up);
+					const double Length = Scale * Random.FRandRange(.042f, .066f);
+					AddCloverLeaf(Mesh, Crown, Dir, Up, Length, Length * .82, Scale * .01, Clover * Random.FRandRange(.85f, 1.15f));
+				}
+			}
+			const int32 Flowers = Random.RandRange(1, 3);
+			for (int32 Flower = 0; Flower < Flowers; ++Flower)
+				AddDandelion(Mesh, Random, Spot(.20f), Up, Heading(), Scale * Random.FRandRange(.55f, .85f), Flower == 0 && Random.FRand() < .5f);
+		}
+		else if (Kind == 1)
+		{
+			// Dry, tall seed-headed grass: straw blades and foxtails above the stand.
+			const FLinearColor Straw(.33f, .30f, .12f), Tawny(.25f, .24f, .085f);
+			for (int32 Blade = 0; Blade < 16; ++Blade)
+			{
+				const FLinearColor Color = FMath::Lerp(Tawny, Straw, Random.FRand()) * Random.FRandRange(.85f, 1.1f);
+				AddMeadowBlade(Mesh, Spot(.06f), Heading(), Up, Scale * Random.FRandRange(.45f, .78f),
+					Scale * Random.FRandRange(.005f, .009f), Color, Random.FRandRange(.20f, .45f), .10, 2);
+			}
+			for (int32 Head = 0; Head < 4; ++Head)
+				AddFoxtail(Mesh, Random, Spot(.08f), Heading(), Up, Scale * Random.FRandRange(1.f, 1.3f), Straw);
+		}
+		else
+		{
+			// Plantain-like rosettes: broad flat leaves and an upright seed spike.
+			const FLinearColor Leaf(.066f, .150f, .052f);
+			for (int32 Rosette = 0; Rosette < 2; ++Rosette)
+			{
+				const FVector Crown = Spot(.16f) + Up * (Scale * .03);
+				const FVector Along = Heading();
+				for (int32 Index = 0; Index < 6; ++Index)
+				{
+					const FVector Dir = Along.RotateAngleAxis(Index * 137.5f, Up);
+					const double Length = Scale * Random.FRandRange(.11f, .19f);
+					AddRoundedLeaf(Mesh, Crown, Dir, Up, Length, Length * Random.FRandRange(.36f, .48f),
+						Scale * Random.FRandRange(.02f, .06f), Leaf * Random.FRandRange(.85f, 1.15f), .05f);
+				}
+				AddMeadowBlade(Mesh, Crown, Heading(), Up, Scale * Random.FRandRange(.30f, .42f), Scale * .006,
+					FLinearColor(.17f, .19f, .07f), .08, 0., 3);
+			}
+		}
+	}
+
+	/** Builds clump variant meshes once: 0-1 short stands, 2-3 with a tall crown, 4-6 species (AddSpecialClump). */
 	UStaticMesh* GetGrassClump(int32 Variant, double Scale)
 	{
 		static TWeakObjectPtr<UStaticMesh> Cache[ClumpVariants];
@@ -3388,7 +3451,7 @@ namespace
 
 		// Find a spot whose stand height suits the variant and has no colour patch
 		// (instances carry the patch colour), then build the three versions there.
-		const bool bTall = Variant >= 2;
+		const bool bTall = Variant >= 2 && Variant < SpeciesVariant;
 		FVector2D Location(17.3 + Variant * 101.7, 41.9 + Variant * 57.1);
 		for (int32 Try = 0; Try < 4000; ++Try)
 		{
@@ -3413,6 +3476,7 @@ namespace
 			if (HasFlower(Full)) continue;
 			// A tall-crown variant needs its crown (the mixed meadow rolls for it).
 			if (bTall && Full.Positions.Num() < 120 && Try < 500) continue;
+			if (Variant >= SpeciesVariant) AddSpecialClump(Full, Variant - SpeciesVariant, Scale, Seed);
 			Lods[0] = MoveTemp(Full);
 			FGeneratedGroundCover Into, From;
 			Into.Mesh = MoveTemp(Lods[0]);
@@ -3597,7 +3661,24 @@ namespace
 					.31f * FMath::PerlinNoise2D(Location * .71));
 				// Far cells (level 2) use one short and one tall variant: the pairs look alike
 				// at that range, and half the parts halves the components the 400 m ring adds.
-				const int32 Variant = (Dry < .5f && Pick < Stand * .78f ? 2 : 0) + (Level < 2 && FMath::Frac(Pick * 13.7f) < .5f ? 1 : 0);
+				int32 Variant = (Dry < .5f && Pick < Stand * .78f ? 2 : 0) + (Level < 2 && FMath::Frac(Pick * 13.7f) < .5f ? 1 : 0);
+				// Species clumps, in regions a few hundred metres across so the mix changes
+				// as you travel: clover and flowers in lush ground, seed heads in thin dry
+				// ground, broad-leaf weeds anywhere. Near and mid cells only (tiny far away).
+				if (Level < 2 && Dry < .5f)
+				{
+					auto Region = [&Location](double Freq, const FVector2D& Offset)
+					{
+						return FMath::SmoothStep(-.15f, .45f, FMath::PerlinNoise2D(Location * Freq + Offset));
+					};
+					const float CloverShare = (.03f + .20f * Region(.0045, FVector2D(3.1, 7.7))) * FMath::Lerp(.4f, 1.3f, Lush);
+					const float SeedShare = (.02f + .22f * Region(.0038, FVector2D(-9.4, 2.2))) * FMath::Lerp(1.4f, .3f, Lush);
+					const float WeedShare = .025f + .09f * Region(.0052, FVector2D(15.8, -6.3));
+					const float Roll = FMath::Frac(Pick * 71.3f + Shade * 5.1f);
+					if (Roll < CloverShare) Variant = SpeciesVariant;
+					else if (Roll < CloverShare + SeedShare) Variant = SpeciesVariant + 1;
+					else if (Roll < CloverShare + SeedShare + WeedShare) Variant = SpeciesVariant + 2;
+				}
 				const FQuat Tilt = FQuat::FindBetweenNormals(FVector::UpVector, FMath::Lerp(FVector::UpVector, Normal, .7).GetSafeNormal());
 				const FVector Root(-LocalX * Scale, LocalY * Scale, (Elevation - .01f) * Scale);
 				const float Scaled = Size * FMath::Lerp(.86f, 1.10f, FMath::Clamp(Growth, 0.f, 1.f)) * FMath::Lerp(1.f, .80f, Dry) *
