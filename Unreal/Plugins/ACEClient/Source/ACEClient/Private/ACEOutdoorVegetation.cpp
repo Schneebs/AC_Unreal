@@ -458,7 +458,7 @@ namespace
 					}
 					else
 						AddMeadowBlade(*Mesh, Foot, Direction, GroundNormal, bTall ? BladeHeight * CrownHeight : BladeHeight,
-							Width * (bTall ? .81 : .59), BladeColor, Arch, .34 * Arch, bTall ? 4 : 2);
+							Width * (bTall ? .81 : .59), BladeColor, Arch, .34 * Arch, bTall ? 3 : 2);
 				}
 				continue;
 			}
@@ -702,7 +702,7 @@ namespace
 				bTall ? FMath::Lerp(Olive, BlueGreen, .35f * Moisture) : FMath::Lerp(Young, BlueGreen, Moisture);
 			const FLinearColor Color = ApplyMeadowPatches(FMath::Lerp(Species, Ground, .24f), Patches) * Random.FRandRange(.74f, 1.08f);
 			AddMeadowBlade(Mesh, Foot, Along, Normal, Height * Scale, Width * Scale, Color,
-				Lean, bLow ? .22 : .12, bDetailed && bTall ? 3 : 1, !bDetailed);
+				Lean, bLow ? .22 : .12, bDetailed && bTall ? 2 : 1, !bDetailed);
 		}
 		if (bDetailed && TallCount > 0 && Random.FRand() < .24f * Stand)
 		{
@@ -3251,6 +3251,9 @@ namespace
 	constexpr int32 LastRankedLod = 3;
 	constexpr float LodRankKeep[LastRankedLod + 1] = {1.f, .6f, .3f, .14f};
 	constexpr int32 ClumpLods = LastRankedLod + 3;
+	TAutoConsoleVariable<float> CVarGrassNearKeep(TEXT("ace.Grass.NearKeep"), .75f,
+		TEXT("Instanced grass pilot: share of blades the full-detail clump keeps (the rest dropped, kept blades widened), .3-1. Needs a restart."));
+	float NearBladeKeep() { return FMath::Clamp(CVarGrassNearKeep.GetValueOnAnyThread(), .3f, 1.f); }
 
 	/** Per-vertex blade rank: each connected piece (a blade) gets one value, hashed from
 	 *  its lowest vertex position, so a subset of the mesh gets the same ranks. */
@@ -3414,6 +3417,20 @@ namespace
 			}
 			Lods[0] = MoveTemp(Into.Mesh);
 			break;
+		}
+		// Grass cost is mostly vertices (half resolution saved only a fifth of it), so the
+		// full clump keeps the lower ranks only and its blades are widened (as the
+		// material widens thinned blades) to cover the same ground.
+		{
+			const float Keep = NearBladeKeep();
+			const double Widen = .5 * (1. / FMath::Sqrt(Keep) - 1.) + .04;
+			Lods[0] = RankSubset(Lods[0], Keep);
+			for (int32 Index = 0; Index < Lods[0].Positions.Num(); ++Index)
+			{
+				const FVector2D Anchor = Lods[0].RootOffsets[Index];
+				Lods[0].Positions[Index] -= FVector(Anchor.X, Anchor.Y, 0.) * Widen;
+				Lods[0].RootOffsets[Index] = Anchor * (1. + Widen);
+			}
 		}
 		for (int32 Lod = 1; Lod <= LastRankedLod; ++Lod) Lods[Lod] = RankSubset(Lods[0], LodRankKeep[Lod]);
 		constexpr int32 Sprays = LastRankedLod + 1;
