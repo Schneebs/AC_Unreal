@@ -40,8 +40,8 @@ namespace ACEOutdoorTuningValues
 	// Pilot: grass as instanced clumps (one look at every distance) instead of per-cell meshes.
 	int32 Instanced = 1;
 	// Pilot thinning: share of clumps kept past each edge (AC metres).
-	float MidEdge = 44.f;
-	float FarEdge = 84.f;
+	float MidEdge = 100.f;
+	float FarEdge = 160.f;
 	float MidKeep = .45f;
 	float FarKeep = .2f;
 	// Pilot far look: how far clumps lean to the ground colour, and how much survivors widen.
@@ -98,8 +98,8 @@ namespace ACEOutdoorTuningValues
 	ACE_TUNE("ace.Grass.FarDensity", FarDensity, "Far grass clumps per cell side, 16-90 (default 42; ace.Grass.Rebuild to see).");
 	ACE_TUNE("ace.Grass.NearBlades", NearBlades, "Blades per near clump, 4-32 (default 16; ace.Grass.Rebuild to see).");
 	ACE_TUNE("ace.Grass.Instanced", Instanced, "1 draws grass as instanced clumps at every distance (pilot; ace.Grass.Rebuild to apply).");
-	ACE_TUNE("ace.Grass.MidEdge", MidEdge, "Pilot: metres past which only MidKeep of the clumps are drawn (default 44; ace.Grass.Rebuild to apply).");
-	ACE_TUNE("ace.Grass.FarEdge", FarEdge, "Pilot: metres past which only FarKeep of the clumps are drawn (default 84; ace.Grass.Rebuild to apply).");
+	ACE_TUNE("ace.Grass.MidEdge", MidEdge, "Pilot: metres past which only MidKeep of the clumps are drawn (default 100; ace.Grass.Rebuild to apply).");
+	ACE_TUNE("ace.Grass.FarEdge", FarEdge, "Pilot: metres past which only FarKeep of the clumps are drawn (default 160; ace.Grass.Rebuild to apply).");
 	ACE_TUNE("ace.Grass.MidKeep", MidKeep, "Pilot: share of clumps kept past MidEdge, .05-1 (default .45; ace.Grass.Rebuild to apply).");
 	ACE_TUNE("ace.Grass.FarKeep", FarKeep, "Pilot: share of clumps kept past FarEdge, .05-1 (default .2; ace.Grass.Rebuild to apply).");
 	ACE_TUNE("ace.Grass.FarGround", FarGround, "Pilot: how far distant clumps take the ground colour, 0-1 (default .3).");
