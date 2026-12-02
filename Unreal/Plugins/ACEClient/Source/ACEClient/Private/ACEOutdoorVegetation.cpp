@@ -1007,6 +1007,80 @@ namespace
 		Mesh.Indices.Append({I, I + 2, I + 1, I + 1, I + 2, I + 3, I + 2, I + 4, I + 3, I + 3, I + 6, I + 5});
 	}
 
+	// Every stock tree that drops branches: the conifers with crown profiles and the grassland broadleaves.
+	bool ShedsBranches(uint32 Setup)
+	{
+		if (ACEOutdoorStudy::ConiferProfile(Setup)) return true;
+		switch (Setup)
+		{
+		case 0x02000246u: case 0x02000240u: case 0x020003EAu: case 0x020004BEu: case 0x0200062Bu: case 0x0200062Cu:
+			return true;
+		default: return false;
+		}
+	}
+
+	// Rough crown radius (AC metres) of a branch-shedding tree; the stock scale changes it only a little.
+	float CanopyRadius(uint32 Setup, float Scale)
+	{
+		float Base = 3.5f;
+		switch (Setup)
+		{
+		case 0x020003EAu: Base = 7.f; break; // Large spreading broadleaf.
+		case 0x020004BEu: Base = 5.f; break; // Tall weeping broadleaf.
+		case 0x02000246u: case 0x02000240u: Base = 4.5f; break;
+		case 0x0200062Bu: case 0x0200062Cu: case 0x02000257u: Base = 2.8f; break; // Small round trees, sapling.
+		case 0x020002DAu: Base = 5.f; break; // Tall rust pine.
+		default: break;
+		}
+		return Base * FMath::Clamp(FMath::Sqrt(float(Scale)), .8f, 1.25f);
+	}
+
+	// A fallen branch lying on the ground: a bent, tapering five-sided tube (Rings x 5 vertices),
+	// with up to two side shoots. Weathered wood greys toward the tip.
+	void AddFallenBranch(FCoverMesh& Mesh, FRandomStream& Random, const FVector& Root, const FVector& Up,
+		const FVector& Along, double Length, double Radius, const FLinearColor& Bark, int32 Shoots)
+	{
+		constexpr int32 Sides = 5, Rings = 4;
+		const FVector Side = FVector::CrossProduct(Up, Along).GetSafeNormal();
+		const double Bend = Random.FRandRange(-.22f, .22f);
+		const double Lift = Random.FRandRange(.0f, .6f); // Thin ends rest on the grass, not in the soil.
+		auto Spine = [&](double T)
+		{
+			return Root + Along * (T * Length) + Side * (Bend * Length * FMath::Sin(PI * T)) +
+				Up * (Radius * (.55 + Lift * T));
+		};
+		const int32 Start = Mesh.Positions.Num();
+		for (int32 Ring = 0; Ring < Rings; ++Ring)
+		{
+			const double T = Ring / double(Rings - 1);
+			const FVector Center = Spine(T);
+			const FVector Tangent = (Spine(FMath::Min(T + .05, 1.)) - Spine(FMath::Max(T - .05, 0.))).GetSafeNormal();
+			const FVector A = FVector::CrossProduct(Tangent, Up).GetSafeNormal();
+			const FVector B = FVector::CrossProduct(A, Tangent);
+			const double R = Radius * FMath::Lerp(1., .32, T) * Random.FRandRange(.9f, 1.1f);
+			const FLinearColor Wood = FMath::Lerp(Bark, FLinearColor(.16f, .145f, .125f), float(.45 * T));
+			for (int32 Point = 0; Point < Sides; ++Point)
+			{
+				const double Angle = Point * UE_TWO_PI / Sides + Ring * .4;
+				const FVector Out = FMath::Cos(Angle) * A + FMath::Sin(Angle) * B;
+				const float Shade = .70f + .30f * float(FMath::Max(0., FVector::DotProduct(Out, Up)));
+				Mesh.Add(Center + Out * R, Out, Wood * Shade, 0., {2. + Point / double(Sides), T});
+				if (Ring == 0) continue;
+				const int32 Left = Start + Ring * Sides + Point;
+				const int32 Right = Start + Ring * Sides + (Point + 1) % Sides;
+				Mesh.Indices.Append({Left - Sides, Left, Right - Sides, Right - Sides, Left, Right}); // As AddBough.
+			}
+		}
+		for (int32 Shoot = 0; Shoot < Shoots; ++Shoot)
+		{
+			const double T = Random.FRandRange(.3f, .75f);
+			const double Turn = (Random.FRand() < .5f ? -1. : 1.) * Random.FRandRange(.45f, .9f);
+			const FVector Out = (Along * FMath::Cos(Turn) + Side * FMath::Sin(Turn)).GetSafeNormal();
+			AddFallenBranch(Mesh, Random, Spine(T) - Up * (Radius * .55), Up, Out,
+				Length * Random.FRandRange(.22f, .4f), Radius * .45, Bark, 0);
+		}
+	}
+
 	void BuildLeafLitter(AACELandblockActor& Block, UACEDatSubsystem& Dat, const FACEBuiltLandblockMesh& Land,
 		ACEOutdoorVegetation::FGroundSampler& Sampler)
 	{
@@ -1020,16 +1094,18 @@ namespace
 		for (const auto& Tree : Trees)
 		{
 			// Only confirmed stock canopy assets shed litter.
-			const bool bBroadleaf = Tree.SetupId == ACEOutdoorStudy::BroadleafSetup;
-			if (!bBroadleaf && Tree.SetupId != ACEOutdoorStudy::TreeSetup && Tree.SetupId != 0x020002D3u &&
-				Tree.SetupId != 0x020002D8u && Tree.SetupId != 0x020002D9u) continue;
-			if (Mesh.Indices.Num() > 45000) break;
+			if (!ShedsBranches(Tree.SetupId)) continue;
+			const bool bBroadleaf = !ACEOutdoorStudy::ConiferProfile(Tree.SetupId);
+			// The originally studied trees keep their full litter; the rest get a lighter one (performance).
+			const bool bStudied = Tree.SetupId == ACEOutdoorStudy::BroadleafSetup || Tree.SetupId == ACEOutdoorStudy::TreeSetup ||
+				Tree.SetupId == 0x020002D3u || Tree.SetupId == 0x020002D8u || Tree.SetupId == 0x020002D9u;
+			if (Mesh.Indices.Num() > 45000 || Clusters.Indices.Num() > 150000) break;
 			const FVector SeedPoint = Tree.OriginAc * 100.;
 			const uint32 Seed = HashCombineFast(HashCombineFast(Block.LandblockId, Tree.SetupId),
 				HashCombineFast(GetTypeHash(FMath::RoundToInt(SeedPoint.X)), GetTypeHash(FMath::RoundToInt(SeedPoint.Y))));
 			FRandomStream Random{int32(Seed)};
-			const double Spread = FMath::Clamp(double(Tree.Scale), .60, 1.50);
-			for (int32 Item = 0; Item < 176; ++Item)
+			const double Spread = FMath::Clamp(double(CanopyRadius(Tree.SetupId, Tree.Scale)) / 4.2, .60, 1.70);
+			for (int32 Item = 0, Items = bStudied ? 176 : 80; Item < Items; ++Item)
 			{
 				const double Angle = Random.FRandRange(0.f, float(UE_TWO_PI));
 				const double Radius = FMath::Lerp(.75 * Spread + .37, 5.8 * Spread,
@@ -1108,6 +1184,47 @@ namespace
 					Mesh.Indices.Append({I, I + 2, I + 1});
 				}
 			}
+		}
+		// Fallen branches (0.5-1.2 m) and the odd snapped bough under every stock tree, about 1-2 per tree.
+		// Five-sided tubes of four rings: about 30-90 triangles a branch, capped per landblock.
+		int32 Branches = 0;
+		for (const auto& Tree : Trees)
+		{
+			if (!ShedsBranches(Tree.SetupId)) continue;
+			if (Branches >= 500) break;
+			const FVector SeedPoint = Tree.OriginAc * 100.;
+			FRandomStream Random{int32(HashCombineFast(HashCombineFast(Block.LandblockId, 0x7b1d0a3fu),
+				HashCombineFast(GetTypeHash(FMath::RoundToInt(SeedPoint.X)), GetTypeHash(FMath::RoundToInt(SeedPoint.Y)))))};
+			const bool bConifer = ACEOutdoorStudy::ConiferProfile(Tree.SetupId) != nullptr;
+			const int32 Count = Random.RandRange(CanopyRadius(Tree.SetupId, Tree.Scale) > 4.f ? 1 : 0, 3);
+			for (int32 Item = 0; Item < Count; ++Item)
+			{
+				const double Angle = Random.FRandRange(0.f, float(UE_TWO_PI));
+				const double Radius = FMath::Lerp(.8, 1.15, double(Random.FRand())) * CanopyRadius(Tree.SetupId, Tree.Scale) * FMath::Sqrt(double(Random.FRand()) * .85 + .15);
+				const FVector2D Where(Tree.OriginAc.X + FMath::Cos(Angle) * Radius, Tree.OriginAc.Y + FMath::Sin(Angle) * Radius);
+				FVector Ground, Up;
+				if (!SampleDebrisGround(Land, Sampler, Where, Block.WorldScale, Ground, Up)) continue;
+				const double Yaw = Random.FRandRange(0.f, float(UE_TWO_PI));
+				const FVector Along = FVector::VectorPlaneProject(FVector(FMath::Cos(Yaw), FMath::Sin(Yaw), 0.), Up).GetSafeNormal();
+				const double S = Block.WorldScale;
+				const bool bBough = Random.FRand() < .12f; // A rarer snapped limb, 1.6-2.4 m.
+				const double Length = S * (bBough ? Random.FRandRange(1.6f, 2.4f) : Random.FRandRange(.5f, 1.2f));
+				const double Thickness = S * (bBough ? Random.FRandRange(.045f, .07f) : Random.FRandRange(.014f, .032f));
+				const FLinearColor Bark = (bConifer ? FLinearColor(.105f, .068f, .042f) : FLinearColor(.125f, .098f, .072f)) *
+					Random.FRandRange(.8f, 1.25f);
+				AddFallenBranch(Clusters, Random, Ground - Along * (.5 * Length), Up, Along, Length, Thickness, Bark,
+					Random.RandRange(bBough ? 1 : 0, 2));
+				++Branches;
+			}
+		}
+		UE_LOG(LogTemp, Verbose, TEXT("ACE fallen branches %08X: %d"), Block.LandblockId, Branches);
+		if (UE_LOG_ACTIVE(LogTemp, VeryVerbose))
+		{
+			TMap<uint32, int32> Seen;
+			for (const auto& Tree : Trees) ++Seen.FindOrAdd(Tree.SetupId);
+			for (const auto& Pair : Seen)
+				UE_LOG(LogTemp, VeryVerbose, TEXT("ACE scenery %08X: setup %08X x%d%s"), Block.LandblockId, Pair.Key, Pair.Value,
+					ShedsBranches(Pair.Key) ? TEXT(" (tree)") : TEXT(""));
 		}
 		RegisterDebris(Block, Mesh, LitterTag);
 		RegisterDebris(Block, Clusters, SoilScatterTag);
@@ -2595,6 +2712,30 @@ UMaterialInterface* GetLegionsGrassMaterial()
 }
 }
 
+bool ACEOutdoorVegetation::MeadowStoneAt(int32 GX, int32 GY, FMeadowStone& Out)
+{
+	const uint32 Hash = HashCombineFast(HashCombineFast(uint32(GX) * 0x9E3779B1u, uint32(GY) * 0x85EBCA77u), 0x51ed270bu);
+	auto Unit = [Hash](uint32 Salt)
+	{
+		uint32 V = Hash + Salt * 0x632BE5ABu;
+		V ^= V >> 15; V *= 0x2c1b3c6du; V ^= V >> 12; V *= 0x297a2d39u; V ^= V >> 15;
+		return float(V & 0xFFFFFFu) / 16777216.f;
+	};
+	// One square in fifty outside the stony patches, one in four inside (the rock pass's patch noise).
+	const float Roll = Unit(0);
+	if (Roll >= .25f) return false;
+	const FVector2D Middle((GX + .5) * MeadowStoneGrid, (GY + .5) * MeadowStoneGrid);
+	const float Stony = FMath::SmoothStep(.18f, .55f, FMath::PerlinNoise2D(Middle * .021 + FVector2D(13.7, -4.1)) +
+		.35f * FMath::PerlinNoise2D(Middle * .09 + FVector2D(-8.2, 2.9)));
+	if (Roll >= FMath::Lerp(.02f, .25f, Stony)) return false;
+	// Kept .6 m inside the square so the bare ring around it stays in this square.
+	Out.Center = FVector2D((GX + .15 + .70 * Unit(1)) * MeadowStoneGrid, (GY + .15 + .70 * Unit(2)) * MeadowStoneGrid);
+	Out.Radius = FMath::Lerp(.10f, .25f, FMath::Square(Unit(3)));
+	Out.Height = Out.Radius * FMath::Lerp(.70f, 1.25f, Unit(4));
+	Out.Seed = Hash;
+	return true;
+}
+
 bool ACEOutdoorVegetation::SupportsImportedGrass()
 {
 #if WITH_EDITORONLY_DATA
@@ -3613,7 +3754,8 @@ namespace
 
 	/** Worker: clump placements for one cell, using the dense meadow's fill rules. */
 	void PlaceGrassClumps(FInstancedBuild& Out, const FACEBuiltLandblockMesh& Land,
-		const ACEOutdoorVegetation::FGroundTile& GroundTile, int32 CellX, int32 CellY, double Scale, int32 Level)
+		const ACEOutdoorVegetation::FGroundTile& GroundTile, int32 CellX, int32 CellY, double Scale, int32 Level,
+		TConstArrayView<FVector3f> Canopies = {})
 	{
 		const FVector4f GrassLayers(IsGrass(GroundTile.Types[0]) ? 1.f : 0.f, IsGrass(GroundTile.Types[1]) ? 1.f : 0.f,
 			IsGrass(GroundTile.Types[2]) ? 1.f : 0.f, IsGrass(GroundTile.Types[3]) ? 1.f : 0.f);
@@ -3635,6 +3777,18 @@ namespace
 		constexpr int32 Dim = 64;
 		struct FBarrenDebug { int32 Spots = 0, Kept = 0, Fill = 0, Slope = 0, Placed = 0; double Green = 0., FillSum = 0.; } Debug;
 		const bool bDebug = CVarGrassDebugCells.GetValueOnAnyThread() != 0;
+		// Meadow stones in this cell: grass stays off a small ring around each and is shorter just outside it.
+		TArray<ACEOutdoorVegetation::FMeadowStone, TInlineAllocator<8>> Stones;
+		int32 StoneCut = 0, ShadeCut = 0;
+		ON_SCOPE_EXIT { if (StoneCut + ShadeCut > 0) UE_LOG(LogTemp, Verbose, TEXT("ACE grass clear %08X cell %d,%d L%d: stones %d (%d cut), canopies %d (%d cut)"), Land.LandblockId, CellX, CellY, Level, Stones.Num(), StoneCut, Canopies.Num(), ShadeCut); };
+		{
+			const int32 GX0 = FMath::FloorToInt32(WorldX / ACEOutdoorVegetation::MeadowStoneGrid);
+			const int32 GY0 = FMath::FloorToInt32(WorldY / ACEOutdoorVegetation::MeadowStoneGrid);
+			const int32 Span = FMath::CeilToInt32(CellSize / ACEOutdoorVegetation::MeadowStoneGrid);
+			for (int32 GY = GY0; GY < GY0 + Span; ++GY)
+				for (int32 GX = GX0; GX < GX0 + Span; ++GX)
+					if (ACEOutdoorVegetation::FMeadowStone Stone; ACEOutdoorVegetation::MeadowStoneAt(GX, GY, Stone)) Stones.Add(Stone);
+		}
 		ON_SCOPE_EXIT
 		{
 			if (bDebug && Debug.Spots > 0)
@@ -3650,6 +3804,27 @@ namespace
 				const float Yaw = Random.FRandRange(0.f, 360.f), Size = Random.FRandRange(.84f, 1.16f), Shade = Random.FRandRange(.90f, 1.07f);
 				if (Rank >= Keep) continue;
 				const double Px = WorldX + U * CellSize, Py = WorldY + V * CellSize;
+				float StoneShrink = 1.f;
+				for (const auto& Stone : Stones)
+				{
+					const double Distance = FVector2D::Distance(FVector2D(Px, Py), Stone.Center);
+					const double Inner = Stone.Radius * 1.5 + .15, Outer = Stone.Radius * 2.5 + .35;
+					if (Distance < Inner) { StoneShrink = 0.f; ++StoneCut; break; }
+					if (Distance < Outer) StoneShrink = FMath::Min(StoneShrink, float(FMath::Lerp(.45, 1., (Distance - Inner) / (Outer - Inner))));
+				}
+				if (StoneShrink <= 0.f) continue;
+				// Shade under a canopy: grass is sparser (down to 20%) and shorter toward the trunk, so litter and
+				// fallen branches show. The roll reuses Rank, already below Keep here.
+				for (const FVector3f& Canopy : Canopies)
+				{
+					const float LocalCX = CellX * CellSize + U * CellSize, LocalCY = CellY * CellSize + V * CellSize;
+					const float Shadow = 1.f - FMath::SmoothStep(.3f, 1.f, FMath::Sqrt(FMath::Square(LocalCX - Canopy.X) +
+						FMath::Square(LocalCY - Canopy.Y)) / Canopy.Z);
+					if (Shadow <= 0.f) continue;
+					if (Rank >= Keep * (1.f - .8f * Shadow)) { StoneShrink = 0.f; ++ShadeCut; break; }
+					StoneShrink = FMath::Min(StoneShrink, 1.f - .45f * Shadow);
+				}
+				if (StoneShrink <= 0.f) continue;
 				const FVector4f Coverage = GroundTile.SampleWeights(U, V);
 				// Roads take coverage from every layer over a wide soft ramp (see
 				// BladeCover in OutdoorGroundSurfaces.ush): measure grass against the
@@ -3728,7 +3903,7 @@ namespace
 				const FVector Root(-LocalX * Scale, LocalY * Scale, (Elevation - .01f) * Scale);
 				const float Scaled = Size * FMath::Lerp(.86f, 1.10f, FMath::Clamp(Growth, 0.f, 1.f)) * FMath::Lerp(1.f, .80f, Dry) *
 					FMath::Lerp(.80f, 1.24f, Lush) *
-					FMath::Lerp(1.f, FMath::Lerp(.80f, 1.20f, Tussock), Dry * ACEOutdoorTuning::HillClump());
+					FMath::Lerp(1.f, FMath::Lerp(.80f, 1.20f, Tussock), Dry * ACEOutdoorTuning::HillClump()) * StoneShrink;
 				// Realistic clumps spread 15% wider so less bare ground shows between them.
 				const float Spread = bRealistic ? 1.15f : 1.f;
 				Out.Transforms[Variant].Emplace(Tilt * FQuat(FVector::UpVector, FMath::DegreesToRadians(Yaw)), Root, FVector(Scaled * Spread, Scaled * Spread, Scaled));
@@ -4009,6 +4184,20 @@ void UACEOutdoorVegetationComponent::UpdateInstancedGrass(const FVector& ViewerW
 		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_VegGroundSampler);
 		return ACEOutdoorVegetation::FGroundSampler(*DatSubsystem, *Land);
 	}();
+	if (!bCanopiesReady)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_VegCanopies);
+		bCanopiesReady = true;
+		TArray<FACEDatRegionSceneryItem> Trees;
+		DatSubsystem->CollectRegionScenery(Block->LandblockId, Block->WorldScale, Trees);
+		if (const auto Info = DatSubsystem->GetLandblockInfo(Block->LandblockId))
+			for (const auto& Stab : Info->Objects)
+				Trees.Add({Stab.Id, FVector(Stab.Origin), FQuat::Identity, 1.f});
+		for (const auto& Tree : Trees)
+			if (ShedsBranches(Tree.SetupId))
+				Canopies.Emplace(float(Tree.OriginAc.X), float(Tree.OriginAc.Y), CanopyRadius(Tree.SetupId, Tree.Scale));
+		UE_LOG(LogTemp, Verbose, TEXT("ACE canopies %08X: %d of %d scenery"), Block->LandblockId, Canopies.Num(), Trees.Num());
+	}
 	for (const FWant& Want : Wanted)
 	{
 		if (InstancedBuildsInFlight >= ACEOutdoorTuning::BuildSlots()) break;
@@ -4028,14 +4217,23 @@ void UACEOutdoorVegetationComponent::UpdateInstancedGrass(const FVector& ViewerW
 		InstancedCells.FindOrAdd(Want.Key).Building = Want.Level;
 		++InstancedBuildsInFlight;
 		const double Scale = Block->WorldScale;
+		TArray<FVector3f> CellCanopies;
+		for (const FVector3f& Canopy : Canopies)
+		{
+			const float Reach = Canopy.Z;
+			if (Canopy.X > (X + 1) * CellSize + Reach || Canopy.X < X * CellSize - Reach ||
+				Canopy.Y > (Y + 1) * CellSize + Reach || Canopy.Y < Y * CellSize - Reach) continue;
+			CellCanopies.Add(Canopy);
+		}
 		const TWeakObjectPtr<UACEOutdoorVegetationComponent> WeakThis(this);
 		AsyncTask(ENamedThreads::AnyBackgroundThreadNormalTask,
-			[WeakThis, Heightfield = MoveTemp(Heightfield), Ground = SnapshotGroundTile(*GroundTile), Key = Want.Key, Level = Want.Level, X, Y, Scale, Requested = Now]
+			[WeakThis, Heightfield = MoveTemp(Heightfield), Ground = SnapshotGroundTile(*GroundTile), Key = Want.Key, Level = Want.Level, X, Y, Scale, Requested = Now,
+				CellCanopies = MoveTemp(CellCanopies)]
 			{
 				TSharedRef<FInstancedBuild> Build = MakeShared<FInstancedBuild>();
 				Build->Requested = Requested;
 				const double Start = FPlatformTime::Seconds();
-				PlaceGrassClumps(*Build, Heightfield, Ground, X, Y, Scale, Level);
+				PlaceGrassClumps(*Build, Heightfield, Ground, X, Y, Scale, Level, CellCanopies);
 				Build->WorkerSeconds = FPlatformTime::Seconds() - Start;
 				AsyncTask(ENamedThreads::GameThread, [WeakThis, Build, Key, Level]
 				{

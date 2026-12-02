@@ -46,6 +46,18 @@ namespace ACEOutdoorVegetation
 		TMap<uint32, FGroundTile> Tiles;
 	};
 
+	/** A meadow stone poking through the grass (AC world metres). */
+	struct FMeadowStone
+	{
+		FVector2D Center;
+		float Radius = 0.f;
+		float Height = 0.f;
+		uint32 Seed = 0;
+	};
+	inline constexpr double MeadowStoneGrid = 4.;
+	/** The stone in world square (GX, GY) of MeadowStoneGrid metres, if any: the rock pass draws it, the grass clears around it. */
+	bool MeadowStoneAt(int32 GX, int32 GY, FMeadowStone& Out);
+
 	UMaterialInterface* GetGroundCoverMaterial();
 	void Attach(AACELandblockActor& Block, UACEDatSubsystem& Dat);
 	void Clear(AACELandblockActor& Block, bool bKeepInstanced = false);
@@ -120,6 +132,9 @@ private:
 		void Destroy();
 	};
 	TMap<int32, FInstancedCell> InstancedCells;
+	/** Tree canopies in this landblock (AC metres: X, Y, radius), gathered once; grass thins in their shade. */
+	TArray<FVector3f> Canopies;
+	bool bCanopiesReady = false;
 	double NextInstancedUpdate = 0.;
 	void UpdateInstancedGrass(const FVector& ViewerWorld);
 	void ClearInstancedGrass();
