@@ -1,4 +1,5 @@
 #include "ACETerrainPresenterComponent.h"
+#include "ACEOutdoorTuning.h"
 #include "ACEProfiling.h"
 #include "ACEClientSubsystem.h"
 #include "ACEDatSubsystem.h"
@@ -1963,7 +1964,9 @@ void UACETerrainPresenterComponent::ApplyLandblockDetailLevels(int32 CenterX, in
 		Actor->SetTerrainLod(PolySize, TransDir);
 		// Keep scenery one ring ahead of detailed terrain. Otherwise crossing a
 		// landblock boundary creates an entire visible town/forest in one frame.
-		Actor->SetFullResDetail(FMath::Max(FMath::Abs(DX), FMath::Abs(DY)) <= 2);
+		const int32 Ring = FMath::Max(FMath::Abs(DX), FMath::Abs(DY));
+		Actor->SetFullResDetail(Ring <= 2);
+		Actor->SetGrassRing(Ring <= ACEOutdoorTuning::GrassRing());
 	};
 	for (const auto& Pair : Spawned)
 	{

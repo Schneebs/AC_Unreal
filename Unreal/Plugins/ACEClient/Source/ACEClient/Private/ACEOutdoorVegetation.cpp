@@ -2880,6 +2880,8 @@ void UACEOutdoorVegetationComponent::TickComponent(float DeltaTime, ELevelTick T
 	if (bTransition) return;
 	if (ACEOutdoorTuning::InstancedGrass()) UpdateInstancedGrass(Camera);
 	else if (!InstancedCells.IsEmpty()) ClearInstancedGrass();
+	// Beyond the full-detail ring only the far instanced grass runs.
+	if (const auto* Block = Cast<AACELandblockActor>(GetOwner()); Block && !Block->HasFullResDetail()) return;
 	UpdateForView(Camera, 1);
 }
 
@@ -2913,6 +2915,13 @@ void UACEOutdoorVegetationComponent::AdoptCellMeshes(int32 Key, TArrayView<const
 void UACEOutdoorVegetationComponent::RebuildCells()
 {
 	ClearInstancedGrass();
+	for (auto& Pair : Cells) Pair.Value.DestroyMeshes();
+	Cells.Reset();
+	LastSettledView.Reset();
+}
+
+void UACEOutdoorVegetationComponent::ResetStreamedCells()
+{
 	for (auto& Pair : Cells) Pair.Value.DestroyMeshes();
 	Cells.Reset();
 	LastSettledView.Reset();
@@ -3170,7 +3179,6 @@ namespace
 	double InstancedLevelEdge(int32 Index) { return Index == 0 ? ACEOutdoorTuning::ThinMidEdge() : ACEOutdoorTuning::ThinFarEdge(); }
 	float InstancedLevelKeep(int32 Level) { return Level == 0 ? 1.f : Level == 1 ? ACEOutdoorTuning::ThinMidKeep() : ACEOutdoorTuning::ThinFarKeep(); }
 	int32 InstancedBuildsInFlight = 0;
-	constexpr int32 InstancedBuildSlots = 6;
 	const FLinearColor ClumpGround(.20f, .25f, .10f);
 
 	// Static meshes store vertex colour sRGB-encoded and the material reads it raw.
@@ -3312,6 +3320,9 @@ namespace
 	{
 		TArray<FTransform> Transforms[ClumpVariants];
 		TArray<float> CustomData[ClumpVariants];
+		/** Streaming stats: worker placement time, and when the cell was requested. */
+		double WorkerSeconds = 0.;
+		double Requested = 0.;
 	};
 
 	/** Worker: clump placements for one cell, using the dense meadow's fill rules. */
@@ -3476,6 +3487,12 @@ namespace
 	{
 		int32 Cells = 0, Parts = 0, Clumps = 0, Discarded = 0, MaxQueued = 0;
 		double Seconds = 0., MaxSeconds = 0., NextReport = 0.;
+		double Worker = 0., MaxWorker = 0., Latency = 0., MaxLatency = 0.;
+		/** Updates that wanted cells, and how many of those found every build slot busy. */
+		int32 Updates = 0, SlotsFull = 0, MaxWanted = 0;
+		/** Visible pop-in: cells first drawn well inside the grass distance, and denser
+		 *  levels that arrived after the viewer was already inside their edge. */
+		int32 PopIn = 0, LateUpgrades = 0;
 	} InstancedStats;
 
 	void DiscardInstancedAdopt(FInstancedAdopt& Adopt)
@@ -3494,9 +3511,16 @@ namespace
 		if (Now >= InstancedStats.NextReport)
 		{
 			if (InstancedStats.Parts > 0)
+			{
 				UE_LOG(LogTemp, Display, TEXT("ACE instanced grass: %d cells, %d parts (%d clumps) adopted, avg %.2f ms max %.2f ms per part, %d discarded, queue max %d"),
 					InstancedStats.Cells, InstancedStats.Parts, InstancedStats.Clumps, 1000. * InstancedStats.Seconds / InstancedStats.Parts,
 					1000. * InstancedStats.MaxSeconds, InstancedStats.Discarded, InstancedStats.MaxQueued);
+				const int32 Cells = FMath::Max(1, InstancedStats.Cells);
+				UE_LOG(LogTemp, Display, TEXT("ACE instanced grass build: %d slots, worker avg %.1f ms max %.1f ms per cell, request-to-drawn avg %.2f s max %.2f s, slots full %d/%d updates (wanted max %d), pop-in %d, late upgrades %d"),
+					ACEOutdoorTuning::BuildSlots(), 1000. * InstancedStats.Worker / Cells, 1000. * InstancedStats.MaxWorker,
+					InstancedStats.Latency / Cells, InstancedStats.MaxLatency, InstancedStats.SlotsFull, InstancedStats.Updates,
+					InstancedStats.MaxWanted, InstancedStats.PopIn, InstancedStats.LateUpgrades);
+			}
 			InstancedStats = {};
 			InstancedStats.NextReport = Now + 15.;
 		}
@@ -3508,7 +3532,7 @@ namespace
 		while (!InstancedAdopts.IsEmpty())
 		{
 			int32 Best = INDEX_NONE;
-			double BestScore = TNumericLimits<double>::Max();
+			double BestScore = TNumericLimits<double>::Max(), BestDistance = TNumericLimits<double>::Max();
 			for (int32 Index = InstancedAdopts.Num() - 1; Index >= 0; --Index)
 			{
 				FInstancedAdopt& Adopt = InstancedAdopts[Index];
@@ -3530,6 +3554,7 @@ namespace
 				if (Score < BestScore)
 				{
 					BestScore = Score;
+					BestDistance = Distance;
 					Best = Index;
 				}
 			}
@@ -3553,9 +3578,20 @@ namespace
 			while (Adopt.NextVariant < ClumpVariants && Build.Transforms[Adopt.NextVariant].IsEmpty()) ++Adopt.NextVariant;
 			if (Adopt.NextVariant >= ClumpVariants)
 			{
-				Adopt.Detail->AdoptInstancedCell(Adopt.Key, Adopt.Level, Adopt.Built);
+				const int32 Previous = Adopt.Detail->AdoptInstancedCell(Adopt.Key, Adopt.Level, Adopt.Built);
 				--InstancedBuildsInFlight;
 				++InstancedStats.Cells;
+				const double Waited = FPlatformTime::Seconds() - Build.Requested;
+				InstancedStats.Worker += Build.WorkerSeconds;
+				InstancedStats.MaxWorker = FMath::Max(InstancedStats.MaxWorker, Build.WorkerSeconds);
+				InstancedStats.Latency += Waited;
+				InstancedStats.MaxLatency = FMath::Max(InstancedStats.MaxLatency, Waited);
+				if (BestDistance < 1.e11)
+				{
+					const double Distance = FMath::Sqrt(BestDistance);
+					if (Previous < 0 && Distance < .8 * ACEOutdoorTuning::FarDistance()) ++InstancedStats.PopIn;
+					if (Previous > Adopt.Level && Distance < InstancedLevelEdge(Adopt.Level)) ++InstancedStats.LateUpgrades;
+				}
 				InstancedAdopts.RemoveAtSwap(Best);
 			}
 			if (FPlatformTime::Seconds() - Now >= Budget) break;
@@ -3646,7 +3682,14 @@ void UACEOutdoorVegetationComponent::UpdateInstancedGrass(const FVector& ViewerW
 			if (Cell && (Cell->Level == Level || Cell->Building >= 0)) continue;
 			Wanted.Add({Key, Level, Lead});
 		}
-	if (Wanted.IsEmpty() || InstancedBuildsInFlight >= InstancedBuildSlots) return;
+	if (Wanted.IsEmpty()) return;
+	++InstancedStats.Updates;
+	InstancedStats.MaxWanted = FMath::Max(InstancedStats.MaxWanted, Wanted.Num());
+	if (InstancedBuildsInFlight >= ACEOutdoorTuning::BuildSlots())
+	{
+		++InstancedStats.SlotsFull;
+		return;
+	}
 	Wanted.Sort([](const FWant& A, const FWant& B) { return A.Distance < B.Distance; });
 	ACEOutdoorVegetation::FGroundSampler Sampler = [&]
 	{
@@ -3655,7 +3698,7 @@ void UACEOutdoorVegetationComponent::UpdateInstancedGrass(const FVector& ViewerW
 	}();
 	for (const FWant& Want : Wanted)
 	{
-		if (InstancedBuildsInFlight >= InstancedBuildSlots) break;
+		if (InstancedBuildsInFlight >= ACEOutdoorTuning::BuildSlots()) break;
 		const int32 X = Want.Key / CellDim, Y = Want.Key % CellDim;
 		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_VegInstancedDispatch);
 		const auto* GroundTile = Sampler.GetTile(X, Y);
@@ -3674,10 +3717,13 @@ void UACEOutdoorVegetationComponent::UpdateInstancedGrass(const FVector& ViewerW
 		const double Scale = Block->WorldScale;
 		const TWeakObjectPtr<UACEOutdoorVegetationComponent> WeakThis(this);
 		AsyncTask(ENamedThreads::AnyBackgroundThreadNormalTask,
-			[WeakThis, Heightfield = MoveTemp(Heightfield), Ground = SnapshotGroundTile(*GroundTile), Key = Want.Key, Level = Want.Level, X, Y, Scale]
+			[WeakThis, Heightfield = MoveTemp(Heightfield), Ground = SnapshotGroundTile(*GroundTile), Key = Want.Key, Level = Want.Level, X, Y, Scale, Requested = Now]
 			{
 				TSharedRef<FInstancedBuild> Build = MakeShared<FInstancedBuild>();
+				Build->Requested = Requested;
+				const double Start = FPlatformTime::Seconds();
 				PlaceGrassClumps(*Build, Heightfield, Ground, X, Y, Scale, Level);
+				Build->WorkerSeconds = FPlatformTime::Seconds() - Start;
 				AsyncTask(ENamedThreads::GameThread, [WeakThis, Build, Key, Level]
 				{
 					QueueInstancedAdopt({WeakThis, Build, Key, Level});
@@ -3734,20 +3780,22 @@ UInstancedStaticMeshComponent* UACEOutdoorVegetationComponent::CreateInstancedPa
 	return Component;
 }
 
-void UACEOutdoorVegetationComponent::AdoptInstancedCell(int32 Key, int32 Level, TArrayView<const TWeakObjectPtr<UInstancedStaticMeshComponent>> Parts)
+int32 UACEOutdoorVegetationComponent::AdoptInstancedCell(int32 Key, int32 Level, TArrayView<const TWeakObjectPtr<UInstancedStaticMeshComponent>> Parts)
 {
 	FInstancedCell* Cell = InstancedCells.Find(Key);
 	if (!Cell || Cell->Building != Level)
 	{
 		for (const auto& Part : Parts)
 			if (UInstancedStaticMeshComponent* Component = Part.Get()) Component->DestroyComponent();
-		return;
+		return -1;
 	}
+	const int32 Previous = Cell->Parts.IsEmpty() ? -1 : Cell->Level;
 	Cell->Destroy();
 	Cell->Building = -1;
 	Cell->Level = Level;
 	for (const auto& Part : Parts)
 		if (Part.IsValid()) Cell->Parts.Add(Part);
+	return Previous;
 }
 
 void ACEOutdoorVegetation::Attach(AACELandblockActor& Block, UACEDatSubsystem& Dat)
@@ -3760,11 +3808,15 @@ void ACEOutdoorVegetation::Attach(AACELandblockActor& Block, UACEDatSubsystem& D
 	Detail->RegisterComponent();
 }
 
-void ACEOutdoorVegetation::Clear(AACELandblockActor& Block)
+void ACEOutdoorVegetation::Clear(AACELandblockActor& Block, bool bKeepInstanced)
 {
 	if (!ACEOutdoorStudy::IsGroundStudy() && !ACEOutdoorStudy::IsTreeRefinement() &&
 		ACERuntimeOptions::ActiveLegionsGrassDirectory().IsEmpty()) return;
-	if (auto* Detail = Block.FindComponentByClass<UACEOutdoorVegetationComponent>()) Detail->DestroyComponent();
+	if (auto* Detail = Block.FindComponentByClass<UACEOutdoorVegetationComponent>())
+	{
+		if (bKeepInstanced) Detail->ResetStreamedCells();
+		else Detail->DestroyComponent();
+	}
 	TInlineComponentArray<UProceduralMeshComponent*> Components(&Block);
 	for (UProceduralMeshComponent* Mesh : Components)
 	{

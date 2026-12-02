@@ -36,6 +36,9 @@ namespace ACEOutdoorTuning
 	float DetailReleaseDistance();
 	float FarDistance();
 	float FarReleaseDistance();
+	int32 BuildSlots();
+	/** Chebyshev landblock ring out to which grass runs (beyond the full-detail ring 2: far grass only). */
+	int32 GrassRing();
 	int32 FarDensity();
 	int32 NearBlades();
 	int32 FarBlades();

@@ -408,7 +408,7 @@ void AACELandblockActor::SetIndoorScenerySuppressed(bool bSuppress, const TArray
 		&& AppliedIndoorBuildingShellCount == BuildingShells.Num()) return;
 	bIndoorSceneryStateApplied = true;
 	bIndoorScenerySuppressed = bSuppress;
-	ACEOutdoorVegetation::SetEnabled(*this, bFullResDetail && !bSuppress);
+	ACEOutdoorVegetation::SetEnabled(*this, (bFullResDetail || bGrassRing) && !bSuppress);
 	IndoorHideBuildingInfoIndices = HideBuildingInfoIndices;
 	AppliedIndoorSceneryMeshCount = SceneryMeshes.Num();
 	AppliedIndoorBuildingShellCount = BuildingShells.Num();
@@ -738,9 +738,9 @@ void AACELandblockActor::Destroyed()
     Super::Destroyed();
 }
 
-void AACELandblockActor::ClearScenery()
+void AACELandblockActor::ClearScenery(bool bKeepGrass)
 {
-	ACEOutdoorVegetation::Clear(*this);
+	ACEOutdoorVegetation::Clear(*this, bKeepGrass);
 	SuspendedSceneryCollision.Reset();
 	bSceneryQueued = false;
 	bIndoorSceneryStateApplied = false;
@@ -791,6 +791,20 @@ void AACELandblockActor::ClearScenery()
 	ClaimedLiveSceneryModels.Reset();
 	LiveRegionAnimCount = 0;
 	SetActorTickEnabled(false);
+}
+
+void AACELandblockActor::SetGrassRing(bool bInRing)
+{
+	if (bGrassRing == bInRing) return;
+	bGrassRing = bInRing;
+	if (bInRing)
+	{
+		UGameInstance* GI = GetGameInstance();
+		if (!GI && GetWorld()) GI = GetWorld()->GetGameInstance();
+		if (UACEDatSubsystem* Dat = GI ? GI->GetSubsystem<UACEDatSubsystem>() : nullptr) ACEOutdoorVegetation::Attach(*this, *Dat);
+	}
+	bIndoorSceneryStateApplied = false;
+	SetIndoorScenerySuppressed(bIndoorScenerySuppressed, IndoorHideBuildingInfoIndices);
 }
 
 void AACELandblockActor::SetFullResDetail(bool bFull)
@@ -1677,7 +1691,8 @@ bool AACELandblockActor::TrySpawnOneScenery(UACEDatSubsystem* Dat, const FPendin
 
 void AACELandblockActor::QueueScenery(UACEDatSubsystem* Dat)
 {
-	ClearScenery();
+	// Keep far grass built while this block was in the grass-only ring.
+	ClearScenery(true);
 	if (!Dat)
 	{
 		return;

@@ -33,6 +33,8 @@ namespace ACEOutdoorTuningValues
 	float FarRelease = 420.f;
 	float BlendBand = 10.f;
 	int32 FarDensity = 42;
+	int32 BuildSlots = 6;
+	int32 Ring = 0;
 	int32 NearBlades = 16;
 	int32 FarBlades = 5;
 	// Pilot: grass as instanced clumps (one look at every distance) instead of per-cell meshes.
@@ -91,6 +93,8 @@ namespace ACEOutdoorTuningValues
 	ACE_TUNE("ace.Grass.FarDistance", FarDistance, "Metres to which grass blades are drawn (default 400).");
 	ACE_TUNE("ace.Grass.FarRelease", FarRelease, "Metres beyond which grass blades are removed (default 420).");
 	ACE_TUNE("ace.Grass.BlendBand", BlendBand, "Metres over which detailed grass hands over to far grass, ending 1 m inside DetailDistance (default 10).");
+	ACE_TUNE("ace.Grass.Ring", Ring, "Pilot: landblock rings (Chebyshev) that run grass; 0 = enough to cover FarDistance, 2-4 (default 0). Applies on the next landblock crossing.");
+	ACE_TUNE("ace.Grass.BuildSlots", BuildSlots, "Pilot: instanced grass cells built at once on worker threads, 1-32 (default 6).");
 	ACE_TUNE("ace.Grass.FarDensity", FarDensity, "Far grass clumps per cell side, 16-90 (default 42; ace.Grass.Rebuild to see).");
 	ACE_TUNE("ace.Grass.NearBlades", NearBlades, "Blades per near clump, 4-32 (default 16; ace.Grass.Rebuild to see).");
 	ACE_TUNE("ace.Grass.Instanced", Instanced, "1 draws grass as instanced clumps at every distance (pilot; ace.Grass.Rebuild to apply).");
@@ -191,6 +195,13 @@ float ACEOutdoorTuning::DetailDistance() { return FMath::Max(ACEOutdoorTuningVal
 float ACEOutdoorTuning::DetailReleaseDistance() { return FMath::Max(ACEOutdoorTuningValues::DetailRelease, DetailDistance()); }
 float ACEOutdoorTuning::FarDistance() { return FMath::Max(ACEOutdoorTuningValues::FarDistance, 10.f); }
 float ACEOutdoorTuning::FarReleaseDistance() { return FMath::Max(ACEOutdoorTuningValues::FarRelease, FarDistance()); }
+int32 ACEOutdoorTuning::GrassRing()
+{
+	// A ring-r block can be as close as (r-1)*192 m to a viewer at the edge of the centre block.
+	const int32 Ring = ACEOutdoorTuningValues::Ring > 0 ? ACEOutdoorTuningValues::Ring : FMath::CeilToInt(FarDistance() / 192.f);
+	return FMath::Clamp(Ring, 2, 4);
+}
+int32 ACEOutdoorTuning::BuildSlots() { return FMath::Clamp(ACEOutdoorTuningValues::BuildSlots, 1, 32); }
 int32 ACEOutdoorTuning::FarDensity() { return FMath::Clamp(ACEOutdoorTuningValues::FarDensity, 16, 90); }
 int32 ACEOutdoorTuning::NearBlades() { return FMath::Clamp(ACEOutdoorTuningValues::NearBlades, 4, 32); }
 int32 ACEOutdoorTuning::FarBlades() { return FMath::Clamp(ACEOutdoorTuningValues::FarBlades, 1, 12); }

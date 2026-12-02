@@ -48,7 +48,7 @@ namespace ACEOutdoorVegetation
 
 	UMaterialInterface* GetGroundCoverMaterial();
 	void Attach(AACELandblockActor& Block, UACEDatSubsystem& Dat);
-	void Clear(AACELandblockActor& Block);
+	void Clear(AACELandblockActor& Block, bool bKeepInstanced = false);
 	void SetEnabled(AACELandblockActor& Block, bool bEnabled);
 	void BuildForView(AACELandblockActor& Block, UACEDatSubsystem& Dat, const FVector& ViewerWorld);
 	void AddTreeBranches(AACELandblockActor& Block, uint32 SetupId, const FTransform& Tree);
@@ -69,6 +69,8 @@ public:
 		bool bGrass, bool bDetailedGrass, bool bDetailedClover);
 	/** Drops a worker build the queue discarded, so the cell can be requested again. */
 	void ForgetCellBuild(int32 Key);
+	/** Drops the per-cell meshes (UpdateForView) but keeps the instanced grass. */
+	void ResetStreamedCells();
 	/** Drops every streamed cell so it is rebuilt with the current tuning (ace.Grass.Rebuild). */
 	void RebuildCells();
 	/** Pilot: whether a worker build for this cell and thinning level is still wanted. */
@@ -76,7 +78,8 @@ public:
 	/** Pilot: creates and registers one clump list of a worker-built cell (game thread, budgeted). */
 	UInstancedStaticMeshComponent* CreateInstancedPart(int32 Variant, TArray<FTransform>& Transforms, TArray<float>& CustomData);
 	/** Pilot: swaps a cell's clump lists for a finished replacement. */
-	void AdoptInstancedCell(int32 Key, int32 Level, TArrayView<const TWeakObjectPtr<UInstancedStaticMeshComponent>> Parts);
+	/** Returns the level the cell drew before (-1: none), for the streaming stats. */
+	int32 AdoptInstancedCell(int32 Key, int32 Level, TArrayView<const TWeakObjectPtr<UInstancedStaticMeshComponent>> Parts);
 	/** Pilot: drops a worker build the adoption queue discarded. */
 	void ForgetInstancedBuild(int32 Key, int32 Level);
 
