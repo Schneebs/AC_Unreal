@@ -3377,6 +3377,47 @@ namespace
 
 	/** Extra plants over a short stand for the species variants (Kind 0 clover and
 	 *  flowers, 1 dry seed heads, 2 broad-leaf weeds). */
+	TAutoConsoleVariable<int32> CVarGrassStyle(TEXT("ace.Grass.Style"), 0,
+		TEXT("Instanced grass look: 0 current, 1 stylized (AC painterly: fewer wide blades, dark root to warm tip, soft light), 2 realistic (deep roots, mixed dead blades, fine tips). Needs a restart."));
+	int32 GrassStyle() { return FMath::Clamp(CVarGrassStyle.GetValueOnAnyThread(), 0, 2); }
+
+	/** Restyles a built clump level in place (ace.Grass.Style). */
+	void StyleClump(FCoverMesh& Mesh, double Scale, int32 Style)
+	{
+		if (Style == 0 || Mesh.Positions.IsEmpty()) return;
+		const TArray<float> Ranks = BladeRanks(Mesh);
+		const FVector Up = FVector::UpVector;
+		for (int32 Index = 0; Index < Mesh.Positions.Num(); ++Index)
+		{
+			const float Height = FMath::Clamp(float(Mesh.Positions[Index].Z / (Scale * .55)), 0.f, 1.f);
+			const float Blade = FMath::Frac(Ranks[Index] * 37.17f);
+			FLinearColor& Color = Mesh.Colors[Index];
+			const float Wind = Color.A;
+			if (Style == 1)
+			{
+				// AC1/AC2 painterly: few tones, a strong value ramp from shadowed root to sunlit tip,
+				// and light that varies by clump rather than by blade.
+				const FLinearColor Root(.028f, .058f, .016f), Mid(.098f, .160f, .036f), Tip(.33f, .355f, .088f);
+				const float T = FMath::SmoothStep(0.f, 1.f, FMath::Pow(Height, .8f));
+				const FLinearColor Ramp = T < .5f ? FMath::Lerp(Root, Mid, T * 2.f) : FMath::Lerp(Mid, Tip, T * 2.f - 1.f);
+				const bool bPlant = Color.R > Color.G * .9f || Color.B > Color.G * .9f; // flowers and seed heads keep their hue
+				Color = bPlant ? Color : FMath::Lerp(Ramp, Color * (Ramp.G / FMath::Max(Color.G, .001f)), .15f) * FMath::Lerp(.88f, 1.12f, Blade);
+				Mesh.Normals[Index] = FMath::Lerp(Mesh.Normals[Index], Up, .65f).GetSafeNormal();
+			}
+			else
+			{
+				// Realistic: occluded roots, a share of dead and yellowing blades, cooler fine tips.
+				const float Depth = FMath::Lerp(.38f, 1.f, FMath::Pow(Height, .55f));
+				if (Blade < .09f) Color = FMath::Lerp(Color, FLinearColor(.26f, .21f, .095f), .85f);
+				else if (Blade < .22f) Color = FMath::Lerp(Color, FLinearColor(.24f, .26f, .07f), .45f);
+				Color = Color * Depth * FMath::Lerp(.85f, 1.12f, FMath::Frac(Blade * 13.3f));
+				Color = FMath::Lerp(Color, Color * FLinearColor(.92f, 1.04f, 1.08f), Height * .5f);
+				Mesh.Normals[Index] = FMath::Lerp(Mesh.Normals[Index], Up, .2f).GetSafeNormal();
+			}
+			Color.A = Wind;
+		}
+	}
+
 	void AddSpecialClump(FCoverMesh& Mesh, int32 Kind, double Scale, int32 Seed)
 	{
 		FRandomStream Random(Seed ^ 0x6d2b79f5);
@@ -3497,8 +3538,9 @@ namespace
 		// full clump keeps the lower ranks only and its blades are widened (as the
 		// material widens thinned blades) to cover the same ground.
 		{
-			const float Keep = NearBladeKeep();
-			const double Widen = .5 * (1. / FMath::Sqrt(Keep) - 1.) + .04;
+			// The stylized look keeps half as many blades again, twice as wide.
+			const float Keep = FMath::Max(NearBladeKeep() * (GrassStyle() == 1 ? .45f : 1.f), .2f);
+			const double Widen = GrassStyle() == 1 ? 1.6 : .5 * (1. / FMath::Sqrt(Keep) - 1.) + .04;
 			Lods[0] = RankSubset(Lods[0], Keep);
 			for (int32 Index = 0; Index < Lods[0].Positions.Num(); ++Index)
 			{
@@ -3519,6 +3561,7 @@ namespace
 				return nullptr;
 			}
 
+		for (FCoverMesh& Level : Lods) StyleClump(Level, Scale, GrassStyle());
 		FMeshDescription Descriptions[ClumpLods];
 		for (int32 Lod = 0; Lod < ClumpLods; ++Lod) CoverToDescription(Lods[Lod], Descriptions[Lod], Lod);
 		auto* Mesh = NewObject<UStaticMesh>(GetTransientPackage(), NAME_None, RF_Transient);
