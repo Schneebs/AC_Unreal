@@ -55,6 +55,9 @@ struct FACEOutdoorGroundBlend
 	float Contrast;
 	float DarkStone;
 	float BladeCover;
+	// How densely blades still grow on brown (non-green) paint, averaged over the
+	// grass layers: the near blades thin to this, so the far tint must too.
+	float BareBlades;
 	float SoilCover;
 };
 
@@ -184,6 +187,7 @@ FACEOutdoorGroundBlend ACEOutdoorGroundBlend(float4 Weights, float4 Types)
 	Blend.Contrast = Road * RoadProfile.Finish.x;
 	Blend.DarkStone = 0.0;
 	Blend.BladeCover = 0.0;
+	Blend.BareBlades = 0.0;
 	Blend.SoilCover = 0.0;
 	[unroll]
 	for (int Channel = 0; Channel < 4; ++Channel)
@@ -196,7 +200,11 @@ FACEOutdoorGroundBlend ACEOutdoorGroundBlend(float4 Weights, float4 Types)
 		Blend.Details += Strength * Profile.Details;
 		Blend.Contrast += Weight * Profile.Finish.x;
 		if (IDs[Channel] == 0x01 || IDs[Channel] == 0x03 || IDs[Channel] == 0x09)
+		{
 			Blend.BladeCover += Weight * (IDs[Channel] == 0x03 ? 1.0 : .64);
+			// Matches BareGround in ACEOutdoorVegetation.cpp's blade placement.
+			Blend.BareBlades += Weight * (IDs[Channel] == 0x09 ? .14 : .77);
+		}
 		if (IDs[Channel] == 0x01 || IDs[Channel] == 0x03 || IDs[Channel] == 0x09 ||
 			IDs[Channel] == 0x08 || IDs[Channel] == 0x15)
 			Blend.SoilCover += Weight;
@@ -207,6 +215,11 @@ FACEOutdoorGroundBlend ACEOutdoorGroundBlend(float4 Weights, float4 Types)
 	// layer, so grass beside the visible ribbon read as partial cover and the
 	// meadow stopped a few metres short of the road on both sides. Count grass
 	// against the ground that isn't road, and fade it only at the ribbon itself.
+	float GrassWeight = 0.0;
+	[unroll]
+	for (int Layer = 0; Layer < 4; ++Layer)
+		if (IDs[Layer] == 0x01 || IDs[Layer] == 0x03 || IDs[Layer] == 0x09) GrassWeight += Weights[Layer];
+	Blend.BareBlades = GrassWeight > 0.0 ? Blend.BareBlades / GrassWeight : 1.0;
 	Blend.BladeCover *= (1.0 - smoothstep(.30, .55, Road)) / max(1.0 - Road, .05);
 	return Blend;
 }
@@ -273,10 +286,14 @@ static float2 ACEMeadowStrokes = float2(.35, .35);
 float ACEOutdoorMeadowCanopy(float3 Stock, FACEOutdoorGroundBlend Blend, float Footprint, float Amount)
 {
 	[branch] if (Blend.BladeCover <= 0.0 || Amount <= 0.0) return 0.0;
-	float Green = smoothstep(-.06, .23, (Stock.g - Stock.r) / max(.015, Stock.g));
+	// Blades thin out on brown paint (BareGround in the C++ placement, same
+	// greenness ramp); the tint follows, so bare dirt reads as dirt at every range
+	// instead of turning green past the blades.
+	float GrassPaint = smoothstep(-.08, .15, (Stock.g - Stock.r) / (.03 + Stock.g + Stock.r));
 	// Blend.BladeCover counts most grass types as partial (.64); any grass paint
 	// should read fully as meadow once the blades no longer reach it.
-	return saturate(saturate(Blend.BladeCover * 1.7) * lerp(.6, 1.0, Green) * smoothstep(.8, 4.0, Footprint) * saturate(Amount));
+	return saturate(saturate(Blend.BladeCover * 1.7) * lerp(Blend.BareBlades, 1.0, GrassPaint) *
+		smoothstep(.8, 4.0, Footprint) * saturate(Amount));
 }
 
 // Lush (x) and dry (y) meadow patches in global AC metres. Must match
@@ -387,7 +404,15 @@ float3 ACEOutdoorGroundColor(float3 Stock, float3 Position, float3 Normal, float
 			ACEOutdoorGroundVisibility(Footprint, 1.4, 4.1) * saturate(Amount);
 		Stock *= 1.0 - Roots * float3(.035, .18, .06);
 	}
-	const float SoilMask = saturate(SoilAmount * Amount * Blend.SoilCover);
+	float SoilMask = saturate(SoilAmount * Amount * Blend.SoilCover);
+	// Soil shows where the paint itself is gold or brown. Strongly green paint keeps
+	// most of its colour: where the near blades are sparse (clearings, edges, thin
+	// spots) browning it drew a dirt ring that followed the camera.
+	[branch] if (SoilMask > 0.0)
+	{
+		float GrassPaint = smoothstep(-.08, .15, (Stock.g - Stock.r) / (.03 + Stock.g + Stock.r));
+		SoilMask *= 1.0 - .8 * GrassPaint;
+	}
 	const float CloseMask = saturate(SubstrateAmount) * SoilMask *
 		ACEOutdoorGroundVisibility(Footprint, 3.0, 8.5);
 	[branch] if (SoilMask > 0.0 && Footprint < 11.0 && CloseMask < .999)
