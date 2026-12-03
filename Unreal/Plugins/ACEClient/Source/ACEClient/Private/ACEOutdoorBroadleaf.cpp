@@ -215,15 +215,15 @@ namespace
 			// Fine relief fades with range so far trunks do not shimmer.
 			float Near = saturate(1.0 - (Dist - 1200.0) / 5000.0);
 			float4 Paint = Texture2DSample(Tex, TexSampler, UV);
-			// Roots wear the painting's average colour (16 samples over the whole texture; runtime
-			// textures may lack the small mips that would give it directly).
+			// Roots wear the painting's local average colour (16 samples around the trunk-foot patch;
+			// runtime textures may lack the small mips that would give it directly).
 			if (UsesGrain * (1.0 - GrainRoot) > 0.5)
 			{
 				float4 Sum = 0;
 				for (int SY = 0; SY < 4; ++SY)
 					for (int SX = 0; SX < 4; ++SX)
-						Sum += Tex.SampleLevel(TexSampler, (float2(SX, SY) + 0.5) / 4.0, 0.0);
-				Paint = Sum / 16.0 * 1.3;
+						Sum += Tex.SampleLevel(TexSampler, UV + ((float2(SX, SY) + 0.5) / 4.0 - 0.5) * 0.25, 0.0);
+				Paint = Sum / 16.0 * 0.95;
 			}
 			float Variant = lerp(0.86, 1.1, frac(Rand * 5.37));
 			float3 Color = Paint.rgb * Variant * lerp(lerp(0.66, 0.42, Near), 1.08, H);
@@ -754,6 +754,70 @@ namespace
 		return Count;
 	}
 
+	/** Builds the static mesh from per-slot triangles (one section per slot). */
+	UStaticMesh* FinishTreeMesh(UACEDatSubsystem& Dat, const FTreeMesh& Tree, const TArray<FStaticMaterial>& Materials,
+		uint32 SetupId, int32 LeafSlot)
+	{
+		FMeshDescription Desc;
+		FStaticMeshAttributes Attr(Desc);
+		Attr.Register();
+		auto Positions = Attr.GetVertexPositions();
+		auto Normals = Attr.GetVertexInstanceNormals();
+		auto Colors = Attr.GetVertexInstanceColors();
+		auto UVs = Attr.GetVertexInstanceUVs();
+		UVs.SetNumChannels(1);
+		TArray<int32> GroupSlots;
+		for (const auto& Pair : Tree.Triangles)
+		{
+			if (!Materials.IsValidIndex(Pair.Key) || Pair.Value.Num() < 3) continue;
+			const FPolygonGroupID Group = Desc.CreatePolygonGroup();
+			GroupSlots.Add(Pair.Key);
+			Attr.GetPolygonGroupMaterialSlotNames()[Group] = Materials[Pair.Key].MaterialSlotName;
+			for (int32 Index = 0; Index + 2 < Pair.Value.Num(); Index += 3)
+			{
+				FVertexInstanceID Face[3];
+				for (int32 Corner = 0; Corner < 3; ++Corner)
+				{
+					const FTreeMesh::FVertex& Vertex = Pair.Value[Index + Corner];
+					const FVertexID Id = Desc.CreateVertex();
+					Positions[Id] = Vertex.Position;
+					Face[Corner] = Desc.CreateVertexInstance(Id);
+					Normals[Face[Corner]] = Vertex.Normal;
+					Colors[Face[Corner]] = Vertex.Color;
+					UVs.Set(Face[Corner], 0, Vertex.UV);
+				}
+				Desc.CreatePolygon(Group, Face);
+			}
+		}
+		auto* Result = NewObject<UStaticMesh>(&Dat, NAME_None, RF_Transient | RF_DuplicateTransient);
+		Result->SetStaticMaterials(Materials);
+		UStaticMesh::FBuildMeshDescriptionsParams Params;
+		Params.bBuildSimpleCollision = false;
+		Params.bFastBuild = true;
+		Params.bMarkPackageDirty = false;
+		Result->BuildFromMeshDescriptions({&Desc}, Params);
+		FStaticMeshRenderData* Render = Result->GetRenderData();
+		if (!Render || Render->LODResources.IsEmpty()) return nullptr;
+		// Name matching put the leaves on the first stock slot. Bind each built
+		// section to its polygon group's slot directly (one section per group).
+		auto& Sections = Render->LODResources[0].Sections;
+		if (Sections.Num() == GroupSlots.Num())
+		{
+			for (int32 Section = 0; Section < Sections.Num(); ++Section)
+			{
+				Sections[Section].MaterialIndex = GroupSlots[Section];
+#if WITH_EDITORONLY_DATA
+				Result->GetSectionInfoMap().Set(0, Section, FMeshSectionInfo(GroupSlots[Section]));
+#endif
+			}
+		}
+		else UE_LOG(LogTemp, Warning, TEXT("ACE broadleaf %08X: %d sections for %d slot groups"), SetupId, Sections.Num(), GroupSlots.Num());
+		FString Bound;
+		for (const FStaticMeshSection& Section : Sections) Bound += FString::Printf(TEXT(" %d"), Section.MaterialIndex);
+		UE_LOG(LogTemp, Display, TEXT("ACE broadleaf %08X: section slots%s (leaves on %d)"), SetupId, *Bound, LeafSlot);
+		return Result;
+	}
+
 	UStaticMesh* BuildTreeMesh(UACEDatSubsystem& Dat, const UStaticMesh& Source, const UStaticMesh& Stock,
 		const TFunctionRef<bool(int32)>& IsLeafSlot, bool bBackFaces, float WorldScale, uint32 SetupId)
 	{
@@ -813,65 +877,38 @@ namespace
 		}
 		AddCanopy(Leaves, Clumps, Meters, bBackFaces, SetupId, Tree);
 
-		FMeshDescription Desc;
-		FStaticMeshAttributes Attr(Desc);
-		Attr.Register();
-		auto Positions = Attr.GetVertexPositions();
-		auto Normals = Attr.GetVertexInstanceNormals();
-		auto Colors = Attr.GetVertexInstanceColors();
-		auto UVs = Attr.GetVertexInstanceUVs();
-		UVs.SetNumChannels(1);
-		TArray<int32> GroupSlots;
-		for (const auto& Pair : Tree.Triangles)
-		{
-			if (!Materials.IsValidIndex(Pair.Key) || Pair.Value.Num() < 3) continue;
-			const FPolygonGroupID Group = Desc.CreatePolygonGroup();
-			GroupSlots.Add(Pair.Key);
-			Attr.GetPolygonGroupMaterialSlotNames()[Group] = Materials[Pair.Key].MaterialSlotName;
-			for (int32 Index = 0; Index + 2 < Pair.Value.Num(); Index += 3)
-			{
-				FVertexInstanceID Face[3];
-				for (int32 Corner = 0; Corner < 3; ++Corner)
-				{
-					const FTreeMesh::FVertex& Vertex = Pair.Value[Index + Corner];
-					const FVertexID Id = Desc.CreateVertex();
-					Positions[Id] = Vertex.Position;
-					Face[Corner] = Desc.CreateVertexInstance(Id);
-					Normals[Face[Corner]] = Vertex.Normal;
-					Colors[Face[Corner]] = Vertex.Color;
-					UVs.Set(Face[Corner], 0, Vertex.UV);
-				}
-				Desc.CreatePolygon(Group, Face);
-			}
-		}
-		auto* Result = NewObject<UStaticMesh>(&Dat, NAME_None, RF_Transient | RF_DuplicateTransient);
-		Result->SetStaticMaterials(Materials);
-		UStaticMesh::FBuildMeshDescriptionsParams Params;
-		Params.bBuildSimpleCollision = false;
-		Params.bFastBuild = true;
-		Params.bMarkPackageDirty = false;
-		Result->BuildFromMeshDescriptions({&Desc}, Params);
-		FStaticMeshRenderData* Render = Result->GetRenderData();
-		if (!Render || Render->LODResources.IsEmpty()) return nullptr;
-		// Name matching put the leaves on the first stock slot. Bind each built
-		// section to its polygon group's slot directly (one section per group).
-		auto& Sections = Render->LODResources[0].Sections;
-		if (Sections.Num() == GroupSlots.Num())
-		{
-			for (int32 Section = 0; Section < Sections.Num(); ++Section)
-			{
-				Sections[Section].MaterialIndex = GroupSlots[Section];
-#if WITH_EDITORONLY_DATA
-				Result->GetSectionInfoMap().Set(0, Section, FMeshSectionInfo(GroupSlots[Section]));
-#endif
-			}
-		}
-		else UE_LOG(LogTemp, Warning, TEXT("ACE broadleaf %08X: %d sections for %d slot groups"), SetupId, Sections.Num(), GroupSlots.Num());
-		FString Bound;
-		for (const FStaticMeshSection& Section : Sections) Bound += FString::Printf(TEXT(" %d"), Section.MaterialIndex);
-		UE_LOG(LogTemp, Display, TEXT("ACE broadleaf %08X: section slots%s (leaves on %d)"), SetupId, *Bound, Leaves.Slot);
-		return Result;
+		return FinishTreeMesh(Dat, Tree, Materials, SetupId, Leaves.Slot);
 	}
+	/** Conifers: the stock tree with its trunk rounded and rooted; needles stay as authored. */
+	UStaticMesh* BuildBarkMesh(UACEDatSubsystem& Dat, const UStaticMesh& Source, const UStaticMesh& Stock,
+		const TFunctionRef<bool(int32)>& IsFoliageSlot, float WorldScale, uint32 SetupId)
+	{
+		FTreeMesh Tree;
+		FStockLeaves Needles;
+		if (!ReadStock(Source, IsFoliageSlot, Tree, Needles)) return nullptr;
+		const double Meters = FMath::Max(WorldScale, 1.e-3f);
+		int32 TrunkSlot = INDEX_NONE, BarkBefore = 0, BarkAfter = 0;
+		for (auto& Pair : Tree.Triangles)
+		{
+			if (IsFoliageSlot(Pair.Key)) continue;
+			if (TrunkSlot == INDEX_NONE || Pair.Value.Num() > Tree.Triangles[TrunkSlot].Num()) TrunkSlot = Pair.Key;
+			BarkBefore += Pair.Value.Num() / 3;
+			RoundBark(Pair.Value, Pair.Value.Num() / 3 <= 160 ? 3 : 2);
+			BarkAfter += Pair.Value.Num() / 3;
+		}
+		if (TrunkSlot == INDEX_NONE) return nullptr;
+		AddRoots(Tree.Triangles[TrunkSlot], Meters, SetupId);
+		// The needles go back exactly as authored (every needle slot shares one material).
+		Tree.Triangles.FindOrAdd(Needles.Slot).Append(Needles.Triangles);
+		UE_LOG(LogTemp, Display, TEXT("ACE conifer %08X: bark %d -> %d triangles (rounded)"), SetupId, BarkBefore, BarkAfter);
+		TArray<FStaticMaterial> Materials = Stock.GetStaticMaterials();
+		for (int32 Slot = 0; Slot < Materials.Num(); ++Slot)
+			Materials[Slot].MaterialSlotName = Materials[Slot].ImportedMaterialSlotName = FName(TEXT("BroadleafSlot"), Slot + 1);
+		return FinishTreeMesh(Dat, Tree, Materials, SetupId, INDEX_NONE);
+	}
+
+	bool IsBarkTree(uint32 Setup) { return ACEOutdoorStudy::ConiferProfile(Setup) != nullptr; }
+	bool IsFoliageMaterial(const UMaterialInterface* Material) { return !Material || Material->GetBlendMode() != BLEND_Opaque; }
 }
 
 bool ACEOutdoorBroadleaf::IsEnabled()
@@ -882,13 +919,24 @@ bool ACEOutdoorBroadleaf::IsEnabled()
 
 bool ACEOutdoorBroadleaf::IsBroadleaf(uint32 SetupId)
 {
-	return FindKind(SetupId) != nullptr;
+	return FindKind(SetupId) != nullptr || IsBarkTree(SetupId);
 }
 
 void ACEOutdoorBroadleaf::RefineLiveTree(UACEDatSubsystem& Dat, AActor& Tree, uint32 SetupId)
 {
 	const FBroadleafKind* Kind = FindKind(SetupId);
-	if (!Kind || !IsEnabled()) return;
+	if (!IsEnabled()) return;
+	if (!Kind)
+	{
+		// Pines: opaque trunk materials take the bark; needles stay stock.
+		if (!IsBarkTree(SetupId)) return;
+		TInlineComponentArray<UMeshComponent*> Parts(&Tree);
+		for (UMeshComponent* Part : Parts)
+			for (int32 Slot = 0; Slot < Part->GetNumMaterials(); ++Slot)
+				if (UMaterialInterface* Stock = Part->GetMaterial(Slot); Stock && !IsFoliageMaterial(Stock))
+					if (UMaterialInterface* Bark = GetBarkMaterial(Stock, false)) Part->SetMaterial(Slot, Bark);
+		return;
+	}
 	// Live parts get their own material instances, so match leaves by their painting.
 	TArray<UTexture*, TInlineAllocator<4>> LeafPaintings;
 	for (uint32 Surface : Kind->Surfaces)
@@ -934,6 +982,43 @@ UInstancedStaticMeshComponent* ACEOutdoorBroadleaf::CreateVisual(UACEDatSubsyste
 {
 	UStaticMesh* StockMesh = Stock.GetStaticMesh();
 	const FBroadleafKind* Kind = FindKind(SetupId);
+	if (StockMesh && !Kind && IsBarkTree(SetupId))
+	{
+		const auto IsFoliageSlot = [&](int32 Slot) { return IsFoliageMaterial(Stock.GetMaterial(Slot)); };
+		static TMap<TObjectKey<UStaticMesh>, TWeakObjectPtr<UStaticMesh>> BarkMeshes;
+		UStaticMesh* Mesh = BarkMeshes.FindRef(StockMesh).Get();
+		if (!Mesh)
+		{
+			auto* Source = StockMesh->bAllowCPUAccess ? StockMesh : Dat.GetOrCreateSetupStaticMesh(SetupId, WorldScale, true, PlacementId);
+			Mesh = Source ? BuildBarkMesh(Dat, *Source, *StockMesh, IsFoliageSlot, WorldScale, SetupId) : nullptr;
+			if (!Mesh)
+			{
+				FString Slots;
+				for (int32 Slot = 0; Slot < Stock.GetNumMaterials(); ++Slot)
+					if (const UMaterialInterface* M = Stock.GetMaterial(Slot)) Slots += FString::Printf(TEXT(" %s/%d"), *M->GetName(), int32(M->GetBlendMode()));
+				UE_LOG(LogTemp, Display, TEXT("ACE conifer %08X: bark build failed (source %d, slots:%s)"), SetupId, Source != nullptr, *Slots);
+				return nullptr;
+			}
+			BarkMeshes.Add(StockMesh, Mesh);
+		}
+		auto* Visual = NewObject<UInstancedStaticMeshComponent>(Stock.GetOwner(), MakeUniqueObjectName(Stock.GetOwner(),
+			UInstancedStaticMeshComponent::StaticClass(), *FString::Printf(TEXT("RefinedConifer_%08X"), SetupId)));
+		Visual->SetupAttachment(Stock.GetAttachParent());
+		Visual->SetRelativeTransform(Stock.GetRelativeTransform());
+		Visual->SetMobility(Stock.Mobility);
+		Visual->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Visual->SetCanEverAffectNavigation(false);
+		Visual->SetStaticMesh(Mesh);
+		for (int32 Slot = 0; Slot < Stock.GetNumMaterials(); ++Slot)
+		{
+			UMaterialInterface* Material = Stock.GetMaterial(Slot);
+			UMaterialInterface* Bark = IsFoliageSlot(Slot) ? nullptr : GetBarkMaterial(Material, true);
+			Visual->SetMaterial(Slot, Bark ? Bark : Material);
+		}
+		Visual->SetVisibility(Stock.IsVisible());
+		Visual->bUseAsOccluder = Stock.bUseAsOccluder;
+		return Visual;
+	}
 	if (!StockMesh || !Kind) return nullptr;
 	TArray<const UMaterialInterface*, TInlineAllocator<4>> LeafMaterials;
 	for (uint32 Surface : Kind->Surfaces)
