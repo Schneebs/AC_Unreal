@@ -301,6 +301,12 @@ TSharedRef<SWidget> UACEVideoSettingsWidget::RebuildWidget()
   else for(const TCHAR* V:{TEXT("Low"),TEXT("Medium"),TEXT("High"),TEXT("Epic"),TEXT("Cinematic")}) C->AddOption(V);
   QualityLevels.Add(C);
  }
+ AntiAliasingMethod=Combo(TEXT("Anti-aliasing method")); AntiAliasingMethod->Rename(TEXT("AntiAliasingMethod"));
+ for(const TCHAR* V:{TEXT("TSR"),TEXT("TAA"),TEXT("FXAA"),TEXT("Off")}) AntiAliasingMethod->AddOption(V);
+ UACEHoverTooltipWidget::SetWidgetTooltip(AntiAliasingMethod,FText::FromString(TEXT("TSR is the sharpest and the most expensive (about 3-4 ms per frame). TAA is nearly as smooth for about a quarter of the cost and slightly softer. FXAA is cheapest but blurs and leaves grass shimmering. Off shows jagged edges. Saved with Apply.")));
+ GrassQuality=Combo(TEXT("Grass detail")); GrassQuality->Rename(TEXT("GrassQuality"));
+ for(const TCHAR* V:{TEXT("Off"),TEXT("Low"),TEXT("Medium"),TEXT("High")}) GrassQuality->AddOption(V);
+ UACEHoverTooltipWidget::SetWidgetTooltip(GrassQuality,FText::FromString(TEXT("High draws full grass to the horizon. Medium looks almost the same for about a fifth less GPU time. Low thins grass beyond 15 m and ends it sooner. Off removes the grass blades. Works with any anti-aliasing method. Saved with Apply.")));
  DynamicLighting=Combo(TEXT("Dynamic lights")); DynamicLighting->Rename(TEXT("DynamicLightingQuality"));
  for(const TCHAR* V:{TEXT("Off"),TEXT("Low"),TEXT("Full")}) DynamicLighting->AddOption(V);
  UACEHoverTooltipWidget::SetWidgetTooltip(DynamicLighting,FText::FromString(TEXT("Full lights every visible dungeon fixture on desktop. Low shares two nearby lights between fixtures and effects. Off disables local lighting. Saved with Apply.")));
@@ -406,6 +412,8 @@ void UACEVideoSettingsWidget::ResetVideo()
  const int32 Levels[]={S->GetTextureQuality(),S->GetViewDistanceQuality(),S->GetShadowQuality(),S->GetVisualEffectQuality(),S->GetPostProcessingQuality(),S->GetAntiAliasingQuality(),S->GetFoliageQuality(),S->GetShadingQuality()};
  for(int32 I=0;I<QualityLevels.Num();++I)QualityLevels[I]->SetSelectedIndex(Levels[I]);
  DynamicLighting->SetSelectedIndex(FMath::RoundToInt(ACERuntimeOptions::Get(TEXT("DynamicLightingQuality"))));
+ GrassQuality->SetSelectedIndex(FMath::RoundToInt(ACERuntimeOptions::Get(TEXT("GrassQuality"))));
+ AntiAliasingMethod->SetSelectedIndex(FMath::RoundToInt(ACERuntimeOptions::Get(TEXT("AntiAliasing"))));
  for(auto& P:ValueSliders)P.Value->SetValue(ACERuntimeOptions::Get(*P.Key.ToString()));
  for(const auto& P : FarTerrainChecks) P.Value->SetIsChecked(SavedFarTerrainCheck(P.Key));
  ChangeFieldOfView(GetPreviewFieldOfView());
@@ -485,6 +493,8 @@ bool UACEVideoSettingsWidget::HasPendingChanges() const
   || WindowMode->GetSelectedIndex()!=int32(S->GetFullscreenMode())
   || Quality->GetSelectedIndex()!=InitialQuality
   || DynamicLighting->GetSelectedIndex()!=FMath::RoundToInt(ACERuntimeOptions::Get(TEXT("DynamicLightingQuality")))
+  || GrassQuality->GetSelectedIndex()!=FMath::RoundToInt(ACERuntimeOptions::Get(TEXT("GrassQuality")))
+  || AntiAliasingMethod->GetSelectedIndex()!=FMath::RoundToInt(ACERuntimeOptions::Get(TEXT("AntiAliasing")))
   || !FMath::IsNearlyEqual(FCString::Atof(*FrameLimit->GetSelectedOption()),S->GetFrameRateLimit())
   || VSync->IsChecked()!=S->IsVSyncEnabled()) return true;
  const int32 Levels[]={S->GetTextureQuality(),S->GetViewDistanceQuality(),S->GetShadowQuality(),S->GetVisualEffectQuality(),S->GetPostProcessingQuality(),S->GetAntiAliasingQuality(),S->GetFoliageQuality(),S->GetShadingQuality()};
@@ -557,6 +567,8 @@ void UACEVideoSettingsWidget::ApplyRuntimeOptions()
  for(const auto& P : FarTerrainChecks) ACERuntimeOptions::Set(*P.Key,P.Value->IsChecked() ? 1.f : 0.f);
  if(bHadExtendedHorizon != PersonalSkyHorizon::IsEnabled()) PersonalSkyHorizon::RebuildSky();
  ACERuntimeOptions::Set(TEXT("DynamicLightingQuality"),DynamicLighting->GetSelectedIndex());
+ ACERuntimeOptions::Set(TEXT("GrassQuality"),GrassQuality->GetSelectedIndex());
+ ACERuntimeOptions::Set(TEXT("AntiAliasing"),AntiAliasingMethod->GetSelectedIndex());
  ApplyInterfaceOptions();
  ACERuntimeOptions::Set(TEXT("ActiveSoundOnly"),ActiveSoundOnly->IsChecked()?1:0);
  ACERuntimeOptions::Set(TEXT("CameraAlignToSlope"),CameraAlignToSlope->IsChecked()?1:0);
@@ -806,6 +818,7 @@ void UACEVideoSettingsWidget::DefaultsVideo()
  CameraAlignToSlope->SetIsChecked(true);
  for(UComboBoxString* C:QualityLevels)C->SetSelectedIndex(2);
  DynamicLighting->SetSelectedIndex(2);
+ GrassQuality->SetSelectedIndex(3); AntiAliasingMethod->SetSelectedIndex(0);
  for(auto& P:CharacterChecks) if(const auto* O=ACECharacterOptions::Find(P.Key)) P.Value->SetIsChecked(((O->bInOptions2?ACECharacterOptions::Options2Default:ACECharacterOptions::Options1Default)&O->Flag)!=0);
  ResetMouseTurnSpeed();
  InvertMouseX->SetIsChecked(false);InvertMouseY->SetIsChecked(false);DesktopScale->SetSelectedIndex(0);

@@ -149,14 +149,21 @@ namespace ACEOutdoorTuningValues
 			Visible->Set(GrassQuality > 0 ? 1 : 0, ECVF_SetByConsole);
 		if (GrassQuality == 0) return;
 		const FPreset& Preset = Presets[FMath::Min(GrassQuality, 3) - 1];
-		FarDistance = Preset.Far;
-		FarRelease = Preset.Far + 24.f;
-		MidEdge = Preset.MidEdge;
-		FarEdge = Preset.FarEdge;
-		MidKeep = Preset.MidKeep;
-		FarKeep = Preset.FarKeep;
+		// A value typed in the console or given on the launch line wins over the preset (tests, tuning).
+		auto Put = [](const TCHAR* Name, float& Value, float Target)
+		{
+			const IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(Name);
+			const uint32 SetBy = CVar ? uint32(CVar->GetFlags()) & ECVF_SetByMask : 0;
+			if (SetBy != ECVF_SetByConsole && SetBy != ECVF_SetByCommandline) Value = Target;
+		};
+		Put(TEXT("ace.Grass.FarDistance"), FarDistance, Preset.Far);
+		Put(TEXT("ace.Grass.FarRelease"), FarRelease, Preset.Far + 24.f);
+		Put(TEXT("ace.Grass.MidEdge"), MidEdge, Preset.MidEdge);
+		Put(TEXT("ace.Grass.FarEdge"), FarEdge, Preset.FarEdge);
+		Put(TEXT("ace.Grass.MidKeep"), MidKeep, Preset.MidKeep);
+		Put(TEXT("ace.Grass.FarKeep"), FarKeep, Preset.FarKeep);
 		// Full blades end at 16 m x this; the biggest saving (the clumps are rebuilt).
-		LodScale = Preset.Lod;
+		Put(TEXT("ace.Grass.LodScale"), LodScale, Preset.Lod);
 		ApplyEverywhere(); // blade thinning distances follow LodScale
 		for (TObjectIterator<UACEOutdoorVegetationComponent> It; It; ++It)
 			if (IsValid(*It)) It->RebuildCells();

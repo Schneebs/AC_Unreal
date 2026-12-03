@@ -4116,6 +4116,14 @@ void UACEOutdoorVegetationComponent::UpdateInstancedGrass(const FVector& ViewerW
 			for (const auto& Part : Pair.Value.Parts)
 				if (UInstancedStaticMeshComponent* Component = Part.Get()) Component->SetVisibility(bVisible);
 	}
+	// Grass detail Off (ace.Grass.Quality 0) drops the clumps and builds none; Visible 0 alone only hides them (tests).
+	static const IConsoleVariable* QualityCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.Grass.Quality"));
+	if (QualityCVar && QualityCVar->GetInt() == 0)
+	{
+		for (auto It = InstancedCells.CreateIterator(); It; ++It)
+			if (It.Value().Building < 0) { It.Value().Destroy(); It.RemoveCurrent(); }
+		return;
+	}
 	const FVector View = ViewInBlock(*Block, ViewerWorld);
 	const double Release = ACEOutdoorTuning::FarReleaseDistance();
 	const double Load = ACEOutdoorTuning::FarDistance();

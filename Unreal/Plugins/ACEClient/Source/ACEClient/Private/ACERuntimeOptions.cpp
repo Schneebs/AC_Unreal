@@ -214,6 +214,12 @@ void Apply()
  if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.Display.Brightness"))) C->Set(Get(TEXT("ScreenBrightness")),ECVF_SetByGameSetting);
  if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.Display.Contrast"))) C->Set(Get(TEXT("Contrast")),ECVF_SetByGameSetting);
  if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("r.MaxAnisotropy"))) C->Set(FMath::RoundToInt(Get(TEXT("Anisotropy"))),ECVF_SetByGameSetting);
+ // Independent choices: any grass level with any anti-aliasing. Both switch live.
+ // SetByCode outranks project settings; a console or launch-line value still wins (tests).
+ if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.Grass.Quality"))) C->Set(FMath::RoundToInt(Get(TEXT("GrassQuality"))),ECVF_SetByCode);
+ static constexpr int32 AAMethods[]={4,2,1,0}; // TSR, TAA, FXAA, off
+ if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("r.AntiAliasingMethod")))
+  C->Set(AAMethods[FMath::Clamp(FMath::RoundToInt(Get(TEXT("AntiAliasing"))),0,3)],ECVF_SetByCode);
  if (GConfig) GConfig->Flush(false,GGameUserSettingsIni);
 }
 float SoundGain(bool bAmbient)
