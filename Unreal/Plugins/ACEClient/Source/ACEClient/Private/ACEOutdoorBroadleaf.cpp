@@ -155,6 +155,8 @@ namespace
 	const FName BarkTextureParameter(TEXT("BarkTexture"));
 	// 1 where the refined mesh carries the grain direction in its vertex colour, 0 for live trees (grain runs up).
 	const FName BarkGrainParameter(TEXT("BarkUsesGrain"));
+	/** 1 keeps more of the painting's own colour (the rust pines' red bark). */
+	const FName BarkKeepPaintParameter(TEXT("BarkKeepPaint"));
 
 #if WITH_EDITORONLY_DATA
 	/**
@@ -177,6 +179,9 @@ namespace
 		auto* UsesGrain = NewObject<UMaterialExpressionScalarParameter>(Material);
 		UsesGrain->ParameterName = BarkGrainParameter;
 		UsesGrain->DefaultValue = 0.f;
+		auto* KeepPaint = NewObject<UMaterialExpressionScalarParameter>(Material);
+		KeepPaint->ParameterName = BarkKeepPaintParameter;
+		KeepPaint->DefaultValue = 0.f;
 		auto* Local = NewObject<UMaterialExpressionLocalPosition>(Material);
 		auto* World = NewObject<UMaterialExpressionWorldPosition>(Material);
 		World->WorldPositionShaderOffset = WPT_CameraRelative;
@@ -226,7 +231,10 @@ namespace
 				Paint = Sum / 16.0 * 0.95;
 			}
 			float Variant = lerp(0.86, 1.1, frac(Rand * 5.37));
-			float3 Color = Paint.rgb * Variant * lerp(lerp(0.66, 0.42, Near), 1.08, H);
+			float3 Color = Paint.rgb * Variant * lerp(lerp(lerp(0.66, 0.42, Near), 0.88, KeepPaint), 1.08, H);
+			// Painted-colour barks (rust pine) keep their hue instead of turning brown in the cracks.
+			float Luma = dot(Color, float3(0.3, 0.59, 0.11));
+			Color = max(Luma + (Color - Luma) * (1.0 + 0.35 * KeepPaint), 0.0);
 			// A little moss in the deepest cracks near the ground.
 			float Moss = saturate(1.0 - Local.z / 140.0) * smoothstep(0.55, 0.8, B.Noise(P * 5.0)) * (1.0 - H) * 0.6;
 			Color = lerp(Color, float3(0.10, 0.13, 0.05) * Variant, Moss);
@@ -244,7 +252,7 @@ namespace
 			Spec = 0.12 * H;
 			return Color;
 		)");
-		for (const auto& Pair : {TPair<FName, UMaterialExpression*>(TEXT("Tex"), Texture), {TEXT("UV"), UV}, {TEXT("Grain"), Grain}, {TEXT("UsesGrain"), UsesGrain}, {TEXT("Local"), Local},
+		for (const auto& Pair : {TPair<FName, UMaterialExpression*>(TEXT("Tex"), Texture), {TEXT("UV"), UV}, {TEXT("Grain"), Grain}, {TEXT("UsesGrain"), UsesGrain}, {TEXT("KeepPaint"), KeepPaint}, {TEXT("Local"), Local},
 			{TEXT("WorldPos"), World}, {TEXT("VertexNormal"), Normal}, {TEXT("Rand"), PerTree}, {TEXT("Dist"), Distance}})
 		{
 			auto& Pin = Bark->Inputs.AddDefaulted_GetRef();
@@ -256,7 +264,7 @@ namespace
 		RootPin.InputName = TEXT("GrainRoot");
 		RootPin.Input.Connect(4, Grain);
 		Bark->RebuildOutputs();
-		for (auto* Expression : TArray<UMaterialExpression*>{Texture, UV, Grain, UsesGrain, Local, World, Normal, PerTree, Distance, Bark})
+		for (auto* Expression : TArray<UMaterialExpression*>{Texture, UV, Grain, UsesGrain, KeepPaint, Local, World, Normal, PerTree, Distance, Bark})
 			Editor->ExpressionCollection.AddExpression(Expression);
 		Editor->BaseColor.Connect(0, Bark);
 		Editor->Normal.Connect(1, Bark);
@@ -269,7 +277,7 @@ namespace
 #endif
 
 	/** The bark material wearing a stock trunk material's painting, or null when it has none. */
-	UMaterialInterface* GetBarkMaterial(UMaterialInterface* StockBark, bool bGrain)
+	UMaterialInterface* GetBarkMaterial(UMaterialInterface* StockBark, bool bGrain, bool bKeepPaint = false)
 	{
 #if WITH_EDITORONLY_DATA
 		UTexture* Painting = nullptr;
@@ -277,13 +285,14 @@ namespace
 			return nullptr;
 		static TWeakObjectPtr<UMaterial> Base;
 		if (!Base.IsValid()) Base = MakeBarkMaterial();
-		static TMap<TPair<TObjectKey<UTexture>, bool>, TWeakObjectPtr<UMaterialInstanceDynamic>> Instances;
-		const TPair<TObjectKey<UTexture>, bool> Key(Painting, bGrain);
+		static TMap<TPair<TObjectKey<UTexture>, int32>, TWeakObjectPtr<UMaterialInstanceDynamic>> Instances;
+		const TPair<TObjectKey<UTexture>, int32> Key(Painting, int32(bGrain) | int32(bKeepPaint) << 1);
 		if (auto* Existing = Instances.FindRef(Key).Get()) return Existing;
 		auto* Instance = UMaterialInstanceDynamic::Create(Base.Get(), GetTransientPackage());
 		Instances.Add(Key, Instance);
 		Instance->SetTextureParameterValue(BarkTextureParameter, Painting);
 		Instance->SetScalarParameterValue(BarkGrainParameter, bGrain ? 1.f : 0.f);
+		Instance->SetScalarParameterValue(BarkKeepPaintParameter, bKeepPaint ? 1.f : 0.f);
 		return Instance;
 #else
 		return nullptr;
@@ -934,7 +943,7 @@ void ACEOutdoorBroadleaf::RefineLiveTree(UACEDatSubsystem& Dat, AActor& Tree, ui
 		for (UMeshComponent* Part : Parts)
 			for (int32 Slot = 0; Slot < Part->GetNumMaterials(); ++Slot)
 				if (UMaterialInterface* Stock = Part->GetMaterial(Slot); Stock && !IsFoliageMaterial(Stock))
-					if (UMaterialInterface* Bark = GetBarkMaterial(Stock, false)) Part->SetMaterial(Slot, Bark);
+					if (UMaterialInterface* Bark = GetBarkMaterial(Stock, false, true)) Part->SetMaterial(Slot, Bark);
 		return;
 	}
 	// Live parts get their own material instances, so match leaves by their painting.
@@ -1012,7 +1021,7 @@ UInstancedStaticMeshComponent* ACEOutdoorBroadleaf::CreateVisual(UACEDatSubsyste
 		for (int32 Slot = 0; Slot < Stock.GetNumMaterials(); ++Slot)
 		{
 			UMaterialInterface* Material = Stock.GetMaterial(Slot);
-			UMaterialInterface* Bark = IsFoliageSlot(Slot) ? nullptr : GetBarkMaterial(Material, true);
+			UMaterialInterface* Bark = IsFoliageSlot(Slot) ? nullptr : GetBarkMaterial(Material, true, true);
 			Visual->SetMaterial(Slot, Bark ? Bark : Material);
 		}
 		Visual->SetVisibility(Stock.IsVisible());
