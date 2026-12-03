@@ -3357,6 +3357,8 @@ namespace
 	double InstancedLevelEdge(int32 Index) { return Index == 0 ? ACEOutdoorTuning::ThinMidEdge() : ACEOutdoorTuning::ThinFarEdge(); }
 	TAutoConsoleVariable<int32> CVarGrassHierarchical(TEXT("ace.Grass.Hierarchical"), 0,
 		TEXT("Instanced grass pilot: 1 = hierarchical parts that pick the clump detail level per small cluster (no 24 m cells switching at once); 0 = one level per cell part. New parts only (ace.Grass.Rebuild)."));
+	TAutoConsoleVariable<int32> CVarGrassVisible(TEXT("ace.Grass.Visible"), 1,
+		TEXT("0 hides the instanced grass without dropping it (frame-time tests; grass quality Off)."));
 	TAutoConsoleVariable<int32> CVarGrassShowEdges(TEXT("ace.Grass.ShowEdges"), 0,
 		TEXT("Draws grass distance rings on the ground around the camera: green = full density ends (MidEdge), yellow = FarEdge, red = FarDistance."));
 	void DrawGrassEdgeRings(UWorld& World, const FVector& Camera, float WorldScale)
@@ -3623,10 +3625,13 @@ namespace
 	{
 		static TWeakObjectPtr<UStaticMesh> Cache[ClumpVariants];
 		static double CachedScale = 0.;
-		if (CachedScale != Scale)
+		// LOD distances are baked into the mesh: a new ace.Grass.LodScale (grass quality) needs new clumps.
+		static float CachedLodScale = 0.f;
+		if (CachedScale != Scale || CachedLodScale != ACEOutdoorTuning::LodScale())
 		{
 			for (auto& Entry : Cache) Entry.Reset();
 			CachedScale = Scale;
+			CachedLodScale = ACEOutdoorTuning::LodScale();
 		}
 		if (UStaticMesh* Mesh = Cache[Variant].Get()) return Mesh;
 		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_BuildGrassClump);
@@ -4104,6 +4109,13 @@ void UACEOutdoorVegetationComponent::UpdateInstancedGrass(const FVector& ViewerW
 	if (Now < NextInstancedUpdate) return;
 	TRACE_CPUPROFILER_EVENT_SCOPE(ACE_VegUpdateInstanced);
 	NextInstancedUpdate = Now + .15;
+	if (const bool bVisible = CVarGrassVisible.GetValueOnGameThread() != 0; bVisible != bInstancedVisible)
+	{
+		bInstancedVisible = bVisible;
+		for (auto& Pair : InstancedCells)
+			for (const auto& Part : Pair.Value.Parts)
+				if (UInstancedStaticMeshComponent* Component = Part.Get()) Component->SetVisibility(bVisible);
+	}
 	const FVector View = ViewInBlock(*Block, ViewerWorld);
 	const double Release = ACEOutdoorTuning::FarReleaseDistance();
 	const double Load = ACEOutdoorTuning::FarDistance();
@@ -4281,6 +4293,7 @@ UInstancedStaticMeshComponent* UACEOutdoorVegetationComponent::CreateInstancedPa
 	// Skip occlusion culling: a fast camera move (a jump) left last frame's depth
 	// hiding clumps that had just come into view, so they blinked in a frame late.
 	Component->bTreatAsBackgroundForOcclusion = true;
+	Component->SetVisibility(CVarGrassVisible.GetValueOnGameThread() != 0);
 	Component->SetNumCustomDataFloats(InstancedCustomFloats);
 	Component->AddInstances(Transforms, false, false, false);
 	// Not registered yet: hand over the custom data in one go.

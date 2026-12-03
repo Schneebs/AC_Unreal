@@ -135,6 +135,7 @@ private:
 	/** Tree canopies in this landblock (AC metres: X, Y, radius), gathered once; grass thins in their shade. */
 	TArray<FVector3f> Canopies;
 	bool bCanopiesReady = false;
+	bool bInstancedVisible = true;
 	double NextInstancedUpdate = 0.;
 	void UpdateInstancedGrass(const FVector& ViewerWorld);
 	void ClearInstancedGrass();

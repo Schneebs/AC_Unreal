@@ -129,6 +129,39 @@ namespace ACEOutdoorTuningValues
 				if (IsValid(*It)) It->RebuildCells();
 		}));
 
+	// Grass quality presets: -1 leaves the individual cvars alone (launch-line tuning).
+	int32 GrassQuality = -1;
+	FAutoConsoleVariableRef CVarGrassQuality(TEXT("ace.Grass.Quality"), GrassQuality,
+		TEXT("Grass preset: 0 off, 1 low, 2 medium, 3 high; -1 = use the individual ace.Grass cvars (default -1). Rebuilds the grass."), ECVF_Default);
+	FAutoConsoleVariableSink QualitySink(FConsoleCommandDelegate::CreateLambda([]
+	{
+		static int32 Applied = -1;
+		if (GrassQuality == Applied) return;
+		Applied = GrassQuality;
+		if (GrassQuality < 0) return;
+		struct FPreset { float Far, MidEdge, FarEdge, MidKeep, FarKeep, Lod; };
+		static constexpr FPreset Presets[] = {
+			{220.f, 60.f, 110.f, .35f, .2f, 1.75f}, // low
+			{360.f, 80.f, 140.f, .5f, .3f, 2.5f},   // medium
+			{576.f, 100.f, 160.f, .65f, .4f, 4.f},  // high
+		};
+		if (IConsoleVariable* Visible = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.Grass.Visible")))
+			Visible->Set(GrassQuality > 0 ? 1 : 0, ECVF_SetByConsole);
+		if (GrassQuality == 0) return;
+		const FPreset& Preset = Presets[FMath::Min(GrassQuality, 3) - 1];
+		FarDistance = Preset.Far;
+		FarRelease = Preset.Far + 24.f;
+		MidEdge = Preset.MidEdge;
+		FarEdge = Preset.FarEdge;
+		MidKeep = Preset.MidKeep;
+		FarKeep = Preset.FarKeep;
+		// Full blades end at 16 m x this; the biggest saving (the clumps are rebuilt).
+		LodScale = Preset.Lod;
+		ApplyEverywhere(); // blade thinning distances follow LodScale
+		for (TObjectIterator<UACEOutdoorVegetationComponent> It; It; ++It)
+			if (IsValid(*It)) It->RebuildCells();
+	}));
+
 	FAutoConsoleCommand PrintCommand(TEXT("ace.Outdoor.Tuning"),
 		TEXT("Prints every outdoor tuning value."),
 		FConsoleCommandDelegate::CreateLambda([]
