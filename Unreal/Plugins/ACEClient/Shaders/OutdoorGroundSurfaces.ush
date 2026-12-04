@@ -62,6 +62,7 @@ struct FACEOutdoorGroundBlend
 	float SandCover;
 	// Grassy BarrenRock hills (and part of SemiBarrenRock): dry stony soil up close.
 	float HillCover;
+	float SnowCover;
 };
 
 float ACEOutdoorGroundHash(float2 Cell)
@@ -194,6 +195,7 @@ FACEOutdoorGroundBlend ACEOutdoorGroundBlend(float4 Weights, float4 Types)
 	Blend.SoilCover = 0.0;
 	Blend.SandCover = 0.0;
 	Blend.HillCover = 0.0;
+	Blend.SnowCover = 0.0;
 	[unroll]
 	for (int Channel = 0; Channel < 4; ++Channel)
 	{
@@ -223,6 +225,8 @@ FACEOutdoorGroundBlend ACEOutdoorGroundBlend(float4 Weights, float4 Types)
 			Blend.HillCover += Weight;
 		else if (IDs[Channel] == 0x0E)
 			Blend.HillCover += .6 * Weight;
+		if (IDs[Channel] == 0x0F)
+			Blend.SnowCover += Weight;
 	}
 	// A road's alpha ramp is wide and soft, and it removes coverage from every
 	// layer, so grass beside the visible ribbon read as partial cover and the
@@ -427,6 +431,16 @@ float3 ACEOutdoorSandRipples(float2 P, float Footprint)
 // sideways takes over there. Grass ground keeps its look on any slope.
 // Sand by type, or by paint: much of the desert is painted sand over rock or
 // desolate-land types. Light, warm, not green, and not under grass.
+// Snow: soft wind drifts a few metres across and smaller scallops on them (a finer
+// crust layer showed the value-noise cells as square facets). Returns (height,
+// gradient), unitless height and gradient per cm.
+float3 ACEOutdoorSnowDrifts(float2 P, float Footprint)
+{
+	float3 Drift = .9 * ACEOutdoorGroundNoiseAtScale(P + float2(211, 57), 260.0) * ACEOutdoorGroundVisibility(Footprint, 9.0, 28.0);
+	Drift += .45 * ACEOutdoorGroundNoiseAtScale(P + float2(37, 419), 70.0) * ACEOutdoorGroundVisibility(Footprint, 3.0, 10.0);
+	return Drift;
+}
+
 float ACEOutdoorSandMask(FACEOutdoorGroundBlend Blend)
 {
 	float3 Paint = ACEGroundPaint;
@@ -438,7 +452,8 @@ float ACEOutdoorSandMask(FACEOutdoorGroundBlend Blend)
 
 float ACEOutdoorCliffMask(float3 N, FACEOutdoorGroundBlend Blend)
 {
-	return smoothstep(.78, .56, N.z) * saturate(1.0 - 1.4 * Blend.BladeCover);
+	// Snow slopes stay snow: rock courses drew a dark grid on them.
+	return smoothstep(.78, .56, N.z) * saturate(1.0 - 1.4 * Blend.BladeCover) * saturate(1.0 - Blend.SnowCover);
 }
 
 // Sideways-projected rock layers at three sizes: 14 m strata that read from
@@ -583,6 +598,20 @@ float3 ACEOutdoorGroundColor(float3 Stock, float3 Position, float3 Normal, float
 			Stock = lerp(Stock, Close, Hill);
 		}
 	}
+	// Snow: even out the smeared paint, cool the hollows, and scatter rare glints.
+	float Snow = saturate(Blend.SnowCover * Amount) * (1.0 - Cliff);
+	[branch] if (Snow > 0.0 && Footprint < 28.0)
+	{
+		float3 Drift = ACEOutdoorSnowDrifts(Position.xy, Footprint);
+		float Luma = max(dot(Stock, float3(.3, .59, .11)), 1e-4);
+		float3 Even = Stock * (Luma * .55 + .45 * .62) / Luma;
+		Stock = lerp(Stock, Even, .6 * Snow);
+		float Hollow = saturate(-1.6 * Drift.x);
+		Stock *= lerp(1.0, float3(.86, .93, 1.04), Hollow * Snow);
+		float2 Cell = floor(Position.xy / .9);
+		float Glint = step(.995, ACEOutdoorGroundHash(Cell + floor(View.xy * 9.0) * 17.0));
+		Stock += Glint * Snow * .45 * ACEOutdoorGroundVisibility(Footprint, .6, 2.0);
+	}
 	[branch] if (Sand > 0.0 && Footprint < 28.0)
 	{
 		float3 Ripple = ACEOutdoorSandRipples(Position.xy, Footprint);
@@ -629,6 +658,9 @@ float3 ACEOutdoorGroundNormal(float3 Position, float3 Normal, float3 View, float
 	float Sand = ACEOutdoorSandMask(Blend) * (1.0 - Cliff);
 	[branch] if (Sand > 0.0 && Footprint < 28.0)
 		Gradient.xy += ACEOutdoorSandRipples(Position.xy, Footprint).yz * Sand;
+	float Snow = saturate(Blend.SnowCover) * (1.0 - Cliff);
+	[branch] if (Snow > 0.0 && Footprint < 28.0)
+		Gradient.xy += ACEOutdoorSnowDrifts(Position.xy, Footprint).yz * (80.0 * Snow);
 	float Hill = saturate(Blend.HillCover) * (1.0 - Cliff) * (1.0 - Sand);
 	[branch] if (Hill > 0.0 && Footprint < 7.5)
 		Gradient.xy += ACEOutdoorMeadowSoil(Position.xy, Footprint).yz * (1.6 * Hill);
