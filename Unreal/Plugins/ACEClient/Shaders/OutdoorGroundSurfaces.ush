@@ -115,6 +115,47 @@ float3 ACEOutdoorGroundCaps(float2 P, float Scale, float2 RadiusRange, float Asp
 	return float3(Height * Edge * Edge, Gradient);
 }
 
+// Distance (in cells) to the nearest Voronoi border, and its world XY gradient per cm.
+// Borders between jittered points make polygonal plates, as dried or glassy ground
+// cracks; the iso-line of smooth noise drew wandering loops instead.
+float3 ACEOutdoorGroundCellBorder(float2 P, float Scale)
+{
+	float2 Grid = P / Scale;
+	float2 Cell = floor(Grid);
+	float2 F = Grid - Cell;
+	float2 Nearest = 0.0;
+	float Best = 8.0;
+	[unroll] for (int Y = -1; Y <= 1; ++Y)
+	[unroll] for (int X = -1; X <= 1; ++X)
+	{
+		float2 Offset = float2(X, Y);
+		float2 Point = Offset + .1 + .8 * float2(ACEOutdoorGroundHash(Cell + Offset + float2(17, 59)),
+			ACEOutdoorGroundHash(Cell + Offset + float2(83, 7)));
+		float2 Delta = Point - F;
+		float D = dot(Delta, Delta);
+		if (D < Best) { Best = D; Nearest = Delta; }
+	}
+	float Border = 8.0;
+	float2 Gradient = 0.0;
+	// 3x3 is enough with the points kept to the middle 80% of their cells.
+	[unroll] for (int Y2 = -1; Y2 <= 1; ++Y2)
+	[unroll] for (int X2 = -1; X2 <= 1; ++X2)
+	{
+		float2 Offset = float2(X2, Y2);
+		float2 Point = Offset + .1 + .8 * float2(ACEOutdoorGroundHash(Cell + Offset + float2(17, 59)),
+			ACEOutdoorGroundHash(Cell + Offset + float2(83, 7)));
+		float2 Delta = Point - F;
+		float2 Between = Delta - Nearest;
+		if (dot(Between, Between) > 1e-5)
+		{
+			float2 Normal = normalize(Between);
+			float D = dot(.5 * (Nearest + Delta), Normal);
+			if (D < Border) { Border = D; Gradient = -Normal; }
+		}
+	}
+	return float3(Border, Gradient / Scale);
+}
+
 float ACEOutdoorGroundVisibility(float Footprint, float Start, float End)
 {
 	return 1.0 - smoothstep(Start, End, Footprint);
@@ -161,11 +202,12 @@ float4 ACEOutdoorGroundDetail(float2 P, FACEOutdoorGroundBlend Blend, float Foot
 
 	[branch] if (Footprint < 20.0 && Blend.Pattern.w > 0.0)
 	{
-		float3 Crack = ACEOutdoorGroundNoiseAtScale(P + float2(318, 204), 109.0);
-		float CrackDistance = Crack.x + .08;
-		float Edge = saturate(13.5 * abs(CrackDistance));
-		float3 Fractures = float3(smoothstep(0.0, 1.0, Edge) - 1.0,
-			81.0 * Edge * (1.0 - Edge) * sign(CrackDistance) * Crack.yz);
+		// Polygonal plates about a metre across, borders bent a little by a noise warp.
+		float2 Warp = 22.0 * float2(ACEOutdoorGroundNoiseAtScale(P + float2(31, 7), 85.0).x,
+			ACEOutdoorGroundNoiseAtScale(P + float2(5, 211), 85.0).x);
+		float3 Crack = ACEOutdoorGroundCellBorder(P + Warp + float2(318, 204), 109.0);
+		float Edge = saturate(16.0 * Crack.x);
+		float3 Fractures = float3(smoothstep(0.0, 1.0, Edge) - 1.0, 96.0 * Edge * (1.0 - Edge) * Crack.yz);
 		Fractures *= Blend.Pattern.w * ACEOutdoorGroundVisibility(Footprint, 3.5, 20.0);
 		Detail += Fractures;
 		Cavity -= Fractures.x;
