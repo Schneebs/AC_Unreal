@@ -734,7 +734,7 @@ namespace
 				Pin.InputName = Entry.Key;
 				Pin.Input.Connect(Entry.Value == Types || Entry.Value == MeadowTune ? 5 : 0, Entry.Value);
 			}
-			Node->Code = TEXT("ACEMeadowTune=MeadowTune; ")
+			Node->Code = TEXT("ACEMeadowTune=MeadowTune; ACEGroundPaint=Paint.rgb; ")
 				TEXT("ACEMeadowStrokes=float2(Texture2DSample(Strokes,StrokesSampler,P.xy/300.).r,Texture2DSample(Strokes,StrokesSampler,P.xy/900.+.37).r); ")
 				TEXT("float4 W=Texture2DSample(Control,ControlSampler,UV); float2 Depth=float2(0,0); ");
 			Node->Code += bGroundStudy ? TEXT("float GroundAmount=Amount; ") : TEXT("float GroundAmount=0.; ");
