@@ -1462,9 +1462,9 @@ bool ReadGrass(const FString& Directory, FGrass& Out)
 		if (!Mesh.Ok || A >= Vertices || B >= Vertices || C >= Vertices) return false;
 		Grass.Indices.Append({A, C, B});
 	}
-	FBackdrop Images;
+	TMap<uint32, FImage> Images;
 	if (!ReadTexture(Src, AtlasId, Images)) return false;
-	Grass.Atlas = MoveTemp(Images.Images.FindChecked(AtlasId));
+	Grass.Atlas = MoveTemp(Images.FindChecked(AtlasId));
 	Out = MoveTemp(Grass);
 	return true;
 }
