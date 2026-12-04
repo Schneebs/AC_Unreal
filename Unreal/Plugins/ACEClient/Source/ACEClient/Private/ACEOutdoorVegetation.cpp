@@ -3922,7 +3922,12 @@ namespace
 				// Thin stands are paler and drier, lush stands a deeper green.
 				Tint *= FMath::Lerp(FLinearColor(1.08f, 1.03f, .84f), FLinearColor(.90f, 1.f, .92f), Lush);
 				// Hill tufts: towards the straw of the BarrenRock paint.
-				Tint *= FMath::Lerp(FLinearColor::White, FLinearColor(1.12f, .96f, .70f), Dry);
+				// By the hill share, not HillDry (at most .4): pure hill tufts are olive straw.
+				const float HillShare = FMath::Clamp(Dry / FMath::Max(ACEOutdoorTuning::HillDry(), .05f), 0.f, 1.f);
+				// The tint multiplies a saturated green card, so straw needs red and blue lifted
+				// well past 1. Each tuft is a different mix of green and cured straw.
+				const float Cured = FMath::Lerp(.30f, .90f, FMath::Frac(Pick * 7.31f));
+				Tint *= FMath::Lerp(FLinearColor::White, FLinearColor(2.05f, .94f, 1.45f), Cured * HillShare);
 				// Hill patches: darker olive where greener, paler straw where drier.
 				Tint *= FMath::Lerp(FLinearColor::White, FMath::Lerp(FLinearColor(.80f, .92f, .74f), FLinearColor(1.10f, 1.f, .82f), HillPatch),
 					Dry * ACEOutdoorTuning::HillClump());

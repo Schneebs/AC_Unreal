@@ -60,6 +60,8 @@ struct FACEOutdoorGroundBlend
 	float BareBlades;
 	float SoilCover;
 	float SandCover;
+	// Grassy BarrenRock hills (and part of SemiBarrenRock): dry stony soil up close.
+	float HillCover;
 };
 
 float ACEOutdoorGroundHash(float2 Cell)
@@ -191,6 +193,7 @@ FACEOutdoorGroundBlend ACEOutdoorGroundBlend(float4 Weights, float4 Types)
 	Blend.BareBlades = 0.0;
 	Blend.SoilCover = 0.0;
 	Blend.SandCover = 0.0;
+	Blend.HillCover = 0.0;
 	[unroll]
 	for (int Channel = 0; Channel < 4; ++Channel)
 	{
@@ -216,6 +219,10 @@ FACEOutdoorGroundBlend ACEOutdoorGroundBlend(float4 Weights, float4 Types)
 			Blend.SandCover += Weight;
 		else if (IDs[Channel] == 0x0C)
 			Blend.SandCover += .5 * Weight;
+		if (IDs[Channel] == 0x00)
+			Blend.HillCover += Weight;
+		else if (IDs[Channel] == 0x0E)
+			Blend.HillCover += .6 * Weight;
 	}
 	// A road's alpha ramp is wide and soft, and it removes coverage from every
 	// layer, so grass beside the visible ribbon read as partial cover and the
@@ -556,6 +563,26 @@ float3 ACEOutdoorGroundColor(float3 Stock, float3 Position, float3 Normal, float
 
 	// Sand: wind ripples, the troughs a shade darker than the crests.
 	float Sand = ACEOutdoorSandMask(Blend) * (1.0 - Cliff);
+	// Hills: the stock straw paint is smeared blotches up close. Even them out and
+	// lay dry stony soil over it: clods, grit and pale pebbles, in the paint's hue.
+	float Hill = saturate(Blend.HillCover * Amount) * (1.0 - Cliff) * (1.0 - Sand);
+	[branch] if (Hill > 0.0 && Footprint < 20.0)
+	{
+		float Near = Hill * ACEOutdoorGroundVisibility(Footprint, 6.0, 20.0);
+		float Luma = max(dot(Stock, float3(.3, .59, .11)), 1e-4);
+		// Even the blotches, and settle the chalky paint toward a warmer dry earth.
+		float3 Earth = Stock * (.24 * pow(Luma / .24, .45) / Luma) * float3(1.0, .93, .82);
+		Stock = lerp(Stock, Earth, .75 * Near);
+		[branch] if (Footprint < 7.5)
+		{
+			float4 Soil = ACEOutdoorMeadowSoil(Position.xy, Footprint);
+			float Tone = dot(Stock, float3(.3, .59, .11));
+			float3 Pebble = Tone * float3(1.12, 1.08, 1.0);
+			float3 Close = Stock * clamp(1.0 + 1.3 * Soil.x, .55, 1.35);
+			Close = lerp(Close, Pebble * (1.0 + .6 * Soil.x), saturate(Soil.w * 1.2) * .5);
+			Stock = lerp(Stock, Close, Hill);
+		}
+	}
 	[branch] if (Sand > 0.0 && Footprint < 28.0)
 	{
 		float3 Ripple = ACEOutdoorSandRipples(Position.xy, Footprint);
@@ -602,6 +629,9 @@ float3 ACEOutdoorGroundNormal(float3 Position, float3 Normal, float3 View, float
 	float Sand = ACEOutdoorSandMask(Blend) * (1.0 - Cliff);
 	[branch] if (Sand > 0.0 && Footprint < 28.0)
 		Gradient.xy += ACEOutdoorSandRipples(Position.xy, Footprint).yz * Sand;
+	float Hill = saturate(Blend.HillCover) * (1.0 - Cliff) * (1.0 - Sand);
+	[branch] if (Hill > 0.0 && Footprint < 7.5)
+		Gradient.xy += ACEOutdoorMeadowSoil(Position.xy, Footprint).yz * (1.6 * Hill);
 	[branch] if (Cliff > 0.0)
 		Gradient += ACEOutdoorCliffRock(Position, N, Footprint).yzw * Cliff;
 	Gradient -= N * dot(Gradient, N);
