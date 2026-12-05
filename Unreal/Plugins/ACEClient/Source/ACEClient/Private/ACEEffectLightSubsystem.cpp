@@ -1,6 +1,7 @@
 #include "ACEEffectLightSubsystem.h"
 #include "ACEProfiling.h"
 #include "ACERuntimeOptions.h"
+#include "ACEVisualStyle.h"
 #include "ACELandblockActor.h"
 #include "ACEEnvCellActor.h"
 #include "ACEClientSubsystem.h"
@@ -397,6 +398,8 @@ void UACEEffectLightSubsystem::SelectLights(int32 Budget, const FVector* ViewPos
 	TArray<FChoice> Candidates;
 	const int32 FixtureMode = LastFixtureMode;
 	const bool bMatchingFixtures = ACERuntimeOptions::EnhancedMatchingAssets();
+	// Stock selection (Enhanced world off) keeps fixture lights in rooms that see outside.
+	const bool bStockFixtures = !ACERuntimeOptions::CustomVisualsActive();
 	int32 IndependentCandidateCount = 0;
 	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
 	const APawn* LocalPawn = PC ? PC->GetPawn() : nullptr;
@@ -425,7 +428,7 @@ void UACEEffectLightSubsystem::SelectLights(int32 Budget, const FVector* ViewPos
 		if (Pair.Value.bScriptEnabled) Add(Pair.Value.Script, true);
 		else for (const auto& Request : Pair.Value.Particles) Add(Request, false);
 		const auto* FixtureRoom = Cast<AACEEnvCellActor>(Pair.Key->GetOwner());
-		if (!FixtureRoom || !FixtureRoom->bSeenOutside || (bMatchingFixtures && FixtureMode))
+		if (bStockFixtures || !FixtureRoom || !FixtureRoom->bSeenOutside || (bMatchingFixtures && FixtureMode))
 			for (int32 I=0; I<Pair.Value.Fixtures.Num(); ++I) Add(Pair.Value.Fixtures[I], false, true, I);
 	}
 	Candidates.Sort([](const FChoice& A, const FChoice& B)
@@ -485,7 +488,7 @@ void UACEEffectLightSubsystem::SelectLights(int32 Budget, const FVector* ViewPos
 		}
 		const auto* Room = Cast<AACEEnvCellActor>(Choice.Key.Source->GetOwner()->GetOwner());
 		const auto* FixtureRoom = Choice.Key.bFixture ? Cast<AACEEnvCellActor>(Choice.Key.Source->GetOwner()) : nullptr;
-		const bool bIndoorFixture = (Choice.Key.bFixture && (!FixtureRoom || !FixtureRoom->bSeenOutside)) || (Room && !Room->bSeenOutside);
+		const bool bIndoorFixture = (Choice.Key.bFixture && (bStockFixtures || !FixtureRoom || !FixtureRoom->bSeenOutside)) || (Room && !Room->bSeenOutside);
 		const bool bIndependent=Choice.Key.bFixture && FixtureMode;
 		auto* SconceRoom = Choice.Request.bFacilitySconce ? Cast<AACEEnvCellActor>(Choice.Key.Source->GetOwner()) : nullptr;
 		const bool bFlame = bIndependent && SconceRoom && (bMatchingFixtures || SconceRoom->UsesFacilityTorchSpill());

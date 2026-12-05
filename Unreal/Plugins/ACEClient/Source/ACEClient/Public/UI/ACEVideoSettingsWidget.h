@@ -49,6 +49,7 @@ public:
  UFUNCTION() void ChangeLegionsSky(bool bEnabled);
  UFUNCTION() void ChangeLegionsEnvironment(bool bEnabled);
  void RefreshLegionsOptions();
+ UFUNCTION() void ChangeEnhancedWorld(bool bEnabled);
  UFUNCTION() void ChangeVisualStyle(FString Value, ESelectInfo::Type SelectionType);
  UFUNCTION() void ChangeCustomGrass(bool bEnabled);
  UFUNCTION() void ImportLegionsSky();
@@ -88,6 +89,7 @@ private:
  UPROPERTY() TObjectPtr<UCheckBox> EnhancedMatchingAssets;
  UPROPERTY() TObjectPtr<UCheckBox> LegionsSky;
  UPROPERTY() TMap<FString,TObjectPtr<UCheckBox>> LegionsEnvironmentChecks;
+ UPROPERTY() TObjectPtr<UCheckBox> EnhancedWorld;
  UPROPERTY() TObjectPtr<UComboBoxString> VisualStyle;
  UPROPERTY() TObjectPtr<UTextBlock> VisualStyleStatus;
  UPROPERTY() TObjectPtr<UCheckBox> EnhancedOutdoorGround;

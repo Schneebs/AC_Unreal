@@ -50,9 +50,45 @@ EVisualStyle SavedVisualStyle()
  // and keeps those controls available until the player explicitly selects a preset.
  return EVisualStyle::Custom;
 }
+bool ResolveEnhancedWorld(const TCHAR* CommandLine, bool bSaved)
+{
+ if(FParse::Param(CommandLine,TEXT("ACEStockWorld"))) return false;
+ // Developer study flags predate the option; each one opts its run in.
+ for(const TCHAR* Flag:{TEXT("ACEEnhancedWorld"),TEXT("ACEOutdoorGroundStudy"),TEXT("ACEOutdoorTreeRefinement"),
+  TEXT("ACEWaterDepthStudy"),TEXT("ACEFauxWaterStudy"),TEXT("ACEFacilityMaterialPilot"),TEXT("ACEEnhancedMatchingAssets")})
+  if(FParse::Param(CommandLine,Flag)) return true;
+ // Test fixtures for the enhanced Facility, visual style and AC2 grass runs.
+ FString Value;
+ for(const TCHAR* Key:{TEXT("ACEFacilityDat="),TEXT("ACEExpectedVisualStyle="),TEXT("ACEAC2GrassDatDir=")})
+  if(FParse::Value(CommandLine,Key,Value)) return true;
+ return bSaved;
+}
+bool SavedEnhancedWorld() { return ReadGrassOption(TEXT("EnhancedWorld")); }
+bool EnhancedWorld()
+{
+ // Read once: the visual style, ground and grass choices below are fixed for the session.
+ static const bool bEnhanced=ResolveEnhancedWorld(FCommandLine::Get(),SavedEnhancedWorld());
+ return bEnhanced;
+}
+void SaveEnhancedWorld(bool bEnabled)
+{
+ if(!GConfig) return;
+ EnhancedWorld(); // Keep this session's value; the choice applies after restart.
+ GConfig->SetInt(Presentation,TEXT("EnhancedWorld"),bEnabled ? 1 : 0,GGameUserSettingsIni);
+ if(bEnabled)
+ {
+  // Switching the world on turns its parts on; each stays adjustable under Custom.
+  GConfig->SetInt(Presentation,TEXT("VisualStyle"),int32(EVisualStyle::Custom),GGameUserSettingsIni);
+  GConfig->SetInt(Presentation,TEXT("EnhancedOutdoorGround"),1,GGameUserSettingsIni);
+  Set(TEXT("EnhancedFacilityHub"),1.f);
+  Set(TEXT("EnhancedMatchingAssets"),1.f);
+ }
+ GConfig->Flush(false,GGameUserSettingsIni);
+}
 EVisualStyle ActiveVisualStyle()
 {
- static const EVisualStyle Style=SavedVisualStyle();
+ // Without Enhanced world the client is stock: no AC2 preview and no Custom extras.
+ static const EVisualStyle Style=EnhancedWorld() ? SavedVisualStyle() : EVisualStyle::AC1;
  return Style;
 }
 void SaveVisualStyle(EVisualStyle Style)
@@ -119,7 +155,11 @@ bool EnhancedMatchingAssets()
   || FParse::Param(FCommandLine::Get(),TEXT("ACEFacilityMaterialPilot"));
  return CustomVisualsActive() && (bLaunchEnabled || bEnhancedMatchingAssets);
 }
-bool LegionsSky() { return ActiveVisualStyle()==EVisualStyle::AC2 || (CustomVisualsActive() && bLegionsSky); }
+bool LegionsSky()
+{
+ if(!EnhancedWorld()) return bLegionsSky; // stock option
+ return ActiveVisualStyle()==EVisualStyle::AC2 || (CustomVisualsActive() && bLegionsSky);
+}
 bool ClassicMovement() { return bClassicMovement; }
 bool StationaryMissileAttacks() { return bStationaryMissileAttacks; }
 float Get(const TCHAR* Key)
@@ -179,7 +219,7 @@ void Apply()
  const int32 LightingQuality=FMath::RoundToInt(Get(TEXT("DynamicLightingQuality")));
  if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightBudget")))
   C->Set(FMath::RoundToInt(Get(TEXT("EffectLightLimit"))),ECVF_SetByGameSetting);
- const bool bUniform=CustomVisualsActive() && Get(TEXT("UniformDungeonLighting"))>.5f;
+ const bool bUniform=(!EnhancedWorld() || CustomVisualsActive()) && Get(TEXT("UniformDungeonLighting"))>.5f;
  const bool bUniformChanged=bUniform!=bUniformDungeonLighting;
  if(bUniformChanged)
  {
@@ -235,8 +275,21 @@ void Apply()
  // SetByCode outranks project settings; a console or launch-line value still wins (tests).
  if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.Grass.Quality"))) C->Set(FMath::RoundToInt(Get(TEXT("GrassQuality"))),ECVF_SetByCode);
  static constexpr int32 AAMethods[]={4,2,1,0}; // TSR, TAA, FXAA, off
- if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("r.AntiAliasingMethod")))
-  C->Set(AAMethods[FMath::Clamp(FMath::RoundToInt(Get(TEXT("AntiAliasing"))),0,3)],ECVF_SetByCode);
+ // The default (TSR) is the engine's own; leave the cvar alone until a player picks another.
+ static bool bAntiAliasingChosen=false;
+ const int32 AntiAliasing=FMath::Clamp(FMath::RoundToInt(Get(TEXT("AntiAliasing"))),0,3);
+ bAntiAliasingChosen|=AntiAliasing!=0;
+ if (auto* C=bAntiAliasingChosen?IConsoleManager::Get().FindConsoleVariable(TEXT("r.AntiAliasingMethod")):nullptr)
+  C->Set(AAMethods[AntiAliasing],ECVF_SetByCode);
+ // Enhanced world post: light sharpening and half-resolution GTAO contact shadows.
+ static bool bWorldPostApplied=false;
+ if (EnhancedWorld() && !bWorldPostApplied)
+ {
+  bWorldPostApplied=true;
+  for (const TPair<const TCHAR*,float>& V:{TPair<const TCHAR*,float>(TEXT("r.Tonemapper.Sharpen"),.5f),
+   TPair<const TCHAR*,float>(TEXT("r.AmbientOcclusion.Method"),1.f),TPair<const TCHAR*,float>(TEXT("r.GTAO.Downsample"),1.f)})
+   if (auto* C=IConsoleManager::Get().FindConsoleVariable(V.Key)) C->Set(V.Value,ECVF_SetByCode);
+ }
  if (GConfig) GConfig->Flush(false,GGameUserSettingsIni);
 }
 float SoundGain(bool bAmbient)

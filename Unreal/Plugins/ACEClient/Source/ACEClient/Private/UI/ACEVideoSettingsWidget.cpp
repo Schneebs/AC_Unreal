@@ -148,6 +148,12 @@ TSharedRef<SWidget> UACEVideoSettingsWidget::RebuildWidget()
  CameraAlignToSlope=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),TEXT("CameraAlignToSlope"));
  CameraAlignToSlope->SetWidgetStyle(RoundToggle); CameraAlignToSlope->SetContent(Label(TEXT("Align camera to slope"))); Box->AddChild(Fixed(CameraAlignToSlope,272,20));
  Section(TEXT("Graphics Options"));
+ EnhancedWorld=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),TEXT("EnhancedWorld"));
+ EnhancedWorld->SetWidgetStyle(RoundToggle);
+ EnhancedWorld->SetContent(Label(TEXT("Enhanced world")));
+ Box->AddChild(Fixed(EnhancedWorld,272,20));
+ EnhancedWorld->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeEnhancedWorld);
+ UACEHoverTooltipWidget::SetWidgetTooltip(EnhancedWorld,FText::FromString(TEXT("Enhanced terrain, grass, trees, water, sky grading and interiors. Off shows the standard client. Saved immediately; restart to apply.")));
  VisualStyle=Combo(TEXT("Visual style"));
  VisualStyle->Rename(TEXT("VisualStyle"));
  VisualStyle->AddOption(TEXT("AC1"));
@@ -475,6 +481,7 @@ void UACEVideoSettingsWidget::ResetVideo()
  if (NeedsWeather && LegionsImport->GetIsEnabled())
   LegionsStatus->SetText(FText::FromString(TEXT("Reimport your Legions DAT to add storm skies and lighting.")));
  LegionsSky->SetIsChecked(ACERuntimeOptions::Get(TEXT("LegionsSky"))>.5f);
+ EnhancedWorld->SetIsChecked(ACERuntimeOptions::SavedEnhancedWorld());
  VisualStyle->SetSelectedIndex(int32(ACERuntimeOptions::SavedVisualStyle()));
  EnhancedOutdoorGround->SetIsChecked(ACERuntimeOptions::SavedEnhancedOutdoorGround());
  LegionsGrass->SetIsChecked(ACERuntimeOptions::SavedLegionsGrass());
@@ -722,6 +729,18 @@ void UACEVideoSettingsWidget::ChangeLegionsEnvironment(bool)
  LegionsStatus->SetText(FText::FromString(TEXT("Outdoor artwork updated.")));
 }
 
+void UACEVideoSettingsWidget::ChangeEnhancedWorld(bool bEnabled)
+{
+ if(LoadingSettings || bEnabled==ACERuntimeOptions::SavedEnhancedWorld()) return;
+ ACERuntimeOptions::SaveEnhancedWorld(bEnabled);
+ TGuardValue<bool> Guard(LoadingSettings,true);
+ VisualStyle->SetSelectedIndex(int32(ACERuntimeOptions::SavedVisualStyle()));
+ EnhancedOutdoorGround->SetIsChecked(ACERuntimeOptions::SavedEnhancedOutdoorGround());
+ EnhancedFacilityHub->SetIsChecked(ACERuntimeOptions::Get(TEXT("EnhancedFacilityHub"))>.5f);
+ EnhancedMatchingAssets->SetIsChecked(ACERuntimeOptions::Get(TEXT("EnhancedMatchingAssets"))>.5f);
+ RefreshVisualStyleControls();
+}
+
 void UACEVideoSettingsWidget::ChangeVisualStyle(FString, ESelectInfo::Type)
 {
  if(LoadingSettings || VisualStyle->GetSelectedIndex()<0) return;
@@ -739,14 +758,19 @@ void UACEVideoSettingsWidget::ChangeCustomGrass(bool)
 void UACEVideoSettingsWidget::RefreshVisualStyleControls()
 {
  using namespace ACERuntimeOptions;
- const EVisualStyle Selected=SavedVisualStyle();
+ // Controls follow the saved choice; the running session keeps the one it started with.
+ const bool bWorld=SavedEnhancedWorld();
+ const EVisualStyle Selected=bWorld ? SavedVisualStyle() : EVisualStyle::AC1;
  const bool bCustom=Selected==EVisualStyle::Custom;
+ VisualStyle->SetIsEnabled(bWorld);
  const bool bHasSky=ACELegionsSky::HasCache();
  const FString Source=SavedLegionsDirectory();
  const bool bHasSource=!Source.IsEmpty() && FPaths::FileExists(Source/TEXT("portal.dat"));
- for(UCheckBox* Check:{UniformDungeonLighting.Get(),EnhancedFacilityHub.Get(),EnhancedMatchingAssets.Get()})
+ for(UCheckBox* Check:{EnhancedFacilityHub.Get(),EnhancedMatchingAssets.Get()})
   Check->SetIsEnabled(bCustom);
- LegionsSky->SetIsEnabled(bCustom && bHasSky);
+ // Off = stock: uniform lighting and the imported sky behave as in the standard client.
+ UniformDungeonLighting->SetIsEnabled(!bWorld || bCustom);
+ LegionsSky->SetIsEnabled((!bWorld || bCustom) && bHasSky);
  EnhancedOutdoorGround->SetIsEnabled(bCustom && WITH_EDITOR);
  const bool bGrassAvailable=bHasSource && ACEOutdoorVegetation::SupportsImportedGrass();
  LegionsGrass->SetIsEnabled(bCustom && bGrassAvailable);
@@ -754,7 +778,7 @@ void UACEVideoSettingsWidget::RefreshVisualStyleControls()
  if(Selected==EVisualStyle::AC2)
   Status=!bHasSky ? TEXT("Import AC2 DATs to enable the preview.") :
    bGrassAvailable ? TEXT("AC2 sky and grass. Other assets use AC1.") : TEXT("AC2 sky. Other assets use AC1.");
- if(Selected!=ActiveVisualStyle())
+ if(Selected!=ActiveVisualStyle() || bWorld!=EnhancedWorld())
  {
   if(!Status.IsEmpty()) Status+=TEXT(" ");
   Status+=TEXT("Restart to apply.");

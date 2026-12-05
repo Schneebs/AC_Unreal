@@ -832,7 +832,7 @@ bool AACEPlayerController::InputKey(const FInputKeyEventArgs& Params)
  static const bool bFacilityLamp = FParse::Param(FCommandLine::Get(), TEXT("ACEFacilityLightStudy"));
  const bool ShoulderKey = bShoulderPreview && (Params.Key == EKeys::F7 || Params.Key == EKeys::F5 || Params.Key == EKeys::F4 || Params.Key == EKeys::F3);
  const bool Slide = bFacilityLamp && !bFacilityTorches && !ShoulderKey && (Params.Key == EKeys::F7 || Params.Key == EKeys::F8);
- const bool HubKey = !bFacilityLamp && !bFacilityTorches && (Params.Key == EKeys::F6 || Params.Key == EKeys::F9)
+ const bool HubKey = ACERuntimeOptions::CustomVisualsActive() && !bFacilityLamp && !bFacilityTorches && (Params.Key == EKeys::F6 || Params.Key == EKeys::F9)
   && Client && Client->GetSessionState()==EACESessionState::InWorld && AACEEnvCellActor::IsFacilityHub(GetEffectiveCellId());
  const bool RoomKey = HubKey || ((bFacilityTorches || bFacilityLamp) && (Params.Key == EKeys::F6 || Params.Key == EKeys::F9)) ||
   (bFacilityTorches && Params.Key == EKeys::F8);

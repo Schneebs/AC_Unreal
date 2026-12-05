@@ -4,6 +4,7 @@
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/Paths.h"
 #include "ACERuntimeOptions.h"
+#include "ACEVisualStyle.h"
 #include "ACEDatSubsystem.h"
 #include "ACEEffectLightSubsystem.h"
 #include "ACEEnvCellActor.h"
@@ -214,7 +215,8 @@ bool FACELowEndVideoSettingsTest::RunTest(const FString&)
     if (!TestNotNull(TEXT("Video settings exposes Enhanced Facility Hub"), Hub)) return false;
     TestFalse(TEXT("The Hub enhancement defaults off"), Hub->IsChecked());
     Hub->SetIsChecked(true); Hub->OnCheckStateChanged.Broadcast(true);
-    TestTrue(TEXT("The Hub checkbox applies immediately"), ACERuntimeOptions::EnhancedFacilityHub());
+    // The Hub treatment is part of Enhanced world; the stock client ignores the saved choice.
+    TestEqual(TEXT("The Hub checkbox applies immediately in Enhanced world only"), ACERuntimeOptions::EnhancedFacilityHub(), ACERuntimeOptions::EnhancedWorld());
     if (!TestNotNull(TEXT("Config exposes uniform dungeon lighting"),Uniform)) return false;
     TestFalse(TEXT("Torchlight is the default"),Uniform->IsChecked());
     Uniform->SetIsChecked(true); Uniform->OnCheckStateChanged.Broadcast(true);
