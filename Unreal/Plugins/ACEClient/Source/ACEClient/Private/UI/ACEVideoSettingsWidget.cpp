@@ -778,7 +778,7 @@ void UACEVideoSettingsWidget::RefreshVisualStyleControls()
  if(Selected==EVisualStyle::AC2)
   Status=!bHasSky ? TEXT("Import AC2 DATs to enable the preview.") :
    bGrassAvailable ? TEXT("AC2 sky and grass. Other assets use AC1.") : TEXT("AC2 sky. Other assets use AC1.");
- if(Selected!=ActiveVisualStyle() || bWorld!=EnhancedWorld())
+ if(Selected!=ActiveVisualStyle() || bWorld!=ACERuntimeOptions::EnhancedWorld())
  {
   if(!Status.IsEmpty()) Status+=TEXT(" ");
   Status+=TEXT("Restart to apply.");
