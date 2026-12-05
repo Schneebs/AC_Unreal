@@ -97,7 +97,7 @@ public:
   const FString Scene=Args.Num()?Args[0]:TEXT("outdoor");
   const bool bCaulTower=Scene==TEXT("caul-tower");
   const bool bSawatoGrove = Scene == TEXT("sawato-grove");
-  if(!bSawatoGrove && !bCaulTower && Scene!=TEXT("outdoor") && Scene!=TEXT("a1a3") && Scene!=TEXT("indoor") && Scene!=TEXT("effects") && Scene!=TEXT("caul") && Scene!=TEXT("swarm") && Scene!=TEXT("wasps") && Scene!=TEXT("frozen") && Scene!=TEXT("frozen-tuskers") && Scene!=TEXT("glenden") && Scene!=TEXT("facility") && Scene!=TEXT("view"))return;
+  if(!bSawatoGrove && !bCaulTower && Scene!=TEXT("outdoor") && Scene!=TEXT("a1a3") && Scene!=TEXT("indoor") && Scene!=TEXT("effects") && Scene!=TEXT("caul") && Scene!=TEXT("swarm") && Scene!=TEXT("wasps") && Scene!=TEXT("frozen") && Scene!=TEXT("frozen-tuskers") && Scene!=TEXT("glenden") && Scene!=TEXT("facility") && Scene!=TEXT("view") && Scene!=TEXT("cell"))return;
   FString LegionsSource,NextStyle,UserDirectory;
   const bool bLinkLegions=FParse::Value(FCommandLine::Get(),TEXT("ACEPerfLinkLegions="),LegionsSource);
   const bool bSaveStyle=FParse::Value(FCommandLine::Get(),TEXT("ACEPerfNextVisualStyle="),NextStyle);
@@ -180,6 +180,14 @@ public:
    Spawn.CellId=(uint32(X)<<24)|(uint32(Y)<<16)|1;
    Spawn.Location=Global-FVector(X*192,Y*192,0);
   }
+  // ace.PerfScene cell <cell hex> <x> <y> <z> <heading>: a still shot from the
+  // player's eye inside an EnvCell (landblock-local ACE metres, heading clockwise from north).
+  if(Scene==TEXT("cell"))
+  {
+   Spawn.CellId=Args.Num()>1?uint32(FParse::HexNumber(*Args[1])):0;
+   Spawn.Location=FVector(Args.Num()>2?FCString::Atod(*Args[2]):0,Args.Num()>3?FCString::Atod(*Args[3]):0,Args.Num()>4?FCString::Atod(*Args[4]):0);
+   ViewHeading=Args.Num()>5?FCString::Atod(*Args[5]):0;
+  }
   if(Scene==TEXT("swarm") || Scene==TEXT("wasps"))
   {
    Spawn.CellId=0x01430171;Spawn.Location=FVector(49.011993,-74.999023,0);
@@ -213,6 +221,10 @@ public:
     {UE_LOG(LogTemp,Error,TEXT("Glenden hallway fixture is outside a DAT cell"));return;}
     Spawn.CellId=Cell;
    }
+   if(!Dat->GetOrBuildEnvCellMesh(Spawn.CellId,100))return;
+  }
+  else if(Scene==TEXT("cell"))
+  {
    if(!Dat->GetOrBuildEnvCellMesh(Spawn.CellId,100))return;
   }
   else if(Scene==TEXT("facility"))
@@ -262,8 +274,8 @@ public:
   Client->OnEnteredWorld.Broadcast(Self.Guid,Spawn);
   // A static camera benchmark has no walking input. Keep the reported cell
   // while the asynchronous dungeon loads instead of predicting a fall in it.
-  if(Scene==TEXT("wasps") || Scene==TEXT("glenden") || Scene==TEXT("facility"))PC->bSyncPossessedPawn=false;
-  int32 Count=(bSawatoGrove || bCaulTower || Scene==TEXT("frozen") || Scene==TEXT("view") || Scene==TEXT("facility") || Scene==TEXT("a1a3"))?0:Scene==TEXT("frozen-tuskers")?12:Scene==TEXT("swarm")?64:(Scene==TEXT("indoor") || Scene==TEXT("glenden"))?8:32;
+  if(Scene==TEXT("wasps") || Scene==TEXT("glenden") || Scene==TEXT("facility") || Scene==TEXT("cell"))PC->bSyncPossessedPawn=false;
+  int32 Count=(bSawatoGrove || bCaulTower || Scene==TEXT("frozen") || Scene==TEXT("view") || Scene==TEXT("cell") || Scene==TEXT("facility") || Scene==TEXT("a1a3"))?0:Scene==TEXT("frozen-tuskers")?12:Scene==TEXT("swarm")?64:(Scene==TEXT("indoor") || Scene==TEXT("glenden"))?8:32;
   FString CaulPolicy;
   if(bCaulTower)FParse::Value(FCommandLine::Get(),TEXT("ACEPerfCaulUCM="),CaulPolicy);
   if (Scene == TEXT("outdoor") && FParse::Value(FCommandLine::Get(), TEXT("ACEPerfOutdoorCrowd="), Count))
@@ -393,14 +405,14 @@ public:
   }
   Run->Camera=World->SpawnActor<ACameraActor>();
   const FVector Center=Spawn.ToUnrealLocation(100);
-  const FVector Forward=bCaulTower?Spawn.GetAceForwardVector():Scene==TEXT("view")
+  const FVector Forward=bCaulTower?Spawn.GetAceForwardVector():(Scene==TEXT("view") || Scene==TEXT("cell"))
    ? FACEPosition::AceVectorToUnreal(FVector(FMath::Sin(FMath::DegreesToRadians(ViewHeading)),FMath::Cos(FMath::DegreesToRadians(ViewHeading)),0),1).GetSafeNormal()
    : FACEPosition::AceVectorToUnreal(FVector(Scene==TEXT("wasps")?-1:1,0,0),1);
   // The standalone fixture has a full desktop avatar. An eye at its head clips
   // through the model and hides much of the measured scene. Keep outdoor runs
   // behind/above it, looking over the synthetic crowd. The indoor eye sits
   // just in front of the avatar, still inside the same authored room.
-  const bool Interior=Scene==TEXT("indoor") || Scene==TEXT("glenden") || Scene==TEXT("swarm") || Scene==TEXT("wasps") || Scene==TEXT("facility");
+  const bool Interior=Scene==TEXT("indoor") || Scene==TEXT("glenden") || Scene==TEXT("swarm") || Scene==TEXT("wasps") || Scene==TEXT("facility") || Scene==TEXT("cell");
   // The view scene matches the default third-person chase camera.
   const bool bChase=Scene==TEXT("view");
   FVector Eye=Interior ? Center+Forward*100+FVector(0,0,170)
@@ -963,7 +975,7 @@ private:
   }
   // The still view waits until the shader queue has stayed empty for 20 s
   // (batches arrive in waves) so the shot shows final materials.
-  if(!bWarmupCapture && Scene==TEXT("view") && GShaderCompilingManager)
+  if(!bWarmupCapture && (Scene==TEXT("view") || Scene==TEXT("cell")) && GShaderCompilingManager)
   {
    static double LastBusy=0;
    if(GShaderCompilingManager->GetNumRemainingJobs()>0 || LastBusy==0)LastBusy=Elapsed;

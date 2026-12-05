@@ -18,22 +18,28 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "ProceduralMeshComponent.h"
 
-static TArray<FVector> GetFixturePositions(const UACEDatSubsystem& Dat, const FACEBuiltEnvCellMesh& Cell, float WorldScale, uint32 Setup)
+static TArray<FVector> GetFixturePositions(const UACEDatSubsystem& Dat, const FACEBuiltEnvCellMesh& Cell, float WorldScale,
+	bool (*IsFixture)(uint32))
 {
 	// Existing streamed tile caches retain light positions but not their source setup IDs.
-	// Resolve the authored light only in rooms containing this fixture.
+	// Resolve the authored lights only in rooms containing one of these fixtures.
 	TArray<FVector> Result;
-	if (!Cell.StaticObjects.ContainsByPredicate([Setup](const FACEDatStab& Stab){ return Stab.Id == Setup; })) return Result;
-	TArray<uint8> Data;
-	if (!Dat.GetPortalDat() || !Dat.GetPortalDat()->ReadFile(Setup, Data)) return Result;
-	FACEDatCursor Cursor(Data);
-	FACEDatSetupModel Sconce;
-	if (!ACEDatUnpack::UnpackSetupModel(Cursor, Sconce)) return Result;
+	TMap<uint32, FACEDatSetupModel> Models;
 	for (const auto& Stab : Cell.StaticObjects)
 	{
-		if (Stab.Id != Setup) continue;
+		if (!IsFixture(Stab.Id)) continue;
+		const FACEDatSetupModel* Model = Models.Find(Stab.Id);
+		if (!Model)
+		{
+			FACEDatSetupModel Unpacked;
+			TArray<uint8> Data;
+			if (!Dat.GetPortalDat() || !Dat.GetPortalDat()->ReadFile(Stab.Id, Data)) continue;
+			FACEDatCursor Cursor(Data);
+			if (!ACEDatUnpack::UnpackSetupModel(Cursor, Unpacked)) continue;
+			Model = &Models.Add(Stab.Id, MoveTemp(Unpacked));
+		}
 		const FTransform Mount(FQuat(Stab.Orientation), FVector(Stab.Origin));
-		for (const auto& Light : Sconce.Lights)
+		for (const auto& Light : Model->Lights)
 			if (Light.Value.Intensity > 0 && Light.Value.Falloff > 0)
 				Result.Add(FACEPosition::AceVectorToUnreal(Mount.TransformPosition(FVector(Light.Value.Origin)), WorldScale));
 	}
@@ -42,12 +48,12 @@ static TArray<FVector> GetFixturePositions(const UACEDatSubsystem& Dat, const FA
 
 TArray<FVector> ACEFacilityTorch::GetFlamePositions(const UACEDatSubsystem& Dat, const FACEBuiltEnvCellMesh& Cell, float WorldScale)
 {
-	return GetFixturePositions(Dat, Cell, WorldScale, Setup);
+	return GetFixturePositions(Dat, Cell, WorldScale, &IsTorch);
 }
 
 TArray<FVector> ACEFacilityLantern::GetLightPositions(const UACEDatSubsystem& Dat, const FACEBuiltEnvCellMesh& Cell, float WorldScale)
 {
-	return GetFixturePositions(Dat, Cell, WorldScale, LightSetup);
+	return GetFixturePositions(Dat, Cell, WorldScale, &IsLantern);
 }
 
 struct FFacilityLanternRounding
@@ -507,6 +513,19 @@ EACEHubFinish AACEEnvCellActor::ClassifyHubSurface(uint32 SurfaceId, bool bCeili
 	case 0x08000378: case 0x0800037C: return F::Plaster;
 	case 0x0800037E: case 0x08000421: case 0x08000424: case 0x08000425: return F::Decorated;
 	case 0x0800032A: case 0x0800037F: case 0x08000539: return F::Timber;
+	// Most frequent stock interior surfaces outside the Hub (cell DAT survey).
+	// Dungeon plank and stud panels; house frame panels.
+	case 0x08000183: case 0x08000184: case 0x08000133: case 0x08000723: case 0x080008DE: return F::Timber;
+	// Brick and block walls, mossy sewer brick.
+	case 0x0800038A: case 0x0800038D: case 0x08000387: case 0x08000388: case 0x080001A5: case 0x0800016F:
+		return bCeiling ? F::Plaster : F::Masonry;
+	// Cave rock and worn stone tiles carry their own joints.
+	case 0x08000241: case 0x08000245: case 0x08000246: case 0x0800017C: case 0x0800017A:
+	case 0x08000110: case 0x08000111: case 0x08000112: case 0x08000113: case 0x080002DD:
+		return F::Flagstone;
+	// Plaster or brick infill in timber frames.
+	case 0x08000722: case 0x080008DF: return F::PlasterWithStoneTrim;
+	case 0x08000389: case 0x08000423: case 0x080008E0: return F::Decorated;
 	default: return F::Original;
 	}
 }
@@ -523,8 +542,28 @@ UMaterialInstanceDynamic* UACEDatSubsystem::GetFacilityHubMaterial(UMaterialInte
 	if (Finish == ACEFacilityMaterialPilot::Stone) { Finish = EACEHubFinish::ArrivalStone; PilotProfile = 1.f; }
 	else if (Finish == ACEFacilityMaterialPilot::Oak) { Finish = EACEHubFinish::Furniture; PilotProfile = 2.f; }
 	else if (Finish == ACEFacilityMaterialPilot::Iron) { Finish = EACEHubFinish::Door; PilotProfile = 3.f; }
-	const bool bPilot = PilotProfile > 0.f && bPilotRequested && ACERuntimeOptions::EnhancedFacilityHub();
-	const TPair<TWeakObjectPtr<UMaterialInterface>, EACEHubFinish> Key(Source, bPilot ? ScopedFinish : Finish);
+	EACEHubFinish PilotKey = ScopedFinish;
+	if (PilotProfile == 0.f && bPilotRequested && ACERuntimeOptions::EnhancedMatchingAssets())
+	{
+		// Outside the arrival room the pilot response follows the finish family:
+		// stone chips on masonry and rock, oak grain on joinery, pitting on iron doors.
+		switch (Finish)
+		{
+		case EACEHubFinish::ArrivalStone: case EACEHubFinish::Masonry: case EACEHubFinish::Flagstone:
+		case EACEHubFinish::Paving:
+			PilotProfile = 1.f; break;
+		case EACEHubFinish::Furniture: case EACEHubFinish::MatteJoinery: case EACEHubFinish::BenchWood:
+		case EACEHubFinish::Chair: case EACEHubFinish::Timber:
+			PilotProfile = 2.f; break;
+		case EACEHubFinish::Door: PilotProfile = 3.f; break;
+		default: break;
+		}
+		// Keep these apart from the stock-response cache entries of the same finish.
+		PilotKey = static_cast<EACEHubFinish>(uint8(Finish) | 0x80u);
+	}
+	const bool bPilot = PilotProfile > 0.f && bPilotRequested &&
+		(ACERuntimeOptions::EnhancedFacilityHub() || ACERuntimeOptions::EnhancedMatchingAssets());
+	const TPair<TWeakObjectPtr<UMaterialInterface>, EACEHubFinish> Key(Source, bPilot ? PilotKey : Finish);
 	if (auto* Cached = HubMaterials.Find(Key))
 		if (auto* Material = Cached->Get()) return Material;
 	// Room geometry uses DAT vertex lighting. Placed props use object lighting.

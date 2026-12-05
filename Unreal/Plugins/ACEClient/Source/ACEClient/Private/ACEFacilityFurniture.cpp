@@ -73,6 +73,19 @@ namespace
 		return EACEHubFinish::Original;
 	}
 
+	// Frequent stock wood furniture sharing the chair, table and bookcase paint
+	// (0x08000129-0x08000131): side table, cabinet, shelves, wardrobe and bed.
+	// They take the generic bevel and joinery finish on their wood surfaces only.
+	bool IsStockJoinery(uint32 SetupId)
+	{
+		switch (SetupId)
+		{
+		case 0x02000185u: case 0x0200011Eu: case 0x02000267u: case 0x02000266u: case 0x0200016Du:
+			return true;
+		default: return false;
+		}
+	}
+
 	bool IsTableware(uint32 SetupId)
 	{
 		return SetupId == 0x020001F2u || SetupId == CupSetup || SetupId == 0x020000E8u;
@@ -902,7 +915,7 @@ bool ACEFurniture::IsEligible(uint32 SetupId)
 	case MarketplaceDividerSetup:
 		return true;
 	default:
-		return IsTableware(SetupId) || IsMarketplaceSign(SetupId);
+		return IsTableware(SetupId) || IsMarketplaceSign(SetupId) || IsStockJoinery(SetupId);
 	}
 }
 
@@ -963,6 +976,9 @@ void ACEFurniture::ApplyFinish(UACEDatSubsystem& Dat, UInstancedStaticMeshCompon
 		else if (SetupId == BookcaseSetup && UsesFurniturePaint(Dat, Source, 0x080001F1u))
 			Finish = EACEHubFinish::BookcaseFace;
 		else if (const auto Profile = PropProfile(SetupId); Profile != EACEHubFinish::Original) Finish = Profile;
+		else if (IsStockJoinery(SetupId) && !UsesFurniturePaint(Dat, Source, 0x08000129u) &&
+			!UsesFurniturePaint(Dat, Source, 0x08000130u) && !UsesFurniturePaint(Dat, Source, 0x08000131u))
+			Finish = EACEHubFinish::Original; // bedding and other cloth keep the stock material
 
 		auto* Material = Finish == EACEHubFinish::Original ? nullptr : Dat.GetFacilityHubMaterial(Source, Finish);
 		Visual.SetMaterial(Slot, Material ? static_cast<UMaterialInterface*>(Material) : Source);
