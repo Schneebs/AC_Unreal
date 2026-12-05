@@ -1,0 +1,135 @@
+#ifndef ACE_FACILITY_ARMOR_WEAR
+#define ACE_FACILITY_ARMOR_WEAR
+
+float ACEArmorHash(float2 P)
+{
+	float3 H = frac(float3(P.xyx) * .1031);
+	H += dot(H, H.yzx + 33.33);
+	return frac((H.x + H.y) * H.z);
+}
+
+float ACEArmorNoise(float2 P)
+{
+	float2 Cell = floor(P);
+	float2 F = frac(P);
+	F = F * F * (3.0 - 2.0 * F);
+	return lerp(lerp(ACEArmorHash(Cell), ACEArmorHash(Cell + float2(1,0)), F.x),
+		lerp(ACEArmorHash(Cell + float2(0,1)), ACEArmorHash(Cell + 1), F.x), F.y);
+}
+
+float ACEArmorWear(float2 UV, float Amount)
+{
+	if (Amount <= 0.0) return 0.0;
+	float2 Pattern = UV * float2(34.0, 56.0);
+	float Footprint = max(length(ddx(Pattern)), length(ddy(Pattern)));
+	float Broad = ACEArmorNoise(Pattern + 13.7) - 0.5;
+	float Fine = ACEArmorNoise(3.25 * Pattern + 8.3) - 0.5;
+	float Hammering = Broad * (1.0 - smoothstep(.35, 1.15, Footprint));
+	float Pitting = -saturate((-Fine - .16) * 2.8) * (1.0 - smoothstep(.10, .34, Footprint));
+	// Vertically stretched marks read as scuffs across the hammering, with shallower relief.
+	float2 BrushUV = float2(UV.x + .12 * UV.y, UV.y) * float2(178.0, 39.0);
+	float BrushFootprint = max(length(ddx(BrushUV)), length(ddy(BrushUV)));
+	float Scuffs = saturate((ACEArmorNoise(BrushUV + 31.4) - .68) * 4.0)
+		* (1.0 - smoothstep(.38, 1.10, BrushFootprint));
+	return Amount * (.72 * Hammering + .18 * Pitting + .10 * Scuffs);
+}
+
+// x is green enamel/metal coverage. y breaks the highlight into broad oblique scuff bands.
+float2 ACEPlateSheen(float2 UV, float3 Fine, float Amount, Texture2D Paint, SamplerState PaintSampler)
+{
+	if (Amount <= 0.0) return 0.0;
+	float3 Local = Texture2DSampleLevel(Paint, PaintSampler, UV, 2.0).rgb;
+	float3 Nearby = Texture2DSampleLevel(Paint, PaintSampler, UV, 4.5).rgb;
+	float LocalGreen = Local.g - max(Local.r, Local.b);
+	float NearbyGreen = Nearby.g - max(Nearby.r, Nearby.b);
+	float NeutralTrim = smoothstep(.022, .17, min(Fine.r, min(Fine.g, Fine.b)));
+	float LocalChroma = LocalGreen / max(.004, Local.g);
+	float NearbyChroma = NearbyGreen / max(.008, Nearby.g);
+	float Mask = max(smoothstep(.14, .49, LocalChroma), .70 * smoothstep(.13, .44, NearbyChroma))
+		* (1.0 - NeutralTrim);
+	float2 BandUV = float2(UV.x + .54 * UV.y, UV.y - .30 * UV.x);
+	float Drift = ACEArmorNoise(BandUV * float2(2.1, 4.8) + 7.31);
+	float Cross = BandUV.y * 4.5 + .26 * Drift;
+	float Fade = 1.0 - smoothstep(.32, .85, fwidth(Cross));
+	float Band = smoothstep(.12, .35, frac(Cross)) * (1.0 - smoothstep(.44, .89, frac(Cross)));
+	float Breakup = ACEArmorNoise(BandUV * float2(3.4, 13.0) + 19.7);
+	Band *= lerp(.56, 1.0, Breakup) * Fade;
+	return float2(Mask, Band * Mask) * Amount;
+}
+
+float3 ACEArmorReflectance(float2 UV, float3 Fine, float3 Source, float2 Sheen,
+	float3 View, float3 Surface, Texture2D Paint, SamplerState PaintSampler)
+{
+	if (Sheen.x <= 0.0) return Source;
+	float3 Nearby = Texture2DSampleLevel(Paint, PaintSampler, UV, 4.5).rgb;
+	float3 Tint = lerp(Fine, Nearby, 1.0 - smoothstep(.008,.065,Fine.g));
+	Tint /= max(.012, max(Tint.r, max(Tint.g, Tint.b)));
+	float Facing = saturate(abs(dot(normalize(View), normalize(Surface))));
+	float Satin = smoothstep(.20, .55, Facing) * (1.0 - smoothstep(.67, .95, Facing));
+	float ExistingLight = smoothstep(.055, .39, Fine.g);
+	float Reflection = .016 * Sheen.x + (.24 + .28 * Satin) * Sheen.y * (1.0 - .72 * ExistingLight);
+	float3 Reflected = lerp(Tint, 1.0.xxx, .16 * Satin);
+	return Source * (1.0 - .24 * Sheen.x + .15 * Sheen.y) + Reflected * Reflection;
+}
+// The first component is surface height, the second controls roughness.
+float2 ACEArmorFinishSurface(float2 UV, float3 Fine, float3 Broad, float Profile, Texture2D Paint, SamplerState PaintSampler)
+{
+	if (Profile <= 0.0 || Profile > 5.5) return 0.0;
+	const float3 Luma = float3(.2126, .7152, .0722);
+	if (Profile > 3.5)
+	{
+		const bool bChest = Profile < 4.5;
+		// Read the authored shading at two scales. This separates the wider
+		// plate rims and lacing slots from the compression grain on flat faces.
+		float3 Plate = Texture2DSampleBias(Paint, PaintSampler, UV, bChest ? 1.45 : .85).rgb;
+		float3 Base = Texture2DSampleBias(Paint, PaintSampler, UV, bChest ? 2.75 : 3.05).rgb;
+		float Detail = sqrt(max(dot(Plate, Luma), 0.0)) - sqrt(max(dot(Base, Luma), 0.0));
+		float Rim = smoothstep(.026, .14, Detail);
+		float Recess = smoothstep(.022, .105, -Detail);
+		float Height = bChest ? .34 * Rim - .46 * Recess : .92 * Rim - .73 * Recess;
+		return float2(Height, Recess);
+	}
+	if (Profile > 2.5)
+	{
+		// Use the original plate and cord artwork for relief. A broad reference
+		// lets the grooves recede without changing the original pigment.
+		float3 Filtered = Texture2DSampleBias(Paint, PaintSampler, UV, .68).rgb;
+		float Value = sqrt(max(dot(lerp(Fine, Filtered, .78), Luma), 0.0));
+		float Bed = sqrt(max(dot(Texture2DSampleBias(Paint, PaintSampler, UV, 2.3).rgb, Luma), 0.0));
+		float Relief = smoothstep(-.165, .18, Value - Bed);
+		float Wear = ACEArmorNoise(float2(UV.x + .36 * UV.y, UV.y) * float2(4., 13.) + 15.4);
+		float CordOrGroove = 1.0 - smoothstep(-.095, .08, Value - Bed);
+		return float2(lerp(.48, Relief, .76), saturate(.77 * CordOrGroove + .23 * Wear));
+	}
+	if (Profile > 1.5)
+	{
+		uint Width, Height;
+		Paint.GetDimensions(Width, Height);
+		float2 Footprint = fwidth(UV) * float2(Width, Height);
+		float Smoothing = smoothstep(.75, 3.0, max(Footprint.x, Footprint.y));
+		float3 Filtered = Texture2DSampleBias(Paint, PaintSampler, UV, .75 * Smoothing).rgb;
+		Fine = lerp(Fine, Filtered, Smoothing);
+	}
+	float Wire = sqrt(max(dot(Fine, Luma), 0.0));
+	float Bed = sqrt(max(dot(Broad, Luma), 0.0));
+	float Relief = saturate(.42 + (Wire - Bed) * 3.8);
+
+	float2 ScuffUV = float2(UV.x + .46 * UV.y, UV.y - .37 * UV.x) * float2(3.0, 9.0);
+	float Abrasion = smoothstep(.23, .76, ACEArmorNoise(ScuffUV + 11.5));
+	return float2(Relief, Abrasion);
+}
+
+float3 ACEYoroiReflectance(float3 Source, float2 Surface, float Facing, float Profile)
+{
+	float Rim = smoothstep(.17, .53, Facing) * (1.0 - smoothstep(.72, .98, Facing));
+	if (Profile > 3.5)
+	{
+		float Edge = smoothstep(.05, .68, Surface.x);
+		float Gain = Profile < 4.5 ? 1.04 - .20 * Surface.y : 1.0 - .29 * Surface.y + .17 * Edge * (.65 + Rim);
+		return Source * Gain;
+	}
+	float Edge = smoothstep(.42, .86, Surface.x);
+	float Wear = .018 + .078 * Rim;
+	return Source * (.82 + .40 * Surface.x) + Edge * (1.0 - .60 * Surface.y) * Wear;
+}
+#endif

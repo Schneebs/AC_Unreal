@@ -1,4 +1,10 @@
 #include "ACECharacterAppearanceComponent.h"
+#include "ACEFacilityMaterialPilot.h"
+#include "ACEFacilityShoulder.h"
+#include "ACETenassaArmor.h"
+#include "ACEEnvCellActor.h"
+#include "ACERuntimeOptions.h"
+#include "Engine/Texture2D.h"
 #include "ACEAttackMotion.h"
 #include "ACERuntimeOptions.h"
 #include "ACEProfiling.h"
@@ -18,9 +24,12 @@
 #include "Camera/PlayerCameraManager.h"
 #include "Engine/World.h"
 #include "Misc/App.h"
+#include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "HAL/IConsoleManager.h"
 #include "UObject/UObjectIterator.h"
+
+static constexpr int32 MarketplaceVendorHeadPart = 16;
 
 static TAutoConsoleVariable<int32> CVarACEReusePoseBuffers(TEXT("ace.Animation.ReusePoseBuffers"), 1,
 	TEXT("Reuse per-actor pose storage across animation ticks without changing sampling or hooks."));
@@ -118,6 +127,7 @@ void UACECharacterAppearanceComponent::EnsureMeshRoot()
 void UACECharacterAppearanceComponent::SetPreviewCapture(bool bEnabled)
 {
 	bPreviewCapture = bEnabled;
+	RefreshMatchingWearables(ACERuntimeOptions::EnhancedMatchingAssets() && !bEnabled);
 	for (UProceduralMeshComponent* Part : PartMeshes)
 		if (Part) Part->SetForceHighestDetail(bPreviewCapture || bLocalPlayerAppearance);
 }
@@ -246,6 +256,199 @@ void UACECharacterAppearanceComponent::SetSelectionHighlight(float Strength)
 		}
 }
 
+FString UACECharacterAppearanceComponent::ToggleFacilityMaskTexture()
+{
+	return FacilityMasks ? FacilityMasks->ToggleShoulderTexture() : TEXT("Mask texture | Equip the three-face Mosswart Mask look.");
+}
+
+FString UACECharacterAppearanceComponent::ToggleFacilityShoulderDetail()
+{
+	return FacilityMasks ? FacilityMasks->ToggleShoulderDetail() : TEXT("Armor detail requires the three-face Mosswart Mask look.");
+}
+
+FString UACECharacterAppearanceComponent::ToggleFacilityShoulder()
+{
+	return FacilityMasks ? FacilityMasks->ToggleShoulderRounding() : TEXT("Armor preview: equip the three-face Mosswart Mask look on your character.");
+}
+
+FString UACECharacterAppearanceComponent::ToggleFacilityMaskSet()
+{
+	return FacilityMasks ? FacilityMasks->ToggleSet() : TEXT("Mask set | Equip the Mosswart mask look in the Facility Hub preview.");
+}
+
+void UACECharacterAppearanceComponent::TrackMatchingWearable(int32 Index, const FACEBuiltSetupPart* Part)
+{
+	if (!bUseWorldLighting || !Part || !PartMeshes.IsValidIndex(Index) || !PartMeshes[Index]) return;
+	static const bool bLegacyArmor = FParse::Param(FCommandLine::Get(), TEXT("ACETenassaArmor"));
+	static const bool bLegacyMask = FParse::Param(FCommandLine::Get(), TEXT("ACEFacilityShoulder"));
+	const uint32 Id = Part->GfxObjId;
+	const bool bArmor = !(bLocalPlayerAppearance && bLegacyArmor) &&
+		((Index == ACETenassaArmor::TorsoPart &&
+			(Id == ACETenassaArmor::Breastplate || Id == ACETenassaArmor::ReawakenerTorso))
+			|| ACETenassaArmor::IsReawakenerLimb(Id));
+	int32 MaskSlot = INDEX_NONE;
+	if (Id == FFacilityShoulderPreview::MosswartHead && !(bLocalPlayerAppearance && bLegacyMask))
+	{
+		for (int32 MaskPart : UACEFacilityMaskPreview::PartIndices)
+			if (MaskPart == Index) MaskSlot = FFacilityShoulderPreview::FindMatchingShell(*PartMeshes[Index], *Part);
+	}
+	if (bArmor || MaskSlot != INDEX_NONE)
+	{
+		auto& Matching = MatchingWearables.FindOrAdd(Index);
+		Matching.GfxObjId = Id;
+		Matching.MaskSlot = MaskSlot;
+	}
+}
+
+void UACECharacterAppearanceComponent::ForgetMatchingWearable(int32 Index)
+{
+	if (const auto* Part = MatchingWearables.Find(Index))
+		for (const auto& Section : Part->OriginalSections)
+			if (Section.EnhancedMaterial) WorldLightingInstances.Remove(Section.EnhancedMaterial);
+	MatchingWearables.Remove(Index);
+}
+
+void UACECharacterAppearanceComponent::RefreshMatchingWearables(bool bEnabled)
+{
+	if (MatchingWearables.IsEmpty()) return;
+	bEnabled = bEnabled && bUseWorldLighting && !bPreviewCapture;
+	auto* GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+	auto* Dat = GI ? GI->GetSubsystem<UACEDatSubsystem>() : nullptr;
+	if (bEnabled && !Dat) return;
+	for (auto& Pair : MatchingWearables)
+	{
+		auto* Mesh = PartMeshes.IsValidIndex(Pair.Key) ? PartMeshes[Pair.Key].Get() : nullptr;
+		if (!Mesh) continue;
+		auto& Part = Pair.Value;
+		if (!bEnabled)
+		{
+			for (auto& Original : Part.OriginalSections)
+			{
+				if (!Original.Geometry.ProcIndexBuffer.IsEmpty())
+				{
+					if (const auto* Current = Mesh->GetProcMeshSection(Original.Slot))
+						Original.Geometry.bSectionVisible = Current->bSectionVisible;
+					Mesh->SetProcMeshSection(Original.Slot, Original.Geometry);
+				}
+				if (Original.EnhancedMaterial)
+				{
+					Mesh->SetMaterial(Original.Slot, Original.OriginalMaterial);
+					WorldLightingInstances.Remove(Original.EnhancedMaterial);
+				}
+			}
+			Part.OriginalSections.Reset();
+			continue;
+		}
+		if (!Part.OriginalSections.IsEmpty()) continue;
+		if (Part.bVendorFinish)
+		{
+			// Keep the stock rig and query collision. Only the close draw
+			// receives finer geometry, while all LODs share the same finish.
+			const bool bHead = Pair.Key == MarketplaceVendorHeadPart;
+			const bool bMaridHead = bHead && Part.GfxObjId == 0x01004802u;
+			const bool bMaridBody = Part.GfxObjId != 0 && !bHead;
+			const bool bTorso = Pair.Key == ACETenassaArmor::TorsoPart;
+			const bool bContour = bMaridHead || (bMaridBody && (bTorso || Pair.Key == 10 || Pair.Key == 13));
+			TMap<UMaterialInterface*, UMaterialInstanceDynamic*> Finishes;
+			TArray<int32, TInlineAllocator<8>> ContourSlots;
+			for (int32 Slot = 0; Slot < Mesh->GetNumSections(); ++Slot)
+			{
+				const auto* Section = Mesh->GetProcMeshSection(Slot);
+				if (!Section || Section->bEnableCollision || Section->ProcIndexBuffer.IsEmpty()) continue;
+				auto* Source = Mesh->GetMaterial(Slot);
+				if (!Source) continue;
+				using EHeadDetail = ACETenassaArmor::EMaridHeadDetail;
+				const auto HeadDetail = bMaridHead ? ACETenassaArmor::ClassifyMaridHeadSection(*Section, WorldScale)
+					: EHeadDetail::None;
+				const bool bHair = HeadDetail == EHeadDetail::Hair;
+				auto** Cached = Finishes.Find(Source);
+				using ESurface = UACEDatSubsystem::EFacilitySurface;
+				auto* Finish = Cached ? *Cached : Dat->CreateFacilityLightMaterial(Source,
+					bHead && !bHair ? ESurface::Armor : ESurface::Wood, Mesh);
+				if (!Cached)
+				{
+					Finishes.Add(Source, Finish);
+					if (Finish)
+					{
+						Finish->SetScalarParameterValue(TEXT("FacilityMaskFinish"), 0.f);
+						Finish->SetScalarParameterValue(TEXT("FacilityReliefCm"), bHead ? .16f : 1.2f);
+						Finish->SetScalarParameterValue(TEXT("FacilityRoughness"), bHead ? .70f : .79f);
+						Finish->SetScalarParameterValue(TEXT("FacilityCavity"), bHead ? .18f : .53f);
+						Finish->SetScalarParameterValue(TEXT("FacilitySpecular"), bHead ? .24f : .18f);
+						if (bHair)
+						{
+							Finish->SetScalarParameterValue(TEXT("FacilityReliefCm"), .48f);
+							Finish->SetScalarParameterValue(TEXT("FacilityRoughness"), .60f);
+							Finish->SetScalarParameterValue(TEXT("FacilitySpecular"), .32f);
+							Finish->SetScalarParameterValue(TEXT("FacilityCavity"), .19f);
+						}
+						else if (HeadDetail == EHeadDetail::Eyes)
+						{
+							Finish->SetScalarParameterValue(TEXT("FacilityReliefCm"), .07f);
+							Finish->SetScalarParameterValue(TEXT("FacilitySpecular"), .44f);
+						}
+						if (bMaridBody)
+						{
+							Finish->SetScalarParameterValue(TEXT("FacilityDoorHardware"), 1.f);
+							Finish->SetScalarParameterValue(TEXT("FacilityFurnitureProfile"), 3.f);
+							Finish->SetScalarParameterValue(TEXT("FacilityReliefCm"), 1.9f);
+							Finish->SetScalarParameterValue(TEXT("FacilityCavity"), .62f);
+							Finish->SetScalarParameterValue(TEXT("FacilitySpecular"), .34f);
+							if (bTorso)
+								Finish->SetScalarParameterValue(TEXT("FacilityFurnitureParallaxCm"), .70f);
+						}
+						Dat->UpdateWorldObjectLighting(Finish, bWorldLightingInterior, bWorldLightingEnclosed);
+						WorldLightingInstances.Add(Finish);
+					}
+				}
+				if (!Finish) continue;
+				auto& Original = Part.OriginalSections.AddDefaulted_GetRef();
+				Original.Slot = Slot;
+				Original.OriginalMaterial = Source;
+				Original.EnhancedMaterial = Finish;
+				if (bContour && Mesh->IsHighestDetailSection(Slot) &&
+					Section->ProcIndexBuffer.Num() >= 9 && Section->ProcIndexBuffer.Num() <= (bHair ? 1800 : 900))
+				{
+					Original.Geometry = *Section;
+					ContourSlots.Add(Slot);
+				}
+				Mesh->SetMaterial(Slot, Finish);
+			}
+			if (!ContourSlots.IsEmpty())
+				ACETenassaArmor::RefineVendorContour(*Mesh, ContourSlots, bHead, WorldScale);
+			continue;
+		}
+		for (int32 Slot = 0; Slot < Mesh->GetNumSections(); ++Slot)
+		{
+			const auto* Section = Mesh->GetProcMeshSection(Slot);
+			if (!Section || Section->bEnableCollision || !Mesh->IsHighestDetailSection(Slot) ||
+				(Part.MaskSlot != INDEX_NONE && Part.MaskSlot != Slot)) continue;
+			auto& Original = Part.OriginalSections.AddDefaulted_GetRef();
+			Original.Slot = Slot;
+			Original.Geometry = *Section;
+			Original.OriginalMaterial = Mesh->GetMaterial(Slot);
+		}
+		if (Part.MaskSlot != INDEX_NONE)
+		{
+			FFacilityShoulderPreview::ApplyMatchingSculpt(*Mesh, Part.MaskSlot);
+		}
+		else if (ACETenassaArmor::IsReawakenerLimb(Part.GfxObjId))
+		{
+			ACETenassaArmor::RefineOutfitPart(*Mesh, Part.GfxObjId, WorldScale);
+			for (auto* Finish : ACETenassaArmor::ApplyOutfitWear(*Mesh, *Dat, Part.GfxObjId,
+				bWorldLightingInterior, bWorldLightingEnclosed)) WorldLightingInstances.Add(Finish);
+		}
+		else if (auto* Finish = ACETenassaArmor::Apply(*Mesh, *Dat, Part.GfxObjId, WorldScale,
+			bWorldLightingInterior, bWorldLightingEnclosed))
+		{
+			WorldLightingInstances.Add(Finish);
+		}
+		for (auto& Original : Part.OriginalSections)
+			if (Mesh->GetMaterial(Original.Slot) != Original.OriginalMaterial.Get())
+				Original.EnhancedMaterial = Cast<UMaterialInstanceDynamic>(Mesh->GetMaterial(Original.Slot));
+	}
+}
+
 bool UACECharacterAppearanceComponent::ReplacePartGfxObj(int32 PartIndex, uint32 GfxObjId)
 {
 	if (!PartMeshes.IsValidIndex(PartIndex) || !PartMeshes[PartIndex] || GfxObjId == 0)
@@ -263,10 +466,16 @@ bool UACECharacterAppearanceComponent::ReplacePartGfxObj(int32 PartIndex, uint32
 		PartMeshes[PartIndex], static_cast<int32>(GfxObjId), WorldScale, /*bEnableCollision*/ false);
 	if (bOk)
 	{
-		if (const auto* Built = Dat->GetOrBuildSetupMesh(GfxObjId, WorldScale); Built && Built->Parts.Num() == 1)
+		const auto* Built = Dat->GetOrBuildSetupMesh(GfxObjId, WorldScale);
+		const auto* NewPart = Built && Built->Parts.Num() == 1 ? &Built->Parts[0] : nullptr;
+		if (FacilityMasks) FacilityMasks->Rebind(PartIndex, PartMeshes[PartIndex], NewPart);
+		ForgetMatchingWearable(PartIndex);
+		TrackMatchingWearable(PartIndex, NewPart);
+		if (ACERuntimeOptions::EnhancedMatchingAssets()) RefreshMatchingWearables(true);
+		if (NewPart)
 		{
 			PartDrawingSpheres.SetNum(PartMeshes.Num());
-			PartDrawingSpheres[PartIndex] = Built->Parts[0].DrawingSphere;
+			PartDrawingSpheres[PartIndex] = NewPart->DrawingSphere;
 		}
 		// Keep the part's current placement/anim transform; only geometry/materials change.
 		UE_LOG(LogTemp, Verbose, TEXT("ACEAppearance: ReplaceObject part=%d gfx=0x%08X"),
@@ -634,6 +843,9 @@ void UACECharacterAppearanceComponent::HideOwnerPrimitiveMeshes()
 
 void UACECharacterAppearanceComponent::ClearAppearance()
 {
+	if (FacilityMasks) FacilityMasks->Reset();
+	FacilityMasks = nullptr;
+	MatchingWearables.Reset();
 	WalkingMotion.Reset();
 	bRemoteWalkingFramePending = false;
 	WorldLightingInstances.Reset(); bWorldLightingInterior=false; bWorldLightingEnclosed=false;
@@ -764,6 +976,7 @@ bool UACECharacterAppearanceComponent::ApplyWorldObject(const FACEWorldObject& O
 	}
 
 	const bool PreserveAnimation = bHasMesh && SetupId == NewSetupId && (Object.bIsPlayer || Object.bIsSelf || (Object.ItemType & ACEItemType::Creature));
+	FacilityDoorOriginals.Reset();
 	TArray<FTransform> PreviousParts;
 	if (PreserveAnimation) for (const auto& Part : PartMeshes)
 		PreviousParts.Add(Part ? Part->GetRelativeTransform() : FTransform::Identity);
@@ -818,6 +1031,24 @@ bool UACECharacterAppearanceComponent::ApplyWorldObject(const FACEWorldObject& O
 		return false;
 	}
 	const FACEBuiltSetupMesh& Built = *SharedBuilt;
+	static const FString AppearanceExportName = []
+	{
+		FString Name;
+		FParse::Value(FCommandLine::Get(), TEXT("ACEExportAppearance="), Name);
+		return Name;
+	}();
+	if (Object.bIsSelf && !AppearanceExportName.IsEmpty() && Object.Name.Equals(AppearanceExportName, ESearchCase::IgnoreCase))
+	{
+		const FString File = FPaths::ProjectSavedDir() / TEXT("Automation/TenassaArmor/EquippedAppearance.json");
+		if (ACETenassaArmor::SaveAppearance(Object, File))
+		{
+			UE_LOG(LogTemp, Display, TEXT("ACE: saved resolved local appearance to %s"), *File);
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning, TEXT("ACE: could not save resolved local appearance to %s"), *File);
+		}
+	}
 
 	// A dissolve's saved materials belong to the previous ObjDesc. Retire them
 	// before replacing the parts, otherwise UnHide restores the old character's
@@ -841,6 +1072,7 @@ bool UACECharacterAppearanceComponent::ApplyWorldObject(const FACEWorldObject& O
 	{
 		return false;
 	}
+	MatchingWearables.Reset();
 	// Retail set_description replaces the setup's default table even when the
 	// server sends no table (zero). Resting decorative bodies must keep their
 	// placement instead of acquiring the human setup's standing idle animation.
@@ -880,6 +1112,66 @@ bool UACECharacterAppearanceComponent::ApplyWorldObject(const FACEWorldObject& O
 		for (auto* Part : Meshes) if (Part) Part->SetLightingChannels(true,false,false);
 		bWorldLightingInterior=false;
 		UpdateCellLighting(Object.Position.CellId);
+	}
+	static const bool bTenassaArmor = FParse::Param(FCommandLine::Get(), TEXT("ACETenassaArmor"));
+	const int32 Torso = ACETenassaArmor::TorsoPart;
+	if (bTenassaArmor && bLocalPlayerAppearance && Built.Parts.IsValidIndex(Torso) && Meshes[Torso])
+	{
+		if (auto* Finish = ACETenassaArmor::Apply(*Meshes[Torso], *Dat, Built.Parts[Torso].GfxObjId, WorldScale,
+			bWorldLightingInterior, bWorldLightingEnclosed))
+			WorldLightingInstances.Add(Finish);
+		if (Built.Parts[Torso].GfxObjId == ACETenassaArmor::ReawakenerTorso)
+		{
+			TSet<int32> RoundedParts;
+			for (const auto& Part : Object.Appearance.AnimPartChanges)
+			{
+				const int32 Index = Part.PartIndex;
+				if (RoundedParts.Contains(Index) || !Built.Parts.IsValidIndex(Index) || !Meshes[Index]) continue;
+				RoundedParts.Add(Index);
+				ACETenassaArmor::RefineOutfitPart(*Meshes[Index], Built.Parts[Index].GfxObjId, WorldScale);
+				for (auto* Finish : ACETenassaArmor::ApplyOutfitWear(*Meshes[Index], *Dat, Built.Parts[Index].GfxObjId,
+					bWorldLightingInterior, bWorldLightingEnclosed))
+					WorldLightingInstances.Add(Finish);
+			}
+		}
+	}
+	static const bool bMaskPreview = FParse::Param(FCommandLine::Get(), TEXT("ACEFacilityShoulder"));
+	if (bMaskPreview && bLocalPlayerAppearance && !bPreviewCapture)
+	{
+		if (!FacilityMasks) FacilityMasks = NewObject<UACEFacilityMaskPreview>(this);
+		FacilityMasks->UpdateLighting(*Dat, bWorldLightingInterior, bWorldLightingEnclosed);
+		for (int32 Index : UACEFacilityMaskPreview::PartIndices)
+			FacilityMasks->Rebind(Index, Meshes.IsValidIndex(Index) ? Meshes[Index] : nullptr,
+				Built.Parts.IsValidIndex(Index) ? &Built.Parts[Index] : nullptr);
+	}
+	else if (FacilityMasks)
+	{
+		FacilityMasks->Reset();
+		FacilityMasks = nullptr;
+	}
+	const bool bMarketplaceVendor = !Object.bIsPlayer && !bIsCorpse && Object.IsVendor() &&
+		SetupId == 0x02000001u && (Object.WeenieClassId == 35730 || Object.WeenieClassId == 42428 || Object.WeenieClassId == 46425);
+	if (bCreatureLike || bIsCorpse || bMarketplaceVendor)
+	{
+		for (int32 Index = 0; Index < Built.Parts.Num(); ++Index) TrackMatchingWearable(Index, &Built.Parts[Index]);
+		if (bMarketplaceVendor)
+		{
+			// Use the server's equipped parts and face. Bare limbs with no
+			// authored clothing substitution keep their stock finish.
+			const auto TrackVendor = [&](int32 Index)
+			{
+				if (!Built.Parts.IsValidIndex(Index) || MatchingWearables.Contains(Index)) return;
+				auto& Part = MatchingWearables.FindOrAdd(Index);
+				Part.bVendorFinish = true;
+				if (Object.WeenieClassId == 46425)
+					Part.GfxObjId = Built.Parts[Index].GfxObjId;
+			};
+			TrackVendor(MarketplaceVendorHeadPart);
+			for (const auto& Change : Object.Appearance.AnimPartChanges)
+				if (Change.PartIndex < MarketplaceVendorHeadPart && Change.PartId)
+					TrackVendor(Change.PartIndex);
+		}
+		if (ACERuntimeOptions::EnhancedMatchingAssets()) RefreshMatchingWearables(true);
 	}
 	const double ApplyEnd = FPlatformTime::Seconds();
 	if (ApplyEnd-BuildStart > .008)
@@ -1055,6 +1347,15 @@ bool UACECharacterAppearanceComponent::ApplyWorldObject(const FACEWorldObject& O
 
 void UACECharacterAppearanceComponent::UpdateCellLighting(uint32 CellId)
 {
+	const bool bRefreshDoor = SetupId == 0x02000C9D && (FacilityDoorCell != CellId || FacilityDoorOriginals.IsEmpty());
+	ON_SCOPE_EXIT
+	{
+		if (bRefreshDoor)
+		{
+			FacilityDoorCell = CellId;
+			RefreshFacilityDoorFinish(ACERuntimeOptions::EnhancedFacilityHub());
+		}
+	};
 	const uint32 LocalCell=CellId & 0xFFFFu;
 	const bool bInterior=LocalCell>=0x100u && LocalCell<0xFFFEu;
 	if (!bUseWorldLighting || (!bInterior && !bWorldLightingInterior)) return;
@@ -1065,11 +1366,41 @@ void UACECharacterAppearanceComponent::UpdateCellLighting(uint32 CellId)
 	if (bWorldLightingInterior==bInterior && bWorldLightingEnclosed==bEnclosed) return;
 	bWorldLightingInterior=bInterior;
 	bWorldLightingEnclosed=bEnclosed;
+	if (Dat && FacilityMasks) FacilityMasks->UpdateLighting(*Dat,bInterior,bEnclosed);
 	for (UProceduralMeshComponent* Part : PartMeshes) if (Part) Part->SetLightingChannels(!bEnclosed,bEnclosed,false);
 	for (UMaterialInstanceDynamic* Material:WorldLightingInstances)
 	{
 		if (Dat) Dat->UpdateWorldObjectLighting(Material,bInterior,bEnclosed);
 	}
+}
+
+void UACECharacterAppearanceComponent::RefreshFacilityDoorFinish(bool bEnabled)
+{
+	if (SetupId != 0x02000C9D || !bUseWorldLighting) return;
+	auto* GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+	auto* Dat = GI ? GI->GetSubsystem<UACEDatSubsystem>() : nullptr;
+	if (!Dat) return;
+	const bool bFinish = ACERuntimeOptions::EnhancedMatchingAssets()
+		|| (bEnabled && AACEEnvCellActor::IsFacilityHub(FacilityDoorCell));
+	if (!bFinish && FacilityDoorOriginals.IsEmpty()) return;
+	const auto DoorFinish = FacilityDoorCell == 0x8A020214u ? ACEFacilityMaterialPilot::Iron : EACEHubFinish::Door;
+
+	int32 Index = 0;
+	// The first two parts are the moving leaves. The lintel keeps its stock material.
+	for (int32 Leaf = 0; Leaf < FMath::Min(2, PartMeshes.Num()); ++Leaf)
+	{
+		auto* Part = PartMeshes[Leaf].Get();
+		if (!Part) continue;
+		for (int32 Slot = 0; Slot < Part->GetNumMaterials(); ++Slot, ++Index)
+		{
+			if (Index == FacilityDoorOriginals.Num()) FacilityDoorOriginals.Add(Part->GetMaterial(Slot));
+			auto* Original = FacilityDoorOriginals[Index].Get();
+			auto* Finish = bFinish ? Dat->GetFacilityHubMaterial(Original, DoorFinish) : nullptr;
+			if (Finish) Dat->UpdateWorldObjectLighting(Finish, bWorldLightingInterior, bWorldLightingEnclosed);
+			Part->SetMaterial(Slot, Finish ? Finish : Original);
+		}
+	}
+	if (!bFinish) FacilityDoorOriginals.Reset();
 }
 
 bool UACECharacterAppearanceComponent::HasAuthoredPhysicsGeometry() const

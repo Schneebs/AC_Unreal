@@ -28,9 +28,11 @@ public class ACEClient : ModuleRules
 			"JsonUtilities",
 			"Projects",
 			"ImageWrapper",
+			"ImageCore",
 			"Landscape"
 		});
 		PrivateDependencyModuleNames.AddRange(new string[] { "RenderCore", "RHI", "HTTP", "XmlParser", "AssetRegistry", "ACERetailRender", "PhysicsCore", "Chaos" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "GeometryCore", "DynamicMesh" });
 		AddEngineThirdPartyPrivateStaticDependencies(Target, "OpenSSL", "ICU", "Expat");
 		if (Target.Platform == UnrealTargetPlatform.Linux)
 		{

@@ -1,0 +1,220 @@
+#ifndef ACE_OUTDOOR_WATER_PROFILES
+#define ACE_OUTDOOR_WATER_PROFILES
+
+#include "/ACERetail/OutdoorStudy.ush"
+
+struct FACEOutdoorWaterProfile
+{
+	float4 Wave; // Wavelength (cm), travel (cm/s), slope, crosswind strength.
+	float4 Finish; // Roughness, specular, Fresnel strength, shallow-water detail.
+	float3 Absorption;
+};
+
+// RegionDesc terrain IDs 0x10–0x16. The dry ForestFloor slot keeps DAT indexing.
+static const FACEOutdoorWaterProfile ACEOutdoorWaterProfiles[7] =
+{
+	{float4(148., 91., .073, .20), float4(.32, .30, .48, .36), float3(.77, .93, .86)}, // WaterRunning
+	{float4(258., 20., .018, .62), float4(.21, .35, .59, .20), float3(.78, .90, .86)}, // WaterStandingFresh
+	{float4(373., 78., .054, .55), float4(.34, .31, .52, .48), float3(.73, .96, .93)}, // WaterShallowSea
+	{float4(302., 30., .025, .43), float4(.23, .36, .59, .34), float3(.75, .94, .96)}, // WaterShallowStillSea
+	{float4(730., 189., .080, .64), float4(.39, .33, .57, .00), float3(.58, .75, .88)}, // WaterDeepSea
+	{float4(0., 0., 0., 0.), float4(0., 0., 0., 0.), float3(0., 0., 0.)}, // ForestFloor
+	{float4(224., 55., .055, .40), float4(.32, .27, .45, .00), float3(.90, .97, 1.0)}, // FauxWaterRunning
+};
+
+static const float3 ACEOutdoorWaterBody[7] =
+{
+	float3(.024, .048, .054), // Running blue-green water.
+	float3(.025, .043, .045), // Still freshwater.
+	float3(.025, .056, .061), // Open shallows.
+	float3(.028, .054, .056), // Sheltered shallows.
+	float3(.014, .027, .039), // Deep sea.
+	float3(0., 0., 0.),
+	float3(.022, .044, .059), // Faux running water.
+};
+
+int4 ACEOutdoorWaterIds(float4 Types)
+{
+	return int4(Types + .5) - 0x10;
+}
+
+bool ACEOutdoorIsWater(int Id)
+{
+	return Id >= 0 && Id <= 6 && Id != 5;
+}
+
+float2 ACEOutdoorWaterCoverage(float4 Weights, int4 Ids)
+{
+	float2 Cover = 0.;
+	[unroll] for (int Slot = 0; Slot < 4; ++Slot)
+	{
+		int Id = Ids[Slot];
+		if (ACEOutdoorIsWater(Id)) Cover.x += Weights[Slot];
+		if (Id >= 0 && Id < 5) Cover.y += Weights[Slot];
+	}
+	return saturate(Cover);
+}
+
+float ACEOutdoorWaterOpticalDepth(float Cover, float2 Depth)
+{
+	// The TexMerge mask is the shore contour. Optional retail collision tiers
+	// refine shallows without making fully flooded cells share an optical depth.
+	float Interior = smoothstep(.10, .94, Cover);
+	return lerp(Interior, min(Interior, Depth.x / .45), saturate(Depth.y));
+}
+
+float2 ACEOutdoorWaterWave(float2 P, float Time, float Pixel, float4 Wave)
+{
+	const float2 Forward = float2(.847998, .529999);
+	const float2 Across = float2(-.529999, .847998);
+	float2 Flow = float2(dot(P, Forward) / Wave.x, dot(P, Across) / Wave.x);
+	float Travel = Time * (Wave.y / Wave.x);
+	float Warp = ACEOutdoorNoise(Flow * float2(.22, .61) + float2(-Travel * .16, 17.));
+	float MainPhase = 6.2831853 * (Flow.x - Travel) + 5.25 * (Warp - .5);
+	float CrossPhase = 6.2831853 * (.47 * Flow.x + 1.31 * Flow.y - .76 * Travel) - 3.4 * Warp;
+	float FinePhase = 6.2831853 * (2.41 * Flow.x - .82 * Flow.y - 1.47 * Travel) + .7 * sin(CrossPhase);
+	float2 Main = Forward * (cos(MainPhase) * (1. - smoothstep(.12, .46, Pixel / Wave.x)));
+	float2 Cross = lerp(Across, Forward, .32) * (cos(CrossPhase) * (1. - smoothstep(.07, .30, Pixel / Wave.x)));
+	float2 Fine = (Forward - .27 * Across) * (cos(FinePhase) * (1. - smoothstep(.035, .16, Pixel / Wave.x)));
+	return Wave.z * (Main + Cross * Wave.w + .32 * Fine);
+}
+
+float2 ACEOutdoorWaterSlope(float2 P, float Time, float Pixel, float4 Weights, int4 Ids)
+{
+	float2 Slope = 0.;
+	[loop] for (int Slot = 0; Slot < 4; ++Slot)
+	{
+		int Id = Ids[Slot];
+		if (Weights[Slot] > 0. && ACEOutdoorIsWater(Id))
+		{
+			FACEOutdoorWaterProfile Profile = ACEOutdoorWaterProfiles[clamp(Id, 0, 6)];
+			float2 Wave = Id == 6
+				? .78 * ACEFauxWaterSlope(P, Time, Pixel) * (1. - smoothstep(42., 134., Pixel))
+				: ACEOutdoorWaterWave(P, Time, Pixel, Profile.Wave);
+			Slope += Weights[Slot] * Wave;
+		}
+	}
+	return Slope;
+}
+
+float3 ACEOutdoorShallowBed(float2 P, float Pixel)
+{
+	// Embedded gravel uses one stable cell per pebble. Its soft edge stays
+	// inside that cell so neighboring regions do not need a search.
+	float2 Grid = mul(float2x2(.8, -.6, .6, .8), P) / 37.;
+	float2 Cell = floor(Grid);
+	float Seed = ACEOutdoorNoise(Cell + float2(31., -14.));
+	float2 Center = .50 + float2(.27, -.22) * (Seed - .5);
+	float2 Delta = (frac(Grid) - Center) * float2(1., 1.38);
+	float Width = lerp(.14, .32, Seed);
+	float Edge = max(.03, Pixel / 37.);
+	float Stone = 1. - smoothstep(Width - Edge, Width + Edge, length(Delta));
+	float3 Sand = float3(.094, .079, .057);
+	return lerp(Sand, lerp(float3(.13, .12, .095), float3(.22, .185, .133), Seed), Stone);
+}
+
+float3 ACEOutdoorContactWake(float2 P, float Time, float4 Step0, float4 Step1, float4 Step2, float4 Step3)
+{
+	float Latest = max(max(Step0.z, Step1.z), max(Step2.z, Step3.z));
+	if (Latest <= 0. || Time + 1. - Latest >= 1.55) return 0.;
+	float3 Rings = 0., Stream = 0.;
+	float4 Steps[4] = {Step0, Step1, Step2, Step3};
+	[loop] for (int Index = 0; Index < 4; ++Index)
+	{
+		float4 Step = Steps[Index];
+		float Age = Time + 1. - Step.z;
+		float2 Delta = P - Step.xy;
+		if (Step.z > 0. && Age >= 0. && Age < 1.55 && dot(Delta, Delta) < 495. * 495.)
+			ACEAccumulateWaterWake(P, Time, Step, Rings, Stream);
+	}
+	return Rings + Stream;
+}
+
+float3 ACEOutdoorWaterColor(float3 Stock, float3 P, float3 View, float Time, float4 Weights, float4 Types,
+	float Amount, float2 Depth, float4 Step0, float4 Step1, float4 Step2, float4 Step3)
+{
+	float Pixel = max(length(ddx(P)), length(ddy(P)));
+	if (Amount <= 0.) return Stock;
+	int4 Ids = ACEOutdoorWaterIds(Types);
+	float2 Cover = ACEOutdoorWaterCoverage(Weights, Ids);
+	if (Cover.x <= 0.) return Stock;
+
+	float3 Wake = Cover.y > .02 ? ACEOutdoorContactWake(P.xy, Time, Step0, Step1, Step2, Step3) : 0.;
+	float2 Slope = ACEOutdoorWaterSlope(P.xy, Time, Pixel, Weights, Ids) + Wake.xy * .56;
+	float3 N = normalize(float3(-Slope, 1.));
+	float3 V = normalize(View);
+	float Facing = saturate(dot(N, V));
+	float Horizon = pow(1. - Facing, 5.);
+	float SkyHeight = smoothstep(-.08, .64, reflect(-V, N).z);
+	float Lightness = dot(Stock, float3(.2126, .7152, .0722));
+	float3 Sky = lerp(float3(.126, .144, .153), float3(.057, .086, .106), SkyHeight);
+	// The reflection follows the baked palette's value and leaves its pattern visible.
+	Sky *= lerp(.58, 1.08, smoothstep(.008, .26, Lightness));
+	float Interior = ACEOutdoorWaterOpticalDepth(Cover.y, Depth);
+	float Shallows = smoothstep(.04, .24, Cover.y) * (1. - smoothstep(.22, 1., Interior));
+	float Transmission = Shallows * lerp(.43, 1., Facing);
+	float2 BedP = P.xy + Slope * 36. - V.xy * (5. + 10. * Interior);
+	float Ripple = ACEOutdoorNoise(BedP / float2(78., 41.) + float2(11., 34.));
+	float Caustic = smoothstep(.43, .62, Ripple) * (1. - smoothstep(.62, .70, Ripple));
+	float Detail = 1. - smoothstep(8., 35., Pixel);
+	float3 Bed = float3(.094, .079, .057);
+	if (Shallows * Detail > .07) Bed = lerp(Bed, ACEOutdoorShallowBed(BedP, Pixel), Detail);
+	float3 Change = 0.;
+	[unroll] for (int Slot = 0; Slot < 4; ++Slot)
+	{
+		int Id = Ids[Slot];
+		if (Weights[Slot] <= 0. || !ACEOutdoorIsWater(Id)) continue;
+		FACEOutdoorWaterProfile Profile = ACEOutdoorWaterProfiles[clamp(Id, 0, 6)];
+		float OpticalDepth = Id == 6 ? Cover.x : Interior;
+		float3 Tint = ACEOutdoorWaterBody[clamp(Id, 0, 6)];
+		float3 Paint = Stock * lerp(1., Profile.Absorption, lerp(.25, 1., OpticalDepth));
+		float3 Body = lerp(Paint, Tint, Id == 6 ? .56 : .79);
+		Body = lerp(Body, Bed, Transmission * saturate(Profile.Finish.w * 1.70));
+		Body *= 1. + (.22 + .78 * Shallows) * Profile.Finish.w * Detail * (Caustic - .24);
+		float3 Color = lerp(Body, Sky, .045 + Horizon * Profile.Finish.z);
+		Change += Weights[Slot] * (Color - Stock);
+	}
+	return Stock + saturate(Amount) * (Change + .14 * Wake.z * smoothstep(.06, .65, Cover.y));
+}
+
+float3 ACEOutdoorWaterNormal(float3 N, float3 P, float Time, float4 Weights, float4 Types,
+	float Amount, float2 Depth, float4 Step0, float4 Step1, float4 Step2, float4 Step3)
+{
+	float Pixel = max(length(ddx(P)), length(ddy(P)));
+	if (Amount <= 0.) return N;
+	int4 Ids = ACEOutdoorWaterIds(Types);
+	float2 Cover = ACEOutdoorWaterCoverage(Weights, Ids);
+	if (Cover.x <= 0.) return N;
+	float Interior = ACEOutdoorWaterOpticalDepth(Cover.y, Depth);
+	float SlopeStrength = lerp(.74, 1., saturate(Interior + Cover.x - Cover.y));
+	float2 Slope = ACEOutdoorWaterSlope(P.xy, Time, Pixel, Weights, Ids) * SlopeStrength;
+	if (Cover.y > .02)
+		Slope += ACEOutdoorContactWake(P.xy, Time, Step0, Step1, Step2, Step3).xy * (.56 * Cover.y);
+	// Keep the underlying terrain normal at the bank, especially at road edges.
+	float3 Water = normalize(float3(-Slope / Cover.x, 1.));
+	return normalize(lerp(N, Water, saturate(Amount) * Cover.x));
+}
+
+float2 ACEOutdoorWaterSurface(float2 Stock, float4 Weights, float4 Types, float Amount, float2 Depth)
+{
+	if (Amount <= 0.) return Stock;
+	int4 Ids = ACEOutdoorWaterIds(Types);
+	float2 Cover = ACEOutdoorWaterCoverage(Weights, Ids);
+	if (Cover.x <= 0.) return Stock;
+	float Interior = ACEOutdoorWaterOpticalDepth(Cover.y, Depth);
+	float2 Change = 0.;
+	[unroll] for (int Slot = 0; Slot < 4; ++Slot)
+	{
+		int Id = Ids[Slot];
+		if (Weights[Slot] <= 0. || !ACEOutdoorIsWater(Id)) continue;
+		float2 Finish = ACEOutdoorWaterProfiles[clamp(Id, 0, 6)].Finish.xy;
+		// Soft lobes keep adjoining DAT sections from drawing hard sun streaks.
+		Finish.x = max(Finish.x, .46);
+		Finish.y *= .61;
+		Finish.x += .13 * (1. - (Id == 6 ? Cover.x : Interior));
+		Change += Weights[Slot] * (Finish - Stock);
+	}
+	return saturate(Stock + saturate(Amount) * Change);
+}
+
+#endif

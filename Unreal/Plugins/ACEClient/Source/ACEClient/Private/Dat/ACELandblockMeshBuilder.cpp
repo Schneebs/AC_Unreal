@@ -966,11 +966,146 @@ bool FACELandblockMeshBuilder::ResolveGpuBlend(uint32 PCode, FACELandGpuBlend& O
 
 bool FACELandblockMeshBuilder::BakePCode(uint32 PCode, TArray<FColor>& OutPixels, int32& OutW, int32& OutH, int32 CellsAcross)
 {
+	return BakePCodeLayers(PCode, OutPixels, OutW, OutH, 0, CellsAcross);
+}
+
+bool FACELandblockMeshBuilder::BakeGrassCoverage(uint32 PCode, TArray<FColor>& OutPixels, int32 Size)
+{
+	int32 Width = 0, Height = 0;
+	return Size > 0 && EnsureTexMerge() && BakePCodeLayers(PCode, OutPixels, Width, Height, Size);
+}
+
+bool FACELandblockMeshBuilder::BakeGroundSurfaceWeights(uint32 PCode, TArray<FColor>& OutPixels,
+	FLinearColor& OutTypes, int32 Size)
+{
+	OutPixels.Reset();
+	OutTypes = FLinearColor::Transparent;
+	if (Size <= 0 || int64(Size) * Size > MAX_int32 || !EnsureTexMerge())
+	{
+		return false;
+	}
+
+	uint32 TerrainTypes[4] = {};
+	uint32 TerrainCodes[3] = {};
+	int32 LayerCount = 0;
+	GetTerrainLayers(PCode, TerrainTypes, TerrainCodes, LayerCount);
+	OutTypes = FLinearColor(float(TerrainTypes[0]), float(TerrainTypes[1]), float(TerrainTypes[2]), float(TerrainTypes[3]));
+	const auto HasSurface = [this](uint32 Type)
+	{
+		float Tiling = 1;
+		const FACEDatDecodedSurface* Surface = LoadTerrainSurface(Type, Tiling, 1);
+		return Surface && Surface->bHasPixels;
+	};
+
+	uint32 RoadCodes[2] = {};
+	bool bAllRoad = false;
+	GetRoadCodes(PCode, RoadCodes, bAllRoad);
+	if (!HasSurface(bAllRoad ? RoadTerrainType : TerrainTypes[0]))
+	{
+		return false;
+	}
+	OutPixels.SetNumUninitialized(Size * Size);
+	if (bAllRoad)
+	{
+		for (FColor& Pixel : OutPixels)
+		{
+			Pixel = FColor(0, 0, 0, 0);
+		}
+		return true;
+	}
+
+	struct FLayerMask
+	{
+		FACEDatDecodedSurface Alpha;
+		int32 Rotation = 0;
+		// INDEX_NONE is a road, which replaces coverage with the zero vector.
+		int32 Channel = INDEX_NONE;
+	};
+	TArray<FLayerMask, TInlineAllocator<5>> Layers;
+	for (int32 Index = 0; Index < UE_ARRAY_COUNT(TerrainCodes) && TerrainCodes[Index]; ++Index)
+	{
+		FLayerMask Layer;
+		if (HasSurface(TerrainTypes[Index + 1])
+			&& FindTerrainAlpha(PCode, TerrainCodes[Index], Layer.Alpha, Layer.Rotation) && Layer.Alpha.bHasPixels)
+		{
+			Layer.Channel = Index + 1;
+			Layers.Add(MoveTemp(Layer));
+		}
+	}
+	for (const uint32 RoadCode : RoadCodes)
+	{
+		if (!RoadCode || !HasSurface(RoadTerrainType))
+		{
+			break;
+		}
+		FLayerMask Layer;
+		if (FindRoadAlpha(PCode, RoadCode, Layer.Alpha, Layer.Rotation) && Layer.Alpha.bHasPixels)
+		{
+			Layers.Add(MoveTemp(Layer));
+		}
+	}
+	if (Layers.IsEmpty())
+	{
+		for (FColor& Pixel : OutPixels)
+		{
+			Pixel = FColor(255, 0, 0, 0);
+		}
+		return true;
+	}
+
+	for (int32 Y = 0; Y < Size; ++Y)
+	{
+		for (int32 X = 0; X < Size; ++X)
+		{
+			const float U = (X + 0.5f) / Size;
+			const float V = (Y + 0.5f) / Size;
+			float Coverage[4] = {1.f, 0.f, 0.f, 0.f};
+			for (const FLayerMask& Layer : Layers)
+			{
+				const uint32 Alpha = SampleAlpha(Layer.Alpha, U, V, Layer.Rotation).R;
+				// Match the retained-base weights in MergeOverlay before quantization.
+				const float Retained = (Alpha + (Alpha > 128 ? 1u : 0u)) * (1.f / 256.f);
+				for (float& Channel : Coverage)
+				{
+					Channel *= Retained;
+				}
+				if (Layer.Channel != INDEX_NONE)
+				{
+					Coverage[Layer.Channel] += 1.f - Retained;
+				}
+			}
+			int32 Quantized[4];
+			float Total = 0.f;
+			int32 QuantizedTotal = 0;
+			int32 Largest = 0;
+			for (int32 Channel = 0; Channel < UE_ARRAY_COUNT(Coverage); ++Channel)
+			{
+				Quantized[Channel] = FMath::RoundToInt(Coverage[Channel] * 255.f);
+				QuantizedTotal += Quantized[Channel];
+				Total += Coverage[Channel];
+				if (Coverage[Channel] > Coverage[Largest])
+				{
+					Largest = Channel;
+				}
+			}
+			// Keep 1 - sum(RGBA) equal to the quantized road coverage.
+			Quantized[Largest] += FMath::RoundToInt(Total * 255.f) - QuantizedTotal;
+			// As in the stock RGB bake, the mesh mirrors the texture's U axis.
+			OutPixels[Y * Size + (Size - 1 - X)] = FColor(Quantized[0], Quantized[1], Quantized[2], Quantized[3]);
+		}
+	}
+	return true;
+}
+
+bool FACELandblockMeshBuilder::BakePCodeLayers(uint32 PCode, TArray<FColor>& OutPixels, int32& OutW, int32& OutH,
+	int32 CoverageSize, int32 CellsAcross)
+{
 	OutW = 0;
 	OutH = 0;
 	OutPixels.Reset();
 
-	const int32 Size = (TexMerge.BaseTexSize > 0) ? static_cast<int32>(TexMerge.BaseTexSize) : BakeSize;
+	const int32 Size = CoverageSize > 0 ? CoverageSize :
+		((TexMerge.BaseTexSize > 0) ? static_cast<int32>(TexMerge.BaseTexSize) : BakeSize);
 	if (Size <= 0)
 	{
 		return false;
@@ -984,10 +1119,33 @@ bool FACELandblockMeshBuilder::BakePCode(uint32 PCode, TArray<FColor>& OutPixels
 	uint32 RCodes[2] = {};
 	bool bAllRoad = false;
 	GetRoadCodes(PCode, RCodes, bAllRoad);
+	TArray<TUniquePtr<FACEDatDecodedSurface>, TInlineAllocator<6>> CoverageSurfaces;
+	auto LoadLayer = [&](uint32 Type, float& Tiling) -> const FACEDatDecodedSurface*
+	{
+		if (!CoverageSize) return LoadTerrainSurface(Type, Tiling, CellsAcross);
+		// Retail LandDefs.TerrainType. Roads, water, snow and barren stone have no grass.
+		uint8 Weight = 0;
+		switch (Type)
+		{
+		case 0x01: Weight = 220; break; // Grassland
+		case 0x03: Weight = 255; break; // LushGrass
+		case 0x04: Weight = 74; break;  // MarshSparseSwamp
+		case 0x05: Weight = 17; break;  // MudRichDirt
+		case 0x08: Weight = 32; break;  // PatchyDirt
+		case 0x09: Weight = 129; break; // PatchyGrassland
+		case 0x0E: Weight = 9; break;   // SemiBarrenRock
+		}
+		FACEDatDecodedSurface& Surface = *CoverageSurfaces.Add_GetRef(MakeUnique<FACEDatDecodedSurface>());
+		Surface.Width = Surface.Height = 1;
+		Surface.bHasPixels = true;
+		Surface.Pixels.Add(FColor(Weight, Weight, Weight));
+		Tiling = 1;
+		return &Surface;
+	};
 
 	float RoadTile = 1, BaseTile = 1;
-	const auto* RoadSurf = LoadTerrainSurface(RoadTerrainType, RoadTile,CellsAcross);
-	const auto* BaseSurf = bAllRoad ? RoadSurf : LoadTerrainSurface(TerrainTypes[0], BaseTile,CellsAcross);
+	const auto* RoadSurf = LoadLayer(RoadTerrainType, RoadTile);
+	const auto* BaseSurf = bAllRoad ? RoadSurf : LoadLayer(TerrainTypes[0], BaseTile);
 	if (!BaseSurf) return false;
 	if (bAllRoad) BaseTile = RoadTile;
 
@@ -1017,7 +1175,7 @@ bool FACELandblockMeshBuilder::BakePCode(uint32 PCode, TArray<FColor>& OutPixels
 			}
 			float OverlayTile = 1;
 			const uint32 OverlayType = TerrainTypes[FMath::Min(i + 1, 3)];
-			const auto* Overlay = LoadTerrainSurface(OverlayType, OverlayTile,CellsAcross);
+			const auto* Overlay = LoadLayer(OverlayType, OverlayTile);
 			if (!Overlay)
 			{
 				continue;

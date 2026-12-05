@@ -1048,6 +1048,30 @@ bool ReadDayKeys(FReader& R, uint32 DayId, TArray<FKey>& Keys)
 
 bool Decode(FSource& Src, FBackdrop& Sky, bool WithCloudMask, bool WithWeather)
 {
+	FReader Forecast;
+	int32 DayCount = 0;
+	bool bExpandedForecast = false;
+	if (WithWeather)
+	{
+		Forecast = Src.Get(0x15000000);
+		Forecast.Word();
+		if (Forecast.Word() != 0x15000000)
+			return false;
+		Forecast.Take(36);
+		DayCount = Forecast.Count(16);
+		if (DayCount == 7)
+		{
+			FReader Listed = Forecast;
+			bExpandedForecast = true;
+			for (uint32 Id = 0x1a000001; Id <= 0x1a000007; ++Id)
+			{
+				bExpandedForecast &= Listed.Word() == Id;
+				Listed.Float();
+			}
+			bExpandedForecast &= Listed.Ok && Listed.Pos == Listed.Data.Num();
+		}
+	}
+	const uint32 ClearDayId = bExpandedForecast ? 0x1a000007 : ClearDay;
 	if (WithCloudMask)
 	{
 		FReader Surface = Src.Get(0x13000000);
@@ -1061,25 +1085,19 @@ bool Decode(FSource& Src, FBackdrop& Sky, bool WithCloudMask, bool WithWeather)
 		if (!Surface.Ok || !ReadTexture(Src, Sky.CloudMask, Sky.Images))
 			return false;
 	}
-	FReader R = Src.Get(ClearDay);
-	if (!ReadDayKeys(R, ClearDay, Sky.Keys))
+	FReader R = Src.Get(ClearDayId);
+	if (!ReadDayKeys(R, ClearDayId, Sky.Keys))
 		return false;
 	if (WithWeather)
 	{
-		// Legions SkyDesc lists the early shower, daytime shower and clear day.
-		// Ignore unreferenced test days in portal.dat.
-		FReader Desc = Src.Get(0x15000000);
-		Desc.Word();
-		if (Desc.Word() != 0x15000000)
-			return false;
-		Desc.Take(36);
-		const int32 Count = Desc.Count(16);
+		// The expanded archive also lists four event skies with independent
+		// geometry. AC1 weather selects among the clear and shower schedules.
 		const auto Objects = R.Data.RightChop(R.Pos);
-		for (int32 I = 0; I < Count; ++I)
+		for (int32 I = 0; I < DayCount; ++I)
 		{
-			const uint32 DayId = Desc.Word();
-			const float Weight = Desc.Float();
-			if (DayId == ClearDay || Weight <= 0)
+			const uint32 DayId = Forecast.Word();
+			const float Weight = Forecast.Float();
+			if (DayId == ClearDayId || Weight <= 0 || (bExpandedForecast && DayId < 0x1a000005))
 				continue;
 			auto& Day = Sky.RainDays.AddDefaulted_GetRef();
 			FReader Rain = Src.Get(DayId);
@@ -1097,7 +1115,7 @@ bool Decode(FSource& Src, FBackdrop& Sky, bool WithCloudMask, bool WithWeather)
 			while (Day.Cloudy > 0 && Day.Keys[Day.Cloudy].Rain > 0)
 				--Day.Cloudy;
 		}
-		if (!Desc.Ok || Desc.Pos != Desc.Data.Num() || Sky.RainDays.IsEmpty())
+		if (!Forecast.Ok || Forecast.Pos != Forecast.Data.Num() || Sky.RainDays.IsEmpty())
 			return false;
 	}
 	const int32 NO = R.Count(16);
@@ -1401,6 +1419,54 @@ bool Import(const FString& DirectoryOrFile, const FString& Destination, FString&
 	if (!FileLock.IsValid()) { Error = TEXT("Another client is importing artwork. Try again shortly."); return false; }
 #endif
 	return ImportFolder(Folder, Destination, Error);
+}
+
+bool ReadGrass(const FString& Directory, FGrass& Out)
+{
+	// Known Legions ground-frill mesh and its atlas. Bounded parsing is
+	// deliberately limited to this static mesh layout.
+	constexpr uint32 MeshId = 0x06000004u, AtlasId = 0x40000008u;
+	FSource Src;
+	Src.HasPortal = Src.Portal.Open(Directory / TEXT("portal.dat"));
+	if (!Src.HasPortal) return false;
+	Src.HasHigh = Src.High.Open(Directory / TEXT("highres.dat"));
+	FReader Mesh = Src.Get(MeshId);
+	if (Mesh.Word() != MeshId) return false;
+	Mesh.Word(); // Mesh type.
+	if (Mesh.Word() != 1 || Mesh.Word() != 0x31000006u || Mesh.Word() != 0x300102d2u) return false;
+	const int32 Vertices = Mesh.Count(40);
+	if (Vertices != 40) return false;
+	FGrass Grass;
+	double Ground = TNumericLimits<double>::Max();
+	for (int32 Index = 0; Index < Vertices; ++Index)
+	{
+		FReader Vertex{Mesh.Take(77)};
+		const FVector P = Vertex.Vector();
+		Vertex.Take(44); // Normal, packed colors, and two tangent vectors.
+		const float U = Vertex.Float();
+		const float V = Vertex.Float();
+		if (!Vertex.Ok || P.GetAbsMax() > 5. || U < 0.f || U > 1.f || V < 0.f || V > 1.f)
+			return false;
+		Ground = FMath::Min(Ground, P.Z);
+		Grass.Vertices.Add(P);
+		Grass.UVs.Emplace(U, V);
+	}
+	for (auto& P : Grass.Vertices) P.Z -= Ground;
+	Mesh.Take(((4 - Mesh.Pos % 4) % 4) + 40);
+	if (Mesh.Word() != 1) return false; // One mesh draw.
+	Mesh.Take(8); // Index and draw flags.
+	if (Mesh.Word() != 1 || Mesh.Word() != 0 || Mesh.Word() != 60) return false;
+	for (int32 Index = 0; Index < 60; Index += 3)
+	{
+		const int32 A = Mesh.Scalar<uint16>(), B = Mesh.Scalar<uint16>(), C = Mesh.Scalar<uint16>();
+		if (!Mesh.Ok || A >= Vertices || B >= Vertices || C >= Vertices) return false;
+		Grass.Indices.Append({A, C, B});
+	}
+	FBackdrop Images;
+	if (!ReadTexture(Src, AtlasId, Images)) return false;
+	Grass.Atlas = MoveTemp(Images.Images.FindChecked(AtlasId));
+	Out = MoveTemp(Grass);
+	return true;
 }
 
 FString StagedPath(const FString& Destination)

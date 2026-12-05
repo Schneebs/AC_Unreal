@@ -29,6 +29,8 @@
 #include "GameFramework/Pawn.h"
 #include "Camera/PlayerCameraManager.h"
 #include "HAL/IConsoleManager.h"
+#include "Components/PostProcessComponent.h"
+#include "ACEVisualStyle.h"
 #include "SceneInterface.h"
 #include "UObject/UObjectIterator.h"
 #include "Personal/PersonalSkyHorizon.h" // personal: sky-horizon
@@ -127,6 +129,31 @@ void AACESkyDomeActor::BeginPlay()
 		}
 	}
 	SnapToView();
+	// Outdoor look (custom visual style only): a mild grade towards warm light and
+	// blue-green shade, softer bloom and contact AO so props sit on the ground.
+	// ace.Post.Outdoor 0 turns it off for comparison.
+	if (ACERuntimeOptions::CustomVisualsActive())
+	{
+		auto* Post = NewObject<UPostProcessComponent>(this, TEXT("ACEOutdoorPost"));
+		Post->bUnbound = true;
+		Post->Priority = -1.f; // any authored volume wins
+		FPostProcessSettings& S = Post->Settings;
+		S.bOverride_AmbientOcclusionIntensity = true; S.AmbientOcclusionIntensity = .55f;
+		S.bOverride_BloomIntensity = true; S.BloomIntensity = .25f;
+		S.bOverride_ColorSaturation = true; S.ColorSaturation = FVector4(1.04, 1.05, 1.03, 1.);
+		S.bOverride_ColorContrast = true; S.ColorContrast = FVector4(1.04, 1.04, 1.04, 1.);
+		S.bOverride_ColorGainHighlights = true; S.ColorGainHighlights = FVector4(1.03, 1., .96, 1.);
+		S.bOverride_ColorGammaShadows = true; S.ColorGammaShadows = FVector4(.97, 1., 1.04, 1.);
+		S.bOverride_VignetteIntensity = true; S.VignetteIntensity = .15f;
+		AddInstanceComponent(Post);
+		Post->RegisterComponent();
+	}
+}
+
+namespace
+{
+	TAutoConsoleVariable<int32> CVarOutdoorPost(TEXT("ace.Post.Outdoor"), 1,
+		TEXT("1 applies the outdoor grade, bloom and AO of the custom visual style; 0 turns them off."));
 }
 
 void AACESkyDomeActor::SnapToView()
@@ -868,6 +895,8 @@ void AACESkyDomeActor::ApplySlotFrame(FSkySlot& Slot, const FCelestialState& Sta
 
 void AACESkyDomeActor::Tick(float DeltaSeconds)
 {
+	if (UPostProcessComponent* Post = FindComponentByClass<UPostProcessComponent>())
+		Post->bEnabled = CVarOutdoorPost.GetValueOnGameThread() != 0;
 	ACE_PROFILE_SCOPE(Sky);
 	Super::Tick(DeltaSeconds);
 	// A disconnected account must not keep displaying the previous server's rain.

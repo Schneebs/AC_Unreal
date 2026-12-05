@@ -71,6 +71,7 @@ public:
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
 	void InitializeFromObject(const FACEWorldObject& Object, float InWorldScale);
+	void RefreshMatchingOutdoorTorchGlow();
 
 	/** Sky / weather PES parents — camera-rooted, no weenie Setup metadata. */
 	void InitializeForEnvironment(float InWorldScale);

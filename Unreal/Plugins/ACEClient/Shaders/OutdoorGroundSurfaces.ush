@@ -1,0 +1,740 @@
+#ifndef ACE_OUTDOOR_GROUND_SURFACES
+#define ACE_OUTDOOR_GROUND_SURFACES
+
+struct FACEOutdoorGroundProfile
+{
+	float4 Pattern; // Clumps, ridges, stones, fractures.
+	float3 Details; // Grain, hollow pockets, broad bed height.
+	float4 Finish;  // Color contrast, relief in cm, roughness, specular.
+};
+
+// LandDefs.TerrainType order from the stock RegionDesc TerrainDesc catalog.
+// IDs sharing a texture can have distinct finishes. Water has zero strength here.
+static const FACEOutdoorGroundProfile ACEOutdoorGroundProfiles[33] =
+{
+	{float4(.32, .16, .75, .54), float3(.22, .09, 1.35), float4(.44, 12.0, .88, .07)}, // 0x00 BarrenRock
+	{float4(.87, .06, .03, .00), float3(.16, .23, 1.06), float4(.48, 7.2, .96, .025)}, // 0x01 Grassland
+	{float4(.16, .24, .00, .68), float3(.04, .10, .78), float4(.23, 4.0, .38, .25)}, // 0x02 Ice
+	{float4(1.13, .04, .00, .00), float3(.22, .14, 1.13), float4(.53, 8.0, .94, .035)}, // 0x03 LushGrass
+	{float4(.94, .14, .00, .00), float3(.12, .64, 1.23), float4(.48, 8.7, .77, .12)}, // 0x04 MarshSparseSwamp
+	{float4(.39, .19, .04, .13), float3(.09, .86, 1.08), float4(.46, 8.4, .68, .15)}, // 0x05 MudRichDirt
+	{float4(.20, .22, .41, .86), float3(.13, .17, 1.12), float4(.43, 9.1, .71, .16)}, // 0x06 ObsidianPlain
+	{float4(.29, .17, .26, .11), float3(.38, .32, .83), float4(.43, 6.2, .94, .035)}, // 0x07 PackedDirt
+	{float4(.67, .15, .34, .22), float3(.43, .30, 1.02), float4(.47, 7.8, .90, .06)}, // 0x08 PatchyDirt
+	{float4(.97, .09, .17, .00), float3(.24, .29, 1.09), float4(.51, 7.7, .95, .035)}, // 0x09 PatchyGrassland
+	{float4(.13, .91, .00, .00), float3(.24, .10, 1.10), float4(.41, 6.3, .91, .045)}, // 0x0A sand-yellow
+	{float4(.20, .65, .13, .00), float3(.36, .16, .94), float4(.37, 6.1, .92, .045)}, // 0x0B sand-grey
+	{float4(.22, .49, .82, .00), float3(.34, .21, 1.09), float4(.48, 9.1, .89, .065)}, // 0x0C sand-rockStrewn
+	{float4(.17, .98, .22, .47), float3(.17, .18, 1.33), float4(.48, 10.2, .89, .065)}, // 0x0D SedimentaryRock
+	{float4(.49, .25, .63, .34), float3(.26, .20, 1.24), float4(.45, 9.6, .91, .055)}, // 0x0E SemiBarrenRock
+	{float4(.46, .26, .00, .00), float3(.04, .19, 1.26), float4(.21, 6.1, .84, .08)}, // 0x0F Snow
+	{float4(0, 0, 0, 0), float3(0, 0, 0), float4(0, 0, 1, 0)}, // 0x10 WaterRunning
+	{float4(0, 0, 0, 0), float3(0, 0, 0), float4(0, 0, 1, 0)}, // 0x11 WaterStandingFresh
+	{float4(0, 0, 0, 0), float3(0, 0, 0), float4(0, 0, 1, 0)}, // 0x12 WaterShallowSea
+	{float4(0, 0, 0, 0), float3(0, 0, 0), float4(0, 0, 1, 0)}, // 0x13 WaterShallowStillSea
+	{float4(0, 0, 0, 0), float3(0, 0, 0), float4(0, 0, 1, 0)}, // 0x14 WaterDeepSea
+	{float4(.81, .13, .46, .09), float3(.54, .43, 1.18), float4(.52, 9.0, .93, .055)}, // 0x15 forestfloor
+	{float4(0, 0, 0, 0), float3(0, 0, 0), float4(0, 0, 1, 0)}, // 0x16 FauxWaterRunning
+	{float4(.35, .34, .00, .06), float3(.06, .73, .92), float4(.37, 6.4, .58, .19)}, // 0x17 SeaSlime
+	{float4(.32, .27, .04, .72), float3(.17, .46, .92), float4(.41, 7.5, .87, .07)}, // 0x18 Argila
+	{float4(.29, .18, .74, .95), float3(.34, .25, 1.38), float4(.57, 12.0, .84, .085)}, // 0x19 Volcano1
+	{float4(.54, .37, .21, .91), float3(.26, .77, 1.28), float4(.61, 11.2, .81, .10)}, // 0x1A Volcano2
+	{float4(.13, .38, .00, .92), float3(.03, .20, .93), float4(.27, 5.1, .30, .29)}, // 0x1B BlueIce
+	{float4(1.01, .05, .05, .00), float3(.28, .16, 1.12), float4(.47, 7.3, .88, .06)}, // 0x1C Moss
+	{float4(.93, .17, .05, .11), float3(.32, .38, 1.23), float4(.54, 8.6, .80, .09)}, // 0x1D DarkMoss
+	{float4(.49, .31, .07, .61), float3(.18, .81, 1.22), float4(.50, 9.7, .82, .10)}, // 0x1E olthoi
+	{float4(.27, .32, .62, .58), float3(.45, .30, 1.28), float4(.50, 10.4, .93, .045)}, // 0x1F DesolateLands
+	{float4(.13, .07, .24, .00), float3(.40, .12, .70), float4(.31, 4.3, .94, .035)}, // 0x20 Road overlay
+};
+
+struct FACEOutdoorGroundBlend
+{
+	float4 Pattern;
+	float3 Details;
+	float Relief;
+	float Contrast;
+	float DarkStone;
+	float BladeCover;
+	// How densely blades still grow on brown (non-green) paint, averaged over the
+	// grass layers: the near blades thin to this, so the far tint must too.
+	float BareBlades;
+	float SoilCover;
+	float SandCover;
+	// Grassy BarrenRock hills (and part of SemiBarrenRock): dry stony soil up close.
+	float HillCover;
+	float SnowCover;
+};
+
+float ACEOutdoorGroundHash(float2 Cell)
+{
+	float3 P = frac(Cell.xyx * float3(.1031, .11369, .13787));
+	P += dot(P, P.yzx + 19.19);
+	return frac((P.x + P.y) * P.z);
+}
+
+// Noise samples carry their value and world XY gradient in .x and .yz.
+float3 ACEOutdoorGroundNoise(float2 P)
+{
+	float2 Cell = floor(P);
+	float2 F = frac(P);
+	float2 T = F * F * (3.0 - 2.0 * F);
+	float2 Derivative = 6.0 * F * (1.0 - F);
+	float A = ACEOutdoorGroundHash(Cell);
+	float B = ACEOutdoorGroundHash(Cell + float2(1, 0));
+	float C = ACEOutdoorGroundHash(Cell + float2(0, 1));
+	float D = ACEOutdoorGroundHash(Cell + float2(1, 1));
+	float X0 = lerp(A, B, T.x);
+	float X1 = lerp(C, D, T.x);
+	return float3(lerp(X0, X1, T.y) - .5,
+		lerp(B - A, D - C, T.y) * Derivative.x, (X1 - X0) * Derivative.y);
+}
+
+float3 ACEOutdoorGroundNoiseAtScale(float2 P, float Scale)
+{
+	float3 Sample = ACEOutdoorGroundNoise(P / Scale);
+	return float3(Sample.x, Sample.yz / Scale);
+}
+
+float3 ACEOutdoorGroundCaps(float2 P, float Scale, float2 RadiusRange, float Aspect)
+{
+	float2 Grid = P / Scale;
+	float2 Cell = floor(Grid);
+	float A = ACEOutdoorGroundHash(Cell + float2(23, 91));
+	float B = ACEOutdoorGroundHash(Cell + float2(79, 37));
+	float C = ACEOutdoorGroundHash(Cell + float2(43, 23));
+	float2 Offset = frac(Grid) - lerp(.40, .60, float2(A, B));
+	// Each ellipse stays inside its cell and reaches zero with a smooth edge.
+	float2 Axis = 2.0 * float2(C, A) - 1.0;
+	float2 Major = dot(Axis, Axis) > 1e-6 ? normalize(Axis) : float2(1.0, 0.0);
+	float2 Minor = float2(-Major.y, Major.x) * lerp(1.0, Aspect, B);
+	float Radius = lerp(RadiusRange.x, RadiusRange.y, C);
+	float2 Ellipse = float2(dot(Offset, Major), dot(Offset, Minor)) / Radius;
+	float Edge = saturate(1.0 - dot(Ellipse, Ellipse));
+	float Height = lerp(.42, 1.0, B) * smoothstep(.08, .31, A);
+	float2 Gradient = -4.0 * Height * Edge * (Ellipse.x * Major + Ellipse.y * Minor) / (Radius * Scale);
+	return float3(Height * Edge * Edge, Gradient);
+}
+
+// Distance (in cells) to the nearest Voronoi border, and its world XY gradient per cm.
+// Borders between jittered points make polygonal plates, as dried or glassy ground
+// cracks; the iso-line of smooth noise drew wandering loops instead.
+float3 ACEOutdoorGroundCellBorder(float2 P, float Scale)
+{
+	float2 Grid = P / Scale;
+	float2 Cell = floor(Grid);
+	float2 F = Grid - Cell;
+	float2 Nearest = 0.0;
+	float Best = 8.0;
+	[unroll] for (int Y = -1; Y <= 1; ++Y)
+	[unroll] for (int X = -1; X <= 1; ++X)
+	{
+		float2 Offset = float2(X, Y);
+		float2 Point = Offset + .1 + .8 * float2(ACEOutdoorGroundHash(Cell + Offset + float2(17, 59)),
+			ACEOutdoorGroundHash(Cell + Offset + float2(83, 7)));
+		float2 Delta = Point - F;
+		float D = dot(Delta, Delta);
+		if (D < Best) { Best = D; Nearest = Delta; }
+	}
+	float Border = 8.0;
+	float2 Gradient = 0.0;
+	// 3x3 is enough with the points kept to the middle 80% of their cells.
+	[unroll] for (int Y2 = -1; Y2 <= 1; ++Y2)
+	[unroll] for (int X2 = -1; X2 <= 1; ++X2)
+	{
+		float2 Offset = float2(X2, Y2);
+		float2 Point = Offset + .1 + .8 * float2(ACEOutdoorGroundHash(Cell + Offset + float2(17, 59)),
+			ACEOutdoorGroundHash(Cell + Offset + float2(83, 7)));
+		float2 Delta = Point - F;
+		float2 Between = Delta - Nearest;
+		if (dot(Between, Between) > 1e-5)
+		{
+			float2 Normal = normalize(Between);
+			float D = dot(.5 * (Nearest + Delta), Normal);
+			if (D < Border) { Border = D; Gradient = -Normal; }
+		}
+	}
+	return float3(Border, Gradient / Scale);
+}
+
+float ACEOutdoorGroundVisibility(float Footprint, float Start, float End)
+{
+	return 1.0 - smoothstep(Start, End, Footprint);
+}
+
+// Return height in cm, its analytical XY gradient, and the depth of occluded pockets.
+float4 ACEOutdoorGroundDetail(float2 P, FACEOutdoorGroundBlend Blend, float Footprint)
+{
+	float3 Bed = ACEOutdoorGroundNoiseAtScale(P, 145.0);
+	float3 Detail = Blend.Details.z * Bed * ACEOutdoorGroundVisibility(Footprint, 28.0, 105.0);
+	float Cavity = 0.0;
+
+	[branch] if (Footprint < 49.0)
+	{
+		float3 Clumps = ACEOutdoorGroundNoiseAtScale(P + float2(116, 420), 72.0);
+		Detail += Blend.Pattern.x * Clumps * ACEOutdoorGroundVisibility(Footprint, 13.0, 49.0);
+	}
+
+	[branch] if (Footprint < 27.0 && Blend.Pattern.y > 0.0)
+	{
+		const float2 Across = float2(-.5, .866025);
+		const float2 PhaseGradient = Across * (6.283185 / 53.0);
+		float Phase = dot(P, PhaseGradient) + 5.0 * Bed.x;
+		float Sine, Cosine;
+		sincos(Phase, Sine, Cosine);
+		float Crest = .5 + .5 * Sine;
+		float3 Ridges = float3(Crest * Crest - .375, Crest * Cosine * (PhaseGradient + 5.0 * Bed.yz));
+		Detail += Blend.Pattern.y * Ridges * (.67 * ACEOutdoorGroundVisibility(Footprint, 7.0, 27.0));
+	}
+
+	[branch] if (Footprint < 23.0 && Blend.Pattern.z > 0.0)
+	{
+		float3 Stones = ACEOutdoorGroundCaps(P + float2(713, 384), 39.0, float2(.16, .36), 1.5);
+		Detail += Blend.Pattern.z * Stones * ACEOutdoorGroundVisibility(Footprint, 4.0, 23.0);
+	}
+
+	[branch] if (Footprint < 31.0 && Blend.Details.y > 0.0)
+	{
+		float3 Pockets = ACEOutdoorGroundCaps(P + float2(120, 693), 76.0, float2(.20, .39), 1.8);
+		Pockets *= Blend.Details.y * ACEOutdoorGroundVisibility(Footprint, 7.0, 31.0);
+		Detail -= Pockets;
+		Cavity += Pockets.x;
+	}
+
+	[branch] if (Footprint < 20.0 && Blend.Pattern.w > 0.0)
+	{
+		// Polygonal plates about a metre across, borders bent a little by a noise warp.
+		float2 Warp = 22.0 * float2(ACEOutdoorGroundNoiseAtScale(P + float2(31, 7), 85.0).x,
+			ACEOutdoorGroundNoiseAtScale(P + float2(5, 211), 85.0).x);
+		float3 Crack = ACEOutdoorGroundCellBorder(P + Warp + float2(318, 204), 109.0);
+		float Edge = saturate(16.0 * Crack.x);
+		float3 Fractures = float3(smoothstep(0.0, 1.0, Edge) - 1.0, 96.0 * Edge * (1.0 - Edge) * Crack.yz);
+		Fractures *= Blend.Pattern.w * ACEOutdoorGroundVisibility(Footprint, 3.5, 20.0);
+		Detail += Fractures;
+		Cavity -= Fractures.x;
+	}
+
+	[branch] if (Footprint < 8.0)
+	{
+		float3 Grain = ACEOutdoorGroundNoiseAtScale(P + float2(52, 91), 10.0);
+		Detail += Blend.Details.x * Grain * ACEOutdoorGroundVisibility(Footprint, 1.5, 8.0);
+	}
+	return float4(Detail, Cavity);
+}
+
+FACEOutdoorGroundBlend ACEOutdoorGroundBlend(float4 Weights, float4 Types)
+{
+	int4 IDs = clamp(int4(Types + .5), 0, 31);
+	float Road = saturate(1.0 - dot(Weights, float4(1, 1, 1, 1)));
+	FACEOutdoorGroundProfile RoadProfile = ACEOutdoorGroundProfiles[32];
+	FACEOutdoorGroundBlend Blend;
+	Blend.Relief = Road * RoadProfile.Finish.y;
+	Blend.Pattern = Blend.Relief * RoadProfile.Pattern;
+	Blend.Details = Blend.Relief * RoadProfile.Details;
+	Blend.Contrast = Road * RoadProfile.Finish.x;
+	Blend.DarkStone = 0.0;
+	Blend.BladeCover = 0.0;
+	Blend.BareBlades = 0.0;
+	Blend.SoilCover = 0.0;
+	Blend.SandCover = 0.0;
+	Blend.HillCover = 0.0;
+	Blend.SnowCover = 0.0;
+	[unroll]
+	for (int Channel = 0; Channel < 4; ++Channel)
+	{
+		FACEOutdoorGroundProfile Profile = ACEOutdoorGroundProfiles[IDs[Channel]];
+		float Weight = Weights[Channel];
+		float Strength = Weight * Profile.Finish.y;
+		Blend.Relief += Strength;
+		Blend.Pattern += Strength * Profile.Pattern;
+		Blend.Details += Strength * Profile.Details;
+		Blend.Contrast += Weight * Profile.Finish.x;
+		if (IDs[Channel] == 0x01 || IDs[Channel] == 0x03 || IDs[Channel] == 0x09)
+		{
+			Blend.BladeCover += Weight * (IDs[Channel] == 0x03 ? 1.0 : .64);
+			// Matches BareGround in ACEOutdoorVegetation.cpp's blade placement.
+			Blend.BareBlades += Weight * (IDs[Channel] == 0x09 ? .14 : .77);
+		}
+		if (IDs[Channel] == 0x01 || IDs[Channel] == 0x03 || IDs[Channel] == 0x09 ||
+			IDs[Channel] == 0x08 || IDs[Channel] == 0x15)
+			Blend.SoilCover += Weight;
+		if (IDs[Channel] == 0x06 || IDs[Channel] == 0x19)
+			Blend.DarkStone += Weight;
+		if (IDs[Channel] == 0x0A || IDs[Channel] == 0x0B)
+			Blend.SandCover += Weight;
+		else if (IDs[Channel] == 0x0C)
+			Blend.SandCover += .5 * Weight;
+		if (IDs[Channel] == 0x00)
+			Blend.HillCover += Weight;
+		else if (IDs[Channel] == 0x0E)
+			Blend.HillCover += .6 * Weight;
+		if (IDs[Channel] == 0x0F)
+			Blend.SnowCover += Weight;
+	}
+	// A road's alpha ramp is wide and soft, and it removes coverage from every
+	// layer, so grass beside the visible ribbon read as partial cover and the
+	// meadow stopped a few metres short of the road on both sides. Count grass
+	// against the ground that isn't road, and fade it only at the ribbon itself.
+	float GrassWeight = 0.0;
+	[unroll]
+	for (int Layer = 0; Layer < 4; ++Layer)
+		if (IDs[Layer] == 0x01 || IDs[Layer] == 0x03 || IDs[Layer] == 0x09) GrassWeight += Weights[Layer];
+	Blend.BareBlades = GrassWeight > 0.0 ? Blend.BareBlades / GrassWeight : 1.0;
+	Blend.BladeCover *= (1.0 - smoothstep(.30, .55, Road)) / max(1.0 - Road, .05);
+	return Blend;
+}
+
+float4 ACEOutdoorGroundParallax(float2 P, float3 N, float3 V, FACEOutdoorGroundBlend Blend,
+	float Footprint, float Amount)
+{
+	float4 Detail = ACEOutdoorGroundDetail(P, Blend, Footprint);
+	float Facing = dot(N, V);
+	float Fade = smoothstep(.12, .31, Facing) * ACEOutdoorGroundVisibility(Footprint, 5.0, 24.0);
+	[branch] if (Fade <= 0.0) return Detail;
+
+	// Intersect the ray with the local height slope, limiting the displacement at steep rims.
+	float2 Ray = (V - N * Facing).xy * (Fade / max(.19, Facing));
+	float2 Shift = Ray * (Amount * Detail.x / max(.70, 1.0 - Amount * dot(Detail.yz, Ray)));
+	float Travel = length(Shift);
+	[branch] if (Travel <= .001) return Detail;
+	Shift *= min(1.0, 11.0 / Travel) * smoothstep(.001, .20, Travel);
+	return ACEOutdoorGroundDetail(P + Shift, Blend, Footprint);
+}
+
+// Cm-scale sand grains, soil crumbs, and partly buried grit. Fade each scale
+// as it approaches a pixel so a moving camera does not turn it into sparkle.
+float4 ACEOutdoorMeadowSoil(float2 P, float Footprint)
+{
+	float3 Clods = ACEOutdoorGroundNoiseAtScale(P + float2(119.0, 317.0), 4.9);
+	float3 Grains = ACEOutdoorGroundNoiseAtScale(P + float2(4.0, 28.0), 1.05);
+	float3 Grit = ACEOutdoorGroundCaps(P + float2(42.0, 93.0), 10.2, float2(.15, .36), 1.7);
+	Clods *= ACEOutdoorGroundVisibility(Footprint, 1.7, 7.5);
+	Grains *= ACEOutdoorGroundVisibility(Footprint, .36, 1.7);
+	Grit *= ACEOutdoorGroundVisibility(Footprint, 1.7, 7.5);
+	return float4(.70 * Clods + .17 * Grains + .58 * Grit, Grit.x);
+}
+
+// Broken dry soil at three physical scales. The same relief drives color and
+// the lighting gradient, so the fine texture has depth under changing light.
+float4 ACEOutdoorMeadowSubstrate(float2 P, float Footprint)
+{
+	float3 Crumbs = ACEOutdoorGroundNoiseAtScale(P + float2(311.0, 119.0), 3.9);
+	float3 Grit = ACEOutdoorGroundCaps(P + float2(148.0, 37.0), 5.4, float2(.18, .42), 1.48);
+	float FineFade = ACEOutdoorGroundVisibility(Footprint, .37, 1.5);
+	float3 Sand = 0.0;
+	[branch] if (FineFade > 0.0)
+	{
+		Sand = ACEOutdoorGroundNoiseAtScale(P + float2(71.0, 193.0), .88) * FineFade;
+	}
+	float CrumbWeight = ACEOutdoorGroundVisibility(Footprint, 1.4, 4.5);
+	float GritWeight = ACEOutdoorGroundVisibility(Footprint, 1.25, 4.4);
+	float3 Shape = Crumbs * (.52 * CrumbWeight) + Grit * (.58 * GritWeight) + Sand * .13;
+	return float4(Shape, Grit.x * GritWeight);
+}
+
+// Live meadow tuning (ace.Meadow.*): x hill tint, y meadow cover, z turf base
+// shade, w patch strength. The land material's custom node sets it per pixel.
+static float4 ACEMeadowTune = float4(.60, .90, .22, 1.0);
+// Grass-stroke texture samples at 3 m (x) and 9 m (y) tiles, set by the land material.
+static float2 ACEMeadowStrokes = float2(.35, .35);
+// The stock painted colour, set by every terrain node so the normal pass can see it too.
+static float3 ACEGroundPaint = float3(.3, .3, .3);
+
+// How much a grass-painted texel should read as a grass canopy. Near the
+// viewer the streamed blades supply the grass and the soil shows between
+// them; past the blades the ground itself takes on the meadow's colour so the
+// field reads as grass all the way to the horizon. Footprint is the pixel
+// size in cm, which grows with distance (about 1 cm at 8 m, 4 cm at 30 m).
+float ACEOutdoorMeadowCanopy(float3 Stock, FACEOutdoorGroundBlend Blend, float Footprint, float Amount)
+{
+	[branch] if (Blend.BladeCover <= 0.0 || Amount <= 0.0) return 0.0;
+	// Blades thin out on brown paint (BareGround in the C++ placement, same
+	// greenness ramp); the tint follows, so bare dirt reads as dirt at every range
+	// instead of turning green past the blades.
+	float GrassPaint = smoothstep(-.08, .15, (Stock.g - Stock.r) / (.03 + Stock.g + Stock.r));
+	// Blend.BladeCover counts most grass types as partial (.64); any grass paint
+	// should read fully as meadow once the blades no longer reach it.
+	return saturate(saturate(Blend.BladeCover * 1.7) * lerp(Blend.BareBlades, 1.0, GrassPaint) *
+		smoothstep(.8, 4.0, Footprint) * saturate(Amount));
+}
+
+// Lush (x) and dry (y) meadow patches in global AC metres. Must match
+// MeadowPatches in ACEOutdoorVegetation.cpp so ground and blades agree.
+float2 ACEOutdoorMeadowPatches(float2 AC)
+{
+	float Broad = .5 + .5 * (.55 * sin(AC.x * .041 + 1.7 * sin(AC.y * .029))
+		+ .45 * cos(AC.y * .037 - 1.3 * sin(AC.x * .023 + .8)));
+	float Local = .5 + .5 * (.6 * sin(AC.x * .19 + 1.4 * sin(AC.y * .23 + 2.1))
+		+ .4 * cos(AC.y * .17 - 1.1 * sin(AC.x * .13)));
+	float Lush = smoothstep(.38, .78, .75 * Broad + .25 * Local);
+	float Dry = smoothstep(.58, .88, .45 * (1.0 - Broad) + .55 * Local) * (1.0 - Lush);
+	return float2(Lush, Dry);
+}
+
+float3 ACEOutdoorApplyMeadowPatches(float3 Color, float2 Patches)
+{
+	Color = lerp(Color, Color * float3(.50, .68, .55), Patches.x);
+	return lerp(Color, float3(Color.r * 1.30 + .008, Color.g * 1.04, Color.b * .70), Patches.y);
+}
+
+float3 ACEOutdoorMeadowCanopyColor(float3 Stock, float2 P, float3 Normal, float3 View, float Footprint, float Canopy,
+	float Overhead = 0.0)
+{
+	[branch] if (Canopy <= 0.0) return Stock;
+	// Mean of the blade species colours (olive, young, blue-green) in the C++.
+	float2 AC = P * float2(-.01, .01);
+	float Growth = .52 + .23 * sin(AC.x * .73 + sin(AC.y * .54))
+		+ .19 * cos(AC.y * .58 - sin(AC.x * .32)) + .06 * sin((AC.x + AC.y) * 1.87);
+	float Patch = ACEOutdoorGroundNoiseAtScale(P + float2(913, 177), 2300.0).x;
+	// Matched to how the near blades read on screen (olive to blue-green), darker.
+	float3 Tint = lerp(float3(.106, .160, .066), float3(.072, .146, .068), saturate(.5 + 1.6 * Patch));
+	Tint = ACEOutdoorApplyMeadowPatches(Tint, saturate(ACEOutdoorMeadowPatches(AC) * ACEMeadowTune.w));
+	// Blades carry an ambient term in their material; lift the ground a little to match.
+	// Seen from above the gaps between clumps should read as turf, not the stock
+	// paint's dirt blotches, so the meadow cover rises toward full.
+	// The turf between clumps is lit from above there too: lift it toward the
+	// blades' olive so the gaps don't read as dark moss under bright tips.
+	float Cover = lerp(ACEMeadowTune.y, .92, Overhead);
+	float3 Turf = Tint * ACEMeadowTune.x * lerp(1.0, float3(1.55, 1.38, 1.12), Overhead);
+	float3 Meadow = lerp(Stock, Turf, Cover) * (.76 + .28 * Growth);
+	// Wind-combed streaks at two scales, each faded before it reaches a pixel.
+	// Grass tufts in the ground itself: lit clump tops and dark gaps at three
+	// scales, each fading out before it shrinks below a pixel, so grass terrain
+	// reads as grass out to the horizon rather than as flat colour.
+	float Tuft = ACEOutdoorGroundNoiseAtScale(P + float2(37, 411), 45.0).x;
+	float Clump = ACEOutdoorGroundNoiseAtScale(P + float2(271, 59), 160.0).x;
+	float Sward = ACEOutdoorGroundNoiseAtScale(P + float2(511, 733), 900.0).x;
+	float Streaks = .42 * Tuft * ACEOutdoorGroundVisibility(Footprint, 4.0, 14.0)
+		+ .34 * Clump * ACEOutdoorGroundVisibility(Footprint, 12.0, 45.0)
+		+ .20 * Sward;
+	// Blade strokes: bright tips over dark gaps, so slopes show grass, not paint.
+	Streaks += 1.15 * (ACEMeadowStrokes.x - .35) * ACEOutdoorGroundVisibility(Footprint, 8.0, 24.0)
+		+ .80 * (ACEMeadowStrokes.y - .35) * ACEOutdoorGroundVisibility(Footprint, 22.0, 70.0);
+	Streaks = clamp(Streaks, -.50, .45);
+	// Under the blades the ground is the shaded base of the turf, darker than the
+	// blade tips. Clumps reach about 200 m, where a flat-ground pixel covers some
+	// 15 m (footprint grows with distance squared at grazing angles), so the shade
+	// holds until then; easing out at 40 cm left the ground past 35 m lighter than
+	// the grass on it.
+	float UnderBlades = smoothstep(.8, 3.0, Footprint) * (1.0 - smoothstep(600.0, 2400.0, Footprint));
+	Meadow *= (1.0 + Streaks) * (1.0 - ACEMeadowTune.z * UnderBlades);
+	// Grass seen edge-on on hill crests looks soft and lighter.
+	[branch] if (dot(View, View) > .5)
+	{
+		float NoV = saturate(dot(normalize(Normal), normalize(View)));
+		Meadow += Tint * (.12 * pow(1.0 - NoV, 3.0));
+	}
+	return lerp(Stock, Meadow, Canopy);
+}
+
+// How steeply the camera looks down: 0 level, 1 straight down. Kept out of the
+// functions below, whose View parameter would hide the view uniform buffer.
+// Wind ripples on sand: crests about 16 cm apart close up and 1 m ripples further
+// out, both bending with a slow wind field. A gentle windward rise and a short
+// steep lee face. Returns height in cm and its XY gradient.
+float3 ACEOutdoorSandRipples(float2 P, float Footprint)
+{
+	// One wind axis for the world: a direction that varies, times a position of
+	// about 10^6 cm, turns into wild phase swirls. Bending comes from warps instead.
+	const float2 Wind = float2(.76, .65);
+	float3 Bend = ACEOutdoorGroundNoiseAtScale(P + float2(19, 503), 170.0)
+		+ 3.0 * ACEOutdoorGroundNoiseAtScale(P + float2(311, 77), 900.0);
+	float3 Result = 0.0;
+	[unroll]
+	for (int Scale = 0; Scale < 2; ++Scale)
+	{
+		float Wave = Scale == 0 ? 40.0 : 180.0;
+		float Depth = Scale == 0 ? 2.4 : 9.0;
+		float Warp = Scale == 0 ? .45 : .30;
+		float Fade = Scale == 0 ? ACEOutdoorGroundVisibility(Footprint, 1.6, 4.8)
+			: ACEOutdoorGroundVisibility(Footprint, 8.0, 28.0);
+		[branch] if (Fade <= 0.0) continue;
+		float F = frac(dot(P, Wind) / Wave + Bend.x * Warp);
+		float H, Slope;
+		if (F < .72)
+		{
+			float T = F / .72;
+			H = T * T * (3.0 - 2.0 * T);
+			Slope = 6.0 * T * (1.0 - T) / .72;
+		}
+		else
+		{
+			float T = (F - .72) / .28;
+			H = 1.0 - T * T * (3.0 - 2.0 * T);
+			Slope = -6.0 * T * (1.0 - T) / .28;
+		}
+		float2 PhaseGradient = Wind / Wave + Bend.yz * Warp;
+		Result += Fade * Depth * float3(H - .5, Slope * PhaseGradient);
+	}
+	return Result;
+}
+
+// How much of a pixel is bare steep face. The stock texture is projected straight
+// down, so on steep ground it smears into long streaks; layered rock projected
+// sideways takes over there. Grass ground keeps its look on any slope.
+// Sand by type, or by paint: much of the desert is painted sand over rock or
+// desolate-land types. Light, warm, not green, and not under grass.
+// Snow: soft wind drifts a few metres across and smaller scallops on them (a finer
+// crust layer showed the value-noise cells as square facets). Returns (height,
+// gradient), unitless height and gradient per cm.
+float3 ACEOutdoorSnowDrifts(float2 P, float Footprint)
+{
+	float3 Drift = .9 * ACEOutdoorGroundNoiseAtScale(P + float2(211, 57), 260.0) * ACEOutdoorGroundVisibility(Footprint, 9.0, 28.0);
+	Drift += .45 * ACEOutdoorGroundNoiseAtScale(P + float2(37, 419), 70.0) * ACEOutdoorGroundVisibility(Footprint, 3.0, 10.0);
+	return Drift;
+}
+
+float ACEOutdoorSandMask(FACEOutdoorGroundBlend Blend)
+{
+	float3 Paint = ACEGroundPaint;
+	float Luma = dot(Paint, float3(.3, .59, .11));
+	float Painted = smoothstep(.16, .28, Luma) * smoothstep(.18, .38, (Paint.r - Paint.b) / (Paint.r + .02))
+		* smoothstep(-.01, .04, Paint.r - Paint.g) * saturate(1.0 - 1.4 * Blend.BladeCover);
+	return max(saturate(Blend.SandCover), Painted);
+}
+
+float ACEOutdoorCliffMask(float3 N, FACEOutdoorGroundBlend Blend)
+{
+	// Snow slopes stay snow: rock courses drew a dark grid on them.
+	return smoothstep(.78, .56, N.z) * saturate(1.0 - 1.4 * Blend.BladeCover) * saturate(1.0 - Blend.SnowCover);
+}
+
+// Sideways-projected rock layers at three sizes: 14 m strata that read from
+// across a valley, 3.8 m beds and 70 cm courses close up. Each course leans back
+// from its lip and drops into a shadowed seam; vertical joints break the beds.
+// Every size fades out once a pixel covers more than about a third of it.
+// Returns a brightness change and a world gradient for the normal.
+float4 ACEOutdoorCliffRock(float3 P, float3 N, float Footprint)
+{
+	// Along the face by the nearer world axis (a turning axis times a world-sized
+	// position would scramble the joints).
+	bool FacesX = abs(N.x) > abs(N.y);
+	float2 Along = FacesX ? float2(0, 1) : float2(1, 0);
+	float U = FacesX ? P.y : P.x;
+	float4 Result = 0.0;
+	[unroll]
+	for (int Scale = 0; Scale < 3; ++Scale)
+	{
+		float Bed = Scale == 0 ? 1400.0 : Scale == 1 ? 380.0 : 70.0;
+		float Fade = ACEOutdoorGroundVisibility(Footprint, Bed * .12, Bed * .33);
+		[branch] if (Fade <= 0.0) continue;
+		float3 Warp = ACEOutdoorGroundNoiseAtScale(float2(U, P.z * .35) + 91.0 * Scale, Bed * 4.0);
+		float S = P.z / Bed + Warp.x * 1.6;
+		float Course = floor(S), F = frac(S);
+		float Tone = ACEOutdoorGroundHash(float2(Course, 17.0 + Scale)) - .5;
+		float Seam = smoothstep(.0, .08, F) * smoothstep(1.0, .90, F);
+		float3 Joint = ACEOutdoorGroundNoiseAtScale(float2(U * 2.2, P.z * .25) + 37.0 * Scale + Course * 13.0, Bed);
+		float Crack = Scale == 0 ? 0.0 : smoothstep(.06, .0, abs(Joint.x)) * .8;
+		float Lean = Scale == 0 ? .25 : Scale == 1 ? .35 : .45;
+		Result.x += Fade * ((Scale == 0 ? .30 : Scale == 1 ? .22 : .14) * Tone - .30 * (1.0 - Seam) - .30 * Crack);
+		// Height outward from the face grows down each course: the face tilts upward.
+		float3 Gradient = float3(0, 0, -Lean) + float3(Along * (Joint.y * Crack * 2.0), 0.0);
+		Result.yzw += Fade * Gradient * Seam;
+	}
+	return Result;
+}
+
+float ACEOutdoorViewDown()
+{
+	return saturate(-View.ViewForward.z);
+}
+
+float3 ACEOutdoorGroundColor(float3 Stock, float3 Position, float3 Normal, float3 View, float4 Weights,
+	float4 Types, float Amount, float SoilAmount, float SubstrateAmount)
+{
+	float Footprint = max(length(ddx(Position)), length(ddy(Position)));
+	[branch] if (Amount <= 0.0) return Stock;
+	FACEOutdoorGroundBlend Blend = ACEOutdoorGroundBlend(Weights, Types);
+	float Canopy = ACEOutdoorMeadowCanopy(Stock, Blend, Footprint, Amount);
+	// Looking steeply down (an orbit camera pulled up), the ground between the
+	// clumps fills most of the screen and should read as turf. This goes by the
+	// camera's pitch, the same for every pixel, so it can't draw a ring; the chase
+	// camera (about 12 degrees down) keeps the soil look.
+	float Overhead = smoothstep(.45, .80, ACEOutdoorViewDown());
+	[branch] if (Overhead > 0.0 && Blend.BladeCover > 0.0)
+		Canopy = max(Canopy, Overhead * saturate(Blend.BladeCover * 1.7) * saturate(Amount));
+	float3 FaceNormal = normalize(Normal);
+	float Cliff = ACEOutdoorCliffMask(FaceNormal, Blend) * saturate(Amount);
+	// Steep faces: flatten the smeared stock streaks, then lay rock courses over them.
+	[branch] if (Cliff > 0.0)
+	{
+		float4 Rock = ACEOutdoorCliffRock(Position, FaceNormal, Footprint);
+		float Luma = max(dot(Stock, float3(.3, .59, .11)), 1e-4);
+		// Keep the paint's hue but mostly drop its smeared light/dark detail.
+		float3 Flat = Stock * (.11 * pow(Luma / .11, .25) / Luma);
+		Stock = lerp(Stock, Flat * max(.25, 1.0 + 1.7 * Rock.x), Cliff);
+	}
+
+	[branch] if (Footprint >= 105.0 || Blend.Relief <= 0.0)
+		return ACEOutdoorMeadowCanopyColor(Stock, Position.xy, Normal, View, Footprint, Canopy, Overhead);
+	float4 Detail = ACEOutdoorGroundParallax(Position.xy, normalize(Normal), View, Blend, Footprint, saturate(Amount));
+	float Variation = Detail.x * Blend.Contrast / max(1.0, Blend.Relief);
+	float Occlusion = saturate(Detail.w / max(1.0, .62 * Blend.Relief));
+	float Shade = clamp(1.36 * Variation - .19 * Occlusion, -.43, .39);
+	// Shift part of the painted green into nearby blades. Gold/brown patches
+	// keep their stock colors and serve as the exposed soil between clumps.
+	if (Blend.BladeCover > 0.0 && Footprint < 4.1)
+	{
+		float2 AC = Position.xy * float2(-.01, .01);
+		float Growth = .52 + .23 * sin(AC.x * .73 + sin(AC.y * .54))
+			+ .19 * cos(AC.y * .58 - sin(AC.x * .32)) + .06 * sin((AC.x + AC.y) * 1.87);
+		float Green = smoothstep(-.06, .23, (Stock.g - Stock.r) / max(.015, Stock.g));
+		float Roots = Blend.BladeCover * smoothstep(.48, .78, Growth) * Green *
+			ACEOutdoorGroundVisibility(Footprint, 1.4, 4.1) * saturate(Amount);
+		Stock *= 1.0 - Roots * float3(.035, .18, .06);
+	}
+	float SoilMask = saturate(SoilAmount * Amount * Blend.SoilCover);
+	// Soil shows where the paint itself is gold or brown. Strongly green paint keeps
+	// most of its colour: where the near blades are sparse (clearings, edges, thin
+	// spots) browning it drew a dirt ring that followed the camera.
+	[branch] if (SoilMask > 0.0)
+	{
+		float GrassPaint = smoothstep(-.08, .15, (Stock.g - Stock.r) / (.03 + Stock.g + Stock.r));
+		SoilMask *= 1.0 - .8 * GrassPaint;
+	}
+	const float CloseMask = saturate(SubstrateAmount) * SoilMask *
+		ACEOutdoorGroundVisibility(Footprint, 3.0, 8.5);
+	[branch] if (SoilMask > 0.0 && Footprint < 11.0 && CloseMask < .999)
+	{
+		const float4 Soil = ACEOutdoorMeadowSoil(Position.xy, Footprint);
+		const float Mask = SoilMask * ACEOutdoorGroundVisibility(Footprint, 4.0, 11.0);
+		const float Luma = dot(Stock, float3(.22, .72, .06));
+		const float3 Earth = lerp(Stock, (.028 + .47 * Luma) * float3(1.06, .78, .52), .71);
+		const float3 Mineral = float3(.19, .151, .111) * (1.0 + 1.05 * Soil.x);
+		float3 Close = Earth * clamp(1.14 + 3.48 * Soil.x, .40, 1.75);
+		Close = lerp(Close, Mineral, saturate(Soil.w * 1.12));
+		Stock = lerp(Stock, Close, Mask);
+	}
+	[branch] if (CloseMask > 0.0)
+	{
+		const float4 Soil = ACEOutdoorMeadowSubstrate(Position.xy, Footprint);
+		// Compress the high contrast of individual baked texels. Keep a small
+		// amount of luminance and hue from the DAT to connect to the distance.
+		const float StockTone = dot(Stock, float3(.24, .68, .08));
+		float3 Earth = float3(.101, .064, .036) * (.84 + .30 * smoothstep(.025, .19, StockTone));
+		Earth += .13 * min(Stock, float3(.16, .15, .095));
+		const float CrumbShade = clamp(1.02 + 2.85 * Soil.x, .40, 1.74);
+		const float3 Quartz = float3(.213, .171, .123) * (1.0 + .82 * Soil.x);
+		const float3 Surface = lerp(Earth * CrumbShade, Quartz, smoothstep(.13, .66, Soil.w) * .74);
+		Stock = lerp(Stock, Surface, CloseMask);
+	}
+
+	// Sand: wind ripples, the troughs a shade darker than the crests.
+	float Sand = ACEOutdoorSandMask(Blend) * (1.0 - Cliff);
+	// Hills: the stock straw paint is smeared blotches up close. Even them out and
+	// lay dry stony soil over it: clods, grit and pale pebbles, in the paint's hue.
+	float Hill = saturate(Blend.HillCover * Amount) * (1.0 - Cliff) * (1.0 - Sand);
+	[branch] if (Hill > 0.0 && Footprint < 20.0)
+	{
+		float Near = Hill * ACEOutdoorGroundVisibility(Footprint, 6.0, 20.0);
+		float Luma = max(dot(Stock, float3(.3, .59, .11)), 1e-4);
+		// Even the blotches, and settle the chalky paint toward a warmer dry earth.
+		float3 Earth = Stock * (.24 * pow(Luma / .24, .45) / Luma) * float3(1.0, .93, .82);
+		Stock = lerp(Stock, Earth, .75 * Near);
+		[branch] if (Footprint < 7.5)
+		{
+			float4 Soil = ACEOutdoorMeadowSoil(Position.xy, Footprint);
+			float Tone = dot(Stock, float3(.3, .59, .11));
+			float3 Pebble = Tone * float3(1.12, 1.08, 1.0);
+			float3 Close = Stock * clamp(1.0 + 1.3 * Soil.x, .55, 1.35);
+			Close = lerp(Close, Pebble * (1.0 + .6 * Soil.x), saturate(Soil.w * 1.2) * .5);
+			Stock = lerp(Stock, Close, Hill);
+		}
+	}
+	// Snow: even out the smeared paint, cool the hollows, and scatter rare glints.
+	float Snow = saturate(Blend.SnowCover * Amount) * (1.0 - Cliff);
+	[branch] if (Snow > 0.0 && Footprint < 28.0)
+	{
+		float3 Drift = ACEOutdoorSnowDrifts(Position.xy, Footprint);
+		float Luma = max(dot(Stock, float3(.3, .59, .11)), 1e-4);
+		float3 Even = Stock * (Luma * .55 + .45 * .62) / Luma;
+		Stock = lerp(Stock, Even, .6 * Snow);
+		float Hollow = saturate(-1.6 * Drift.x);
+		Stock *= lerp(1.0, float3(.86, .93, 1.04), Hollow * Snow);
+		float2 Cell = floor(Position.xy / .9);
+		float Glint = step(.995, ACEOutdoorGroundHash(Cell + floor(View.xy * 9.0) * 17.0));
+		Stock += Glint * Snow * .45 * ACEOutdoorGroundVisibility(Footprint, .6, 2.0);
+	}
+	[branch] if (Sand > 0.0 && Footprint < 28.0)
+	{
+		float3 Ripple = ACEOutdoorSandRipples(Position.xy, Footprint);
+		// Tone down the stock texture's orange blotches, then shade the ripples.
+		float Luma = max(dot(Stock, float3(.3, .59, .11)), 1e-4);
+		float3 Even = Stock * (.35 * pow(Luma / .35, .45) / Luma);
+		Stock = lerp(Stock, Even, .75 * saturate(Sand * Amount));
+		// Crests catch light, troughs gather darker grains; fine grain up close.
+		float Grain = ACEOutdoorGroundNoiseAtScale(Position.xy + float2(7, 3), .7).x * ACEOutdoorGroundVisibility(Footprint, .5, 1.6)
+			+ .6 * ACEOutdoorGroundNoiseAtScale(Position.xy + float2(41, 9), 2.3).x * ACEOutdoorGroundVisibility(Footprint, 1.5, 4.5);
+		Stock *= 1.0 + saturate(Sand * Amount) * (.035 * Ripple.x + .22 * Grain);
+	}
+	// Lift the near-black crust slightly so relief still reads in shadow.
+	float Peak = max(Stock.r, max(Stock.g, Stock.b));
+	float3 CrustTint = (Stock + .0015) / (Peak + .0015);
+	float Shadow = 1.0 - smoothstep(.004, .020, Peak);
+	float Crust = Blend.DarkStone * Shadow * ACEOutdoorGroundVisibility(Footprint, 28.0, 105.0)
+		* (.004 + .019 * saturate(.43 + 2.0 * Variation - .30 * Occlusion));
+	Stock = Stock * (1.0 + Shade * saturate(Amount) * (1.0 - .6 * Canopy)) + CrustTint * (Crust * saturate(Amount));
+	return ACEOutdoorMeadowCanopyColor(Stock, Position.xy, Normal, View, Footprint, Canopy, Overhead);
+}
+
+float3 ACEOutdoorGroundNormal(float3 Position, float3 Normal, float3 View, float4 Weights, float4 Types,
+	float Amount, float SoilAmount, float SubstrateAmount)
+{
+	float Footprint = max(length(ddx(Position)), length(ddy(Position)));
+	[branch] if (Amount <= 0.0 || Footprint >= 105.0) return Normal;
+	FACEOutdoorGroundBlend Blend = ACEOutdoorGroundBlend(Weights, Types);
+	[branch] if (Blend.Relief <= 0.0) return Normal;
+	float3 N = normalize(Normal);
+	float4 Detail = ACEOutdoorGroundParallax(Position.xy, N, View, Blend, Footprint, saturate(Amount));
+	float3 Gradient = float3(Detail.yz, 0.0);
+	[branch] if (SoilAmount > 0.0 && Blend.SoilCover > 0.0 && Footprint < 7.5)
+	{
+		float Close = saturate(SubstrateAmount) * ACEOutdoorGroundVisibility(Footprint, 3.0, 6.5);
+		float2 Relief = 0.0;
+		[branch] if (Close < .999)
+			Relief += ACEOutdoorMeadowSoil(Position.xy, Footprint).yz * (1.85 * (1.0 - Close));
+		[branch] if (Close > 0.0)
+			Relief += ACEOutdoorMeadowSubstrate(Position.xy, Footprint).yz * (2.1 * Close);
+		Gradient.xy += Relief * saturate(SoilAmount * Blend.SoilCover);
+	}
+	float Cliff = ACEOutdoorCliffMask(N, Blend);
+	float Sand = ACEOutdoorSandMask(Blend) * (1.0 - Cliff);
+	[branch] if (Sand > 0.0 && Footprint < 28.0)
+		Gradient.xy += ACEOutdoorSandRipples(Position.xy, Footprint).yz * Sand;
+	float Snow = saturate(Blend.SnowCover) * (1.0 - Cliff);
+	[branch] if (Snow > 0.0 && Footprint < 28.0)
+		Gradient.xy += ACEOutdoorSnowDrifts(Position.xy, Footprint).yz * (80.0 * Snow);
+	float Hill = saturate(Blend.HillCover) * (1.0 - Cliff) * (1.0 - Sand);
+	[branch] if (Hill > 0.0 && Footprint < 7.5)
+		Gradient.xy += ACEOutdoorMeadowSoil(Position.xy, Footprint).yz * (1.6 * Hill);
+	[branch] if (Cliff > 0.0)
+		Gradient += ACEOutdoorCliffRock(Position, N, Footprint).yzw * Cliff;
+	Gradient -= N * dot(Gradient, N);
+	return normalize(N - Gradient * saturate(Amount) / max(1.0, length(Gradient) / .95));
+}
+
+float3 ACEOutdoorGroundColor(float3 Stock, float3 Position, float3 Normal, float4 Weights, float4 Types, float Amount)
+{
+	return ACEOutdoorGroundColor(Stock, Position, Normal, float3(0, 0, 0), Weights, Types, Amount, 1.0, 1.0);
+}
+
+float3 ACEOutdoorGroundNormal(float3 Position, float3 Normal, float4 Weights, float4 Types, float Amount)
+{
+	return ACEOutdoorGroundNormal(Position, Normal, float3(0, 0, 0), Weights, Types, Amount, 1.0, 1.0);
+}
+
+float2 ACEOutdoorGroundSurface(float2 StockSurface, float4 Weights, float4 Types, float Amount)
+{
+	[branch] if (Amount <= 0.0) return StockSurface;
+	int4 IDs = clamp(int4(Types + .5), 0, 31);
+	float Road = saturate(1.0 - dot(Weights, float4(1, 1, 1, 1)));
+	float2 Change = Road * (ACEOutdoorGroundProfiles[32].Finish.zw - StockSurface);
+	[unroll]
+	for (int Channel = 0; Channel < 4; ++Channel)
+	{
+		float4 Finish = ACEOutdoorGroundProfiles[IDs[Channel]].Finish;
+		if (Finish.x > 0.0) Change += Weights[Channel] * (Finish.zw - StockSurface);
+	}
+	return saturate(StockSurface + Change * saturate(Amount));
+}
+
+#endif

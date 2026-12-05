@@ -46,6 +46,14 @@ struct FImage
 	EPixelFormat Format = PF_B8G8R8A8;
 	TArray<TArray<uint8>> Mips;
 };
+struct FGrass
+{
+	FImage Atlas;
+	TArray<FVector> Vertices;
+	TArray<FVector2D> UVs;
+	TArray<int32> Indices;
+};
+bool ReadGrass(const FString& Directory, FGrass& Out);
 // Wettest key and preceding cloud bank in each rain schedule referenced by SkyDesc.
 struct FRainDay
 {

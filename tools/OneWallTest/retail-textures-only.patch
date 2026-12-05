@@ -1,0 +1,72 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 11d86de..af7d44b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -84,6 +84,10 @@ set(SOURCES
+ )
+ 
+ add_library(TextureToolkit SHARED ${SOURCES})
++option(TT_DX9_TEXTURES_ONLY "Service DX9 textures without drawing an overlay" OFF)
++if(TT_DX9_TEXTURES_ONLY)
++    target_compile_definitions(TextureToolkit PRIVATE TT_DX9_TEXTURES_ONLY)
++endif()
+ 
+ # The architecture is in the file name: a 32-bit game needs the x86 build, and the two are
+ # indistinguishable once they are sitting in a plugins folder together.
+diff --git a/src/D3D9Hook.cpp b/src/D3D9Hook.cpp
+index 4b13a5d..3ae0424 100644
+--- a/src/D3D9Hook.cpp
++++ b/src/D3D9Hook.cpp
+@@ -567,6 +567,9 @@ namespace TextureToolkit
+ 
+     void D3D9Hook::render_imgui(IDirect3DDevice9 *device)
+     {
++#ifdef TT_DX9_TEXTURES_ONLY
++        TextureManager::get().on_frame();
++#else
+         if (!m_imgui_initialized)
+         {
+             init_imgui(device);
+@@ -667,6 +670,7 @@ namespace TextureToolkit
+             }
+             device->EndScene();
+         }
++#endif
+     }
+ 
+     HRESULT WINAPI D3D9Hook::Hooked_CreateDevice(IDirect3D9 *d3d9, UINT Adapter, D3DDEVTYPE DeviceType, HWND hFocusWindow, DWORD BehaviorFlags, D3DPRESENT_PARAMETERS *pPresentationParameters, IDirect3DDevice9 **ppReturnDeviceInterface)
+diff --git a/src/Main.cpp b/src/Main.cpp
+index 24d2404..80ae4f6 100644
+--- a/src/Main.cpp
++++ b/src/Main.cpp
+@@ -123,11 +123,16 @@ namespace TextureToolkit
+         TextureManager::get().init();
+         HookManager::get().init();
+ 
++#ifdef TT_DX9_TEXTURES_ONLY
++        D3D9Hook::get().init();
++        Logger::get().info("[Main] DX9 textures only. Decal owns the HUD.");
++#else
+         DInput8Hook::get().init();
+         D3D9Hook::get().init();
+         D3D11Hook::get().init();
+ 
+         Logger::get().info("[Main] Initialization complete. Press " + hotkey_name(ConfigManager::get().get_config().hotkey) + " to open the Texture Toolkit panel.");
++#endif
+ 
+         start_startup_watchdog();
+     }
+@@ -138,9 +143,13 @@ namespace TextureToolkit
+         // Detours first, so nothing can call into a subsystem while it is being torn down: the
+         // texture manager used to go before them, with its hooks still live and able to reach it.
+         HookManager::get().shutdown();
++#ifndef TT_DX9_TEXTURES_ONLY
+         D3D11Hook::get().shutdown();
++#endif
+         D3D9Hook::get().shutdown();
++#ifndef TT_DX9_TEXTURES_ONLY
+         DInput8Hook::get().shutdown();
++#endif
+         TextureManager::get().shutdown();
+     }
+ }

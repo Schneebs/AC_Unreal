@@ -1,4 +1,5 @@
 #include "ACEPlayerController.h"
+#include "ACEVisualStyle.h"
 #include "ACEOrbitCameraBoom.h"
 #include "Mobile/ACEMobileWidget.h"
 #include "Mobile/ACEMobileSettings.h"
@@ -27,6 +28,8 @@
 #include "ACEOpcodes.h"
 #include "ACESession.h"
 #include "ACEDatSubsystem.h"
+#include "ACEOutdoorStudy.h"
+#include "ACEOutdoorVegetation.h"
 #include "ACEScriptComponent.h"
 #include "Dat/ACEEnvCellMeshBuilder.h"
 #include "Dat/ACECellTransit.h"
@@ -752,6 +755,10 @@ void AACEPlayerController::SetupInputComponent()
 	// keys even when an older Saved/Input.ini still contains those defaults.
 	if (PlayerInput) PlayerInput->DebugExecBindings.Reset();
 	GetMutableDefault<UInputSettings>()->ConsoleKeys.Reset();
+#if !UE_BUILD_SHIPPING
+	// Developer console on Pause/Break (no game binding); ` stays combat mode.
+	GetMutableDefault<UInputSettings>()->ConsoleKeys.Add(EKeys::Pause);
+#endif
 	// WASD is polled in PlayerTick so no DefaultInput.ini mappings are required.
 }
 
@@ -820,6 +827,60 @@ bool AACEPlayerController::InputKey(const FInputKeyEventArgs& Params)
  const bool GamepadHandled=Params.Key.IsGamepadKey()?Super::InputKey(Params):false;
  const auto Mods=FSlateApplication::Get().GetModifierKeys();
  const FInputChord Chord(Params.Key,Mods.IsShiftDown(),Mods.IsControlDown(),Mods.IsAltDown(),Mods.IsCommandDown());
+ static const bool bFacilityTorches = FParse::Param(FCommandLine::Get(), TEXT("ACEFacilityTorches"));
+ static const bool bShoulderPreview = FParse::Param(FCommandLine::Get(), TEXT("ACEFacilityShoulder"));
+ static const bool bFacilityLamp = FParse::Param(FCommandLine::Get(), TEXT("ACEFacilityLightStudy"));
+ const bool ShoulderKey = bShoulderPreview && (Params.Key == EKeys::F7 || Params.Key == EKeys::F5 || Params.Key == EKeys::F4 || Params.Key == EKeys::F3);
+ const bool Slide = bFacilityLamp && !bFacilityTorches && !ShoulderKey && (Params.Key == EKeys::F7 || Params.Key == EKeys::F8);
+ const bool HubKey = !bFacilityLamp && !bFacilityTorches && (Params.Key == EKeys::F6 || Params.Key == EKeys::F9)
+  && Client && Client->GetSessionState()==EACESessionState::InWorld && AACEEnvCellActor::IsFacilityHub(GetEffectiveCellId());
+ const bool RoomKey = HubKey || ((bFacilityTorches || bFacilityLamp) && (Params.Key == EKeys::F6 || Params.Key == EKeys::F9)) ||
+  (bFacilityTorches && Params.Key == EKeys::F8);
+ if (Mods.IsShiftDown() && !Mods.IsControlDown() && !Mods.IsAltDown() &&
+     (Params.Event == IE_Pressed || Params.Event == IE_Repeat) &&
+     (ShoulderKey || RoomKey || Slide) && Client && Client->GetSessionState() == EACESessionState::InWorld &&
+     !ACEInputBindings::IsEditing() && !(DatGameplayBinder && DatGameplayBinder->IsChatEntryFocused()) &&
+     !(GameHUDWidget && GameHUDWidget->IsChatEntryFocused()))
+ {
+  if (Params.Event == IE_Pressed || (Slide && Params.Event == IE_Repeat))
+  {
+   FString Status = TEXT("Facility light: stand in the Facility Hub arrival room beside the table.");
+   if (ShoulderKey)
+   {
+    auto* Appearance = GetPawn() ? GetPawn()->FindComponentByClass<UACECharacterAppearanceComponent>() : nullptr;
+    Status = !Appearance ? TEXT("Armor preview: wait for your character to appear.") :
+     Params.Key == EKeys::F3 ? Appearance->ToggleFacilityMaskSet() :
+     Params.Key == EKeys::F4 ? Appearance->ToggleFacilityMaskTexture() :
+     Params.Key == EKeys::F5 ? Appearance->ToggleFacilityShoulderDetail() : Appearance->ToggleFacilityShoulder();
+   }
+   else if (HubKey)
+   {
+    const bool bEnable = Params.Key == EKeys::F6 && !ACERuntimeOptions::EnhancedFacilityHub();
+    ACERuntimeOptions::Set(TEXT("EnhancedFacilityHub"), bEnable ? 1.f : 0.f);
+    ACERuntimeOptions::Apply();
+    Status = bEnable ? TEXT("Enhanced Facility Hub ON") : TEXT("Enhanced Facility Hub OFF");
+   }
+   else if (uint32(GetEffectiveCellId()) == AACEEnvCellActor::FacilityLightCell)
+   {
+    for (TActorIterator<AACEEnvCellActor> Room(GetWorld()); Room; ++Room)
+    {
+     if (uint32(Room->EnvCellId) != AACEEnvCellActor::FacilityLightCell) continue;
+     FVector Position;
+     FRotator Rotation;
+     GetPlayerViewPoint(Position, Rotation);
+     const auto Action = Params.Key == EKeys::F6 ? (bFacilityTorches ? EACEFacilityLightAction::TorchDetail : EACEFacilityLightAction::ToggleDetail) :
+      Params.Key == EKeys::F7 ? EACEFacilityLightAction::MoveLeft :
+      Params.Key == EKeys::F8 ? (bFacilityTorches ? EACEFacilityLightAction::ToggleTorchSpill : EACEFacilityLightAction::MoveRight) : EACEFacilityLightAction::End;
+     Status = Room->AdjustFacilityLight(Action, Position, FRotationMatrix(Rotation).GetUnitAxis(EAxis::Y));
+     break;
+    }
+   }
+   if (GEngine) GEngine->AddOnScreenDebugMessage(uint64(AACEEnvCellActor::FacilityLightCell), 5.f, FColor::Cyan, Status);
+   if (!Slide) Client->ReceiveChatMessage(Status, TEXT(""), ACEChatMessageType::Broadcast);
+   UE_LOG(LogTemp, Display, TEXT("%s"), *Status);
+  }
+  return true;
+ }
  // Not every input source goes through Slate (e.g. viewport/simulated events).
  // Claim deck chords before Super records them for the native hotbar poll.
  // Releases always reach Super so switching override cannot leave keys held.
@@ -934,6 +995,31 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
 			&& ACEInputBindings::Down(this,ACEInputBindings::Action(TEXT("QuickShowUI"))));
 	if (IsLocalController())
 	{
+#if WITH_EDITOR
+		const bool bWaterSteps = ACEOutdoorStudy::IsWaterStudy();
+#else
+		constexpr bool bWaterSteps = false;
+#endif
+		static const bool bGrassSteps = (WITH_EDITOR && ACEOutdoorStudy::IsGroundStudy()) ||
+			!ACERuntimeOptions::ActiveLegionsGrassDirectory().IsEmpty();
+		auto* GrassSteps = bGrassSteps && GetWorld() ? GetWorld()->GetSubsystem<UACEMeadowFootprints>() : nullptr;
+		if (bWaterSteps || (GrassSteps && GrassSteps->GetMaterial(nullptr)))
+		{
+			const bool bCanSample = !IsWorldTransitionActive() && Client &&
+				Client->GetSessionState() == EACESessionState::InWorld && GetPawn() && GetGameInstance();
+			const auto* Capsule = bCanSample ? GetPawn()->FindComponentByClass<UCapsuleComponent>() : nullptr;
+			auto* Dat = Capsule ? GetGameInstance()->GetSubsystem<UACEDatSubsystem>() : nullptr;
+			if (Dat)
+			{
+				const FVector Feet = GetPawn()->GetActorLocation() -
+					FVector(0., 0., Capsule->GetScaledCapsuleHalfHeight());
+#if WITH_EDITOR
+				if (bWaterSteps) Dat->SampleFauxWaterFootsteps(Feet, !bJumpAirborne, GetPawn());
+#endif
+				if (GrassSteps) GrassSteps->Sample(Feet, !bJumpAirborne, GetPawn(), *Dat);
+			}
+			else if (GrassSteps) GrassSteps->Reset();
+		}
 		int32 Width=0,Height=0; GetViewportSize(Width,Height);
 		const auto* Viewport=GetWorld()?GetWorld()->GetGameViewport():nullptr;
 		const auto Window=Viewport?Viewport->GetWindow():TSharedPtr<SWindow>();

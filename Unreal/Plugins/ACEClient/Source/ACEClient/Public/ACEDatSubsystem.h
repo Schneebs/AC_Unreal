@@ -19,6 +19,7 @@
 class UProceduralMeshComponent;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
+enum class EACEHubFinish : uint8;
 class UMaterialInstanceConstant;
 class UStaticMesh;
 class UStaticMeshComponent;
@@ -50,6 +51,8 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UACEUIResourceResolver> SharedUiResources;
 	TSharedPtr<FStreamableHandle> RuntimeMaterialPreload;
 	bool bRuntimeMaterialPreloadStarted = false;
+	/** Editor: runtime material parents built up front. Held so GC can't free one and force a lazy rebuild (global render-state recreate). */
+	UPROPERTY(Transient) TArray<TObjectPtr<UMaterialInterface>> EditorRuntimeMaterials;
 	TSharedPtr<ISceneViewExtension, ESPMode::ThreadSafe> RetailParticleView;
 	TSharedPtr<ISceneViewExtension, ESPMode::ThreadSafe> DisplayView;
 public:
@@ -164,6 +167,8 @@ public:
 	 * Requires FindSetupMesh Ready. Used by HISM scenery / EnvCell statics.
 	 */
 	UStaticMesh* GetOrCreateSetupStaticMesh(uint32 SetupId, float WorldScale = 1.f, bool bEnableCollision = true, int32 PlacementId = 0, bool bParticleGfx = false, bool bStencilHoleClip = false, bool bOutdoorLit = false, bool bPhysicsCollisionOnly = false);
+	UStaticMesh* GetOrCreateFacilityFurnitureMesh(UStaticMesh& Stock, float WorldScale, uint32 SetupId,
+		int32 PlacementId = ACEPlacementResting);
 	/** Particle GfxObj → shared UStaticMesh (HW cube shrink + particle materials, no collision). */
 	UStaticMesh* GetOrCreateParticleStaticMesh(uint32 GfxObjId, float WorldScale);
 	/**
@@ -430,6 +435,10 @@ public:
 
 	/** SpellTable (0x0E00000E) name + icon DID. Lazily parsed once portal.dat is ready. */
 	bool TryGetSpellInfo(uint32 SpellId, FString& OutName, uint32& OutIconDid);
+	static const TCHAR* SpellSchoolName(uint32 School);
+	bool TryGetSpellEffects(uint32 SpellId, uint32& OutCasterEffect, uint32& OutTargetEffect);
+	bool TryGetSpellCosts(uint32 SpellId, uint32& OutBaseMana, TArray<int32>& OutFormula);
+	bool TryGetDecalSpellMetadata(uint32 SpellId, uint32& Generation, float& Speed, uint32& Type, uint32& TargetMask, double& Duration);
 	bool TryGetPluginSpellInfo(uint32 SpellId, uint32& School, uint32& Power, uint32& Category, uint32& Flags, double& Duration);
 	bool IsPluginSingleTargetOffensiveSpell(uint32 SpellId);
 	bool TryGetPluginSpellScarabs(uint32 SpellId, TMap<FString, int32>& OutRequirements);
@@ -461,6 +470,7 @@ public:
 	 * SetDesiredComponentLevel. Sorted by component type then name, retail list order.
 	 */
 	const TArray<FACESpellComponentInfo>& GetSpellComponents();
+	const FACESpellComponentInfo* FindSpellComponent(uint32 ComponentId);
 
 	/** ContractTable (0x0E00001D) entry for a contract id from the server's tracker table. */
 	const FACEDatContractInfo* GetContractInfo(uint32 ContractId);
@@ -517,6 +527,9 @@ public:
 	TArray<UMaterialInterface*> GetRuntimeMaterialParents();
 	/** Shared world fog; per-material FogAmount still opts interiors/previews out. */
 	UMaterialParameterCollection* GetRuntimeFogCollection() const;
+#if WITH_EDITOR
+	void SampleFauxWaterFootsteps(const FVector& Feet, bool bGrounded, const AActor* Walker = nullptr);
+#endif
 	UMaterialParameterCollection* GetRuntimePortalCollection() const;
 	UMaterialParameterCollection* GetRuntimeFarSceneryCollection() const;
 	/** Dedicated far-object coverage; near scenery retains its original opaque/cutout material. */
@@ -551,6 +564,9 @@ public:
 	UMaterialInterface* CreateExaminationMaterial(UMaterialInterface* Source, UObject* Outer);
 	UMaterialInterface* GetUniformInteriorMaterial(UMaterialInterface* Source);
 	UMaterialInterface* GetDungeonObjectMaterial(UMaterialInterface* Source);
+	enum class EFacilitySurface { Stone, Wood, Armor };
+	UMaterialInstanceDynamic* CreateFacilityLightMaterial(UMaterialInterface* Source, EFacilitySurface Surface, UObject* Outer);
+	UMaterialInstanceDynamic* GetFacilityHubMaterial(UMaterialInterface* Source, EACEHubFinish Finish);
 	UMaterialInterface* GetWorldObjectMaterial(UMaterialInterface* Source);
 	void UpdateWorldObjectLighting(UMaterialInstanceDynamic* Material, bool bInterior, bool bEnclosed = false);
 	/** Land cell TexMerge bake → MID (cached by PCode). */
@@ -844,6 +860,8 @@ private:
 	TMap<uint32, FACEDatSoundTable> SoundTableCache;
 	struct FSpellInfoCacheEntry
 	{
+		uint32 CasterEffect = 0;
+		uint32 TargetEffect = 0;
 		FString Name;
 		FString Description;
 		uint32 IconDid = 0;
@@ -858,6 +876,10 @@ private:
 		uint32 IconPowerLevel = 0;
 		uint32 BaseMana = 0;
 		uint32 FormulaVersion = 0;
+		TArray<int32> DecalComponentIds;
+		float SpellSpeed = 0.f;
+		uint32 MetaSpellType = 0;
+		double PortalLifetime = 0.0;
 		TArray<uint32> Formula;
 		float BaseRange = 0.f, RangeMod = 0.f;
 		double Duration = 0.0;
@@ -870,6 +892,7 @@ private:
 	bool EnsureSpellTableLoaded();
 	bool EnsureSpellComponentTableLoaded();
 	TArray<FACESpellComponentInfo> SpellComponentCache;
+	TMap<uint32, int32> SpellComponentIndices;
 	bool bSpellComponentTableLoaded = false;
 	bool EnsureContractTableLoaded();
 	TMap<uint32, FACEDatContractInfo> ContractCache;
@@ -1041,6 +1064,18 @@ private:
 	// Visible components own these resources. Cache lookup must not retain every
 	// terrain blend or appearance encountered during a long portal/travel session.
 	TMap<uint32, TWeakObjectPtr<UMaterialInstanceDynamic>> LandMaterialCache;
+#if WITH_EDITORONLY_DATA
+	TArray<uint8> FauxWaterMask;
+#endif
+#if WITH_EDITOR
+	FVector LastWaterSample = FVector::ZeroVector;
+	FVector LastWaterStep = FVector::ZeroVector;
+	double LastWaterStepTime = -1.;
+	TWeakObjectPtr<const AActor> WaterWalker;
+	bool bHasWaterSample = false;
+	int32 NextWaterStep = 0;
+	TArray<FLinearColor> WaterSteps;
+#endif
 	float WorldEmissiveScale = 0.14f;
 	FLinearColor WorldAmbientTint = FLinearColor::White;
 	float SceneryEmissiveScale = 0.65f;
@@ -1078,6 +1113,8 @@ private:
 	TMap<uint32,TObjectPtr<UTexture2D>> LegionsBlendOverlays;
 	uint32 BlendOverlayCrc = 0;
 	void ApplyLegionsGroundMaterial(UMaterialInstanceDynamic* Material, uint32 PCode, const FACETerrainBlend* Blend);
+	TMap<TPair<TWeakObjectPtr<UMaterialInterface>, EACEHubFinish>, TWeakObjectPtr<UMaterialInstanceDynamic>> HubMaterials;
+	UPROPERTY(Transient) TMap<TObjectPtr<UStaticMesh>, TObjectPtr<UStaticMesh>> FacilityFurnitureMeshes;
 
 	UPROPERTY(Transient)
 	TMap<uint64, TObjectPtr<UTexture2D>> ResolvedTextureCache;

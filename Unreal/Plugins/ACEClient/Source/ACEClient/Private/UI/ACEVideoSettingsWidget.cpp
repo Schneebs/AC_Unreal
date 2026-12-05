@@ -1,5 +1,7 @@
 #include "UI/ACEVideoSettingsWidget.h"
 #include "Sky/ACELegionsSky.h"
+#include "ACEOutdoorVegetation.h"
+#include "ACEVisualStyle.h"
 #include "Async/Async.h"
 #include "Components/Button.h"
 #include "ACEHoverTooltipWidget.h"
@@ -30,6 +32,7 @@
 #include "GameFramework/GameUserSettings.h"
 #include "Styling/CoreStyle.h"
 #include "Misc/ConfigCacheIni.h"
+#include "Misc/Paths.h"
 #include "Personal/PersonalOptionCheckBox.h"
 #include "Personal/PersonalFarTerrain.h"
 #include "Personal/PersonalSkyHorizon.h"
@@ -145,6 +148,15 @@ TSharedRef<SWidget> UACEVideoSettingsWidget::RebuildWidget()
  CameraAlignToSlope=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),TEXT("CameraAlignToSlope"));
  CameraAlignToSlope->SetWidgetStyle(RoundToggle); CameraAlignToSlope->SetContent(Label(TEXT("Align camera to slope"))); Box->AddChild(Fixed(CameraAlignToSlope,272,20));
  Section(TEXT("Graphics Options"));
+ VisualStyle=Combo(TEXT("Visual style"));
+ VisualStyle->Rename(TEXT("VisualStyle"));
+ VisualStyle->AddOption(TEXT("AC1"));
+ VisualStyle->AddOption(TEXT("AC2 Preview"));
+ VisualStyle->AddOption(TEXT("Custom"));
+ VisualStyle->OnSelectionChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeVisualStyle);
+ VisualStyleStatus=Label(TEXT(""));
+ VisualStyleStatus->SetAutoWrapText(true);
+ Box->AddChild(Fixed(VisualStyleStatus,272,32));
  DesktopScale=Combo(TEXT("Desktop UI scale"));
  DesktopScale->Rename(TEXT("DesktopUIScale"));
  for(int32 Percent=100;Percent<=300;Percent+=25) DesktopScale->AddOption(FString::Printf(TEXT("%d%%"),Percent));
@@ -166,6 +178,35 @@ TSharedRef<SWidget> UACEVideoSettingsWidget::RebuildWidget()
  UniformDungeonLighting->SetWidgetStyle(RoundToggle); UniformDungeonLighting->SetContent(Label(TEXT("Uniform dungeon lighting"))); Box->AddChild(Fixed(UniformDungeonLighting,272,20));
  UniformDungeonLighting->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeUniformDungeonLighting);
  UACEHoverTooltipWidget::SetWidgetTooltip(UniformDungeonLighting,FText::FromString(TEXT("Light enclosed dungeon rooms, objects, and characters evenly. Turn off for torchlight and shadows. Changes apply and save immediately.")));
+ EnhancedFacilityHub=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),TEXT("EnhancedFacilityHub"));
+ EnhancedFacilityHub->SetWidgetStyle(RoundToggle);
+ EnhancedFacilityHub->SetContent(Label(TEXT("Enhanced Facility Hub")));
+ Box->AddChild(Fixed(EnhancedFacilityHub,272,20));
+ EnhancedFacilityHub->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeEnhancedFacilityHub);
+ UACEHoverTooltipWidget::SetWidgetTooltip(EnhancedFacilityHub,FText::FromString(TEXT("Bring out stone and wood grain and extend sconce light throughout the Facility Hub. For torch shadows use Full dynamic lights and turn off uniform dungeon lighting.")));
+ EnhancedMatchingAssets=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),TEXT("EnhancedMatchingAssets"));
+ EnhancedMatchingAssets->SetWidgetStyle(RoundToggle);
+ EnhancedMatchingAssets->SetContent(Label(TEXT("Enhanced matching world assets")));
+ Box->AddChild(Fixed(EnhancedMatchingAssets,272,20));
+ EnhancedMatchingAssets->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeEnhancedMatchingAssets);
+ UACEHoverTooltipWidget::SetWidgetTooltip(EnhancedMatchingAssets,FText::FromString(TEXT("Use the enhanced finish on supported furniture and world surfaces wherever their stock artwork appears.")));
+ LegionsSky=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),TEXT("LegionsSky"));
+ LegionsSky->SetWidgetStyle(RoundToggle);
+ LegionsSky->SetContent(Label(TEXT("Use imported AC2 sky")));
+ UACEHoverTooltipWidget::SetWidgetTooltip(LegionsSky,FText::FromString(TEXT("Show the Legions sky outdoors with AC1 weather and sun and moon positions for your server’s time of day.")));
+ Box->AddChild(Fixed(LegionsSky,272,20));
+ LegionsSky->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeLegionsSky);
+ auto AddGrassCheck=[&](const TCHAR* Name,const TCHAR* Caption)
+ {
+  auto* Check=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),FName(Name));
+  Check->SetWidgetStyle(RoundToggle);
+  Check->SetContent(Label(Caption));
+  Box->AddChild(Fixed(Check,272,20));
+  Check->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeCustomGrass);
+  return Check;
+ };
+ EnhancedOutdoorGround=AddGrassCheck(TEXT("EnhancedOutdoorGround"),TEXT("Enhanced outdoor terrain and grass"));
+ LegionsGrass=AddGrassCheck(TEXT("LegionsGrass"),TEXT("Use imported AC2 grass"));
  LegionsDirectory=WidgetTree->ConstructWidget<UEditableTextBox>(UEditableTextBox::StaticClass(),TEXT("LegionsDatPath"));
  const FLinearColor Bronze(.37f,.23f,.085f), Gold(.78f,.53f,.16f);
  const FSlateRoundedBoxBrush Field(FLinearColor(.018f,.014f,.01f),1.f,Bronze,1.f);
@@ -419,6 +460,19 @@ void UACEVideoSettingsWidget::ResetVideo()
  ObjectGlow->SetIsChecked(ACERuntimeOptions::Get(TEXT("ObjectGlow"))>.5f);
  UniformDungeonLighting->SetIsChecked(ACERuntimeOptions::Get(TEXT("UniformDungeonLighting"))>.5f);
  RefreshLegionsOptions();
+ EnhancedFacilityHub->SetIsChecked(ACERuntimeOptions::Get(TEXT("EnhancedFacilityHub"))>.5f);
+ EnhancedMatchingAssets->SetIsChecked(ACERuntimeOptions::Get(TEXT("EnhancedMatchingAssets"))>.5f);
+ bool NeedsWeather=false;
+ ACELegionsSky::HasCache(&NeedsWeather);
+ if (NeedsWeather && LegionsImport->GetIsEnabled())
+  LegionsStatus->SetText(FText::FromString(TEXT("Reimport your Legions DAT to add storm skies and lighting.")));
+ LegionsSky->SetIsChecked(ACERuntimeOptions::Get(TEXT("LegionsSky"))>.5f);
+ VisualStyle->SetSelectedIndex(int32(ACERuntimeOptions::SavedVisualStyle()));
+ EnhancedOutdoorGround->SetIsChecked(ACERuntimeOptions::SavedEnhancedOutdoorGround());
+ LegionsGrass->SetIsChecked(ACERuntimeOptions::SavedLegionsGrass());
+ if(LegionsDirectory->GetText().IsEmpty())
+  LegionsDirectory->SetText(FText::FromString(ACERuntimeOptions::SavedLegionsDirectory()));
+ RefreshVisualStyleControls();
  ConstrainUIWindows->SetIsChecked(ACERuntimeOptions::Get(TEXT("ConstrainUIWindows"))>.5f);
  RefreshFrameRateOption();
  ChatFontFace->SetSelectedIndex(FMath::RoundToInt(ACERuntimeOptions::Get(TEXT("ChatFontFace"))));
@@ -486,6 +540,8 @@ bool UACEVideoSettingsWidget::HasPendingChanges() const
   || DesktopScale->GetSelectedIndex()!=FMath::RoundToInt((ACERuntimeOptions::Get(TEXT("DesktopUIScale"))-1.f)*4.f)
   || ObjectGlow->IsChecked()!=(ACERuntimeOptions::Get(TEXT("ObjectGlow"))>.5f)
   || UniformDungeonLighting->IsChecked()!=(ACERuntimeOptions::Get(TEXT("UniformDungeonLighting"))>.5f)
+  || EnhancedFacilityHub->IsChecked()!=(ACERuntimeOptions::Get(TEXT("EnhancedFacilityHub"))>.5f)
+  || EnhancedMatchingAssets->IsChecked()!=(ACERuntimeOptions::Get(TEXT("EnhancedMatchingAssets"))>.5f)
   || ConstrainUIWindows->IsChecked()!=(ACERuntimeOptions::Get(TEXT("ConstrainUIWindows"))>.5f)
   || ShowFrameRate->IsChecked()!=(ACERuntimeOptions::Get(TEXT("ShowFrameRate"))>.5f)
   || ChatFontFace->GetSelectedIndex()!=FMath::RoundToInt(ACERuntimeOptions::Get(TEXT("ChatFontFace")))
@@ -560,6 +616,8 @@ void UACEVideoSettingsWidget::ApplyInterfaceOptions()
  if(CursorScale) ACERuntimeOptions::Set(TEXT("CursorScale"),CursorScale->GetValue());
  ACERuntimeOptions::Set(TEXT("ObjectGlow"),ObjectGlow->IsChecked()?1.f:0.f);
  ACERuntimeOptions::Set(TEXT("UniformDungeonLighting"),UniformDungeonLighting->IsChecked()?1.f:0.f);
+ ACERuntimeOptions::Set(TEXT("EnhancedFacilityHub"),EnhancedFacilityHub->IsChecked()?1.f:0.f);
+ ACERuntimeOptions::Set(TEXT("EnhancedMatchingAssets"),EnhancedMatchingAssets->IsChecked()?1.f:0.f);
  ACERuntimeOptions::Set(TEXT("ConstrainUIWindows"),ConstrainUIWindows->IsChecked()?1.f:0.f);
  ACERuntimeOptions::Set(TEXT("ShowFrameRate"),ShowFrameRate->IsChecked()?1.f:0.f);
  if(ChatFontFace->GetSelectedIndex()>=0) ACERuntimeOptions::Set(TEXT("ChatFontFace"),ChatFontFace->GetSelectedIndex());
@@ -597,9 +655,23 @@ void UACEVideoSettingsWidget::ChangeUniformDungeonLighting(bool bEnabled)
  ACERuntimeOptions::Apply();
 }
 
+void UACEVideoSettingsWidget::ChangeEnhancedFacilityHub(bool bEnabled)
+{
+ if(LoadingSettings || bEnabled==(ACERuntimeOptions::Get(TEXT("EnhancedFacilityHub"))>.5f)) return;
+ ACERuntimeOptions::Set(TEXT("EnhancedFacilityHub"),bEnabled?1.f:0.f);
+ ACERuntimeOptions::Apply();
+}
+
+void UACEVideoSettingsWidget::ChangeEnhancedMatchingAssets(bool bEnabled)
+{
+ if (LoadingSettings || bEnabled==(ACERuntimeOptions::Get(TEXT("EnhancedMatchingAssets"))>.5f)) return;
+ ACERuntimeOptions::Set(TEXT("EnhancedMatchingAssets"),bEnabled?1.f:0.f);
+ ACERuntimeOptions::Apply();
+}
+
 void UACEVideoSettingsWidget::ChangeLegionsSky(bool bEnabled)
 {
- if (LoadingSettings || bEnabled==ACERuntimeOptions::LegionsSky()) return;
+ if (LoadingSettings || bEnabled==(ACERuntimeOptions::Get(TEXT("LegionsSky"))>.5f)) return;
  ACERuntimeOptions::Set(TEXT("LegionsSky"),bEnabled ? 1.f : 0.f);
  ACERuntimeOptions::Apply();
 }
@@ -636,6 +708,46 @@ void UACEVideoSettingsWidget::ChangeLegionsEnvironment(bool)
   if (Choice.Value->GetIsEnabled()) ACERuntimeOptions::Set(*Choice.Key,Choice.Value->IsChecked()?1.f:0.f);
  ACERuntimeOptions::Apply();
  LegionsStatus->SetText(FText::FromString(TEXT("Outdoor artwork updated.")));
+}
+
+void UACEVideoSettingsWidget::ChangeVisualStyle(FString, ESelectInfo::Type)
+{
+ if(LoadingSettings || VisualStyle->GetSelectedIndex()<0) return;
+ ACERuntimeOptions::SaveVisualStyle(ACERuntimeOptions::EVisualStyle(VisualStyle->GetSelectedIndex()));
+ RefreshVisualStyleControls();
+}
+
+void UACEVideoSettingsWidget::ChangeCustomGrass(bool)
+{
+ if(LoadingSettings) return;
+ ACERuntimeOptions::SaveCustomGrass(EnhancedOutdoorGround->IsChecked(),LegionsGrass->IsChecked());
+ VisualStyleStatus->SetText(FText::FromString(TEXT("Grass settings saved. Restart to apply.")));
+}
+
+void UACEVideoSettingsWidget::RefreshVisualStyleControls()
+{
+ using namespace ACERuntimeOptions;
+ const EVisualStyle Selected=SavedVisualStyle();
+ const bool bCustom=Selected==EVisualStyle::Custom;
+ const bool bHasSky=ACELegionsSky::HasCache();
+ const FString Source=SavedLegionsDirectory();
+ const bool bHasSource=!Source.IsEmpty() && FPaths::FileExists(Source/TEXT("portal.dat"));
+ for(UCheckBox* Check:{UniformDungeonLighting.Get(),EnhancedFacilityHub.Get(),EnhancedMatchingAssets.Get()})
+  Check->SetIsEnabled(bCustom);
+ LegionsSky->SetIsEnabled(bCustom && bHasSky);
+ EnhancedOutdoorGround->SetIsEnabled(bCustom && WITH_EDITOR);
+ const bool bGrassAvailable=bHasSource && ACEOutdoorVegetation::SupportsImportedGrass();
+ LegionsGrass->SetIsEnabled(bCustom && bGrassAvailable);
+ FString Status;
+ if(Selected==EVisualStyle::AC2)
+  Status=!bHasSky ? TEXT("Import AC2 DATs to enable the preview.") :
+   bGrassAvailable ? TEXT("AC2 sky and grass. Other assets use AC1.") : TEXT("AC2 sky. Other assets use AC1.");
+ if(Selected!=ActiveVisualStyle())
+ {
+  if(!Status.IsEmpty()) Status+=TEXT(" ");
+  Status+=TEXT("Restart to apply.");
+ }
+ VisualStyleStatus->SetText(FText::FromString(Status));
 }
 
 void UACEVideoSettingsWidget::BrowseLegionsDat()
@@ -702,9 +814,9 @@ void UACEVideoSettingsWidget::ImportLegionsSky()
  {
   FString Error;
   const bool Ok=ACELegionsSky::Import(Input,Destination,Error);
-  AsyncTask(ENamedThreads::GameThread,[Weak,Ok,Error=MoveTemp(Error)]() mutable
+  AsyncTask(ENamedThreads::GameThread,[Weak,Input,Ok,Error=MoveTemp(Error)]() mutable
   {
-   if (Ok) ACERuntimeOptions::Apply();
+   if (Ok) { ACERuntimeOptions::SaveLegionsDirectory(Input); ACERuntimeOptions::Apply(); }
    if (auto* Widget=Weak.Get())
    {
     Widget->LegionsImport->SetIsEnabled(true);
@@ -716,6 +828,7 @@ void UACEVideoSettingsWidget::ImportLegionsSky()
      Widget->RefreshLegionsOptions();
      if (!Widget->LegionsEnvironmentChecks.FindChecked(TEXT("LegionsTrees"))->GetIsEnabled())
       Widget->LegionsStatus->SetText(FText::FromString(TEXT("Sky imported. These DATs lack supported outdoor artwork.")));
+     Widget->RefreshVisualStyleControls();
     }
    }
   });
@@ -779,6 +892,8 @@ void UACEVideoSettingsWidget::DefaultsVideo()
  CursorScale->SetValue(1.f); ChangeCursorScale(1.f);
  ObjectGlow->SetIsChecked(true); ChangeObjectGlow(true);
  UniformDungeonLighting->SetIsChecked(false); ChangeUniformDungeonLighting(false);
+ EnhancedFacilityHub->SetIsChecked(false); ChangeEnhancedFacilityHub(false);
+ EnhancedMatchingAssets->SetIsChecked(false); ChangeEnhancedMatchingAssets(false);
  LegionsSky->SetIsChecked(false); ChangeLegionsSky(false);
  for (auto& Choice : LegionsEnvironmentChecks) Choice.Value->SetIsChecked(false);
  ChangeLegionsEnvironment(false);

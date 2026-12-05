@@ -30,6 +30,8 @@ inline constexpr FOption Values[] = {
  {TEXT("LegionsGroundCover"),TEXT("AC2 interactive grass"),0,0,1},
  {TEXT("LegionsBoulders"),TEXT("AC2 boulder textures"),0,0,1},
  {TEXT("LegionsTrees"),TEXT("AC2 tree models"),0,0,1},
+ {TEXT("EnhancedFacilityHub"),TEXT("Enhanced Facility Hub"),0,0,1},
+ {TEXT("EnhancedMatchingAssets"),TEXT("Enhanced matching world assets"),0,0,1},
  {TEXT("LegionsSky"),TEXT("Use imported AC2 sky"),0,0,1},
  {TEXT("ConstrainUIWindows"),TEXT("Keep UI windows on screen"),1,0,1},
  {TEXT("DynamicLightingQuality"),TEXT("Dynamic lights"),2,0,2},
@@ -54,6 +56,8 @@ ACECLIENT_API void Apply();
 /** Applied lighting preference: 0 off, 1 reduced, 2 full. No config reads per effect. */
 ACECLIENT_API int32 DynamicLightingQuality();
 ACECLIENT_API bool UniformDungeonLighting();
+ACECLIENT_API bool EnhancedFacilityHub();
+ACECLIENT_API bool EnhancedMatchingAssets();
 ACECLIENT_API bool LegionsSky();
 ACECLIENT_API bool ClassicMovement();
 ACECLIENT_API bool StationaryMissileAttacks();

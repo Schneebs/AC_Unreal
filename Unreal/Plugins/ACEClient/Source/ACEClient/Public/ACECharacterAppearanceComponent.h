@@ -6,6 +6,7 @@
 #include "ACEOpcodes.h"
 #include "ACELandingMotion.h"
 #include "ACEWalkingMotion.h"
+#include "ProceduralMeshComponent.h"
 #include "ACECharacterAppearanceComponent.generated.h"
 
 class UMaterialInstanceDynamic;
@@ -13,6 +14,27 @@ class UMaterialInstanceDynamic;
 class UProceduralMeshComponent;
 class UPrimitiveComponent;
 struct FACEDatAnimationHook;
+struct FACEBuiltSetupPart;
+
+USTRUCT()
+struct FACEMatchingWearableSection
+{
+	GENERATED_BODY()
+	int32 Slot = INDEX_NONE;
+	FProcMeshSection Geometry;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInterface> OriginalMaterial;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> EnhancedMaterial;
+};
+
+USTRUCT()
+struct FACEMatchingWearablePart
+{
+	GENERATED_BODY()
+	uint32 GfxObjId = 0;
+	int32 MaskSlot = INDEX_NONE;
+	bool bVendorFinish = false;
+	UPROPERTY(Transient) TArray<FACEMatchingWearableSection> OriginalSections;
+};
 
 /**
  * Builds the character / creature mesh the server specified (Setup + ObjDesc clothing/face)
@@ -55,6 +77,15 @@ public:
 	bool bUseWorldLighting = false;
 	bool HasAuthoredPhysicsGeometry() const;
 	void UpdateCellLighting(uint32 CellId);
+	void RefreshFacilityDoorFinish(bool bEnabled);
+	void RefreshMatchingWearables(bool bEnabled);
+private:
+	uint32 FacilityDoorCell = 0;
+	UPROPERTY() TArray<TObjectPtr<UMaterialInterface>> FacilityDoorOriginals;
+	void TrackMatchingWearable(int32 Index, const FACEBuiltSetupPart* Part);
+	void ForgetMatchingWearable(int32 Index);
+	UPROPERTY(Transient) TMap<int32, FACEMatchingWearablePart> MatchingWearables;
+public:
 	UPROPERTY() TArray<TObjectPtr<UMaterialInstanceDynamic>> WorldLightingInstances;
 	/** Keep shared source assets alive while this appearance uses private lighting copies. */
 	UPROPERTY() TArray<TObjectPtr<class UMaterialInterface>> AppearanceSourceMaterials;
@@ -126,6 +157,10 @@ public:
 	/** Part mesh component used as an attach parent for held items (hand / shield / etc.). */
 	UFUNCTION(BlueprintPure, Category = "ACE|Appearance")
 	USceneComponent* GetPartMesh(int32 PartIndex) const;
+	FString ToggleFacilityShoulder();
+	FString ToggleFacilityShoulderDetail();
+	FString ToggleFacilityMaskTexture();
+	FString ToggleFacilityMaskSet();
 	/** Apply the shared object glow to existing parts without rebuilding geometry. */
 	void SetSelectionHighlight(float Strength);
 
@@ -295,6 +330,7 @@ protected:
 	bool bPreviewAnimation = false;
 	bool bPreviewCapture = false;
 	bool bLocalPlayerAppearance = false;
+	UPROPERTY(Transient) TObjectPtr<class UACEFacilityMaskPreview> FacilityMasks;
 	int32 PreviewStartFrame = 0;
 	bool bHasMesh = false;
 	bool bNeedsInitialPropPose = false;

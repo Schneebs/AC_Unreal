@@ -108,6 +108,10 @@ public:
 
 	/** CPU TexMerge bake for one terrain palette code (also used to hydrate disk tiles). */
 	bool BakePCode(uint32 PCode, TArray<FColor>& OutPixels, int32& OutW, int32& OutH, int32 CellsAcross = 1);
+	/** Vegetation suitability in R, composed with the same masks as the terrain colors. */
+	bool BakeGrassCoverage(uint32 PCode, TArray<FColor>& OutPixels, int32 Size);
+	/** Authored terrain IDs in OutTypes and their weights in RGBA. The remaining weight is road coverage. */
+	bool BakeGroundSurfaceWeights(uint32 PCode, TArray<FColor>& OutPixels, FLinearColor& OutTypes, int32 Size);
 	/** Fill missing BakedPixels on CPU sections after a geometry-only disk load. */
 	void HydrateSectionBakes(FACEBuiltLandblockMesh& Mesh, uint64 DatFingerprint);
 
@@ -141,6 +145,7 @@ public:
 	static FLinearColor GetWaterDepthsAc(uint32 PCode);
 
 private:
+	bool BakePCodeLayers(uint32 PCode, TArray<FColor>& OutPixels, int32& OutW, int32& OutH, int32 CoverageSize, int32 CellsAcross = 1);
 	bool FillSectionBake(FACEBuiltLandblockSection& Section);
 	const FACEDatTerrainTex* TerrainDescriptor(uint32 TerrainType) const;
 	void BuildLayerMask(uint32 PCode, const uint32 Codes[3], FACETerrainBlend& Blend);

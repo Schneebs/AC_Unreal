@@ -1,5 +1,6 @@
 #include "ACERuntimeOptions.h"
 #include "Sky/ACELegionsEnvironment.h"
+#include "ACEVisualStyle.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/App.h"
 #include "HAL/IConsoleManager.h"
@@ -7,9 +8,15 @@
 #include "Engine/UserInterfaceSettings.h"
 #include "Engine/World.h"
 #include "ACEEnvCellActor.h"
+#include "ACEEffectLightSubsystem.h"
+#include "ACEScriptComponent.h"
+#include "ACELandblockActor.h"
+#include "ACECharacterAppearanceComponent.h"
 #include "ACEDatSubsystem.h"
 #include "ACETerrainPresenterComponent.h"
 #include "Dat/ACEWorldTextureMipProvider.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Paths.h"
 #include "UObject/UObjectIterator.h"
 namespace ACERuntimeOptions
 {
@@ -21,13 +28,96 @@ namespace
  float AmbientGain=1.f,EffectsGain=1.f;
  int32 AppliedDynamicLightingQuality=2;
  bool bUniformDungeonLighting=false;
+ bool bEnhancedFacilityHub=false;
+ bool bEnhancedMatchingAssets=false;
  bool bLegionsSky=false;
  bool bClassicMovement=false;
  bool bStationaryMissileAttacks=false;
+ constexpr const TCHAR* Presentation = TEXT("ACE.Presentation");
+ bool ReadGrassOption(const TCHAR* Key)
+ {
+  int32 Value=0;
+  return GConfig && GConfig->GetInt(Presentation,Key,Value,GGameUserSettingsIni) && Value!=0;
+ }
+}
+EVisualStyle SavedVisualStyle()
+{
+ int32 Style=INDEX_NONE;
+ if(GConfig && GConfig->GetInt(Presentation,TEXT("VisualStyle"),Style,GGameUserSettingsIni) &&
+  Style>=int32(EVisualStyle::AC1) && Style<=int32(EVisualStyle::Custom))
+  return EVisualStyle(Style);
+ // Existing profiles have independent controls. Custom preserves their settings
+ // and keeps those controls available until the player explicitly selects a preset.
+ return EVisualStyle::Custom;
+}
+EVisualStyle ActiveVisualStyle()
+{
+ static const EVisualStyle Style=SavedVisualStyle();
+ return Style;
+}
+void SaveVisualStyle(EVisualStyle Style)
+{
+ if(!GConfig || Style<EVisualStyle::AC1 || Style>EVisualStyle::Custom) return;
+ ActiveVisualStyle(); // Preserve the active session before writing its next choice.
+ GConfig->SetInt(Presentation,TEXT("VisualStyle"),int32(Style),GGameUserSettingsIni);
+ GConfig->Flush(false,GGameUserSettingsIni);
+}
+FString SavedLegionsDirectory()
+{
+ FString Directory;
+ if(GConfig) GConfig->GetString(Presentation,TEXT("LegionsDatDirectory"),Directory,GGameUserSettingsIni);
+ return Directory;
+}
+FString ActiveLegionsGrassDirectory()
+{
+ static const FString Directory=[]
+ {
+  if(ActiveVisualStyle()==EVisualStyle::AC1) return FString();
+  FString LaunchDirectory;
+  if(FParse::Value(FCommandLine::Get(),TEXT("ACEAC2GrassDatDir="),LaunchDirectory)) return LaunchDirectory;
+  return ActiveVisualStyle()==EVisualStyle::AC2 || SavedLegionsGrass() ?
+   SavedLegionsDirectory() : FString();
+ }();
+ return Directory;
+}
+void SaveLegionsDirectory(const FString& DirectoryOrFile)
+{
+ if(!GConfig) return;
+ ActiveLegionsGrassDirectory();
+ FString Directory=DirectoryOrFile.TrimStartAndEnd().TrimQuotes();
+ FPaths::NormalizeDirectoryName(Directory);
+ if(FPaths::GetCleanFilename(Directory).Equals(TEXT("portal.dat"),ESearchCase::IgnoreCase))
+  Directory=FPaths::GetPath(Directory);
+ if(Directory.IsEmpty()) return;
+ GConfig->SetString(Presentation,TEXT("LegionsDatDirectory"),*FPaths::ConvertRelativePathToFull(Directory),GGameUserSettingsIni);
+ GConfig->Flush(false,GGameUserSettingsIni);
+}
+bool CustomVisualsActive() { return ActiveVisualStyle()==EVisualStyle::Custom; }
+bool SavedEnhancedOutdoorGround() { return ReadGrassOption(TEXT("EnhancedOutdoorGround")); }
+bool SavedLegionsGrass() { return ReadGrassOption(TEXT("LegionsGrass")); }
+bool EnhancedOutdoorGround()
+{
+ static const bool bEnhanced=CustomVisualsActive() && SavedEnhancedOutdoorGround();
+ return bEnhanced;
+}
+void SaveCustomGrass(bool bEnhancedGround, bool bLegionsGrass)
+{
+ if(!GConfig) return;
+ EnhancedOutdoorGround();
+ ActiveLegionsGrassDirectory();
+ GConfig->SetInt(Presentation,TEXT("EnhancedOutdoorGround"),bEnhancedGround ? 1 : 0,GGameUserSettingsIni);
+ GConfig->SetInt(Presentation,TEXT("LegionsGrass"),bLegionsGrass ? 1 : 0,GGameUserSettingsIni);
+ GConfig->Flush(false,GGameUserSettingsIni);
 }
 int32 DynamicLightingQuality() { return AppliedDynamicLightingQuality; }
 bool UniformDungeonLighting() { return bUniformDungeonLighting; }
-bool LegionsSky() { return bLegionsSky; }
+bool EnhancedFacilityHub() { return bEnhancedFacilityHub; }
+bool EnhancedMatchingAssets()
+{
+ static const bool bLaunchEnabled=FParse::Param(FCommandLine::Get(),TEXT("ACEEnhancedMatchingAssets"));
+ return CustomVisualsActive() && (bLaunchEnabled || bEnhancedMatchingAssets);
+}
+bool LegionsSky() { return ActiveVisualStyle()==EVisualStyle::AC2 || (CustomVisualsActive() && bLegionsSky); }
 bool ClassicMovement() { return bClassicMovement; }
 bool StationaryMissileAttacks() { return bStationaryMissileAttacks; }
 float Get(const TCHAR* Key)
@@ -87,7 +177,7 @@ void Apply()
  const int32 LightingQuality=FMath::RoundToInt(Get(TEXT("DynamicLightingQuality")));
  if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightBudget")))
   C->Set(FMath::RoundToInt(Get(TEXT("EffectLightLimit"))),ECVF_SetByGameSetting);
- const bool bUniform=Get(TEXT("UniformDungeonLighting"))>.5f;
+ const bool bUniform=CustomVisualsActive() && Get(TEXT("UniformDungeonLighting"))>.5f;
  const bool bUniformChanged=bUniform!=bUniformDungeonLighting;
  if(bUniformChanged)
  {
@@ -95,13 +185,43 @@ void Apply()
   for(TObjectIterator<UACEDatSubsystem> It;It;++It)
    if(IsValid(*It) && !It->IsTemplate()) It->RefreshDungeonLighting();
  }
- if(AppliedDynamicLightingQuality!=LightingQuality || bUniformChanged)
+ const bool bHub=CustomVisualsActive() && Get(TEXT("EnhancedFacilityHub"))>.5f;
+ const bool bHubChanged=bHub!=bEnhancedFacilityHub;
+ bEnhancedFacilityHub=bHub;
+ const bool bPreviouslyMatching=EnhancedMatchingAssets();
+ bEnhancedMatchingAssets=Get(TEXT("EnhancedMatchingAssets"))>.5f;
+ const bool bMatchingChanged=bPreviouslyMatching!=EnhancedMatchingAssets();
+ const bool bRefreshMatching=bMatchingChanged || (bUniformChanged && EnhancedMatchingAssets());
+ if(bHubChanged || bMatchingChanged || (bUniformChanged && (bHub || EnhancedMatchingAssets())))
+  for(TObjectIterator<UACECharacterAppearanceComponent> It;It;++It)
+   if(IsValid(*It) && It->GetWorld() && It->GetWorld()->IsGameWorld())
+   {
+    It->RefreshFacilityDoorFinish(bHub);
+    if (bMatchingChanged) It->RefreshMatchingWearables(EnhancedMatchingAssets());
+   }
+ if(AppliedDynamicLightingQuality!=LightingQuality || bUniformChanged || bHubChanged || bMatchingChanged)
  {
   AppliedDynamicLightingQuality=LightingQuality;
   // Loaded rooms do not tick. Refresh only on preference changes; newly
   // loaded rooms apply the same preference when creating their lights.
   for(TObjectIterator<AACEEnvCellActor> It;It;++It)
-   if(IsValid(*It) && It->GetWorld() && It->GetWorld()->IsGameWorld()) It->RefreshLightingOptions();
+   if(IsValid(*It) && It->GetWorld() && It->GetWorld()->IsGameWorld())
+   {
+    It->RefreshLightingOptions();
+    if (bHubChanged || (bUniformChanged && bHub)) It->RefreshFacilityHub(bHub);
+    if (bRefreshMatching || (bHubChanged && EnhancedMatchingAssets())) It->RefreshMatchingRoomSurfaces();
+    if (bRefreshMatching) It->RefreshMatchingFurniture(EnhancedMatchingAssets());
+    if (bMatchingChanged) It->RefreshMatchingFixtureGlows();
+   }
+ }
+ if (bMatchingChanged)
+ {
+  for (TObjectIterator<AACELandblockActor> It;It;++It)
+   if (IsValid(*It) && It->GetWorld() && It->GetWorld()->IsGameWorld()) It->RefreshMatchingScenery();
+  for (TObjectIterator<UACEEffectLightSubsystem> It;It;++It)
+   if (IsValid(*It) && It->GetWorld() && It->GetWorld()->IsGameWorld()) It->InvalidateSelection();
+  for (TObjectIterator<UACEScriptComponent> It;It;++It)
+   if (IsValid(*It) && It->GetWorld() && It->GetWorld()->IsGameWorld()) It->RefreshMatchingOutdoorTorchGlow();
  }
  // Keep the existing neutral transfer function; brightness now adjusts the
  // final world image rather than bending gamma while leaving whites at full intensity.

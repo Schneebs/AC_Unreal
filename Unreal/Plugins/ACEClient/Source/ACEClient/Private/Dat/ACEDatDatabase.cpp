@@ -1,4 +1,5 @@
 #include "Dat/ACEDatDatabase.h"
+#include "Algo/AllOf.h"
 #include "HAL/PlatformFileManager.h"
 #include "HAL/PlatformProcess.h"
 #include "Misc/Paths.h"
@@ -300,7 +301,11 @@ bool FACEDatDatabase::ReadDirectoryTree(IFileHandle* Handle, uint32 RootSectorOf
 		LocalEntries.Add(E);
 	}
 
-	if (Branches[0] != 0)
+	// DatReaderWriter fills every unused branch slot of a rewritten leaf with
+	// 0xCDCDCDCD. Require the whole pattern so a damaged internal node still fails.
+	const bool bWriterLeaf = Branches[0] == 0xCDCDCDCDu &&
+		Algo::AllOf(Branches, [](uint32 Offset) { return Offset == 0xCDCDCDCDu; });
+	if (Branches[0] != 0 && !bWriterLeaf)
 	{
 		for (uint32 i = 0; i < EntryCount + 1; ++i)
 		{
