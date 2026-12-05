@@ -948,11 +948,11 @@ void ACEOutdoorBroadleaf::RefineLiveTree(UACEDatSubsystem& Dat, AActor& Tree, ui
 	}
 	// Live parts get their own material instances, so match leaves by their painting.
 	TArray<UTexture*, TInlineAllocator<4>> LeafPaintings;
-	for (uint32 Surface : Kind->Surfaces)
+	for (uint32 SurfaceId : Kind->Surfaces)
 		for (bool bWrap : {false, true})
 		{
 			UTexture* Painting = nullptr;
-			if (UMaterialInterface* Stock = Dat.GetOrCreateOutdoorLitMaterial(Surface, bWrap))
+			if (UMaterialInterface* Stock = Dat.GetOrCreateOutdoorLitMaterial(SurfaceId, bWrap))
 				if (Stock->GetTextureParameterValue(FMaterialParameterInfo(TEXT("ACETexture")), Painting) && Painting)
 					LeafPaintings.AddUnique(Painting);
 		}
@@ -1030,9 +1030,9 @@ UInstancedStaticMeshComponent* ACEOutdoorBroadleaf::CreateVisual(UACEDatSubsyste
 	}
 	if (!StockMesh || !Kind) return nullptr;
 	TArray<const UMaterialInterface*, TInlineAllocator<4>> LeafMaterials;
-	for (uint32 Surface : Kind->Surfaces)
+	for (uint32 SurfaceId : Kind->Surfaces)
 		for (bool bWrap : {false, true})
-			LeafMaterials.AddUnique(Dat.GetOrCreateOutdoorLitMaterial(Surface, bWrap));
+			LeafMaterials.AddUnique(Dat.GetOrCreateOutdoorLitMaterial(SurfaceId, bWrap));
 	const auto IsLeafSlot = [&](int32 Slot)
 	{
 		const UMaterialInterface* Material = Stock.GetMaterial(Slot);

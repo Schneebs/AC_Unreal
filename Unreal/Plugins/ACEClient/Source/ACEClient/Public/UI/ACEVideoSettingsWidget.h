@@ -77,6 +77,8 @@ private:
  UPROPERTY() TObjectPtr<UComboBoxString> WindowMode;
  UPROPERTY() TObjectPtr<UComboBoxString> Quality;
  UPROPERTY() TObjectPtr<UComboBoxString> DynamicLighting;
+ UPROPERTY() TObjectPtr<UComboBoxString> GrassQuality;
+ UPROPERTY() TObjectPtr<UComboBoxString> AntiAliasingMethod;
  UPROPERTY() TObjectPtr<UComboBoxString> FrameLimit;
  UPROPERTY() TObjectPtr<UCheckBox> VSync;
  UPROPERTY() TObjectPtr<UCheckBox> ShowFrameRate;

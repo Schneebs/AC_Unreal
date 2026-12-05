@@ -129,6 +129,46 @@ namespace ACEOutdoorTuningValues
 				if (IsValid(*It)) It->RebuildCells();
 		}));
 
+	// Grass quality presets: -1 leaves the individual cvars alone (launch-line tuning).
+	int32 GrassQuality = -1;
+	FAutoConsoleVariableRef CVarGrassQuality(TEXT("ace.Grass.Quality"), GrassQuality,
+		TEXT("Grass preset: 0 off, 1 low, 2 medium, 3 high; -1 = use the individual ace.Grass cvars (default -1). Rebuilds the grass."), ECVF_Default);
+	FAutoConsoleVariableSink QualitySink(FConsoleCommandDelegate::CreateLambda([]
+	{
+		static int32 Applied = -1;
+		if (GrassQuality == Applied) return;
+		Applied = GrassQuality;
+		if (GrassQuality < 0) return;
+		struct FPreset { float Far, MidEdge, FarEdge, MidKeep, FarKeep, Lod; };
+		static constexpr FPreset Presets[] = {
+			{220.f, 60.f, 110.f, .35f, .2f, 1.75f}, // low
+			{360.f, 80.f, 140.f, .5f, .3f, 2.5f},   // medium
+			{576.f, 100.f, 160.f, .65f, .4f, 4.f},  // high
+		};
+		if (IConsoleVariable* Visible = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.Grass.Visible")))
+			Visible->Set(GrassQuality > 0 ? 1 : 0, ECVF_SetByConsole);
+		if (GrassQuality == 0) return;
+		const FPreset& Preset = Presets[FMath::Min(GrassQuality, 3) - 1];
+		// A value typed in the console or given on the launch line wins over the preset (tests, tuning).
+		auto Put = [](const TCHAR* Name, float& Value, float Target)
+		{
+			const IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(Name);
+			const uint32 SetBy = CVar ? uint32(CVar->GetFlags()) & ECVF_SetByMask : 0;
+			if (SetBy != ECVF_SetByConsole && SetBy != ECVF_SetByCommandline) Value = Target;
+		};
+		Put(TEXT("ace.Grass.FarDistance"), FarDistance, Preset.Far);
+		Put(TEXT("ace.Grass.FarRelease"), FarRelease, Preset.Far + 24.f);
+		Put(TEXT("ace.Grass.MidEdge"), MidEdge, Preset.MidEdge);
+		Put(TEXT("ace.Grass.FarEdge"), FarEdge, Preset.FarEdge);
+		Put(TEXT("ace.Grass.MidKeep"), MidKeep, Preset.MidKeep);
+		Put(TEXT("ace.Grass.FarKeep"), FarKeep, Preset.FarKeep);
+		// Full blades end at 16 m x this; the biggest saving (the clumps are rebuilt).
+		Put(TEXT("ace.Grass.LodScale"), LodScale, Preset.Lod);
+		ApplyEverywhere(); // blade thinning distances follow LodScale
+		for (TObjectIterator<UACEOutdoorVegetationComponent> It; It; ++It)
+			if (IsValid(*It)) It->RebuildCells();
+	}));
+
 	FAutoConsoleCommand PrintCommand(TEXT("ace.Outdoor.Tuning"),
 		TEXT("Prints every outdoor tuning value."),
 		FConsoleCommandDelegate::CreateLambda([]

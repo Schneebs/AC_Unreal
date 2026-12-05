@@ -39,6 +39,8 @@ inline constexpr FOption Values[] = {
  {TEXT("ClassicMovement"),TEXT("Classic movement"),0,0,1},
  {TEXT("StationaryMissileAttacks"),TEXT("Stand still to shoot"),0,0,1},
  {TEXT("EffectLightLimit"),TEXT("Effect light limit"),8,0,64},
+ {TEXT("GrassQuality"),TEXT("Grass detail"),3,0,3}, // 0 off, 1 low, 2 medium, 3 high (ace.Grass.Quality)
+ {TEXT("AntiAliasing"),TEXT("Anti-aliasing"),0,0,3}, // 0 TSR, 1 TAA, 2 FXAA, 3 off (r.AntiAliasingMethod)
  {TEXT("PersonalFarTerrain"),TEXT("Far Terrain"),0,0,1}, // personal: far-terrain
  {TEXT("PersonalFarTerrainRadius"),TEXT("Far Terrain Radius"),43,43,96}, // personal: far-terrain
  {TEXT("PersonalFarScenery"),TEXT("Far Terrain Objects"),0,0,1}, // personal: far-scenery
