@@ -110,7 +110,9 @@ bool UniformDungeonLighting() { return bUniformDungeonLighting; }
 bool EnhancedFacilityHub() { return bEnhancedFacilityHub; }
 bool EnhancedMatchingAssets()
 {
- static const bool bLaunchEnabled=FParse::Param(FCommandLine::Get(),TEXT("ACEEnhancedMatchingAssets"));
+ // The material pilot launch flag carries the Hub treatment into every interior.
+ static const bool bLaunchEnabled=FParse::Param(FCommandLine::Get(),TEXT("ACEEnhancedMatchingAssets"))
+  || FParse::Param(FCommandLine::Get(),TEXT("ACEFacilityMaterialPilot"));
  return CustomVisualsActive() && (bLaunchEnabled || bEnhancedMatchingAssets);
 }
 bool LegionsSky() { return ActiveVisualStyle()==EVisualStyle::AC2 || (CustomVisualsActive() && bLegionsSky); }

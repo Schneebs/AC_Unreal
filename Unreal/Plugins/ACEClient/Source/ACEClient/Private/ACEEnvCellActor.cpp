@@ -813,7 +813,7 @@ bool AACEEnvCellActor::TrySpawnOneStaticObject(UACEDatSubsystem* Dat, const FACE
 			return true;
 		}
 		Scenery->AttachToActor(this, FAttachmentTransformRules::KeepRelativeTransform);
-		if (Stab.Id == ACEFacilityTorch::Setup)
+		if (ACEFacilityTorch::IsTorch(Stab.Id))
 		{
 			Scenery->Tags.Add(ACEFacilityTorch::MountTag);
 			if (bHubEnhanced || ACERuntimeOptions::EnhancedMatchingAssets())

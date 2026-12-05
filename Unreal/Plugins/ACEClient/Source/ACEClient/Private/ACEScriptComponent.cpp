@@ -3073,7 +3073,7 @@ void UACEScriptComponent::TickEmitters(float DeltaTime)
 
 void UACEScriptComponent::RefreshMatchingOutdoorTorchGlow()
 {
-	if (SetupId != ACEFacilityTorch::Setup) return;
+	if (!ACEFacilityTorch::IsTorch(SetupId)) return;
 	auto* Scenery = Cast<AACERegionSceneryActor>(GetOwner());
 	if (!Scenery || Cast<AACEEnvCellActor>(Scenery->GetOwner())) return;
 	const bool bSoftGlow = ACERuntimeOptions::EnhancedMatchingAssets();
