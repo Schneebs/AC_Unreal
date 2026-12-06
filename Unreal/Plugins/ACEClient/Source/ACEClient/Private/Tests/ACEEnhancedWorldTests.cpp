@@ -114,6 +114,8 @@ bool FACEEnhancedWorldOptionTest::RunTest(const FString&)
 		Apply();
 	};
 	GConfig->SetInt(Section, TEXT("EnhancedWorld"), 0, GGameUserSettingsIni);
+	GConfig->SetInt(Section, TEXT("EnhancedTrees"), 0, GGameUserSettingsIni);
+	GConfig->SetInt(Section, TEXT("EnhancedWater"), 0, GGameUserSettingsIni);
 	auto* Video = CreateWidget<UACEVideoSettingsWidget>(GI);
 	if (!TestNotNull(TEXT("Opens Video Options"), Video)) return false;
 	Video->TakeWidget();
@@ -126,8 +128,8 @@ bool FACEEnhancedWorldOptionTest::RunTest(const FString&)
 	TestTrue(TEXT("Enhanced ground starts on"), SavedEnhancedOutdoorGround());
 	TestEqual(TEXT("Enhanced Hub starts on"), Get(TEXT("EnhancedFacilityHub")), 1.f);
 	TestEqual(TEXT("Matching assets start on"), Get(TEXT("EnhancedMatchingAssets")), 1.f);
-	TestTrue(TEXT("Trees start on"), SavedEnhancedTrees());
-	TestTrue(TEXT("Water starts on"), SavedEnhancedWater());
+	TestFalse(TEXT("Trees stay off until the player ticks them"), SavedEnhancedTrees());
+	TestFalse(TEXT("Water stays off until the player ticks it"), SavedEnhancedWater());
 	for (const TCHAR* Part : {TEXT("EnhancedOutdoorGround"), TEXT("EnhancedTrees"), TEXT("EnhancedWater"),
 		TEXT("EnhancedFacilityHub"), TEXT("EnhancedMatchingAssets")})
 	{
@@ -140,6 +142,9 @@ bool FACEEnhancedWorldOptionTest::RunTest(const FString&)
 	if (auto* TreesCheck = Cast<UCheckBox>(Video->WidgetTree->FindWidget(TEXT("EnhancedTrees"))))
 	{
 		TestEqual(TEXT("Trees can only be picked where they run"), TreesCheck->GetIsEnabled(), EnhancedTreesAndWaterAvailable());
+		TestFalse(TEXT("Trees show unticked"), TreesCheck->IsChecked());
+		TreesCheck->SetIsChecked(true); TreesCheck->OnCheckStateChanged.Broadcast(true);
+		TestTrue(TEXT("Ticking Trees saves it on"), SavedEnhancedTrees());
 		TreesCheck->SetIsChecked(false); TreesCheck->OnCheckStateChanged.Broadcast(false);
 		TestFalse(TEXT("Unticking Trees saves it off"), SavedEnhancedTrees());
 	}

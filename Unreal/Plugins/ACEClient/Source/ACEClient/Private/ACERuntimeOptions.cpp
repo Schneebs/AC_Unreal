@@ -77,11 +77,10 @@ void SaveEnhancedWorld(bool bEnabled)
  GConfig->SetInt(Presentation,TEXT("EnhancedWorld"),bEnabled ? 1 : 0,GGameUserSettingsIni);
  if(bEnabled)
  {
-  // Switching the world on turns its parts on; each stays adjustable under Custom.
+  // Switching the world on turns its tested parts on; each stays adjustable under Custom.
+  // Trees and Water stay as the player left them (off until ticked) until they are player-tested.
   GConfig->SetInt(Presentation,TEXT("VisualStyle"),int32(EVisualStyle::Custom),GGameUserSettingsIni);
   GConfig->SetInt(Presentation,TEXT("EnhancedOutdoorGround"),1,GGameUserSettingsIni);
-  GConfig->SetInt(Presentation,TEXT("EnhancedTrees"),1,GGameUserSettingsIni);
-  GConfig->SetInt(Presentation,TEXT("EnhancedWater"),1,GGameUserSettingsIni);
   Set(TEXT("EnhancedFacilityHub"),1.f);
   Set(TEXT("EnhancedMatchingAssets"),1.f);
  }
