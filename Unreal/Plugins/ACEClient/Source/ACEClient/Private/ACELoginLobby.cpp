@@ -843,7 +843,7 @@ void UACELoginWidget::RunAction(const FString& Action, const FString& Value)
 		if (Action==TEXT("downloadupdate")) { Updater->Download(); RefreshUpdateControls(); return; }
 		if (Action==TEXT("cancelupdate")) { Updater->Cancel(); RefreshUpdateControls(); return; }
 		if (Action==TEXT("installupdate")) { SaveLoginEntries(); Updater->Install(UHeadMountedDisplayFunctionLibrary::IsHeadMountedDisplayEnabled()); RefreshUpdateControls(); return; }
-		if (Action==TEXT("updatenotes")) { FPlatformProcess::LaunchURL(*(Updater->Release.Number>0?FString::Printf(TEXT("https://thwargle.com/downloads/ac/v%d/RELEASE-NOTES.md"),Updater->Release.Number):FString(TEXT("https://thwargle.com/unreal/#download"))),nullptr,nullptr); return; }
+		if (Action==TEXT("updatenotes")) { FPlatformProcess::LaunchURL(*(Updater->Release.Number>0?ACEUpdates::FormatURL(ACEUpdates::Feed().ReleaseNotesURLFormat,Updater->Release.Number):ACEUpdates::Feed().DownloadPageURL),nullptr,nullptr); return; }
 	}
 	if (Action==TEXT("launch")) { DoLogin(); return; }
 	if (Action==TEXT("enter")) { DoEnterSelectedCharacter(); return; }

@@ -14,8 +14,25 @@ struct FACEUpdateRelease
 
 namespace ACEUpdates
 {
-    inline constexpr const TCHAR* ManifestURL = TEXT("https://thwargle.com/assets/ac/release.json");
-    // Only the fixed publisher and versioned filenames are accepted. JSON cannot supply a command or URL.
+    /** Where releases are published. Read once from [ACE.Updates] in Game.ini so a fork can point
+     *  its builds at its own feed. Every address must be https; anything invalid keeps the default. */
+    struct FFeed
+    {
+        FString ManifestURL = TEXT("https://thwargle.com/assets/ac/release.json");
+        FString DownloadURLFormat = TEXT("https://thwargle.com/downloads/ac/v{number}/{file}");
+        FString ReleaseNotesURLFormat = TEXT("https://thwargle.com/downloads/ac/v{number}/RELEASE-NOTES.md");
+        FString DownloadPageURL = TEXT("https://thwargle.com/unreal/#download");
+        FString SiteName = TEXT("thwargle.com");
+        /** Hosts a download may be redirected to (for example a release CDN). Empty = no redirects. */
+        TArray<FString> RedirectHosts;
+    };
+    ACECLIENT_API FFeed ReadFeed(TFunctionRef<bool(const TCHAR* Key, FString& Value)> ReadString,
+        TFunctionRef<void(const TCHAR* Key, TArray<FString>& Values)> ReadArray);
+    ACECLIENT_API const FFeed& Feed();
+    ACECLIENT_API FString FormatURL(const FString& Format, int32 Number, const FString& File = FString());
+    /** True when a response came from the requested address, or from an allowed redirect host over https. */
+    ACECLIENT_API bool IsTrustedResponseURL(const FFeed& InFeed, const FString& Requested, const FString& Effective);
+    // Only the configured publisher and versioned filenames are accepted. JSON cannot supply a command or URL.
     ACECLIENT_API bool ParseManifest(const FString& Json, bool bQuest, FACEUpdateRelease& Out, FString& Error, bool bLinux = false, bool bMobile = false);
     ACECLIENT_API bool VerifyFile(const FString& Path, const FACEUpdateRelease& Release);
     ACECLIENT_API const TCHAR* InstallationNotice(bool bQuest, bool bMobile = false);
