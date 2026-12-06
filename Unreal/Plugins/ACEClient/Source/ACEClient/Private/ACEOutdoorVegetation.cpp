@@ -3712,7 +3712,7 @@ namespace
 		FMeshDescription Descriptions[ClumpLods];
 		for (int32 Lod = 0; Lod < ClumpLods; ++Lod) CoverToDescription(Lods[Lod], Descriptions[Lod], Lod);
 		auto* Mesh = NewObject<UStaticMesh>(GetTransientPackage(), NAME_None, RF_Transient);
-		Mesh->GetStaticMaterials().Add(FStaticMaterial(GetCoverMaterial(true), TEXT("Grass"), TEXT("Grass")));
+		Mesh->GetStaticMaterials().Add(FStaticMaterial(GetCoverMaterial(true), TEXT("Grass")));
 		UStaticMesh::FBuildMeshDescriptionsParams Params;
 		Params.bBuildSimpleCollision = false;
 		Params.bFastBuild = true;

@@ -53,18 +53,18 @@ bool FACEBoulderCaptureTest::RunTest(const FString&)
 
 	auto* Sun = World->SpawnActor<ADirectionalLight>();
 	Sun->SetActorRotation(FRotator(-32., -150., 0.));
-	Sun->GetComponent()->SetMobility(EComponentMobility::Movable);
-	Sun->GetComponent()->SetIntensity(3.8f);
-	Sun->GetComponent()->SetLightColor(FLinearColor(1.f, .89f, .75f));
-	Sun->GetComponent()->SetAtmosphereSunLight(true);
-	Sun->GetComponent()->SetDynamicShadowDistanceMovableLight(15000.f);
+	Cast<UDirectionalLightComponent>(Sun->GetLightComponent())->SetMobility(EComponentMobility::Movable);
+	Cast<UDirectionalLightComponent>(Sun->GetLightComponent())->SetIntensity(3.8f);
+	Cast<UDirectionalLightComponent>(Sun->GetLightComponent())->SetLightColor(FLinearColor(1.f, .89f, .75f));
+	Cast<UDirectionalLightComponent>(Sun->GetLightComponent())->SetAtmosphereSunLight(true);
+	Cast<UDirectionalLightComponent>(Sun->GetLightComponent())->SetDynamicShadowDistanceMovableLight(15000.f);
 	World->SpawnActor<ASkyAtmosphere>();
 	auto* Fill = World->SpawnActor<ADirectionalLight>();
 	Fill->SetActorRotation(FRotator(-58., 20., 0.));
-	Fill->GetComponent()->SetMobility(EComponentMobility::Movable);
-	Fill->GetComponent()->SetIntensity(1.65f);
-	Fill->GetComponent()->SetLightColor(FLinearColor(.78f, .87f, 1.f));
-	Fill->GetComponent()->SetCastShadows(false);
+	Cast<UDirectionalLightComponent>(Fill->GetLightComponent())->SetMobility(EComponentMobility::Movable);
+	Cast<UDirectionalLightComponent>(Fill->GetLightComponent())->SetIntensity(1.65f);
+	Cast<UDirectionalLightComponent>(Fill->GetLightComponent())->SetLightColor(FLinearColor(.78f, .87f, 1.f));
+	Cast<UDirectionalLightComponent>(Fill->GetLightComponent())->SetCastShadows(false);
 
 	auto* Camera = NewObject<USceneCaptureComponent2D>(World->SpawnActor<AActor>());
 	auto* Target = NewObject<UTextureRenderTarget2D>(Camera);
