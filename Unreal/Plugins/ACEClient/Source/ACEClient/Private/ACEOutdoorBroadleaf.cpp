@@ -841,6 +841,8 @@ namespace
 		// with the tinted foliage material.
 		TArray<FStaticMaterial> Materials = Stock.GetStaticMaterials();
 		Leaves.Slot = Materials.Add(FStaticMaterial(nullptr, TEXT("RefinedLeaves")));
+		// Fast runtime builds skip the editor's UV-density pass; cooked builds ensure without this.
+		Materials.Last().UVChannelData.bInitialized = true;
 		// Sections bind to slots by name, and runtime stock meshes leave their slot
 		// names blank; give every slot its own name so leaves land on the leaf slot.
 		for (int32 Slot = 0; Slot < Materials.Num(); ++Slot)

@@ -3759,6 +3759,8 @@ namespace
 		for (int32 Lod = 0; Lod < ClumpLods; ++Lod) CoverToDescription(Lods[Lod], Descriptions[Lod], Lod);
 		auto* Mesh = NewObject<UStaticMesh>(GetTransientPackage(), NAME_None, RF_Transient);
 		Mesh->GetStaticMaterials().Add(FStaticMaterial(GetCoverMaterial(true), TEXT("Grass")));
+		// Fast runtime builds skip the editor's UV-density pass; cooked builds ensure without this.
+		Mesh->GetStaticMaterials().Last().UVChannelData.bInitialized = true;
 		UStaticMesh::FBuildMeshDescriptionsParams Params;
 		Params.bBuildSimpleCollision = false;
 		Params.bFastBuild = true;
