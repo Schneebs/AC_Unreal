@@ -776,7 +776,7 @@ void UACEVideoSettingsWidget::RefreshVisualStyleControls()
  // Off = stock: uniform lighting and the imported sky behave as in the standard client.
  UniformDungeonLighting->SetIsEnabled(!bWorld || bCustom);
  LegionsSky->SetIsEnabled((!bWorld || bCustom) && bHasSky);
- EnhancedOutdoorGround->SetIsEnabled(bCustom && WITH_EDITOR);
+ EnhancedOutdoorGround->SetIsEnabled(bCustom);
  const bool bGrassAvailable=bHasSource && ACEOutdoorVegetation::SupportsImportedGrass();
  LegionsGrass->SetIsEnabled(bCustom && bGrassAvailable);
  FString Status;
