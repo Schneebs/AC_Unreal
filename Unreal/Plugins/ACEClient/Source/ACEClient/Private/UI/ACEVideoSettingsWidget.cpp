@@ -20,6 +20,7 @@
 #include "UI/ACEUIResourceResolver.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/VerticalBox.h"
+#include "Components/VerticalBoxSlot.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/SizeBox.h"
@@ -153,13 +154,46 @@ TSharedRef<SWidget> UACEVideoSettingsWidget::RebuildWidget()
  EnhancedWorld->SetContent(Label(TEXT("Enhanced world")));
  Box->AddChild(Fixed(EnhancedWorld,272,20));
  EnhancedWorld->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeEnhancedWorld);
- UACEHoverTooltipWidget::SetWidgetTooltip(EnhancedWorld,FText::FromString(TEXT("Enhanced terrain, grass, trees, water, sky grading and interiors. Off shows the standard client. Saved immediately; restart to apply.")));
+ UACEHoverTooltipWidget::SetWidgetTooltip(EnhancedWorld,FText::FromString(TEXT("Turns on the enhanced look: terrain and grass, sky grading, Facility Hub interiors and matching furniture. Pick the parts below. Off shows the standard client. Saved immediately; restart to apply.")));
  VisualStyle=Combo(TEXT("Visual style"));
  VisualStyle->Rename(TEXT("VisualStyle"));
  VisualStyle->AddOption(TEXT("AC1"));
  VisualStyle->AddOption(TEXT("AC2 Preview"));
  VisualStyle->AddOption(TEXT("Custom"));
  VisualStyle->OnSelectionChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeVisualStyle);
+ // The parts of Enhanced world sit indented under it and grey out while it is off.
+ auto IndentLast=[&]
+ {
+  UWidget* Last=Box->GetChildAt(Box->GetChildrenCount()-1);
+  if(auto* Size=Cast<USizeBox>(Last)) Size->SetWidthOverride(256);
+  if(auto* Slot=Cast<UVerticalBoxSlot>(Last->Slot)) Slot->SetPadding(FMargin(16,0,0,0));
+ };
+ auto AddGrassCheck=[&](const TCHAR* Name,const TCHAR* Caption)
+ {
+  auto* Check=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),FName(Name));
+  Check->SetWidgetStyle(RoundToggle);
+  Check->SetContent(Label(Caption));
+  Box->AddChild(Fixed(Check,272,20));
+  Check->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeCustomGrass);
+  IndentLast();
+  return Check;
+ };
+ EnhancedOutdoorGround=AddGrassCheck(TEXT("EnhancedOutdoorGround"),TEXT("Terrain and grass"));
+ LegionsGrass=AddGrassCheck(TEXT("LegionsGrass"),TEXT("Use imported AC2 grass"));
+ EnhancedFacilityHub=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),TEXT("EnhancedFacilityHub"));
+ EnhancedFacilityHub->SetWidgetStyle(RoundToggle);
+ EnhancedFacilityHub->SetContent(Label(TEXT("Facility Hub interiors")));
+ Box->AddChild(Fixed(EnhancedFacilityHub,272,20));
+ IndentLast();
+ EnhancedFacilityHub->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeEnhancedFacilityHub);
+ UACEHoverTooltipWidget::SetWidgetTooltip(EnhancedFacilityHub,FText::FromString(TEXT("Bring out stone and wood grain and extend sconce light throughout the Facility Hub. For torch shadows use Full dynamic lights and turn off uniform dungeon lighting.")));
+ EnhancedMatchingAssets=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),TEXT("EnhancedMatchingAssets"));
+ EnhancedMatchingAssets->SetWidgetStyle(RoundToggle);
+ EnhancedMatchingAssets->SetContent(Label(TEXT("Matching furniture and surfaces")));
+ Box->AddChild(Fixed(EnhancedMatchingAssets,272,20));
+ IndentLast();
+ EnhancedMatchingAssets->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeEnhancedMatchingAssets);
+ UACEHoverTooltipWidget::SetWidgetTooltip(EnhancedMatchingAssets,FText::FromString(TEXT("Use the enhanced finish on supported furniture and world surfaces wherever their stock artwork appears.")));
  VisualStyleStatus=Label(TEXT(""));
  VisualStyleStatus->SetAutoWrapText(true);
  Box->AddChild(Fixed(VisualStyleStatus,272,32));
@@ -184,35 +218,6 @@ TSharedRef<SWidget> UACEVideoSettingsWidget::RebuildWidget()
  UniformDungeonLighting->SetWidgetStyle(RoundToggle); UniformDungeonLighting->SetContent(Label(TEXT("Uniform dungeon lighting"))); Box->AddChild(Fixed(UniformDungeonLighting,272,20));
  UniformDungeonLighting->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeUniformDungeonLighting);
  UACEHoverTooltipWidget::SetWidgetTooltip(UniformDungeonLighting,FText::FromString(TEXT("Light enclosed dungeon rooms, objects, and characters evenly. Turn off for torchlight and shadows. Changes apply and save immediately.")));
- EnhancedFacilityHub=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),TEXT("EnhancedFacilityHub"));
- EnhancedFacilityHub->SetWidgetStyle(RoundToggle);
- EnhancedFacilityHub->SetContent(Label(TEXT("Enhanced Facility Hub")));
- Box->AddChild(Fixed(EnhancedFacilityHub,272,20));
- EnhancedFacilityHub->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeEnhancedFacilityHub);
- UACEHoverTooltipWidget::SetWidgetTooltip(EnhancedFacilityHub,FText::FromString(TEXT("Bring out stone and wood grain and extend sconce light throughout the Facility Hub. For torch shadows use Full dynamic lights and turn off uniform dungeon lighting.")));
- EnhancedMatchingAssets=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),TEXT("EnhancedMatchingAssets"));
- EnhancedMatchingAssets->SetWidgetStyle(RoundToggle);
- EnhancedMatchingAssets->SetContent(Label(TEXT("Enhanced matching world assets")));
- Box->AddChild(Fixed(EnhancedMatchingAssets,272,20));
- EnhancedMatchingAssets->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeEnhancedMatchingAssets);
- UACEHoverTooltipWidget::SetWidgetTooltip(EnhancedMatchingAssets,FText::FromString(TEXT("Use the enhanced finish on supported furniture and world surfaces wherever their stock artwork appears.")));
- LegionsSky=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),TEXT("LegionsSky"));
- LegionsSky->SetWidgetStyle(RoundToggle);
- LegionsSky->SetContent(Label(TEXT("Use imported AC2 sky")));
- UACEHoverTooltipWidget::SetWidgetTooltip(LegionsSky,FText::FromString(TEXT("Show the Legions sky outdoors with AC1 weather and sun and moon positions for your server’s time of day.")));
- Box->AddChild(Fixed(LegionsSky,272,20));
- LegionsSky->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeLegionsSky);
- auto AddGrassCheck=[&](const TCHAR* Name,const TCHAR* Caption)
- {
-  auto* Check=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),FName(Name));
-  Check->SetWidgetStyle(RoundToggle);
-  Check->SetContent(Label(Caption));
-  Box->AddChild(Fixed(Check,272,20));
-  Check->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeCustomGrass);
-  return Check;
- };
- EnhancedOutdoorGround=AddGrassCheck(TEXT("EnhancedOutdoorGround"),TEXT("Enhanced outdoor terrain and grass"));
- LegionsGrass=AddGrassCheck(TEXT("LegionsGrass"),TEXT("Use imported AC2 grass"));
  LegionsDirectory=WidgetTree->ConstructWidget<UEditableTextBox>(UEditableTextBox::StaticClass(),TEXT("LegionsDatPath"));
  const FLinearColor Bronze(.37f,.23f,.085f), Gold(.78f,.53f,.16f);
  const FSlateRoundedBoxBrush Field(FLinearColor(.018f,.014f,.01f),1.f,Bronze,1.f);
@@ -778,6 +783,8 @@ void UACEVideoSettingsWidget::RefreshVisualStyleControls()
  if(Selected==EVisualStyle::AC2)
   Status=!bHasSky ? TEXT("Import AC2 DATs to enable the preview.") :
    bGrassAvailable ? TEXT("AC2 sky and grass. Other assets use AC1.") : TEXT("AC2 sky. Other assets use AC1.");
+ else if(!bWorld)
+  Status=TEXT("Off: standard AC:Unreal graphics.");
  if(Selected!=ActiveVisualStyle() || bWorld!=ACERuntimeOptions::EnhancedWorld())
  {
   if(!Status.IsEmpty()) Status+=TEXT(" ");
