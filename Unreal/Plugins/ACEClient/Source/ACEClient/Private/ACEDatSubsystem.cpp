@@ -10721,9 +10721,8 @@ bool UACEDatSubsystem::EnsureSpellTableLoaded()
 		Entry.Power = Cur.ReadU32(bOk);
 		Cur.ReadF32(bOk);
 		Entry.FormulaVersion = Cur.ReadU32(bOk);
-		Entry.SpellSpeed = Cur.ReadF32(bOk);
+		Cur.ReadF32(bOk);
 		const uint32 MetaSpellType = Cur.ReadU32(bOk);
-		Entry.MetaSpellType = MetaSpellType;
 		Entry.bProjectile = MetaSpellType == 2 || MetaSpellType == 10 || MetaSpellType == 15;
 		Cur.ReadU32(bOk);
 		if (MetaSpellType == 1u || MetaSpellType == 12u) // Enchantment / FellowEnchantment
@@ -10736,35 +10735,26 @@ bool UACEDatSubsystem::EnsureSpellTableLoaded()
 		}
 		else if (MetaSpellType == 7u) // PortalSummon
 		{
-			bOk = bOk && Cur.Read(Entry.PortalLifetime);
+			double PortalLifetime = 0.0;
+			bOk = bOk && Cur.Read(PortalLifetime);
 		}
 		uint32 Formula[8];
 		for (auto& Component : Formula) Component = Cur.ReadU32(bOk);
 		// CompositeSpellIcon uses the formula's first component, not spell
 		// difficulty (item and special spells can have unrelated difficulty).
-		auto FormulaHash = [](const FString& Text, bool bDecal)
+		auto FormulaHash = [](const FString& Text)
 		{
 			uint32 Hash = 0;
 			// ReadObfuscatedString preserves each decoded DAT byte as a TCHAR.
 			for (TCHAR C : Text)
 			{
-				const uint8 Byte = static_cast<uint8>(C);
-				Hash = (Hash << 4) + (bDecal ? int32(Byte) : int32(static_cast<int8>(Byte)));
+				Hash = (Hash << 4) + static_cast<int8>(static_cast<uint8>(C));
 				const uint32 High = Hash & 0xF0000000u;
 				if (High) Hash = (Hash ^ (High >> 24)) & 0x0FFFFFFFu;
 			}
 			return Hash;
 		};
-		auto KeyFor = [&](bool bDecal)
-		{
-			return FormulaHash(Entry.Name, bDecal) % 0x12107680u + FormulaHash(Entry.Description, bDecal) % 0xBEADCF45u;
-		};
-		const uint32 FormulaKey = KeyFor(false);
-		const uint32 DecalKey = KeyFor(true);
-		// Decal's SpellComponentIDs.Add visits all eight slots and exposes the signed difference.
-		for (uint32 Component : Formula)
-			if (Component && Component != DecalKey)
-				Entry.DecalComponentIds.Add(static_cast<int32>(Component - DecalKey));
+		const uint32 FormulaKey = FormulaHash(Entry.Name) % 0x12107680u + FormulaHash(Entry.Description) % 0xBEADCF45u;
 		for (auto& Component : Formula)
 			if (Component) { Component -= FormulaKey; if (Component > 198) Component &= 0xFF; }
 		for (uint32 Component : Formula) { if (!Component) break; Entry.Formula.Add(Component); }
@@ -10784,8 +10774,8 @@ bool UACEDatSubsystem::EnsureSpellTableLoaded()
 				|| (Talisman >= 0x3C && Talisman <= 0x3E) || Talisman == 0xBE ? 16u
 				: Talisman == 0x39 ? 560015u : Talisman == 0x3B ? 268500992u : 0u;
 		}
-		Entry.CasterEffect = Cur.ReadU32(bOk);
-		Entry.TargetEffect = Cur.ReadU32(bOk);
+		Cur.ReadU32(bOk); // CasterEffect
+		Cur.ReadU32(bOk); // TargetEffect
 		Cur.ReadU32(bOk); // FizzleEffect
 		{
 			double RecoveryInterval = 0.0;
@@ -10826,40 +10816,6 @@ bool UACEDatSubsystem::IsPluginSingleTargetOffensiveSpell(uint32 SpellId)
         && !E->Formula.IsEmpty() && E->Formula[0]!=110;
 }
 
-bool UACEDatSubsystem::TryGetDecalSpellMetadata(uint32 SpellId, uint32& Generation, float& Speed, uint32& Type, uint32& TargetMask, double& Duration)
-{
-	EnsureSpellTableLoaded();
-	const auto* Spell = SpellInfoCache.Find(SpellId);
-	if (!Spell) return false;
-	Generation = Spell->FormulaVersion;
-	Speed = Spell->SpellSpeed;
-	Type = Spell->MetaSpellType;
-	TargetMask = Spell->NonComponentTargetType;
-	Duration = Type == 7 ? Spell->PortalLifetime : (Type == 1 || Type == 12 ? Spell->Duration : -1.0);
-	return true;
-}
-
-bool UACEDatSubsystem::TryGetSpellCosts(uint32 SpellId, uint32& OutBaseMana, TArray<int32>& OutFormula)
-{
-	EnsureSpellTableLoaded();
-	OutBaseMana = 0;
-	OutFormula.Reset();
-	const auto* Spell = SpellInfoCache.Find(SpellId);
-	if (!Spell) return false;
-	OutBaseMana = Spell->BaseMana;
-	OutFormula = Spell->DecalComponentIds;
-	return true;
-}
-
-bool UACEDatSubsystem::TryGetSpellEffects(uint32 SpellId, uint32& OutCasterEffect, uint32& OutTargetEffect)
-{
-	EnsureSpellTableLoaded();
-	const auto* Spell = SpellInfoCache.Find(SpellId);
-	OutCasterEffect = Spell ? Spell->CasterEffect : 0;
-	OutTargetEffect = Spell ? Spell->TargetEffect : 0;
-	return Spell != nullptr;
-}
-
 bool UACEDatSubsystem::TryGetSpellInfo(uint32 SpellId, FString& OutName, uint32& OutIconDid)
 {
 	OutName.Reset();
@@ -10890,18 +10846,13 @@ bool UACEDatSubsystem::TryGetSpellDescription(uint32 SpellId, FString& OutDescri
     return false;
 }
 
-const TCHAR* UACEDatSubsystem::SpellSchoolName(uint32 School)
-{
-	static const TCHAR* Schools[] = {TEXT("Unknown"), TEXT("War Magic"), TEXT("Life Magic"), TEXT("Item Enchantment"), TEXT("Creature Enchantment"), TEXT("Void Magic")};
-	return School < UE_ARRAY_COUNT(Schools) ? Schools[School] : Schools[0];
-}
-
 bool UACEDatSubsystem::TryGetSpellExamination(uint32 SpellId, FString& OutDetails)
 {
 	OutDetails.Reset(); EnsureSpellTableLoaded();
 	const auto* Spell = SpellInfoCache.Find(SpellId);
 	if (!Spell) return false;
-	OutDetails = FString::Printf(TEXT("%s\nDifficulty: %u\nBase mana: %u"), SpellSchoolName(Spell->School), Spell->Power, Spell->BaseMana);
+	static const TCHAR* Schools[] = {TEXT("Unknown"), TEXT("War Magic"), TEXT("Life Magic"), TEXT("Item Enchantment"), TEXT("Creature Enchantment"), TEXT("Void Magic")};
+	OutDetails = FString::Printf(TEXT("%s\nDifficulty: %u\nBase mana: %u"), Schools[FMath::Min(Spell->School, 5u)], Spell->Power, Spell->BaseMana);
 	if (Spell->Bitfield & 8u) OutDetails += TEXT("\nTarget: Self");
 	else if (Spell->BaseRange > 0.f) OutDetails += FString::Printf(TEXT("\nRange: %.1f m + %.3f m per skill point"), Spell->BaseRange, Spell->RangeMod);
 	if (Spell->Duration > 0.0) OutDetails += FString::Printf(TEXT("\nBase duration: %.0f seconds"), Spell->Duration);
@@ -11103,11 +11054,11 @@ bool UACEDatSubsystem::EnsureSpellComponentTableLoaded()
 		Info.Category = Cur.ReadU32(bOk);
 		Info.IconDid = Cur.ReadU32(bOk);
 		Info.Type = Cur.ReadU32(bOk);
-		Info.GestureId = Cur.ReadU32(bOk);
-		Info.GestureSpeed = Cur.ReadF32(bOk);
-		Info.Word = Cur.ReadObfuscatedString(bOk);
+		Cur.ReadU32(bOk); // Gesture
+		Cur.ReadF32(bOk); // Time
+		Cur.ReadObfuscatedString(bOk); // spell word Text
 		Cur.AlignBoundary();
-		Info.BurnRate = Cur.ReadF32(bOk);
+		Cur.ReadF32(bOk); // CDM
 		if (!bOk)
 		{
 			break;
@@ -11126,8 +11077,6 @@ bool UACEDatSubsystem::EnsureSpellComponentTableLoaded()
 		}
 		return A.Name < B.Name;
 	});
-	for (int32 Index = 0; Index < SpellComponentCache.Num(); ++Index)
-		SpellComponentIndices.Add(SpellComponentCache[Index].ComponentId, Index);
 	UE_LOG(LogTemp, Log, TEXT("ACEDat: SpellComponentTable loaded (%d components, %d mapped wcids)"),
 		SpellComponentCache.Num(), ComponentToWcid.Num());
 	return SpellComponentCache.Num() > 0;
@@ -11137,13 +11086,6 @@ const TArray<FACESpellComponentInfo>& UACEDatSubsystem::GetSpellComponents()
 {
 	EnsureSpellComponentTableLoaded();
 	return SpellComponentCache;
-}
-
-const FACESpellComponentInfo* UACEDatSubsystem::FindSpellComponent(uint32 ComponentId)
-{
-	EnsureSpellComponentTableLoaded();
-	const int32* Index = SpellComponentIndices.Find(ComponentId);
-	return Index ? &SpellComponentCache[*Index] : nullptr;
 }
 
 bool UACEDatSubsystem::EnsureContractTableLoaded()

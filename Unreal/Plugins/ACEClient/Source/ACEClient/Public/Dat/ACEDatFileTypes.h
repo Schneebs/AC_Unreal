@@ -393,10 +393,6 @@ struct FACESpellComponentInfo
 	FString Name;
 	/** SpellComponentsTable.Type: 1=Scarab 2=Herb 3=Powder 4=Potion 5=Talisman 6=Taper 7=Pea. */
 	uint32 Type = 0;
-	uint32 GestureId = 0;
-	float GestureSpeed = 0;
-	FString Word;
-	float BurnRate = 0;
 	uint32 Category = 0;
 	uint32 IconDid = 0;
 };

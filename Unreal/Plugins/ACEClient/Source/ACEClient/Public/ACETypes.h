@@ -1110,8 +1110,6 @@ struct ACECLIENT_API FACEPlayerVitals
 	TMap<int32, int32> StatQualityInts;
 	/** Server character qualities retained for plugin queries, including custom IDs. */
 	TMap<int32, int64> QualityInt64s;
-	double ExperienceEarned = 0;
-	double LuminanceEarned = 0;
 	TMap<int32, bool> QualityBools;
 	TMap<int32, double> QualityDoubles;
 	TMap<int32, FString> QualityStrings;
@@ -1513,7 +1511,6 @@ struct ACECLIENT_API FACEWorldObject
 			|| Cmd == static_cast<int32>(ACEMotion::On)
 			|| Cmd == static_cast<int32>(ACEMotion::Off);
 	}
-	bool bCorpseOpenedByPlayer = false;
 	bool IsCorpse() const { return (ObjectDescriptionFlags & ACEObjectDescFlag::Corpse) != 0; }
 	/** Remote-use NPCs can deliberately hold Dead as an emote (quest remains). */
 	bool AllowsDeadPoseInteraction() const
