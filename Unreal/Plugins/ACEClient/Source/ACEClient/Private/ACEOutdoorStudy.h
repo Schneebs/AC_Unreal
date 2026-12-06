@@ -26,7 +26,7 @@ namespace ACEOutdoorStudy
 	inline bool IsWaterDepthStudy()
 	{
 		static const bool bEnabled = FParse::Param(FCommandLine::Get(), TEXT("ACEWaterDepthStudy"));
-		return ACERuntimeOptions::CustomVisualsActive() && bEnabled;
+		return ACERuntimeOptions::CustomVisualsActive() && (bEnabled || ACERuntimeOptions::EnhancedWater());
 	}
 
 	inline bool IsWaterStudy() { return IsWaterDepthStudy() || IsFauxWaterStudy(); }
@@ -41,7 +41,7 @@ namespace ACEOutdoorStudy
 	inline bool IsTreeRefinement()
 	{
 		static const bool bEnabled = FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorTreeRefinement"));
-		return ACERuntimeOptions::CustomVisualsActive() && bEnabled;
+		return ACERuntimeOptions::CustomVisualsActive() && (bEnabled || ACERuntimeOptions::EnhancedTrees());
 	}
 
 	struct FConiferProfile

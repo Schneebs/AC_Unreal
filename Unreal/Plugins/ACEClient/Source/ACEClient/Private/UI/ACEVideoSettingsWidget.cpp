@@ -180,6 +180,20 @@ TSharedRef<SWidget> UACEVideoSettingsWidget::RebuildWidget()
  };
  EnhancedOutdoorGround=AddGrassCheck(TEXT("EnhancedOutdoorGround"),TEXT("Terrain and grass"));
  LegionsGrass=AddGrassCheck(TEXT("LegionsGrass"),TEXT("Use imported AC2 grass"));
+ auto AddPartCheck=[&](const TCHAR* Name,const TCHAR* Caption,const TCHAR* Hint)
+ {
+  auto* Check=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),FName(Name));
+  Check->SetWidgetStyle(RoundToggle);
+  Check->SetContent(Label(Caption));
+  Box->AddChild(Fixed(Check,272,20));
+  IndentLast();
+  UACEHoverTooltipWidget::SetWidgetTooltip(Check,FText::FromString(Hint));
+  return Check;
+ };
+ EnhancedTrees=AddPartCheck(TEXT("EnhancedTrees"),TEXT("Trees"),TEXT("Refined outdoor trees and bushes. Restart to apply. Editor builds only for now."));
+ EnhancedTrees->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeEnhancedTrees);
+ EnhancedWater=AddPartCheck(TEXT("EnhancedWater"),TEXT("Water"),TEXT("Water with depth and shorelines. Restart to apply. Editor builds only for now."));
+ EnhancedWater->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeEnhancedWater);
  EnhancedFacilityHub=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),TEXT("EnhancedFacilityHub"));
  EnhancedFacilityHub->SetWidgetStyle(RoundToggle);
  EnhancedFacilityHub->SetContent(Label(TEXT("Facility Hub interiors")));
@@ -489,6 +503,8 @@ void UACEVideoSettingsWidget::ResetVideo()
  EnhancedWorld->SetIsChecked(ACERuntimeOptions::SavedEnhancedWorld());
  VisualStyle->SetSelectedIndex(int32(ACERuntimeOptions::SavedVisualStyle()));
  EnhancedOutdoorGround->SetIsChecked(ACERuntimeOptions::SavedEnhancedOutdoorGround());
+ EnhancedTrees->SetIsChecked(ACERuntimeOptions::SavedEnhancedTrees());
+ EnhancedWater->SetIsChecked(ACERuntimeOptions::SavedEnhancedWater());
  LegionsGrass->SetIsChecked(ACERuntimeOptions::SavedLegionsGrass());
  if(LegionsDirectory->GetText().IsEmpty())
   LegionsDirectory->SetText(FText::FromString(ACERuntimeOptions::SavedLegionsDirectory()));
@@ -741,6 +757,8 @@ void UACEVideoSettingsWidget::ChangeEnhancedWorld(bool bEnabled)
  TGuardValue<bool> Guard(LoadingSettings,true);
  VisualStyle->SetSelectedIndex(int32(ACERuntimeOptions::SavedVisualStyle()));
  EnhancedOutdoorGround->SetIsChecked(ACERuntimeOptions::SavedEnhancedOutdoorGround());
+ EnhancedTrees->SetIsChecked(ACERuntimeOptions::SavedEnhancedTrees());
+ EnhancedWater->SetIsChecked(ACERuntimeOptions::SavedEnhancedWater());
  EnhancedFacilityHub->SetIsChecked(ACERuntimeOptions::Get(TEXT("EnhancedFacilityHub"))>.5f);
  EnhancedMatchingAssets->SetIsChecked(ACERuntimeOptions::Get(TEXT("EnhancedMatchingAssets"))>.5f);
  RefreshVisualStyleControls();
@@ -750,6 +768,20 @@ void UACEVideoSettingsWidget::ChangeVisualStyle(FString, ESelectInfo::Type)
 {
  if(LoadingSettings || VisualStyle->GetSelectedIndex()<0) return;
  ACERuntimeOptions::SaveVisualStyle(ACERuntimeOptions::EVisualStyle(VisualStyle->GetSelectedIndex()));
+ RefreshVisualStyleControls();
+}
+
+void UACEVideoSettingsWidget::ChangeEnhancedTrees(bool bEnabled)
+{
+ if(LoadingSettings) return;
+ ACERuntimeOptions::SaveEnhancedPart(TEXT("EnhancedTrees"),bEnabled);
+ RefreshVisualStyleControls();
+}
+
+void UACEVideoSettingsWidget::ChangeEnhancedWater(bool bEnabled)
+{
+ if(LoadingSettings) return;
+ ACERuntimeOptions::SaveEnhancedPart(TEXT("EnhancedWater"),bEnabled);
  RefreshVisualStyleControls();
 }
 
@@ -777,6 +809,8 @@ void UACEVideoSettingsWidget::RefreshVisualStyleControls()
  UniformDungeonLighting->SetIsEnabled(!bWorld || bCustom);
  LegionsSky->SetIsEnabled((!bWorld || bCustom) && bHasSky);
  EnhancedOutdoorGround->SetIsEnabled(bCustom);
+ for(UCheckBox* Check:{EnhancedTrees.Get(),EnhancedWater.Get()})
+  Check->SetIsEnabled(bCustom && EnhancedTreesAndWaterAvailable());
  const bool bGrassAvailable=bHasSource && ACEOutdoorVegetation::SupportsImportedGrass();
  LegionsGrass->SetIsEnabled(bCustom && bGrassAvailable);
  FString Status;
@@ -785,7 +819,9 @@ void UACEVideoSettingsWidget::RefreshVisualStyleControls()
    bGrassAvailable ? TEXT("AC2 sky and grass. Other assets use AC1.") : TEXT("AC2 sky. Other assets use AC1.");
  else if(!bWorld)
   Status=TEXT("Off: standard AC:Unreal graphics.");
- if(Selected!=ActiveVisualStyle() || bWorld!=ACERuntimeOptions::EnhancedWorld())
+ const bool bPartsChanged=bCustom && EnhancedTreesAndWaterAvailable()
+  && (SavedEnhancedTrees()!=ACERuntimeOptions::EnhancedTrees() || SavedEnhancedWater()!=ACERuntimeOptions::EnhancedWater());
+ if(Selected!=ActiveVisualStyle() || bWorld!=ACERuntimeOptions::EnhancedWorld() || bPartsChanged)
  {
   if(!Status.IsEmpty()) Status+=TEXT(" ");
   Status+=TEXT("Restart to apply.");

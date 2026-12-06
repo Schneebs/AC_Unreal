@@ -80,6 +80,8 @@ void SaveEnhancedWorld(bool bEnabled)
   // Switching the world on turns its parts on; each stays adjustable under Custom.
   GConfig->SetInt(Presentation,TEXT("VisualStyle"),int32(EVisualStyle::Custom),GGameUserSettingsIni);
   GConfig->SetInt(Presentation,TEXT("EnhancedOutdoorGround"),1,GGameUserSettingsIni);
+  GConfig->SetInt(Presentation,TEXT("EnhancedTrees"),1,GGameUserSettingsIni);
+  GConfig->SetInt(Presentation,TEXT("EnhancedWater"),1,GGameUserSettingsIni);
   Set(TEXT("EnhancedFacilityHub"),1.f);
   Set(TEXT("EnhancedMatchingAssets"),1.f);
  }
@@ -143,6 +145,25 @@ void SaveCustomGrass(bool bEnhancedGround, bool bLegionsGrass)
  ActiveLegionsGrassDirectory();
  GConfig->SetInt(Presentation,TEXT("EnhancedOutdoorGround"),bEnhancedGround ? 1 : 0,GGameUserSettingsIni);
  GConfig->SetInt(Presentation,TEXT("LegionsGrass"),bLegionsGrass ? 1 : 0,GGameUserSettingsIni);
+ GConfig->Flush(false,GGameUserSettingsIni);
+}
+bool SavedEnhancedTrees() { return ReadGrassOption(TEXT("EnhancedTrees")); }
+bool SavedEnhancedWater() { return ReadGrassOption(TEXT("EnhancedWater")); }
+bool EnhancedTrees()
+{
+ static const bool bEnhanced=EnhancedTreesAndWaterAvailable() && CustomVisualsActive() && SavedEnhancedTrees();
+ return bEnhanced;
+}
+bool EnhancedWater()
+{
+ static const bool bEnhanced=EnhancedTreesAndWaterAvailable() && CustomVisualsActive() && SavedEnhancedWater();
+ return bEnhanced;
+}
+void SaveEnhancedPart(const TCHAR* Key, bool bEnabled)
+{
+ if(!GConfig) return;
+ EnhancedTrees(); EnhancedWater(); // Keep this session's values; the choice applies after restart.
+ GConfig->SetInt(Presentation,Key,bEnabled ? 1 : 0,GGameUserSettingsIni);
  GConfig->Flush(false,GGameUserSettingsIni);
 }
 int32 DynamicLightingQuality() { return AppliedDynamicLightingQuality; }

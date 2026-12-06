@@ -52,6 +52,8 @@ public:
  UFUNCTION() void ChangeEnhancedWorld(bool bEnabled);
  UFUNCTION() void ChangeVisualStyle(FString Value, ESelectInfo::Type SelectionType);
  UFUNCTION() void ChangeCustomGrass(bool bEnabled);
+ UFUNCTION() void ChangeEnhancedTrees(bool bEnabled);
+ UFUNCTION() void ChangeEnhancedWater(bool bEnabled);
  UFUNCTION() void ImportLegionsSky();
  UFUNCTION() void BrowseLegionsDat();
  UFUNCTION() void ChangeScreenBrightness(float Value);
@@ -93,6 +95,8 @@ private:
  UPROPERTY() TObjectPtr<UComboBoxString> VisualStyle;
  UPROPERTY() TObjectPtr<UTextBlock> VisualStyleStatus;
  UPROPERTY() TObjectPtr<UCheckBox> EnhancedOutdoorGround;
+ UPROPERTY() TObjectPtr<UCheckBox> EnhancedTrees;
+ UPROPERTY() TObjectPtr<UCheckBox> EnhancedWater;
  UPROPERTY() TObjectPtr<UCheckBox> LegionsGrass;
  UPROPERTY() TObjectPtr<UEditableTextBox> LegionsDirectory;
  UPROPERTY() TObjectPtr<UButton> LegionsImport;

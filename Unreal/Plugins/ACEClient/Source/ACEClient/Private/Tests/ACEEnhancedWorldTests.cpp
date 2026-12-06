@@ -4,6 +4,8 @@
 #include "HAL/IConsoleManager.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/CheckBox.h"
+#include "Components/VerticalBoxSlot.h"
+#include "Components/PanelWidget.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "ACERuntimeOptions.h"
@@ -56,6 +58,8 @@ bool FACEEnhancedWorldStockTest::RunTest(const FString&)
 	TestFalse(TEXT("No ground study"), ACEOutdoorStudy::IsGroundStudy());
 	TestFalse(TEXT("No tree refinement"), ACEOutdoorStudy::IsTreeRefinement());
 	TestFalse(TEXT("No water study"), ACEOutdoorStudy::IsWaterStudy());
+	TestFalse(TEXT("No enhanced trees"), EnhancedTrees());
+	TestFalse(TEXT("No enhanced water"), EnhancedWater());
 	TestFalse(TEXT("No enhanced ground"), EnhancedOutdoorGround());
 	TestTrue(TEXT("No AC2 grass"), ActiveLegionsGrassDirectory().IsEmpty());
 	Set(TEXT("EnhancedFacilityHub"), 1.f); Set(TEXT("EnhancedMatchingAssets"), 1.f);
@@ -85,7 +89,9 @@ bool FACEEnhancedWorldOptionTest::RunTest(const FString&)
 			if (Context.OwningGameInstance) { GI = Context.OwningGameInstance; break; }
 	if (!GI) { AddInfo(TEXT("No game instance; the Video Options check needs a running game.")); return true; }
 	const TCHAR* Section = TEXT("ACE.Presentation");
-	int32 World = 0, Style = INDEX_NONE, Ground = 0;
+	int32 World = 0, Style = INDEX_NONE, Ground = 0, Trees = 0, Water = 0;
+	const bool bHadTrees = GConfig->GetInt(Section, TEXT("EnhancedTrees"), Trees, GGameUserSettingsIni);
+	const bool bHadWater = GConfig->GetInt(Section, TEXT("EnhancedWater"), Water, GGameUserSettingsIni);
 	const bool bHadWorld = GConfig->GetInt(Section, TEXT("EnhancedWorld"), World, GGameUserSettingsIni);
 	const bool bHadStyle = GConfig->GetInt(Section, TEXT("VisualStyle"), Style, GGameUserSettingsIni);
 	const bool bHadGround = GConfig->GetInt(Section, TEXT("EnhancedOutdoorGround"), Ground, GGameUserSettingsIni);
@@ -101,6 +107,8 @@ bool FACEEnhancedWorldOptionTest::RunTest(const FString&)
 		Restore(TEXT("EnhancedWorld"), bHadWorld, World);
 		Restore(TEXT("VisualStyle"), bHadStyle, Style);
 		Restore(TEXT("EnhancedOutdoorGround"), bHadGround, Ground);
+		Restore(TEXT("EnhancedTrees"), bHadTrees, Trees);
+		Restore(TEXT("EnhancedWater"), bHadWater, Water);
 		Set(TEXT("EnhancedFacilityHub"), Hub); Set(TEXT("EnhancedMatchingAssets"), Matching);
 		GConfig->Flush(false, GGameUserSettingsIni);
 		Apply();
@@ -118,9 +126,28 @@ bool FACEEnhancedWorldOptionTest::RunTest(const FString&)
 	TestTrue(TEXT("Enhanced ground starts on"), SavedEnhancedOutdoorGround());
 	TestEqual(TEXT("Enhanced Hub starts on"), Get(TEXT("EnhancedFacilityHub")), 1.f);
 	TestEqual(TEXT("Matching assets start on"), Get(TEXT("EnhancedMatchingAssets")), 1.f);
+	TestTrue(TEXT("Trees start on"), SavedEnhancedTrees());
+	TestTrue(TEXT("Water starts on"), SavedEnhancedWater());
+	for (const TCHAR* Part : {TEXT("EnhancedOutdoorGround"), TEXT("EnhancedTrees"), TEXT("EnhancedWater"),
+		TEXT("EnhancedFacilityHub"), TEXT("EnhancedMatchingAssets")})
+	{
+		UWidget* Child = Video->WidgetTree->FindWidget(Part);
+		UPanelWidget* Holder = Child ? Child->GetParent() : nullptr;
+		auto* Slot = Holder ? Cast<UVerticalBoxSlot>(Holder->Slot) : nullptr;
+		if (TestNotNull(FString::Printf(TEXT("Video Options lists %s"), Part), Slot))
+			TestEqual(FString::Printf(TEXT("%s sits indented under the switch"), Part), Slot->GetPadding().Left, 16.f);
+	}
+	if (auto* TreesCheck = Cast<UCheckBox>(Video->WidgetTree->FindWidget(TEXT("EnhancedTrees"))))
+	{
+		TestEqual(TEXT("Trees can only be picked where they run"), TreesCheck->GetIsEnabled(), EnhancedTreesAndWaterAvailable());
+		TreesCheck->SetIsChecked(false); TreesCheck->OnCheckStateChanged.Broadcast(false);
+		TestFalse(TEXT("Unticking Trees saves it off"), SavedEnhancedTrees());
+	}
 	TestEqual(TEXT("The running session keeps its value until restart"), EnhancedWorld(), bRunning);
 	Check->SetIsChecked(false); Check->OnCheckStateChanged.Broadcast(false);
 	TestFalse(TEXT("Unticking saves Off"), SavedEnhancedWorld());
+	if (auto* HubCheck = Video->WidgetTree->FindWidget(TEXT("EnhancedFacilityHub")))
+		TestFalse(TEXT("Its parts grey out while it is off"), HubCheck->GetIsEnabled());
 	return true;
 }
 
