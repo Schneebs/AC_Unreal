@@ -64,9 +64,73 @@ private:
     bool bFailed = false, bClosed = false;
 };
 
+namespace
+{
+    bool IsHttpsURL(const FString& URL)
+    {
+        if (!URL.StartsWith(TEXT("https://"), ESearchCase::IgnoreCase) || URL.Len() <= 8 || URL.Len() > 512) return false;
+        for (TCHAR C : URL) if (C <= ' ' || C == '"' || C == '\\' || C > 126) return false;
+        return true;
+    }
+    FString HostOf(const FString& URL)
+    {
+        FString Rest = URL.Mid(8); int32 End = INDEX_NONE;
+        for (int32 I = 0; I < Rest.Len(); ++I) if (Rest[I] == '/' || Rest[I] == '?' || Rest[I] == '#' || Rest[I] == ':') { End = I; break; }
+        return (End == INDEX_NONE ? Rest : Rest.Left(End)).ToLower();
+    }
+}
+
+ACEUpdates::FFeed ACEUpdates::ReadFeed(TFunctionRef<bool(const TCHAR*, FString&)> ReadString, TFunctionRef<void(const TCHAR*, TArray<FString>&)> ReadArray)
+{
+    FFeed Out;
+    auto Take = [&](const TCHAR* Key, FString& Field, const TCHAR* Needed)
+    {
+        FString Value;
+        if (!ReadString(Key, Value) || Value.TrimStartAndEnd().IsEmpty()) return;
+        Value.TrimStartAndEndInline();
+        if (IsHttpsURL(Value) && (!Needed || Value.Contains(Needed))) Field = Value;
+        else UE_LOG(LogTemp, Warning, TEXT("ACE updates: ignoring [ACE.Updates] %s (must be an https address%s%s)"), Key, Needed ? TEXT(" containing ") : TEXT(""), Needed ? Needed : TEXT(""));
+    };
+    Take(TEXT("ManifestURL"), Out.ManifestURL, nullptr);
+    Take(TEXT("DownloadURLFormat"), Out.DownloadURLFormat, TEXT("{file}"));
+    Take(TEXT("ReleaseNotesURLFormat"), Out.ReleaseNotesURLFormat, nullptr);
+    Take(TEXT("DownloadPageURL"), Out.DownloadPageURL, nullptr);
+    FString Site;
+    if (ReadString(TEXT("SiteName"), Site) && !Site.TrimStartAndEnd().IsEmpty() && Site.Len() <= 64) Out.SiteName = Site.TrimStartAndEnd();
+    TArray<FString> Hosts; ReadArray(TEXT("RedirectHosts"), Hosts);
+    for (FString Host : Hosts)
+    {
+        Host.TrimStartAndEndInline(); Host.ToLowerInline();
+        bool bValid = !Host.IsEmpty() && Host.Len() <= 253 && Host.Contains(TEXT("."));
+        for (TCHAR C : Host) bValid &= FChar::IsAlnum(C) || C == '.' || C == '-';
+        if (bValid) Out.RedirectHosts.AddUnique(Host);
+        else UE_LOG(LogTemp, Warning, TEXT("ACE updates: ignoring redirect host '%s'"), *Host);
+    }
+    return Out;
+}
+
+const ACEUpdates::FFeed& ACEUpdates::Feed()
+{
+    static const FFeed Loaded = ReadFeed(
+        [](const TCHAR* Key, FString& Value) { return GConfig && GConfig->GetString(TEXT("ACE.Updates"), Key, Value, GGameIni); },
+        [](const TCHAR* Key, TArray<FString>& Values) { if (GConfig) GConfig->GetArray(TEXT("ACE.Updates"), Key, Values, GGameIni); });
+    return Loaded;
+}
+
+FString ACEUpdates::FormatURL(const FString& Format, int32 Number, const FString& File)
+{
+    return Format.Replace(TEXT("{number}"), *FString::FromInt(Number)).Replace(TEXT("{file}"), *File);
+}
+
+bool ACEUpdates::IsTrustedResponseURL(const FFeed& InFeed, const FString& Requested, const FString& Effective)
+{
+    if (Effective == Requested) return true;
+    return IsHttpsURL(Effective) && InFeed.RedirectHosts.Contains(HostOf(Effective));
+}
+
 FString FACEUpdateRelease::DownloadURL() const
 {
-    return FString::Printf(TEXT("https://thwargle.com/downloads/ac/v%d/%s"), Number, *File);
+    return ACEUpdates::FormatURL(ACEUpdates::Feed().DownloadURLFormat, Number, File);
 }
 
 bool ACEUpdates::ParseManifest(const FString& Json, bool bQuest, FACEUpdateRelease& Out, FString& Error, bool bLinux, bool bMobile)
@@ -80,11 +144,11 @@ bool ACEUpdates::ParseManifest(const FString& Json, bool bQuest, FACEUpdateRelea
     const TSharedPtr<FJsonObject>* Artifact = nullptr;
     if (!Root->TryGetNumberField(TEXT("version"), Number) || !FMath::IsFinite(Number) || Number < 1 || Number > 100000 || Number != FMath::FloorToDouble(Number)) return false;
     if (!Root->TryGetObjectField(TEXT("updates"), Updates) || !(*Updates)->TryGetNumberField(TEXT("schema"), Schema) || Schema != 1)
-    { Error = TEXT("This release does not offer in-game updates yet. Downloads are available on thwargle.com."); return false; }
+    { Error = FString::Printf(TEXT("This release does not offer in-game updates yet. Downloads are available on %s."), *Feed().SiteName); return false; }
     if (int32(bQuest)+int32(bLinux)+int32(bMobile)>1) return false;
     if (!(*Updates)->TryGetObjectField(bMobile ? TEXT("android") : bQuest ? TEXT("quest") : bLinux ? TEXT("linux") : TEXT("windows"), Artifact))
     { if (bMobile) Error=TEXT("No Android phone/tablet release is published yet. Install the latest mobile preview package to update.");
-      else if (bLinux) Error = TEXT("No Linux release is listed yet. Downloads are available on thwargle.com."); return false; }
+      else if (bLinux) Error = FString::Printf(TEXT("No Linux release is listed yet. Downloads are available on %s."), *Feed().SiteName); return false; }
     FACEUpdateRelease Parsed; Parsed.Number = int32(Number);
     if (!Root->TryGetStringField(bMobile ? TEXT("androidVersion") : bQuest ? TEXT("questVersion") : bLinux ? TEXT("linuxVersion") : TEXT("windowsVersion"), Parsed.Version)
         || !(*Artifact)->TryGetStringField(TEXT("file"), Parsed.File)
@@ -250,7 +314,7 @@ void UACEUpdateSubsystem::Check(bool bAutomatic)
     Release = {}; State = EACEUpdateState::Checking; Message = TEXT("Checking for updates...");
     const uint32 Ticket = Generation;
     auto Body = MakeShared<FACEUpdateStream, ESPMode::ThreadSafe>(65536); Stream = Body;
-    Request = FHttpModule::Get().CreateRequest(); Request->SetURL(ACEUpdates::ManifestURL); Request->SetVerb(TEXT("GET"));
+    Request = FHttpModule::Get().CreateRequest(); Request->SetURL(ACEUpdates::Feed().ManifestURL); Request->SetVerb(TEXT("GET"));
     Request->SetHeader(TEXT("Cache-Control"), TEXT("no-cache")); Request->SetTimeout(15.f);
     Request->SetDelegateThreadPolicy(EHttpRequestDelegateThreadPolicy::CompleteOnGameThread);
     Request->SetResponseBodyReceiveStreamDelegateV2(FHttpRequestStreamDelegateV2::CreateLambda([Body](void* Data, int64& Length) { Body->Receive(Data, Length); }));
@@ -258,7 +322,7 @@ void UACEUpdateSubsystem::Check(bool bAutomatic)
     {
         if (Ticket != Generation) return;
         Request.Reset(); Stream.Reset(); const bool Closed = Body->Close();
-        if (!Success || !Closed || !Response || Response->GetResponseCode() != 200 || Response->GetEffectiveURL() != ACEUpdates::ManifestURL)
+        if (!Success || !Closed || !Response || Response->GetResponseCode() != 200 || !ACEUpdates::IsTrustedResponseURL(ACEUpdates::Feed(), ACEUpdates::Feed().ManifestURL, Response->GetEffectiveURL()))
         { Fail(TEXT("Could not check for updates. You can still log in; try again later.")); return; }
         FString Error;
         const bool Mobile=PLATFORM_ANDROID && UACEMobileSettings::IsEnabled();
@@ -288,7 +352,7 @@ void UACEUpdateSubsystem::Download()
     {
         if (Ticket != Generation) return;
         Request.Reset(); Stream.Reset(); const bool Closed = Body->Close();
-        if (!Success || !Closed || !Response || Response->GetResponseCode() != 200 || Response->GetEffectiveURL() != Release.DownloadURL() || Body->Received() != Release.Bytes)
+        if (!Success || !Closed || !Response || Response->GetResponseCode() != 200 || !ACEUpdates::IsTrustedResponseURL(ACEUpdates::Feed(), Release.DownloadURL(), Response->GetEffectiveURL()) || Body->Received() != Release.Bytes)
         { Fail(TEXT("Download interrupted or incomplete. Choose Download update to retry.")); return; }
         VerifyDownload(PayloadPath() + TEXT(".part"), false);
     });
@@ -356,8 +420,8 @@ void UACEUpdateSubsystem::LaunchInstaller()
             ? TEXT("Allow AC:Unreal Mobile to install updates in Android settings, return to the app, then choose Install again.")
             : TEXT("Allow AC:VR to install updates in the headset settings, return here, then choose Install again.");
         else Message = UACEMobileSettings::IsEnabled()
-            ? TEXT("Android could not open the installer. Try again, or download the Android phone/tablet APK from thwargle.com.")
-            : TEXT("The headset could not open the installer. Try again, or use the USB updater from thwargle.com.");
+            ? FString::Printf(TEXT("Android could not open the installer. Try again, or download the Android phone/tablet APK from %s."), *ACEUpdates::Feed().SiteName)
+            : FString::Printf(TEXT("The headset could not open the installer. Try again, or use the USB updater from %s."), *ACEUpdates::Feed().SiteName);
         return;
     }
 #elif PLATFORM_LINUX
@@ -391,7 +455,7 @@ void UACEUpdateSubsystem::LaunchInstaller()
     const FString Script = Root / TEXT("Update-Client.exe");
     const FString Helper = CacheDirectory() / TEXT("Update-Client.exe");
     if (!FPaths::FileExists(Root / TEXT("ACUnreal.exe")) || IFileManager::Get().Copy(*Helper, *Script, true, true) != COPY_OK)
-    { Fail(TEXT("The update helper is missing. Please use the installer from thwargle.com.")); return; }
+    { Fail(FString::Printf(TEXT("The update helper is missing. Please use the installer from %s."), *ACEUpdates::Feed().SiteName)); return; }
     // Wine installations may provide a PowerShell stub that starts without
     // running scripts. Keep update/restart in the existing Wine/Proton prefix.
     const FString Args = FString::Printf(TEXT("-Installer \"%s\" -ExpectedSha256 %s -InstallDirectory \"%s\" -GameProcessId %u -Mode %s"),
@@ -541,11 +605,12 @@ bool FACEUpdateManifestTest::RunTest(const FString&)
         .Replace(TEXT("AC-Unreal-Setup-v74.exe"),TEXT("AC-Unreal-Linux-v74.tar.gz"));
     FACEUpdateRelease Linux;
     TestTrue(TEXT("Linux selects the native archive"),ACEUpdates::ParseManifest(LinuxJson,false,Linux,Error,true));
-    TestEqual(TEXT("Linux download stays on the fixed publisher"),Linux.DownloadURL(),FString(TEXT("https://thwargle.com/downloads/ac/v74/AC-Unreal-Linux-v74.tar.gz")));
+    TestEqual(TEXT("Linux download stays on the configured publisher"),Linux.DownloadURL(),ACEUpdates::FormatURL(ACEUpdates::Feed().DownloadURLFormat,74,TEXT("AC-Unreal-Linux-v74.tar.gz")));
     TestFalse(TEXT("Linux cannot select a Windows installer"),ACEUpdates::ParseManifest(Json,false,Linux,Error,true));
     TestFalse(TEXT("Windows cannot select a Linux archive"),ACEUpdates::ParseManifest(LinuxJson,false,Linux,Error));
     TestFalse(TEXT("Linux rejects a renamed Windows payload"),ACEUpdates::ParseManifest(LinuxJson.Replace(TEXT("AC-Unreal-Linux-v74.tar.gz"),TEXT("AC-Unreal-Setup-v74.exe")),false,Linux,Error,true));
-    TestEqual(TEXT("APK uses the fixed HTTPS publisher"),Quest.DownloadURL(),FString(TEXT("https://thwargle.com/downloads/ac/v74/AC-VR-Quest-v74.apk")));
+    TestEqual(TEXT("APK uses the configured HTTPS publisher"),Quest.DownloadURL(),ACEUpdates::FormatURL(ACEUpdates::Feed().DownloadURLFormat,74,TEXT("AC-VR-Quest-v74.apk")));
+    TestTrue(TEXT("The configured download address is https"),Quest.DownloadURL().StartsWith(TEXT("https://")));
     for(const FString& Bad:TArray<FString>{Json.Replace(TEXT("AC-Unreal-Setup-v74.exe"),TEXT("../evil.exe")),
         Json.Replace(TEXT("AC-Unreal-Setup-v74.exe"),TEXT("https://other.invalid/a.exe")),
         Json.Replace(TEXT("\"version\":74"),TEXT("\"version\":74.5")),
@@ -573,6 +638,58 @@ bool FACEUpdateManifestTest::RunTest(const FString&)
     TestFalse(TEXT("Old releases never start a download"),Updater->IsBusy());
     Updater->State=EACEUpdateState::Downloading; const uint32 Before=Updater->Generation; Updater->Cancel();
     TestTrue(TEXT("Cancelling invalidates queued completion callbacks"),Updater->Generation>Before && !Updater->IsBusy());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEUpdateFeedConfigTest, "ACE.Updates.FeedConfig",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FACEUpdateFeedConfigTest::RunTest(const FString&)
+{
+    auto Read = [](const TMap<FString, FString>& Values, const TArray<FString>& Hosts)
+    {
+        return ACEUpdates::ReadFeed(
+            [&Values](const TCHAR* Key, FString& Value) { if (const FString* Found = Values.Find(Key)) { Value = *Found; return true; } return false; },
+            [&Hosts](const TCHAR*, TArray<FString>& Out) { Out = Hosts; });
+    };
+    const ACEUpdates::FFeed Stock = Read({}, {});
+    const ACEUpdates::FFeed Defaults;
+    TestEqual(TEXT("No config keeps the stock feed"), Stock.ManifestURL, FString(TEXT("https://thwargle.com/assets/ac/release.json")));
+    TestEqual(TEXT("No config keeps the stock download address"), ACEUpdates::FormatURL(Stock.DownloadURLFormat, 74, TEXT("AC-Unreal-Setup-v74.exe")),
+        FString(TEXT("https://thwargle.com/downloads/ac/v74/AC-Unreal-Setup-v74.exe")));
+    TestEqual(TEXT("No config allows no redirects"), Stock.RedirectHosts.Num(), 0);
+
+    const ACEUpdates::FFeed Fork = Read({
+        {TEXT("ManifestURL"), TEXT(" https://raw.githubusercontent.com/Example/Fork/feed/release.json ")},
+        {TEXT("DownloadURLFormat"), TEXT("https://github.com/Example/Fork/releases/download/v{number}/{file}")},
+        {TEXT("ReleaseNotesURLFormat"), TEXT("https://github.com/Example/Fork/releases/tag/v{number}")},
+        {TEXT("DownloadPageURL"), TEXT("https://github.com/Example/Fork/releases/latest")},
+        {TEXT("SiteName"), TEXT("github.com/Example/Fork")}},
+        {TEXT("Release-Assets.GitHubUserContent.com"), TEXT("bad host/"), TEXT("")});
+    TestEqual(TEXT("A fork can set its own feed"), Fork.ManifestURL, FString(TEXT("https://raw.githubusercontent.com/Example/Fork/feed/release.json")));
+    TestEqual(TEXT("A fork can set its own download address"), ACEUpdates::FormatURL(Fork.DownloadURLFormat, 17001, TEXT("AC-Unreal-Setup-v17001.exe")),
+        FString(TEXT("https://github.com/Example/Fork/releases/download/v17001/AC-Unreal-Setup-v17001.exe")));
+    TestEqual(TEXT("Release notes follow the fork"), ACEUpdates::FormatURL(Fork.ReleaseNotesURLFormat, 17001), FString(TEXT("https://github.com/Example/Fork/releases/tag/v17001")));
+    TestEqual(TEXT("The help text names the fork's site"), Fork.SiteName, FString(TEXT("github.com/Example/Fork")));
+    TestTrue(TEXT("Only valid redirect hosts are kept, lower-cased"), Fork.RedirectHosts == TArray<FString>{TEXT("release-assets.githubusercontent.com")});
+
+    const ACEUpdates::FFeed Unsafe = Read({
+        {TEXT("ManifestURL"), TEXT("http://example.invalid/release.json")},
+        {TEXT("DownloadURLFormat"), TEXT("https://example.invalid/v{number}/fixed.exe")},
+        {TEXT("ReleaseNotesURLFormat"), TEXT("file:///C:/notes.md")},
+        {TEXT("DownloadPageURL"), TEXT("https://exa mple.invalid/")}}, {});
+    TestEqual(TEXT("Plain http is refused"), Unsafe.ManifestURL, Defaults.ManifestURL);
+    TestEqual(TEXT("A download address without {file} is refused"), Unsafe.DownloadURLFormat, Defaults.DownloadURLFormat);
+    TestEqual(TEXT("Non-web release notes are refused"), Unsafe.ReleaseNotesURLFormat, Defaults.ReleaseNotesURLFormat);
+    TestEqual(TEXT("Addresses with spaces are refused"), Unsafe.DownloadPageURL, Defaults.DownloadPageURL);
+
+    const FString Asked = TEXT("https://github.com/Example/Fork/releases/download/v17001/AC-Unreal-Setup-v17001.exe");
+    TestTrue(TEXT("The requested address is trusted"), ACEUpdates::IsTrustedResponseURL(Stock, Asked, Asked));
+    TestFalse(TEXT("Without redirect hosts, a redirect is refused"), ACEUpdates::IsTrustedResponseURL(Stock, Asked, TEXT("https://release-assets.githubusercontent.com/a")));
+    TestTrue(TEXT("A redirect to an allowed host is trusted"), ACEUpdates::IsTrustedResponseURL(Fork, Asked, TEXT("https://release-assets.githubusercontent.com/github-production-release-asset/1?sig=x")));
+    TestFalse(TEXT("A redirect to another host is refused"), ACEUpdates::IsTrustedResponseURL(Fork, Asked, TEXT("https://evil.invalid/a.exe")));
+    TestFalse(TEXT("A look-alike host is refused"), ACEUpdates::IsTrustedResponseURL(Fork, Asked, TEXT("https://release-assets.githubusercontent.com.evil.invalid/a")));
+    TestFalse(TEXT("A host hidden behind user info is refused"), ACEUpdates::IsTrustedResponseURL(Fork, Asked, TEXT("https://release-assets.githubusercontent.com@evil.invalid/a")));
+    TestFalse(TEXT("A plain-http redirect is refused"), ACEUpdates::IsTrustedResponseURL(Fork, Asked, TEXT("http://release-assets.githubusercontent.com/a")));
     return true;
 }
 #endif
