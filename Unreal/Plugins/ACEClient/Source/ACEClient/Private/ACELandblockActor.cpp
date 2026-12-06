@@ -1240,15 +1240,18 @@ UInstancedStaticMeshComponent* AACELandblockActor::GetOrCreateSceneryHism(
 	Hism->SetMobility(EComponentMobility::Movable);
 	Dat->BindSetupStaticMeshMaterials(
 		Hism, SetupId, WorldScale, bEnableCollision, PlacementId, /*bParticleGfx*/ false, /*bStencilHoleClip*/ false, /*bOutdoorLit*/ true);
+	const bool bRefinedTree = ACEOutdoorStudy::RefinesTree(SetupId, LandblockId);
+	bool bStudyTree = false;
 #if WITH_EDITOR
 	const uint32 StudyBlock = ACEOutdoorStudy::Block();
 	const int32 BlockX = (LandblockId >> 24) & 0xFF, BlockY = (LandblockId >> 16) & 0xFF;
 	FString CaptureDirectory;
 	const bool bInStudyRegion = FMath::Abs(BlockX - int32(StudyBlock >> 24)) <= 1
 		&& FMath::Abs(BlockY - int32((StudyBlock >> 16) & 0xFF)) <= 1;
-	const bool bRefinedTree = ACEOutdoorStudy::RefinesTree(SetupId, LandblockId);
-	if (bRefinedTree || (SetupId == ACEOutdoorStudy::TreeSetup && FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorStudy"))
-		&& (bInStudyRegion || FParse::Value(FCommandLine::Get(), TEXT("ACEOutdoorCaptureDir="), CaptureDirectory))))
+	bStudyTree = (SetupId == ACEOutdoorStudy::TreeSetup && FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorStudy"))
+		&& (bInStudyRegion || FParse::Value(FCommandLine::Get(), TEXT("ACEOutdoorCaptureDir="), CaptureDirectory)));
+#endif
+	if (bRefinedTree || bStudyTree)
 	{
 		// Override the display materials of these instances only. Their static mesh
 		// and its authored body setup remain shared with the stock path.
@@ -1278,7 +1281,6 @@ UInstancedStaticMeshComponent* AACELandblockActor::GetOrCreateSceneryHism(
 			Hism->SetMaterial(Slot, Study);
 		}
 	}
-#endif
 	// HISM cluster culling hid every copy except the one live animated actor. ISM +
 	// never-distance-cull keeps trees/cacti visible at town range.
 	Hism->bNeverDistanceCull = AppliedDegradeEndCullCm <= 1.f;
@@ -1556,10 +1558,8 @@ bool AACELandblockActor::TrySpawnOneScenery(UACEDatSubsystem* Dat, const FPendin
 			}
 			Hism->AddInstance(RelXform, /*bWorldSpace*/ false);
 			Hism->MarkRenderStateDirty();
-#if WITH_EDITOR
 			if (ACEOutdoorStudy::RefinesTree(Item.ModelId, LandblockId))
 				ACEOutdoorVegetation::AddTreeBranches(*this, Item.ModelId, RelXform);
-#endif
 			if ((ACERuntimeOptions::EnhancedMatchingAssets() && ACEFurniture::IsEligible(Item.ModelId)) ||
 				(ACEOutdoorBoulders::IsEnabled() && ACEOutdoorBoulders::IsBoulder(Item.ModelId)) ||
 				(ACEOutdoorBroadleaf::IsEnabled() && ACEOutdoorBroadleaf::IsBroadleaf(Item.ModelId)))

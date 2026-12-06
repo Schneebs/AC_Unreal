@@ -7,6 +7,7 @@
 #include "ACEOutdoorBroadleaf.h"
 #include "ACEOutdoorTuning.h"
 #include "ACEOutdoorStudy.h"
+#include "ACEOutdoorVegetation.h"
 #include "ACERuntimeOptions.h"
 #include "Sky/ACELegionsSkyRenderer.h"
 #include "ACEProfiling.h"
@@ -651,7 +652,7 @@ namespace
 		};
 		for (auto* E : TArray<UMaterialExpression*>{Amount, Region, Position, Normal})
 			Editor->ExpressionCollection.AddExpression(E);
-		if (Profile == 2 && ACEOutdoorStudy::IsTreeRefinement())
+		if (Profile == 2) // Baked parents carry the cutout; Amount < 2.5 leaves alpha untouched.
 		{
 			auto* Cutout = NewObject<UMaterialExpressionCustom>(Mat);
 			Cutout->OutputType = CMOT_Float1;
@@ -2280,6 +2281,13 @@ TArray<UMaterialInterface*> UACEDatSubsystem::GetEnhancedWorldMaterialParents()
 	Parents.Add(ACEOutdoorBroadleaf::LeafMaterialParent());
 	Parents.Add(ACEOutdoorBroadleaf::BarkMaterialParent());
 	Parents.Add(ACEOutdoorBoulders::RockMaterialParent());
+	// Tree refinement: the study variants of the outdoor scenery parents, and the
+	// plain and meadow cover graphs its needles and boughs are drawn with.
+	for (const auto Kind : {EACEAceMaterialKind::Opaque, EACEAceMaterialKind::Masked})
+		Parents.Add(CreateAceOverlayMaterial(Kind == EACEAceMaterialKind::Opaque ? TEXT("M_ACETreeOutdoorStudy") : TEXT("M_ACECanopyOutdoorStudy"),
+			Kind, false, false, false, false, false, true));
+	Parents.Add(ACEOutdoorVegetation::CoverMaterialParent(false));
+	Parents.Add(ACEOutdoorVegetation::CoverMaterialParent(true));
 	return Parents;
 }
 
@@ -2288,7 +2296,8 @@ const TArray<FString>& UACEDatSubsystem::GetEnhancedWorldMaterialNames()
 	static const TArray<FString> Names = {
 		TEXT("M_ACEFacilityLight_Armor_0"), TEXT("M_ACEFacilityPilot_Stone_0"), TEXT("M_ACEFacilityPilot_Wood_0"),
 		TEXT("M_ACEFacilityLight_Armor_1"), TEXT("M_ACEFacilityPilot_Stone_1"), TEXT("M_ACEFacilityPilot_Wood_1"),
-		LandGroundMaterialName, TEXT("M_ACEOutdoorBroadleaf_v4"), TEXT("M_ACEOutdoorBark_v1"), TEXT("M_ACEOutdoorBoulder_v1")
+		LandGroundMaterialName, TEXT("M_ACEOutdoorBroadleaf_v4"), TEXT("M_ACEOutdoorBark_v1"), TEXT("M_ACEOutdoorBoulder_v1"),
+		TEXT("M_ACETreeOutdoorStudy"), TEXT("M_ACECanopyOutdoorStudy"), TEXT("M_ACEOutdoorCoverPlain_v1"), TEXT("M_ACEOutdoorCoverMeadow_v1")
 	};
 	return Names;
 }
@@ -4551,8 +4560,8 @@ UMaterialInterface* UACEDatSubsystem::EnsureAceOutdoorLitMaterialBase()
 		return OutdoorLitMaterialBase;
 	}
 	OutdoorLitMaterialBase = CreateAceOverlayMaterial(
-		(WITH_EDITOR && (ACEOutdoorStudy::IsTreeRefinement() ||
-			FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorStudy")))) ?
+		(ACEOutdoorStudy::IsTreeRefinement() ||
+			(WITH_EDITOR && FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorStudy")))) ?
 			TEXT("M_ACETreeOutdoorStudy") : TEXT("M_ACEOutdoorLit_v3"), EACEAceMaterialKind::Opaque,
 		/*bDisableFog*/ false, /*bDisableDepthTest*/ false, /*bForceUvWrap*/ false,
 		/*bEmissiveTimesOpacity*/ false, /*bTwoSided*/ false, /*bWorldLit*/ true);
@@ -4570,8 +4579,8 @@ UMaterialInterface* UACEDatSubsystem::EnsureAceOutdoorLitMaskedMaterialBase()
 	{
 		return OutdoorLitMaskedMaterialBase;
 	}
-	const bool bTreeStudy = WITH_EDITOR && (ACEOutdoorStudy::IsTreeRefinement() ||
-		FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorStudy")));
+	const bool bTreeStudy = ACEOutdoorStudy::IsTreeRefinement() ||
+		(WITH_EDITOR && FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorStudy")));
 	const bool bBushStudy = ACEOutdoorBushStudy::IsEnabled();
 	const TCHAR* Name = bBushStudy ? (bTreeStudy ? TEXT("M_ACECanopyOutdoorStudy_OutdoorBushStudy") : TEXT("M_ACECanopyOutdoorBushStudy"))
 		: (bTreeStudy ? TEXT("M_ACECanopyOutdoorStudy") : TEXT("M_ACEOutdoorLitMasked_v3"));

@@ -48,6 +48,19 @@ bool FACEEnhancedWorldCookedParentsTest::RunTest(const FString&)
 			Saved->GetTextureParameterValue(FMaterialParameterInfo(TEXT("MeadowGrassStrokes")), Value) &&
 			Saved->GetScalarParameterValue(FMaterialParameterInfo(TEXT("OutdoorGroundStudy")), Amount));
 	}
+	for (const TCHAR* Name : {TEXT("M_ACETreeOutdoorStudy"), TEXT("M_ACECanopyOutdoorStudy")})
+	{
+		const UMaterial* Saved = LoadObject<UMaterial>(nullptr, *FString::Printf(TEXT("/Game/ACE/RuntimeMaterials/%s.%s"), Name, Name), nullptr, LOAD_NoWarn);
+		float Amount = -1.f;
+		TestTrue(FString(Name) + TEXT(" is listed and takes the per-instance study amount"), Names.Contains(Name) && Saved &&
+			Saved->GetScalarParameterValue(FMaterialParameterInfo(TEXT("OutdoorStudy")), Amount));
+	}
+	if (const UMaterial* Meadow = LoadObject<UMaterial>(nullptr, TEXT("/Game/ACE/RuntimeMaterials/M_ACEOutdoorCoverMeadow_v1.M_ACEOutdoorCoverMeadow_v1"), nullptr, LOAD_NoWarn))
+	{
+		UTexture* Value = nullptr;
+		TestTrue(TEXT("Cooked meadow cover parent takes the generated grain"),
+			Meadow->GetTextureParameterValue(FMaterialParameterInfo(TEXT("MeadowGrain")), Value));
+	}
 	return true;
 }
 #endif

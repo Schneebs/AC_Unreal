@@ -77,6 +77,8 @@ namespace
 	const FName SoilScatterTag(TEXT("ACEOutdoorSoilScatter"));
 	const FName NestTag(TEXT("ACEOutdoorAntMounds"));
 	const FName TreeBranchesTag(TEXT("ACEOutdoorTreeBranches"));
+	const FName MeadowGrainParameter(TEXT("MeadowGrain"));
+	const TCHAR* CoverParentName(bool bMeadow) { return bMeadow ? TEXT("M_ACEOutdoorCoverMeadow_v1") : TEXT("M_ACEOutdoorCoverPlain_v1"); }
 	const FName FootprintBounds(TEXT("MeadowFootprintBounds"));
 	const FName TrampleMapName(TEXT("MeadowTrampleMap"));
 	const FName TrampleWindowName(TEXT("MeadowTrampleWindow"));
@@ -2158,7 +2160,6 @@ const ACEOutdoorVegetation::FGroundTile* ACEOutdoorVegetation::FGroundSampler::G
 
 namespace
 {
-#if WITH_EDITORONLY_DATA
 UTexture2D* MakeMeadowSurfaceTexture()
 {
 	constexpr int32 Size = 256;
@@ -2212,7 +2213,6 @@ UTexture2D* MakeMeadowSurfaceTexture()
 	Texture->UpdateResource();
 	return Texture;
 }
-#endif
 
 UTexture2D* MakeAtlasTexture(const ACELegionsSky::FGrass& Grass);
 
@@ -2298,9 +2298,11 @@ UTexture2D* MakeAtlasTexture(const ACELegionsSky::FGrass& Grass)
 }
 
 #if WITH_EDITORONLY_DATA
-UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Package = nullptr)
+// BakedName builds a named parent for the bake commandlet (runtime textures swapped for placeholders there).
+UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Package = nullptr, const TCHAR* BakedName = nullptr)
 {
 	auto* Material = Package ? NewObject<UMaterial>(Package, TEXT("M_ACEVisualStyleGrass_v1"), RF_Public | RF_Standalone) :
+		BakedName ? NewObject<UMaterial>(GetTransientPackage(), BakedName, RF_Public | RF_Transient) :
 		NewObject<UMaterial>(GetTransientPackage(), NAME_None, RF_Transient);
 	if (GrassAtlas || Package)
 	{
@@ -2340,7 +2342,10 @@ UMaterial* MakeCoverMaterial(bool bMeadow, UTexture2D* GrassAtlas, UPackage* Pac
 		Material->DitheredLODTransition = true;
 		Editor->SubsurfaceColor.Connect(0, Base);
 		auto* BladeUV = NewObject<UMaterialExpressionTextureCoordinate>(Material);
-		auto* Grain = NewObject<UMaterialExpressionTextureObject>(Material);
+		// The baked parent needs a parameter so the game can set the generated grain on an instance.
+		UMaterialExpressionTextureBase* Grain = BakedName ? static_cast<UMaterialExpressionTextureBase*>(NewObject<UMaterialExpressionTextureObjectParameter>(Material)) :
+			NewObject<UMaterialExpressionTextureObject>(Material);
+		if (auto* GrainParameter = Cast<UMaterialExpressionTextureObjectParameter>(Grain)) GrainParameter->ParameterName = MeadowGrainParameter;
 		Grain->Texture = Package ? LoadObject<UTexture2D>(nullptr, TEXT("/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture")) :
 			MakeMeadowSurfaceTexture();
 		Grain->SamplerType = Package ? SAMPLERTYPE_Color : SAMPLERTYPE_LinearColor;
@@ -2694,7 +2699,31 @@ UMaterialInterface* GetCoverMaterial(bool bMeadow)
 	Cached = Material;
 	return Material;
 #else
-	return UMaterial::GetDefaultMaterial(MD_Surface);
+	// Cooked: an instance of the baked parent. The generated textures are set here.
+	static TWeakObjectPtr<UMaterialInterface> Materials[2];
+	auto& Cached = Materials[bMeadow ? 1 : 0];
+	if (UMaterialInterface* Material = Cached.Get()) return Material;
+	UMaterialInterface* Parent = ACEOutdoorVegetation::CoverMaterialParent(bMeadow);
+	if (!Parent) return UMaterial::GetDefaultMaterial(MD_Surface);
+	UMaterialInterface* Result = Parent;
+	if (bMeadow)
+	{
+		auto* Instance = UMaterialInstanceDynamic::Create(Parent, GetTransientPackage());
+		Instance->AddToRoot();
+		if (auto* Grain = MakeMeadowSurfaceTexture())
+		{
+			Grain->AddToRoot();
+			Instance->SetTextureParameterValue(MeadowGrainParameter, Grain);
+		}
+		if (auto* Atlas = GetAC2BladeAtlas())
+		{
+			Instance->SetTextureParameterValue(TEXT("ACEGrassAC2Atlas"), Atlas);
+			Instance->SetVectorParameterValue(TEXT("ACEGrassAC2Rect"), AC2BladeRect());
+		}
+		Result = Instance;
+	}
+	Cached = Result;
+	return Result;
 #endif
 }
 
@@ -2753,6 +2782,23 @@ UMaterialInterface* ACEOutdoorVegetation::BakeLegionsGrassMaterial()
 	return MakeCoverMaterial(true, nullptr, Package);
 }
 #endif
+
+UMaterialInterface* ACEOutdoorVegetation::CoverMaterialParent(bool bMeadow)
+{
+#if WITH_EDITORONLY_DATA
+	static TWeakObjectPtr<UMaterial> Parents[2];
+	auto& Cached = Parents[bMeadow ? 1 : 0];
+	if (UMaterial* Existing = Cached.Get()) return Existing;
+	auto* Material = MakeCoverMaterial(bMeadow, nullptr, nullptr, CoverParentName(bMeadow));
+	Cached = Material;
+	return Material;
+#else
+	const FString Path = FString::Printf(TEXT("/Game/ACE/RuntimeMaterials/%s.%s"), CoverParentName(bMeadow), CoverParentName(bMeadow));
+	UMaterial* Material = LoadObject<UMaterial>(nullptr, *Path);
+	if (!Material) UE_LOG(LogTemp, Error, TEXT("ACE: missing cooked material %s; recook the package"), *Path);
+	return Material;
+#endif
+}
 
 UMaterialInterface* ACEOutdoorVegetation::GetGroundCoverMaterial()
 {
@@ -4388,7 +4434,7 @@ void ACEOutdoorVegetation::AddTreeBranches(AACELandblockActor& Block, uint32 Set
 {
 	const auto* Profile = ACEOutdoorStudy::ConiferProfile(SetupId);
 	const bool bBroadleaf = SetupId == ACEOutdoorStudy::BroadleafSetup;
-	if (!WITH_EDITOR || (!Profile && !bBroadleaf)) return;
+	if (!Profile && !bBroadleaf) return;
 	const bool bFullDetail = SetupId == ACEOutdoorStudy::TreeSetup && Block.LandblockId == ACEOutdoorStudy::TreeStudyBlock;
 	const bool bTallConifer = Profile && Profile->CrownTop >= 29.;
 	const float S = Block.WorldScale;

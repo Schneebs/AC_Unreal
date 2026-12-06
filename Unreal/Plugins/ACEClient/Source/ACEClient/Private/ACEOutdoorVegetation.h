@@ -59,6 +59,8 @@ namespace ACEOutdoorVegetation
 	bool MeadowStoneAt(int32 GX, int32 GY, FMeadowStone& Out);
 
 	UMaterialInterface* GetGroundCoverMaterial();
+	/** Plain or meadow cover graph as a saved parent (the bake commandlet saves both). */
+	UMaterialInterface* CoverMaterialParent(bool bMeadow);
 	void Attach(AACELandblockActor& Block, UACEDatSubsystem& Dat);
 	void Clear(AACELandblockActor& Block, bool bKeepInstanced = false);
 	void SetEnabled(AACELandblockActor& Block, bool bEnabled);
