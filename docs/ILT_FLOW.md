@@ -33,6 +33,18 @@ It builds, and `-nullrhi` boots with the switch off and on pass the `ACE.Enhance
 4. Test a cooked `BuildCookRun` package (needs the GPU slot, about 2 h): start it with the switch
    off, then on, and take screenshots at the perf-scene spots. Then run the automation suites.
 
+### Phase 1 status (2026-12-06)
+- Runs in packaged builds: ground shader, Terrain and grass, Trees (refined trees, broadleaf, conifers),
+  boulders, Facility Hub armor/pilot, matching furniture.
+- Still editor-only (greyed out in packaged builds): Water (depth needs several parents plus footstep
+  wiring), and the enhanced ground's extra cover/rocks.
+- Turning Enhanced world on ticks Terrain and grass, Facility Hub and matching furniture. Trees and Water
+  stay unticked until the player picks them.
+- Settings layout done; UB-hook copy stripped.
+- Cooked `BuildCookRun` checked on screen at the a1a3 perf spot: off = stock, 0 errors; on with Trees
+  = 0 errors, about the same fps. A headless (`-nullrhi`) packaged run can't test this: the engine
+  refuses to build runtime meshes without a renderer.
+
 ## Phase 2: release tooling (local)
 5. `feat/update-feed-config` off master. The feed URL and download format come from
    `DefaultGame.ini`, defaulting to thwargle.com, and may redirect to
