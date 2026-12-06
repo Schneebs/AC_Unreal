@@ -132,25 +132,21 @@ namespace
 
 	UMaterialInterface* GetLeafMaterial(UMaterialInterface* StockLeaf, const FLinearColor& Tint, bool bVertexDepth = true)
 	{
-#if WITH_EDITORONLY_DATA
 		UTexture* Painting = nullptr;
 		if (!StockLeaf || !StockLeaf->GetTextureParameterValue(FMaterialParameterInfo(TEXT("ACETexture")), Painting) || !Painting)
 			return nullptr;
-		static TWeakObjectPtr<UMaterial> Base;
-		if (!Base.IsValid()) Base = MakeLeafMaterial();
+		UMaterialInterface* Base = ACEOutdoorBroadleaf::LeafMaterialParent();
+		if (!Base) return nullptr;
 		static TMap<TPair<TObjectKey<UTexture>, uint32>, TWeakObjectPtr<UMaterialInstanceDynamic>> Instances;
 		const TPair<TObjectKey<UTexture>, uint32> Key(Painting, HashCombine(GetTypeHash(Tint.ToFColor(false)), uint32(bVertexDepth)));
 		if (auto* Existing = Instances.FindRef(Key).Get()) return Existing;
-		auto* Instance = UMaterialInstanceDynamic::Create(Base.Get(), GetTransientPackage());
+		auto* Instance = UMaterialInstanceDynamic::Create(Base, GetTransientPackage());
 		Instances.Add(Key, Instance);
 		Instance->SetTextureParameterValue(LeafTextureParameter, Painting);
 		Instance->SetVectorParameterValue(LeafTintParameter, Tint);
 		Instance->SetScalarParameterValue(LeafDepthParameter, bVertexDepth ? 1.f : 0.f);
 		ACEOutdoorTuning::Apply(Instance);
 		return Instance;
-#else
-		return nullptr;
-#endif
 	}
 	const FName BarkTextureParameter(TEXT("BarkTexture"));
 	// 1 where the refined mesh carries the grain direction in its vertex colour, 0 for live trees (grain runs up).
@@ -279,24 +275,20 @@ namespace
 	/** The bark material wearing a stock trunk material's painting, or null when it has none. */
 	UMaterialInterface* GetBarkMaterial(UMaterialInterface* StockBark, bool bGrain, bool bKeepPaint = false)
 	{
-#if WITH_EDITORONLY_DATA
 		UTexture* Painting = nullptr;
 		if (!StockBark || !StockBark->GetTextureParameterValue(FMaterialParameterInfo(TEXT("ACETexture")), Painting) || !Painting)
 			return nullptr;
-		static TWeakObjectPtr<UMaterial> Base;
-		if (!Base.IsValid()) Base = MakeBarkMaterial();
+		UMaterialInterface* Base = ACEOutdoorBroadleaf::BarkMaterialParent();
+		if (!Base) return nullptr;
 		static TMap<TPair<TObjectKey<UTexture>, int32>, TWeakObjectPtr<UMaterialInstanceDynamic>> Instances;
 		const TPair<TObjectKey<UTexture>, int32> Key(Painting, int32(bGrain) | int32(bKeepPaint) << 1);
 		if (auto* Existing = Instances.FindRef(Key).Get()) return Existing;
-		auto* Instance = UMaterialInstanceDynamic::Create(Base.Get(), GetTransientPackage());
+		auto* Instance = UMaterialInstanceDynamic::Create(Base, GetTransientPackage());
 		Instances.Add(Key, Instance);
 		Instance->SetTextureParameterValue(BarkTextureParameter, Painting);
 		Instance->SetScalarParameterValue(BarkGrainParameter, bGrain ? 1.f : 0.f);
 		Instance->SetScalarParameterValue(BarkKeepPaintParameter, bKeepPaint ? 1.f : 0.f);
 		return Instance;
-#else
-		return nullptr;
-#endif
 	}
 	const FBroadleafKind* FindKind(uint32 Setup)
 	{
@@ -920,9 +912,46 @@ namespace
 	bool IsFoliageMaterial(const UMaterialInterface* Material) { return !Material || Material->GetBlendMode() != BLEND_Opaque; }
 }
 
+#if !WITH_EDITORONLY_DATA
+namespace
+{
+	UMaterialInterface* CookedOutdoorParent(const TCHAR* Name)
+	{
+		const FString Path = FString::Printf(TEXT("/Game/ACE/RuntimeMaterials/%s.%s"), Name, Name);
+		UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, *Path);
+		if (!Material) UE_LOG(LogTemp, Error, TEXT("ACE: missing cooked material %s; run ACEPrepareRuntimeMaterials and recook"), *Path);
+		return Material;
+	}
+}
+#endif
+
+UMaterialInterface* ACEOutdoorBroadleaf::LeafMaterialParent()
+{
+	static TWeakObjectPtr<UMaterialInterface> Base;
+	if (!Base.IsValid())
+#if WITH_EDITORONLY_DATA
+		Base = MakeLeafMaterial();
+#else
+		Base = CookedOutdoorParent(TEXT("M_ACEOutdoorBroadleaf_v4"));
+#endif
+	return Base.Get();
+}
+
+UMaterialInterface* ACEOutdoorBroadleaf::BarkMaterialParent()
+{
+	static TWeakObjectPtr<UMaterialInterface> Base;
+	if (!Base.IsValid())
+#if WITH_EDITORONLY_DATA
+		Base = MakeBarkMaterial();
+#else
+		Base = CookedOutdoorParent(TEXT("M_ACEOutdoorBark_v1"));
+#endif
+	return Base.Get();
+}
+
 bool ACEOutdoorBroadleaf::IsEnabled()
 {
-	return WITH_EDITOR && ACERuntimeOptions::CustomVisualsActive() &&
+	return ACERuntimeOptions::CustomVisualsActive() &&
 		(ACERuntimeOptions::EnhancedMatchingAssets() || ACEOutdoorStudy::IsTreeRefinement());
 }
 

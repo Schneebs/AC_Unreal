@@ -525,6 +525,12 @@ public:
     UMaterialInterface* GetTerrainOverlayMaterial();
 	/** Complete shader parent set, generated in the editor and loaded from cooked assets in game builds. */
 	TArray<UMaterialInterface*> GetRuntimeMaterialParents();
+	/** The Enhanced-world parents (ground, broadleaf, boulders, armor, pilot); part of GetRuntimeMaterialParents. */
+	TArray<UMaterialInterface*> GetEnhancedWorldMaterialParents();
+	/** Saved asset names of GetEnhancedWorldMaterialParents, in /Game/ACE/RuntimeMaterials. */
+	static const TArray<FString>& GetEnhancedWorldMaterialNames();
+	/** The Enhanced-ground land parent (also the session's land parent when Enhanced ground is on). */
+	UMaterialInterface* EnsureAceLandGroundMaterialBase();
 	/** Shared world fog; per-material FogAmount still opts interiors/previews out. */
 	UMaterialParameterCollection* GetRuntimeFogCollection() const;
 #if WITH_EDITOR

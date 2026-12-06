@@ -14,9 +14,14 @@ class UInstancedStaticMeshComponent;
  * survives. One mesh per setup is shared by every instance. The DATs are not
  * modified.
  */
+class UMaterialInterface;
+
 namespace ACEOutdoorBroadleaf
 {
 	bool IsEnabled();
+	/** Shared parents: built in the editor, baked to /Game/ACE/RuntimeMaterials for cooked builds. */
+	UMaterialInterface* LeafMaterialParent();
+	UMaterialInterface* BarkMaterialParent();
 	bool IsBroadleaf(uint32 SetupId);
 	UInstancedStaticMeshComponent* CreateVisual(UACEDatSubsystem& Dat, UInstancedStaticMeshComponent& Stock,
 		float WorldScale, uint32 SetupId, int32 PlacementId);

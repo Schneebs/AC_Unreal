@@ -80,6 +80,26 @@ bool UACEPrepareRuntimeMaterialsCommandlet::PrepareMaterials()
 	PortalDefault->Filter = TF_Nearest;
 	PortalDefault->UpdateResource();
 	if (!Save(PortalDefault)) return false;
+	// Enhanced-world graphs default some texture parameters to textures generated at
+	// runtime (meadow strokes, empty ground weights). Those cannot be saved, so the
+	// asset gets a 1x1 placeholder and the game sets the real texture on its instances.
+	auto MakePlaceholder = [&Save](const TCHAR* Name, bool bSRGB) -> UTexture2D*
+	{
+		UPackage* Package = CreatePackage(*(FString(TEXT("/Game/ACE/RuntimeMaterials/")) + Name));
+		Package->FullyLoad();
+		UTexture2D* Texture = NewObject<UTexture2D>(Package, Name, RF_Public | RF_Standalone);
+		const FColor Pixel = FColor::Transparent;
+		Texture->Source.Init(1, 1, 1, 1, TSF_BGRA8, reinterpret_cast<const uint8*>(&Pixel));
+		Texture->SRGB = bSRGB;
+		Texture->CompressionSettings = TC_VectorDisplacementmap; // uncompressed BGRA8
+		Texture->MipGenSettings = TMGS_NoMipmaps;
+		Texture->NeverStream = true;
+		Texture->UpdateResource();
+		return Save(Texture) ? Texture : nullptr;
+	};
+	UTexture2D* LinearPlaceholder = MakePlaceholder(TEXT("T_ACELinearPlaceholder"), false);
+	UTexture2D* ColorPlaceholder = MakePlaceholder(TEXT("T_ACEColorPlaceholder"), true);
+	if (!LinearPlaceholder || !ColorPlaceholder) return false;
 
 	for (UMaterialInterface* Parent : Parents)
 	{
@@ -110,6 +130,16 @@ bool UACEPrepareRuntimeMaterialsCommandlet::PrepareMaterials()
 				Texture && Texture->ParameterName == TEXT("PortalViews"))
 			{
 				Texture->Texture = PortalDefault;
+			}
+			else if (auto* Sampled = Cast<UMaterialExpressionTextureBase>(Expression);
+				Sampled && Sampled->Texture && (Sampled->Texture->GetOutermost() == GetTransientPackage() || Sampled->Texture->HasAnyFlags(RF_Transient)))
+			{
+				if (Sampled->SamplerType != SAMPLERTYPE_Color && Sampled->SamplerType != SAMPLERTYPE_LinearColor)
+				{
+					UE_LOG(LogTemp, Error, TEXT("ACE: %s: runtime texture %s has no placeholder for its sampler type"), *Name, *Sampled->Texture->GetName());
+					return false;
+				}
+				Sampled->Texture = Sampled->SamplerType == SAMPLERTYPE_Color ? ColorPlaceholder : LinearPlaceholder;
 			}
 		}
 		Material->PostEditChange();

@@ -3,6 +3,8 @@
 #include "Sky/ACELegionsTreeFit.h"
 #include "ACEFacilityMaterialPilot.h"
 #include "ACEOutdoorBushStudy.h"
+#include "ACEOutdoorBoulders.h"
+#include "ACEOutdoorBroadleaf.h"
 #include "ACEOutdoorTuning.h"
 #include "ACEOutdoorStudy.h"
 #include "ACERuntimeOptions.h"
@@ -114,6 +116,11 @@ UACEUIResourceResolver* UACEDatSubsystem::GetUiResources()
 #include "MaterialDomain.h"
 #include "MaterialSceneTextureId.h"
 #endif
+
+// Enhanced-ground land parent, saved by ACEPrepareRuntimeMaterials for cooked builds.
+static const TCHAR* const LandGroundMaterialName = TEXT("M_ACELandGround_v45");
+// -1: follow the session's options; 1: build the Enhanced-ground parent for the bake.
+static int32 LandGroundVariantOverride = -1;
 
 namespace
 {
@@ -263,6 +270,67 @@ namespace
 		UMaterial* Material = LoadObject<UMaterial>(nullptr, *Path);
 		if (!Material) UE_LOG(LogTemp, Error, TEXT("ACE: missing cooked material %s; recook the package"), *Path);
 		return Material;
+	}
+
+	bool IsWaterContactPalette(uint32 PCode)
+	{
+		for (int32 Shift = 0; Shift < 20; Shift += 5)
+		{
+			const uint32 Type = (PCode >> Shift) & 31u;
+			if (Type >= 0x10 && Type <= 0x14) return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Tileable grass strokes for meadow terrain past the blades: tapered blades
+	 * (bright tips, darker roots) over dark gaps. Sampled at 3 m and 9 m tiles so
+	 * grassy slopes show blade texture at any distance; mips keep it from shimmering.
+	 */
+	UTexture2D* GetMeadowStrokeTexture()
+	{
+		static TWeakObjectPtr<UTexture2D> Cached;
+		if (UTexture2D* Existing = Cached.Get()) return Existing;
+		constexpr int32 Size = 512;
+		TArray<float> Light;
+		Light.Init(0.f, Size * Size);
+		FRandomStream Random(0x0ACE6A55);
+		for (int32 Stroke = 0; Stroke < 2600; ++Stroke)
+		{
+			const float X = Random.FRand() * Size, Y = Random.FRand() * Size;
+			const float Angle = Random.FRand() * UE_TWO_PI;
+			const float Length = Random.FRandRange(28.f, 72.f);
+			const float Width = Random.FRandRange(1.4f, 3.2f);
+			const float Shade = Random.FRandRange(.55f, 1.f);
+			const FVector2f Along(FMath::Cos(Angle), FMath::Sin(Angle));
+			for (float T = 0.f; T <= 1.f; T += .4f / Length)
+			{
+				const float Half = Width * (1.f - .8f * T);
+				const float Cx = X + Along.X * Length * T, Cy = Y + Along.Y * Length * T;
+				for (int32 Dy = -4; Dy <= 4; ++Dy)
+					for (int32 Dx = -4; Dx <= 4; ++Dx)
+					{
+						const float Px = FMath::FloorToFloat(Cx) + Dx + .5f, Py = FMath::FloorToFloat(Cy) + Dy + .5f;
+						const float Distance = FMath::Sqrt(FMath::Square(Px - Cx) + FMath::Square(Py - Cy));
+						const float Cover = FMath::Clamp(1.f - Distance / FMath::Max(Half, .5f), 0.f, 1.f);
+						if (Cover <= 0.f) continue;
+						const int32 Ix = ((int32(Px) % Size) + Size) % Size, Iy = ((int32(Py) % Size) + Size) % Size;
+						float& Value = Light[Iy * Size + Ix];
+						Value = FMath::Max(Value, Cover * Shade * (.45f + .55f * T));
+					}
+			}
+		}
+		TArray<FColor> Pixels;
+		Pixels.SetNumUninitialized(Size * Size);
+		for (int32 Index = 0; Index < Size * Size; ++Index)
+		{
+			const uint8 Value = uint8(FMath::Clamp(Light[Index], 0.f, 1.f) * 255.f + .5f);
+			Pixels[Index] = FColor(Value, Value, Value, 255);
+		}
+		UTexture2D* Texture = FACEDatTextureResolver::CreateTransientRgbaWithMips(Size, Size, Pixels, false,
+			TA_Wrap, TA_Wrap, false, false, 0, TF_Trilinear, false);
+		Cached = Texture;
+		return Texture;
 	}
 
 #if WITH_EDITORONLY_DATA
@@ -602,67 +670,6 @@ namespace
 		Mat->bTangentSpaceNormal = false;
 		Editor->Normal.Expression = Make(true);
 		return Make(false);
-	}
-
-	bool IsWaterContactPalette(uint32 PCode)
-	{
-		for (int32 Shift = 0; Shift < 20; Shift += 5)
-		{
-			const uint32 Type = (PCode >> Shift) & 31u;
-			if (Type >= 0x10 && Type <= 0x14) return true;
-		}
-		return false;
-	}
-
-	/**
-	 * Tileable grass strokes for meadow terrain past the blades: tapered blades
-	 * (bright tips, darker roots) over dark gaps. Sampled at 3 m and 9 m tiles so
-	 * grassy slopes show blade texture at any distance; mips keep it from shimmering.
-	 */
-	UTexture2D* GetMeadowStrokeTexture()
-	{
-		static TWeakObjectPtr<UTexture2D> Cached;
-		if (UTexture2D* Existing = Cached.Get()) return Existing;
-		constexpr int32 Size = 512;
-		TArray<float> Light;
-		Light.Init(0.f, Size * Size);
-		FRandomStream Random(0x0ACE6A55);
-		for (int32 Stroke = 0; Stroke < 2600; ++Stroke)
-		{
-			const float X = Random.FRand() * Size, Y = Random.FRand() * Size;
-			const float Angle = Random.FRand() * UE_TWO_PI;
-			const float Length = Random.FRandRange(28.f, 72.f);
-			const float Width = Random.FRandRange(1.4f, 3.2f);
-			const float Shade = Random.FRandRange(.55f, 1.f);
-			const FVector2f Along(FMath::Cos(Angle), FMath::Sin(Angle));
-			for (float T = 0.f; T <= 1.f; T += .4f / Length)
-			{
-				const float Half = Width * (1.f - .8f * T);
-				const float Cx = X + Along.X * Length * T, Cy = Y + Along.Y * Length * T;
-				for (int32 Dy = -4; Dy <= 4; ++Dy)
-					for (int32 Dx = -4; Dx <= 4; ++Dx)
-					{
-						const float Px = FMath::FloorToFloat(Cx) + Dx + .5f, Py = FMath::FloorToFloat(Cy) + Dy + .5f;
-						const float Distance = FMath::Sqrt(FMath::Square(Px - Cx) + FMath::Square(Py - Cy));
-						const float Cover = FMath::Clamp(1.f - Distance / FMath::Max(Half, .5f), 0.f, 1.f);
-						if (Cover <= 0.f) continue;
-						const int32 Ix = ((int32(Px) % Size) + Size) % Size, Iy = ((int32(Py) % Size) + Size) % Size;
-						float& Value = Light[Iy * Size + Ix];
-						Value = FMath::Max(Value, Cover * Shade * (.45f + .55f * T));
-					}
-			}
-		}
-		TArray<FColor> Pixels;
-		Pixels.SetNumUninitialized(Size * Size);
-		for (int32 Index = 0; Index < Size * Size; ++Index)
-		{
-			const uint8 Value = uint8(FMath::Clamp(Light[Index], 0.f, 1.f) * 255.f + .5f);
-			Pixels[Index] = FColor(Value, Value, Value, 255);
-		}
-		UTexture2D* Texture = FACEDatTextureResolver::CreateTransientRgbaWithMips(Size, Size, Pixels, false,
-			TA_Wrap, TA_Wrap, false, false, 0, TF_Trilinear, false);
-		Cached = Texture;
-		return Texture;
 	}
 
 	UMaterialExpression* WireOutdoorGround(UMaterial* Material, UMaterialEditorOnlyData* Editor,
@@ -2254,7 +2261,36 @@ TArray<UMaterialInterface*> UACEDatSubsystem::GetRuntimeMaterialParents()
 	for (bool bTwoSided : {false, true})
 		for (auto Surface : {EFacilitySurface::Stone, EFacilitySurface::Wood})
 			Parents.Add(FacilityMaterialParent(Surface,bTwoSided));
+	// Enhanced world parents. Their editor graphs are built from /ACERetail shaders,
+	// so cooked builds need them saved here (see GetEnhancedWorldMaterialNames).
+	Parents.Append(GetEnhancedWorldMaterialParents());
 	return Parents;
+}
+
+TArray<UMaterialInterface*> UACEDatSubsystem::GetEnhancedWorldMaterialParents()
+{
+	TArray<UMaterialInterface*> Parents;
+	for (bool bTwoSided : {false, true})
+	{
+		Parents.Add(FacilityMaterialParent(EFacilitySurface::Armor, bTwoSided));
+		for (auto Surface : {EFacilitySurface::Stone, EFacilitySurface::Wood})
+			Parents.Add(FacilityMaterialParent(Surface, bTwoSided, /*bPilot*/true));
+	}
+	Parents.Add(EnsureAceLandGroundMaterialBase());
+	Parents.Add(ACEOutdoorBroadleaf::LeafMaterialParent());
+	Parents.Add(ACEOutdoorBroadleaf::BarkMaterialParent());
+	Parents.Add(ACEOutdoorBoulders::RockMaterialParent());
+	return Parents;
+}
+
+const TArray<FString>& UACEDatSubsystem::GetEnhancedWorldMaterialNames()
+{
+	static const TArray<FString> Names = {
+		TEXT("M_ACEFacilityLight_Armor_0"), TEXT("M_ACEFacilityPilot_Stone_0"), TEXT("M_ACEFacilityPilot_Wood_0"),
+		TEXT("M_ACEFacilityLight_Armor_1"), TEXT("M_ACEFacilityPilot_Stone_1"), TEXT("M_ACEFacilityPilot_Wood_1"),
+		LandGroundMaterialName, TEXT("M_ACEOutdoorBroadleaf_v4"), TEXT("M_ACEOutdoorBark_v1"), TEXT("M_ACEOutdoorBoulder_v1")
+	};
+	return Names;
 }
 
 bool UACEDatSubsystem::PrepareRuntimeMaterials()
@@ -3387,20 +3423,30 @@ UMaterialInterface* UACEDatSubsystem::EnsureAceLandMaterialBase()
 
 		LandMaterialCache.Reset();
 	}
-	const TCHAR* Name = TEXT("M_ACELandLit_v45");
 	if (LandMaterialBase)
 	{
 		return LandMaterialBase;
 	}
+	// Enhanced ground (ground study) is baked as its own parent so cooked builds can load it.
+	const bool bGroundVariant = LandGroundVariantOverride >= 0 ? LandGroundVariantOverride == 1 : ACEOutdoorStudy::IsGroundStudy();
+	const TCHAR* Name = bGroundVariant ? LandGroundMaterialName : TEXT("M_ACELandLit_v45");
 
 #if WITH_EDITORONLY_DATA
 	// The aperture mask must run in the depth pass too. Clipping only BaseColor
 	// on an opaque material leaves invisible terrain depth occluding interiors.
-	const bool bWaterStudy = ACEOutdoorStudy::IsWaterStudy();
-	const bool bGroundStudy = ACEOutdoorStudy::IsGroundStudy();
-	const bool bOutdoorStudy = bWaterStudy || (!bGroundStudy && FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorStudy")));
-	UMaterial* Mat = NewObject<UMaterial>(GetTransientPackage(),
-		bOutdoorStudy || bGroundStudy ? TEXT("M_ACELandOutdoorStudy") : Name, RF_Public | RF_Transient);
+	// The water and hill studies are developer launch flags that bake live DAT data
+	// into the graph; the baked variants (LandGroundVariantOverride) never include them.
+	const bool bWaterStudy = LandGroundVariantOverride < 0 && ACEOutdoorStudy::IsWaterStudy();
+	const bool bGroundStudy = bGroundVariant;
+	const bool bOutdoorStudy = bWaterStudy || (LandGroundVariantOverride < 0 && !bGroundStudy && FParse::Param(FCommandLine::Get(), TEXT("ACEOutdoorStudy")));
+	const bool bWaterDepthStudy = LandGroundVariantOverride < 0 && ACEOutdoorStudy::IsWaterDepthStudy();
+	const TCHAR* MatName = bOutdoorStudy ? TEXT("M_ACELandOutdoorStudy") : Name;
+	if (UMaterial* Existing = FindObject<UMaterial>(GetTransientPackage(), MatName))
+	{
+		LandMaterialBase = Existing;
+		return LandMaterialBase;
+	}
+	UMaterial* Mat = NewObject<UMaterial>(GetTransientPackage(), MatName, RF_Public | RF_Transient);
 	if (!Mat)
 	{
 		return nullptr;
@@ -3476,11 +3522,11 @@ UMaterialInterface* UACEDatSubsystem::EnsureAceLandMaterialBase()
 	LandBaseMul->A.OutputIndex = 0;
 	LandBaseMul->B.Expression = LandLitFrac;
 	UMaterialExpression* LandColor = Sample;
-	if (bGroundStudy || ACEOutdoorStudy::IsWaterDepthStudy())
+	if (bGroundStudy || bWaterDepthStudy)
 		LandColor = WireOutdoorGround(Mat, EditorOnly, LandColor, Rough, Spec, bGroundStudy);
 	if (bOutdoorStudy)
 	{
-		const bool bDepthStudy = ACEOutdoorStudy::IsWaterDepthStudy();
+		const bool bDepthStudy = bWaterDepthStudy;
 		const auto* StudyLand = bDepthStudy ? nullptr :
 			GetOrBuildLandblockMesh(bWaterStudy ? ACEOutdoorStudy::WaterBlock() : ACEOutdoorStudy::Block(), 100.f);
 		if (bWaterStudy && !bDepthStudy && StudyLand)
@@ -3832,6 +3878,21 @@ UMaterialInterface* UACEDatSubsystem::EnsureAceLandMaterialBase()
 #else
 	LandMaterialBase = LoadCookedAceMaterial(Name);
 	return LandMaterialBase;
+#endif
+}
+
+UMaterialInterface* UACEDatSubsystem::EnsureAceLandGroundMaterialBase()
+{
+	if (LandGroundVariantOverride < 0 && ACEOutdoorStudy::IsGroundStudy()) return EnsureAceLandMaterialBase();
+#if WITH_EDITORONLY_DATA
+	if (UMaterial* Existing = FindObject<UMaterial>(GetTransientPackage(), LandGroundMaterialName)) return Existing;
+	// Build the Enhanced-ground graph for the bake without replacing this session's land parent.
+	EnsureAceLandMaterialBase(); // settles the graph-version reset first
+	TGuardValue<int32> Variant(LandGroundVariantOverride, 1);
+	TGuardValue<TObjectPtr<UMaterialInterface>> Keep(LandMaterialBase, nullptr);
+	return EnsureAceLandMaterialBase();
+#else
+	return LoadCookedAceMaterial(LandGroundMaterialName);
 #endif
 }
 
@@ -5849,7 +5910,10 @@ UMaterialInterface* UACEDatSubsystem::GetOrCreateLandMaterial(uint32 PCode, cons
 	MID->SetTextureParameterValue(TEXT("ACETexture"), Tex);
 	MID->SetScalarParameterValue(TEXT("LandDepthBias"), 0.f);
 	ApplyLegionsGroundMaterial(MID,PCode,SharedBlend.Get());
-#if WITH_EDITOR
+#if !WITH_EDITORONLY_DATA
+	// Cooked parents carry a placeholder; the stroke texture is generated at runtime.
+	if (ACEOutdoorStudy::IsGroundStudy()) MID->SetTextureParameterValue(TEXT("MeadowGrassStrokes"), GetMeadowStrokeTexture());
+#endif
 	if (LandBuilder && (ACEOutdoorStudy::IsGroundStudy() ||
 		(ACEOutdoorStudy::IsWaterDepthStudy() && IsWaterContactPalette(PCode))))
 	{
@@ -5876,6 +5940,7 @@ UMaterialInterface* UACEDatSubsystem::GetOrCreateLandMaterial(uint32 PCode, cons
 			}
 		}
 	}
+#if WITH_EDITOR
 	if (!ACEOutdoorStudy::IsWaterDepthStudy() || IsWaterContactPalette(PCode))
 		for (int32 Step = 0; Step < WaterSteps.Num(); ++Step)
 			MID->SetVectorParameterValue(FName(ACEOutdoorStudy::FootstepParameters[Step]), WaterSteps[Step]);

@@ -337,28 +337,40 @@ namespace
 
 	UMaterialInterface* GetRockMaterial(UMaterialInterface* StockMaterial, float WorldScale)
 	{
-#if WITH_EDITORONLY_DATA
 		UTexture* StockTexture = nullptr;
 		if (!StockMaterial || !StockMaterial->GetTextureParameterValue(FMaterialParameterInfo(TEXT("ACETexture")), StockTexture) ||
 			!StockTexture) return nullptr;
-		static TWeakObjectPtr<UMaterial> Base;
-		if (!Base.IsValid()) Base = MakeRockMaterial();
+		UMaterialInterface* Base = ACEOutdoorBoulders::RockMaterialParent();
+		if (!Base) return nullptr;
 		static TMap<TObjectKey<UTexture>, TWeakObjectPtr<UMaterialInstanceDynamic>> Instances;
 		if (auto* Existing = Instances.FindRef(StockTexture).Get()) return Existing;
-		auto* Instance = UMaterialInstanceDynamic::Create(Base.Get(), GetTransientPackage());
+		auto* Instance = UMaterialInstanceDynamic::Create(Base, GetTransientPackage());
 		Instance->SetTextureParameterValue(RockTextureParameter, StockTexture);
 		Instance->SetScalarParameterValue(RockScaleParameter, WorldScale);
 		Instances.Add(StockTexture, Instance);
 		return Instance;
+	}
+}
+
+UMaterialInterface* ACEOutdoorBoulders::RockMaterialParent()
+{
+	static TWeakObjectPtr<UMaterialInterface> Base;
+	if (!Base.IsValid())
+	{
+#if WITH_EDITORONLY_DATA
+		Base = MakeRockMaterial();
 #else
-		return nullptr;
+		static const TCHAR* Path = TEXT("/Game/ACE/RuntimeMaterials/M_ACEOutdoorBoulder_v1.M_ACEOutdoorBoulder_v1");
+		Base = LoadObject<UMaterialInterface>(nullptr, Path);
+		if (!Base.IsValid()) UE_LOG(LogTemp, Error, TEXT("ACE: missing cooked material %s; run ACEPrepareRuntimeMaterials and recook"), Path);
 #endif
 	}
+	return Base.Get();
 }
 
 bool ACEOutdoorBoulders::IsEnabled()
 {
-	return WITH_EDITOR && ACERuntimeOptions::CustomVisualsActive() &&
+	return ACERuntimeOptions::CustomVisualsActive() &&
 		(ACERuntimeOptions::EnhancedMatchingAssets() || ACEOutdoorStudy::IsGroundStudy());
 }
 
