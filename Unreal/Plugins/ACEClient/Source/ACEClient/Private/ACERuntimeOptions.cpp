@@ -150,12 +150,12 @@ bool SavedEnhancedTrees() { return ReadGrassOption(TEXT("EnhancedTrees")); }
 bool SavedEnhancedWater() { return ReadGrassOption(TEXT("EnhancedWater")); }
 bool EnhancedTrees()
 {
- static const bool bEnhanced=EnhancedTreesAndWaterAvailable() && CustomVisualsActive() && SavedEnhancedTrees();
+ static const bool bEnhanced=CustomVisualsActive() && SavedEnhancedTrees();
  return bEnhanced;
 }
 bool EnhancedWater()
 {
- static const bool bEnhanced=EnhancedTreesAndWaterAvailable() && CustomVisualsActive() && SavedEnhancedWater();
+ static const bool bEnhanced=EnhancedWaterAvailable() && CustomVisualsActive() && SavedEnhancedWater();
  return bEnhanced;
 }
 void SaveEnhancedPart(const TCHAR* Key, bool bEnabled)

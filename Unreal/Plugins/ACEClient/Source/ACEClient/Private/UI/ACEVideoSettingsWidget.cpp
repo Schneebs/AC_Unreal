@@ -190,7 +190,7 @@ TSharedRef<SWidget> UACEVideoSettingsWidget::RebuildWidget()
   UACEHoverTooltipWidget::SetWidgetTooltip(Check,FText::FromString(Hint));
   return Check;
  };
- EnhancedTrees=AddPartCheck(TEXT("EnhancedTrees"),TEXT("Trees"),TEXT("Refined outdoor trees and bushes. Restart to apply. Editor builds only for now."));
+ EnhancedTrees=AddPartCheck(TEXT("EnhancedTrees"),TEXT("Trees"),TEXT("Refined outdoor trees and bushes. Restart to apply."));
  EnhancedTrees->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeEnhancedTrees);
  EnhancedWater=AddPartCheck(TEXT("EnhancedWater"),TEXT("Water"),TEXT("Water with depth and shorelines. Restart to apply. Editor builds only for now."));
  EnhancedWater->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeEnhancedWater);
@@ -809,8 +809,8 @@ void UACEVideoSettingsWidget::RefreshVisualStyleControls()
  UniformDungeonLighting->SetIsEnabled(!bWorld || bCustom);
  LegionsSky->SetIsEnabled((!bWorld || bCustom) && bHasSky);
  EnhancedOutdoorGround->SetIsEnabled(bCustom);
- for(UCheckBox* Check:{EnhancedTrees.Get(),EnhancedWater.Get()})
-  Check->SetIsEnabled(bCustom && EnhancedTreesAndWaterAvailable());
+ EnhancedTrees->SetIsEnabled(bCustom);
+ EnhancedWater->SetIsEnabled(bCustom && EnhancedWaterAvailable());
  const bool bGrassAvailable=bHasSource && ACEOutdoorVegetation::SupportsImportedGrass();
  LegionsGrass->SetIsEnabled(bCustom && bGrassAvailable);
  FString Status;
@@ -819,8 +819,8 @@ void UACEVideoSettingsWidget::RefreshVisualStyleControls()
    bGrassAvailable ? TEXT("AC2 sky and grass. Other assets use AC1.") : TEXT("AC2 sky. Other assets use AC1.");
  else if(!bWorld)
   Status=TEXT("Off: standard AC:Unreal graphics.");
- const bool bPartsChanged=bCustom && EnhancedTreesAndWaterAvailable()
-  && (SavedEnhancedTrees()!=ACERuntimeOptions::EnhancedTrees() || SavedEnhancedWater()!=ACERuntimeOptions::EnhancedWater());
+ const bool bPartsChanged=bCustom && (SavedEnhancedTrees()!=ACERuntimeOptions::EnhancedTrees()
+  || (EnhancedWaterAvailable() && SavedEnhancedWater()!=ACERuntimeOptions::EnhancedWater()));
  if(Selected!=ActiveVisualStyle() || bWorld!=ACERuntimeOptions::EnhancedWorld() || bPartsChanged)
  {
   if(!Status.IsEmpty()) Status+=TEXT(" ");

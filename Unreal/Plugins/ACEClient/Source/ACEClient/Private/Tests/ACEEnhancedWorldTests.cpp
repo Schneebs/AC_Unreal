@@ -141,7 +141,7 @@ bool FACEEnhancedWorldOptionTest::RunTest(const FString&)
 	}
 	if (auto* TreesCheck = Cast<UCheckBox>(Video->WidgetTree->FindWidget(TEXT("EnhancedTrees"))))
 	{
-		TestEqual(TEXT("Trees can only be picked where they run"), TreesCheck->GetIsEnabled(), EnhancedTreesAndWaterAvailable());
+		TestTrue(TEXT("Trees can be picked under Enhanced world"), TreesCheck->GetIsEnabled());
 		TestFalse(TEXT("Trees show unticked"), TreesCheck->IsChecked());
 		TreesCheck->SetIsChecked(true); TreesCheck->OnCheckStateChanged.Broadcast(true);
 		TestTrue(TEXT("Ticking Trees saves it on"), SavedEnhancedTrees());

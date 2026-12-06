@@ -25,9 +25,9 @@ bool SavedEnhancedOutdoorGround();
 bool SavedLegionsGrass();
 bool EnhancedOutdoorGround();
 void SaveCustomGrass(bool bEnhancedGround, bool bLegionsGrass);
-// Trees and Water build their materials from DAT data at run time; until those are baked
-// they run only in editor builds, and packaged builds keep stock trees and water.
-constexpr bool EnhancedTreesAndWaterAvailable() { return WITH_EDITOR != 0; }
+// Water builds its materials from DAT data at run time; until those are baked it runs only
+// in editor builds, and packaged builds keep stock water. Trees use baked parents.
+constexpr bool EnhancedWaterAvailable() { return WITH_EDITOR != 0; }
 bool SavedEnhancedTrees();
 bool SavedEnhancedWater();
 bool EnhancedTrees();
