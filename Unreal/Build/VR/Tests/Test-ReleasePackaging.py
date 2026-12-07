@@ -293,6 +293,47 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertNotIn('linuxVersion', public)
         self.assertEqual(set(public['updates']), {'schema', 'windows', 'quest'})
 
+    def windows_only(self, version=17001):
+        self.fixture(version=version, with_linux=False)
+        self.args.windows_only = True
+        # A Windows-only release must not need any Quest build.
+        for path in (self.root / 'Quest/Share').glob('*.zip'):
+            path.unlink()
+        (self.root / 'Quest/Packaged/Android_ASTC/ACUnreal-arm64.apk').unlink()
+        return self.args
+
+    def test_windows_only_release_packages_desktop_alone(self):
+        self.windows_only()
+        with contextlib.redirect_stdout(io.StringIO()):
+            release = build.build_release(self.root, self.args)
+        self.assertTrue(release.name.endswith('-v17001-windows'))
+        self.assertEqual(sorted(p.name for p in release.iterdir()),
+                         ['AC-Unreal-and-AC-VR-Windows-v17001.zip', 'RELEASE-NOTES.md', 'SHA256SUMS.txt', 'release-manifest.json'])
+        meta = json.loads((release / 'release-manifest.json').read_text(encoding='utf-8'))
+        self.assertTrue(meta['windowsOnly'])
+        self.assertEqual(meta['releaseNumber'], 17001)
+        self.assertEqual(meta['windowsVersion'], '2026.09.30.17001')
+        self.assertEqual([a['name'] for a in meta['archives']], ['AC-Unreal-and-AC-VR-Windows-v17001.zip'])
+        for key in ('questApk', 'apkSha256', 'linux', 'android'):
+            self.assertNotIn(key, meta)
+
+    def test_windows_only_uses_given_release_notes(self):
+        self.windows_only()
+        notes = put(self.root, 'tools/ilt/RELEASE-NOTES.md', 'Leaftide notes')
+        self.args.release_notes = str(notes)
+        with contextlib.redirect_stdout(io.StringIO()):
+            release = build.build_release(self.root, self.args)
+        self.assertEqual((release / 'RELEASE-NOTES.md').read_text(encoding='utf-8'), 'Leaftide notes')
+        with zipfile.ZipFile(release / 'AC-Unreal-and-AC-VR-Windows-v17001.zip') as archive:
+            self.assertEqual(archive.read('AC-Unreal-and-AC-VR-Windows-v17001/RELEASE-NOTES.md'), b'Leaftide notes')
+
+    def test_windows_only_refuses_other_platforms(self):
+        self.windows_only()
+        self.args.linux_version = self.args.windows_version
+        with self.assertRaisesRegex(ValueError, 'Windows build alone'):
+            build.build_release(self.root, self.args)
+        self.assertFalse((self.root / 'Releases').exists())
+
     def test_release_88_cannot_omit_linux(self):
         self.fixture(with_linux=False)
         with self.assertRaisesRegex(ValueError, 'require a native Linux build'):

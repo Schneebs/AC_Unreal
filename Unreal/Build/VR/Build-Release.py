@@ -173,6 +173,15 @@ def build_release(root, args):
     version = args.quest_version
     android_meta = {}
     android_apk = root / 'Mobile/Packaged/Android_ASTC/ACUnreal-arm64.apk'
+    # A Windows-only release (a fork's own build, such as AC:Unreal (Leaftide)) ships the
+    # desktop/PC VR package alone: no Quest bundle, Linux archive or Android APK.
+    windows_only = getattr(args, 'windows_only', False)
+    notes = Path(args.release_notes) if getattr(args, 'release_notes', None) else quest / 'Sharing/RELEASE-NOTES.md'
+    require(notes.is_file(), f'Release notes are missing: {notes}')
+    if windows_only:
+        require(not args.linux_version and not getattr(args, 'android_version', None),
+                '--windows-only packages the Windows build alone')
+        require(args.windows_version.rsplit('.', 1)[-1] == str(version), 'Display version must end in the release number')
     if getattr(args, 'android_version', None):
         require(args.android_version == args.windows_version, 'Android must display the shared release version')
         android = json.loads((root / 'Mobile/Packaged/android-manifest.json').read_text(encoding='utf-8-sig'))
@@ -181,7 +190,7 @@ def build_release(root, args):
                 'Android package identity/version differs from release')
         require(android_apk.stat().st_size == android['bytes'] and sha(android_apk) == android['sha256'],
                 'Android APK differs from verified build metadata')
-    require(version < LINUX_FIRST_RELEASE or args.linux_version,
+    require(version < LINUX_FIRST_RELEASE or windows_only or args.linux_version,
             'Release 88 and later require a native Linux build and --linux-version')
     require(not args.linux_version or args.linux_version == args.windows_version,
             'Linux and Windows must display the same version')
@@ -189,39 +198,41 @@ def build_release(root, args):
     quest_update_zip = quest_zip.with_name(quest_zip.stem + '-update-only.zip')
     quest_update_meta = {}
     apk = quest / 'Packaged/Android_ASTC/ACUnreal-arm64.apk'
-    release = root / f'Releases/{date.today():%Y.%m.%d}-v{version}'
+    release = root / f'Releases/{date.today():%Y.%m.%d}-v{version}{"-windows" if windows_only else ""}'
     require(not release.exists(), f'Release already exists; preserve it: {release}')
-    with zipfile.ZipFile(quest_zip) as archive:
-        expected = {'AC-VR-arm64.apk', 'Install-Quest.ps1', 'Install-Quest.cmd', 'Update-Quest.cmd',
-                    'Repair-Quest.cmd', 'Quest-DataTransfer.ps1', 'Quest-ProfileMigration.ps1', 'README.txt', 'RELEASE-NOTES.md', 'LICENSE', 'manifest.json', 'START-HERE.html', 'AC-Icon.png'}
-        if version >= 154:
-            expected.update({'Diagnose-Quest.cmd', 'Diagnose-Quest.ps1'})
-        if args.installer_revision >= 11:
-            expected.add('Install-AC2-Sky.cmd')
-        require(set(archive.namelist()) == expected, 'Unexpected Quest bundle contents')
-        require(archive.testzip() is None, 'Quest ZIP checksum failure')
-        manifest = json.loads(archive.read('manifest.json').decode('utf-8-sig'))
-        require(manifest['versionCode'] == version and manifest['installerRevision'] == args.installer_revision,
-                'Quest bundle version or installer revision differs')
-        require(manifest['version'] == args.windows_version, 'Windows and Quest must display the same version')
-        require(int(args.windows_version.rsplit('.', 1)[1]) == version, 'Display version must end in the release number')
-        require(manifest['displayName'] == 'AC:VR', 'Rebuild the Quest bundle with current branding')
-        require(manifest['apkSha256'] == sha(apk), 'Quest APK differs from the installer manifest')
-        require(hashlib.sha256(archive.read('AC-VR-arm64.apk')).hexdigest().upper() == manifest['apkSha256'],
-                'Quest installer APK checksum mismatch')
-        if version >= 154:
-            helpers = {'Install-Quest.ps1', 'Install-Quest.cmd', 'Update-Quest.cmd',
-                       'Repair-Quest.cmd', 'Diagnose-Quest.cmd', 'Diagnose-Quest.ps1',
-                       'Quest-DataTransfer.ps1', 'Quest-ProfileMigration.ps1', 'README.txt'}
+    manifest = {'version': args.windows_version}
+    if not windows_only:
+        with zipfile.ZipFile(quest_zip) as archive:
+            expected = {'AC-VR-arm64.apk', 'Install-Quest.ps1', 'Install-Quest.cmd', 'Update-Quest.cmd',
+                        'Repair-Quest.cmd', 'Quest-DataTransfer.ps1', 'Quest-ProfileMigration.ps1', 'README.txt', 'RELEASE-NOTES.md', 'LICENSE', 'manifest.json', 'START-HERE.html', 'AC-Icon.png'}
+            if version >= 154:
+                expected.update({'Diagnose-Quest.cmd', 'Diagnose-Quest.ps1'})
             if args.installer_revision >= 11:
-                helpers.add('Install-AC2-Sky.cmd')
-            with zipfile.ZipFile(quest_update_zip) as update:
-                require(set(update.namelist()) == helpers | {'INSTALLER-UPDATE.txt'}, 'Unexpected Quest installer-only contents')
-                require(update.testzip() is None, 'Quest installer-only ZIP checksum failure')
-                require(update.read('INSTALLER-UPDATE.txt') == (quest / 'Sharing/INSTALLER-UPDATE.txt').read_bytes(),
-                        'Quest installer-only instructions differ from source')
-                for name in helpers:
-                    require(update.read(name) == archive.read(name), f'Quest helper differs between bundles: {name}')
+                expected.add('Install-AC2-Sky.cmd')
+            require(set(archive.namelist()) == expected, 'Unexpected Quest bundle contents')
+            require(archive.testzip() is None, 'Quest ZIP checksum failure')
+            manifest = json.loads(archive.read('manifest.json').decode('utf-8-sig'))
+            require(manifest['versionCode'] == version and manifest['installerRevision'] == args.installer_revision,
+                    'Quest bundle version or installer revision differs')
+            require(manifest['version'] == args.windows_version, 'Windows and Quest must display the same version')
+            require(int(args.windows_version.rsplit('.', 1)[1]) == version, 'Display version must end in the release number')
+            require(manifest['displayName'] == 'AC:VR', 'Rebuild the Quest bundle with current branding')
+            require(manifest['apkSha256'] == sha(apk), 'Quest APK differs from the installer manifest')
+            require(hashlib.sha256(archive.read('AC-VR-arm64.apk')).hexdigest().upper() == manifest['apkSha256'],
+                    'Quest installer APK checksum mismatch')
+            if version >= 154:
+                helpers = {'Install-Quest.ps1', 'Install-Quest.cmd', 'Update-Quest.cmd',
+                           'Repair-Quest.cmd', 'Diagnose-Quest.cmd', 'Diagnose-Quest.ps1',
+                           'Quest-DataTransfer.ps1', 'Quest-ProfileMigration.ps1', 'README.txt'}
+                if args.installer_revision >= 11:
+                    helpers.add('Install-AC2-Sky.cmd')
+                with zipfile.ZipFile(quest_update_zip) as update:
+                    require(set(update.namelist()) == helpers | {'INSTALLER-UPDATE.txt'}, 'Unexpected Quest installer-only contents')
+                    require(update.testzip() is None, 'Quest installer-only ZIP checksum failure')
+                    require(update.read('INSTALLER-UPDATE.txt') == (quest / 'Sharing/INSTALLER-UPDATE.txt').read_bytes(),
+                            'Quest installer-only instructions differ from source')
+                    for name in helpers:
+                        require(update.read(name) == archive.read(name), f'Quest helper differs between bundles: {name}')
     exe = windows / 'ACUnreal/Binaries/Win64/ACUnreal.exe'
     # The source stamp is a consistency check, not a substitute for build validation.
     stamp = (root / 'Unreal/Plugins/ACEClient/Source/ACEClient/Public/ACEClientBuild.h').read_text()
@@ -237,7 +248,8 @@ def build_release(root, args):
         linux_payload(linux)
         require((root / 'Unreal/Build/VR/README-LINUX.txt').is_file(), 'Linux README is missing')
     release.mkdir(parents=True)
-    shutil.copy2(quest_zip, release / quest_zip.name)
+    if not windows_only:
+        shutil.copy2(quest_zip, release / quest_zip.name)
     win_zip = release / f'AC-Unreal-and-AC-VR-Windows-v{version}.zip'
     prefix = f'AC-Unreal-and-AC-VR-Windows-v{version}/'
     members = []
@@ -256,22 +268,26 @@ def build_release(root, args):
             archive.write(path, prefix + rel.as_posix())
             members.append(rel.as_posix())
         for source, name in [('Unreal/Build/VR/README-WINDOWS.txt', 'README-WINDOWS.txt'),
-                             ('Quest/Sharing/RELEASE-NOTES.md', 'RELEASE-NOTES.md'), ('LICENSE', 'LICENSE')]:
+                             (notes, 'RELEASE-NOTES.md'), ('LICENSE', 'LICENSE')]:
             archive.write(root / source, prefix + name)
     with zipfile.ZipFile(win_zip) as archive:
         require(archive.testzip() is None, 'Windows ZIP checksum failure')
-    archives = [release / quest_zip.name, win_zip]
+    archives = [win_zip] if windows_only else [release / quest_zip.name, win_zip]
     linux_meta = {}
     if args.linux_version:
         linux_tar, linux_members = build_linux_archive(root, linux, release, version, args.linux_version)
         archives.append(linux_tar)
         linux_meta = {'linuxVersion': args.linux_version, 'linux': artifact(linux_tar),
                       'linuxExeSha256': sha(linux / LINUX_EXE), 'linuxFiles': linux_members}
-    shutil.copy2(quest / 'Sharing/RELEASE-NOTES.md', release / 'RELEASE-NOTES.md')
-    direct_apk = release / f'AC-VR-Quest-v{version}.apk'
-    shutil.copy2(apk, direct_apk)
-    downloads = archives + [direct_apk]
-    if version >= 154:
+    shutil.copy2(notes, release / 'RELEASE-NOTES.md')
+    downloads = list(archives)
+    quest_meta = {}
+    if not windows_only:
+        direct_apk = release / f'AC-VR-Quest-v{version}.apk'
+        shutil.copy2(apk, direct_apk)
+        downloads.append(direct_apk)
+        quest_meta = {'questApk': artifact(direct_apk), 'apkSha256': sha(apk), 'installerRevision': args.installer_revision}
+    if version >= 154 and not windows_only:
         copied_update = release / quest_update_zip.name
         shutil.copy2(quest_update_zip, copied_update)
         downloads.append(copied_update)
@@ -286,14 +302,14 @@ def build_release(root, args):
         'desktopProduct': 'AC:Unreal', 'vrProduct': 'AC:VR',
         'createdUtc': datetime.now(timezone.utc).isoformat(), 'questVersion': manifest['version'],
         'releaseDate': date.fromisoformat(args.windows_version.rsplit('.', 1)[0].replace('.', '-')).isoformat(),
-        'questVersionCode': version, 'installerRevision': args.installer_revision,
-        'windowsVersion': args.windows_version, 'apkSha256': sha(apk), 'windowsExeSha256': sha(exe),
+        'questVersionCode': version, 'releaseNumber': version, 'windowsOnly': windows_only,
+        'windowsVersion': args.windows_version, 'windowsExeSha256': sha(exe),
         'clientPluginApis': {'lua': api['lua_api'], 'supportedLua': api['supported_lua_apis'],
                              'localCosmetics': 1, 'localCosmeticsPlatforms': ['Win64']},
         'gameDataIncluded': False, 'serverIncluded': False, 'savedSettingsIncluded': False,
         'headsetAcceptance': 'See RELEASE-NOTES.md; packaging alone is not live acceptance.',
         'archives': [{'name': p.name, 'bytes': p.stat().st_size, 'sha256': sha(p)} for p in archives],
-        'questApk': artifact(direct_apk), 'windowsFiles': members, **linux_meta, **android_meta, **quest_update_meta,
+        'windowsFiles': members, **quest_meta, **linux_meta, **android_meta, **quest_update_meta,
     }, indent=2) + '\n', encoding='utf-8')
     print(json.dumps({'release': str(release), 'archives': [{'name': p.name, 'bytes': p.stat().st_size} for p in archives]}, indent=2))
     return release
@@ -301,11 +317,15 @@ def build_release(root, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--quest-version', type=int, required=True)
+    parser.add_argument('--quest-version', '--release-number', dest='quest_version', type=int, required=True,
+                        help='Release number (the Quest versionCode on full releases)')
     parser.add_argument('--windows-version', required=True)
     parser.add_argument('--linux-version', help='Required for release 88 onward; must match the Windows/Quest display version')
     parser.add_argument('--installer-revision', type=int, default=14)
     parser.add_argument('--android-version', help='Include the verified Android phone/tablet preview APK')
+    parser.add_argument('--windows-only', action='store_true',
+                        help='Package only the Windows desktop/PC VR build (no Quest, Linux or Android)')
+    parser.add_argument('--release-notes', help='Release notes file (default: Quest/Sharing/RELEASE-NOTES.md)')
     args = parser.parse_args()
     try:
         build_release(Path(__file__).resolve().parents[3], args)
