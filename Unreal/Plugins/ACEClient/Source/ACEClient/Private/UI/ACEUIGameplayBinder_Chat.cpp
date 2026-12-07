@@ -308,6 +308,33 @@ void UACEUIGameplayBinder::ApplyPendingChatFocus()
 	else FocusChatEntryWindow(PendingChatRefocusWindow);
 }
 
+int32 UACEUIGameplayBinder::GetChatDraftWindow() const
+{
+    for (int32 Window = 0; Window <= NumFloatyChats; ++Window)
+    {
+        const auto* Entry = GetChatEntryWidget(Window);
+        const auto Slate = Entry ? Entry->GetCachedWidget() : nullptr;
+        if (Slate && Entry->IsVisible() && (Slate->HasAnyUserFocus() || Slate->HasFocusedDescendants())) return Window;
+    }
+    const auto* Last = GetChatEntryWidget(LastFocusedChatWindow);
+    if (Last && Last->IsVisible()) return LastFocusedChatWindow;
+    return ChatEntry && ChatEntry->IsVisible() ? 0 : INDEX_NONE;
+}
+
+bool UACEUIGameplayBinder::PasteChatDraft(const FString& Text)
+{
+    const int32 Window = GetChatDraftWindow();
+    if (Window == INDEX_NONE || Text.Len() > 4096 || Text.Contains(TEXT("\r")) || Text.Contains(TEXT("\n"))) return false;
+    auto* Entry = Cast<UACEChatEntry>(GetChatEntryWidget(Window));
+    if (!Entry) return false;
+    // Reopen a native VR keyboard with the new draft instead of its previous buffer.
+    if (PlayerController && PlayerController->IsVRActive()) PlayerController->GetVRComponent()->DismissTextEntry();
+    Entry->ApplyNativeText(FText::FromString(Text), true);
+    bPendingChatRefocus = false;
+    FocusChatEntryWindow(Window);
+    return true;
+}
+
 void UACEUIGameplayBinder::ToggleChatEntryFocus()
 {
 	// ChatInterface::OnToggleChatEntry activates/deactivates without editing the
@@ -756,14 +783,36 @@ void UACEUIGameplayBinder::AppendChatLineToLog(int32 Window, const FString& Line
 				FocusChatEntryWindow(Window);
 			}
 		});
-	if (auto* GI=GetWorld()?GetWorld()->GetGameInstance():nullptr)
 	{
-		const TWeakObjectPtr<UACEPluginSubsystem> Host=GI->GetSubsystem<UACEPluginSubsystem>();
+		auto* GI = Client ? Client->GetGameInstance() : nullptr;
+		const TWeakObjectPtr<UACEPluginSubsystem> Host = GI ? GI->GetSubsystem<UACEPluginSubsystem>() : nullptr;
 		const auto Links=ACEWaypoint::FindCoordinates(Line);
 		for(const auto& Link:Links)Row->TextLinks.Add(FIntPoint(Link.Begin,Link.End));
-		Row->AreLinksEnabled=[Host]{return Host.IsValid() && Host->IsWaypointEnabled();};
-		Row->OnLinkClicked=[Host,Links](int32 Index)
-		{
+        const auto ItemLink=Client?Client->CurrentChatItemLink:TOptional<FACEPluginChatItemLink>();
+        FIntPoint ItemRange(INDEX_NONE,INDEX_NONE);
+        if(ItemLink.IsSet())
+        {
+            const int32 Base=Line.Find(ItemLink->Notice,ESearchCase::CaseSensitive);
+            if(Base!=INDEX_NONE)
+            {
+                const int32 Start=Base+ItemLink->Begin;
+                ItemRange=FIntPoint(Start,Start+ItemLink->Name.Len());
+                Row->TextLinks.Add(ItemRange);
+            }
+        }
+        const TWeakObjectPtr<UACEUIGameplayBinder> WeakThis(this);
+        Row->AreLinksEnabled=[Host,ItemLink]{return ItemLink.IsSet() || (Host.IsValid() && Host->IsWaypointEnabled());};
+        Row->OnLinkClicked=[Host,Links,WeakThis,ItemLink,ItemRange](int32 Index)
+        {
+            if(ItemLink.IsSet() && Index>=ItemRange.X && Index<ItemRange.Y)
+            {
+                auto* Self=WeakThis.Get();
+                if(!Self || !Self->Client || !Self->Client->ResolveChatItemLink(*ItemLink))return true;
+                if(ItemLink->Scope==TEXT("vendor")){Self->VendorSelectedGuid=ItemLink->Guid;Self->SelectInventoryGuid(ItemLink->Guid);Self->RefreshVendorOverlays();}
+                else if(ItemLink->Scope==TEXT("owned") || ItemLink->Scope==TEXT("contents"))Self->SelectInventoryGuid(ItemLink->Guid);
+                else Self->Client->SelectObject(ItemLink->Guid);
+                return true;
+            }
 			if(!Host.IsValid() || !Host->IsWaypointEnabled())return false;
 			for(const auto& Link:Links)if(Index>=Link.Begin && Index<Link.End){Host->SetWaypoint(Link.Coordinates);return true;}
 			return false;
@@ -1198,6 +1247,14 @@ bool UACEUIGameplayBinder::TryDispatchChatCommand(const FString& Message, UEdita
 	{
 		return false;
 	}
+    if(Cmd.Equals(TEXT("mf"),ESearchCase::IgnoreCase)&&(Args.StartsWith(TEXT("lcmq "),ESearchCase::IgnoreCase)||Args.StartsWith(TEXT("lmq "),ESearchCase::IgnoreCase)))
+    {
+        if(auto* Host=Client->GetGameInstance()->GetSubsystem<UACEPluginSubsystem>())
+        {Host->EditLoginQueue(Args);AppendLocalChatLine(Host->Notice,ACEChatMessageType::System);}
+        return true;
+    }
+	const FString AliasedPlugin=ACEClientChatCommands::AliasedPlugin(Cmd);
+	if (!AliasedPlugin.IsEmpty()) { Args = Args.IsEmpty() ? AliasedPlugin : AliasedPlugin + TEXT(" ") + Args; Cmd = TEXT("acueplugin"); }
 	Cmd=ACEClientChatCommands::CanonicalName(Cmd);
 	if (Cmd == TEXT("acueplugins") || Cmd == TEXT("acueplugin") || Cmd == TEXT("acueucm") || Cmd == TEXT("acueitems"))
     {
@@ -2070,6 +2127,11 @@ bool UACEUIGameplayBinder::TryDispatchChatCommand(const FString& Message, UEdita
 	if (Cmd == TEXT("help") || Cmd == TEXT("house_help") || Cmd == TEXT("allegiance_help")
 		|| Cmd == TEXT("fellowship_help"))
 	{
+		if (Cmd == TEXT("help") && !ACEClientChatCommands::AliasedPlugin(Args).IsEmpty())
+		{
+			AppendLocalChatLine(FString::Printf(TEXT("/%s sends commands to the %s plugin. Try /%s help."), *Args.ToLower(), *ACEClientChatCommands::AliasedPlugin(Args), *Args.ToLower()), ACEChatMessageType::Help);
+			return true;
+		}
 		const FString Topic = (Cmd == TEXT("help")) ? ACEClientChatCommands::CanonicalName(Args) : Cmd;
 		if (Topic == TEXT("pkarena") || Topic == TEXT("pka") || Topic == TEXT("pklarena") || Topic == TEXT("pla"))
 		{

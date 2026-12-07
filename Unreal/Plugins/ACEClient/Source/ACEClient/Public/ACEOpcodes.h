@@ -36,6 +36,10 @@ namespace ACEOpcode
 	constexpr uint32 PublicUpdatePropertyString     = 0x02D6;
 	constexpr uint32 PrivateUpdatePropertyBool      = 0x02D1;
 	constexpr uint32 PublicUpdatePropertyBool       = 0x02D2;
+	constexpr uint32 PrivateRemoveDataID = 0x01D9;
+	constexpr uint32 PublicRemoveDataID = 0x01DA;
+	constexpr uint32 PrivateRemoveInstanceId = 0x01DB;
+	constexpr uint32 PublicRemoveInstanceId = 0x01DC;
 	constexpr uint32 PrivateUpdatePropertyDataID    = 0x02D7;
 	constexpr uint32 PublicUpdatePropertyDataID     = 0x02D8;
 	constexpr uint32 PrivateUpdateInstanceId        = 0x02D9;

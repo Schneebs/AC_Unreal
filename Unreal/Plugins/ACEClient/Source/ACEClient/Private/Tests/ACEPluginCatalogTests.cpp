@@ -232,4 +232,35 @@ bool FACEPluginCatalogTest::RunTest(const FString&)
     }
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEPluginCatalogCompanionSizeTest,"ACE.Plugins.CatalogCompanionSize",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
+bool FACEPluginCatalogCompanionSizeTest::RunTest(const FString&)
+{
+    using namespace ACEPluginCatalog;
+    auto* GI=NewObject<UGameInstance>();GI->Init();
+    auto* Host=GI->GetSubsystem<UACEPluginSubsystem>();
+    const FString Root=FPaths::ProjectSavedDir()/TEXT("Automation")/FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    Host->StorageRoot=Root;Host->Settings=MakeShared<FJsonObject>();Host->bCatalogOnlyTest=true;Host->Discover();
+    ON_SCOPE_EXIT{GI->Shutdown();IFileManager::Get().DeleteDirectory(*Root,false,true);};
+    FEntry E;E.Id=TEXT("catalog_big");E.Name=TEXT("Catalog big");E.Download=TEXT("fixture");
+    // 600 KiB: over the standard 512 KiB script limit, under the 1 MiB companion limit.
+    const FString Body=TEXT("return function() return {} end");
+    const FString Script=Body+FString::ChrN(600*1024-Body.Len(),TEXT(' '));
+    auto Package=[&](const FString& Mode)
+    {
+        const FString Manifest=TEXT("{\"id\":\"")+E.Id+TEXT("\",\"api\":2,\"mode\":\"")+Mode+TEXT("\",\"name\":\"Big\",\"version\":\"1\",\"permissions\":[\"ui\"]}");
+        const FString Bundle=TEXT("{\"format\":1,\"files\":{\"plugin.json\":\"")+FBase64::Encode(Manifest)+TEXT("\",\"main.lua\":\"")+FBase64::Encode(Script)+TEXT("\"}}");
+        FTCHARToUTF8 Utf8(*Bundle);
+        TArray<uint8> Bytes(reinterpret_cast<const uint8*>(Utf8.Get()),Utf8.Length());
+        uint8 Hash[SHA256_DIGEST_LENGTH];SHA256(Bytes.GetData(),Bytes.Num(),Hash);
+        E.Digest=BytesToHex(Hash,sizeof(Hash)).ToLower();E.Bytes=Bytes.Num();
+        return Bytes;
+    };
+    FString Error;
+    TestFalse(TEXT("An automation script over the standard limit is rejected"),Install(*Host,E,Package(TEXT("automation")),Error));
+    if(!TestTrue(TEXT("A companion script over the standard limit installs"),Install(*Host,E,Package(TEXT("companion")),Error))){AddError(Error);return false;}
+    const auto P=Host->Find(E.Id);
+    TestTrue(TEXT("The large companion is discovered"),P!=nullptr);
+    return true;
+}
 #endif

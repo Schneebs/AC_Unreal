@@ -4,6 +4,23 @@ TSharedPtr<SScrollBox> LootRuleScroll;
 FString LootRowsSignature,LootRowsSearch;
 int32 LootRowsPage=INDEX_NONE;
 int32 LootEditIndex=INDEX_NONE;
+int32 LootInsertAfter=INDEX_NONE;
+struct FLootRuleRevision
+{
+    TArray<TSharedPtr<FJsonValue>> Rules;
+    TSharedPtr<FJsonValue> Modified;
+};
+TArray<FLootRuleRevision> LootUndo,LootRedo;
+FLootRuleRevision LootRevision() const
+{
+    return {CurrentLootRules(),P()->TryGetField(TEXT("loot_modified"))};
+}
+void RememberLoot(TArray<FLootRuleRevision>& History,FLootRuleRevision Revision)
+{
+    // Rules are replaced with independent draft objects. Adjacent revisions share unchanged rows.
+    if(History.Num()>=32)History.RemoveAt(0);
+    History.Add(MoveTemp(Revision));
+}
 FString LootProfileName,LootSearch;
 bool EditingSalvage=false;
 bool ShowLootFilters=false,ShowLootOptions=false;
@@ -60,6 +77,7 @@ void SelectLootRule(int32 Index,bool Clone=false)
     if(!CanLeaveLootRule())return;
     const auto Rules=CurrentLootRules();if(!Rules.IsValidIndex(Index))return;
     LootDraft=ACEUCMLootPresentation::Clone(Rules[Index]->AsObject());LootEditIndex=Clone?INDEX_NONE:Index;
+    LootInsertAfter=Clone?Index:INDEX_NONE;
     if(Clone)LootDraft->SetStringField(TEXT("label"),Str(LootDraft,TEXT("label"))+TEXT(" copy"));
     LootDraftBaseline=LootDraftJson();ConditionDraft.Reset();ConditionIndex=INDEX_NONE;ShowLootFilters=false;
     Rebuild();
@@ -69,7 +87,7 @@ void NewLootRule()
     if(!CanLeaveLootRule())return;
     LootDraft=MakeShared<FJsonObject>();LootDraft->SetStringField(TEXT("label"),TEXT("New rule"));
     LootDraft->SetStringField(TEXT("action"),TEXT("keep"));LootDraft->SetStringField(TEXT("name_mode"),TEXT("prefix"));
-    LootEditIndex=INDEX_NONE;ConditionIndex=INDEX_NONE;ConditionDraft.Reset();ShowLootFilters=false;Rebuild();
+    LootInsertAfter=LootEditIndex;LootEditIndex=INDEX_NONE;ConditionIndex=INDEX_NONE;ConditionDraft.Reset();ShowLootFilters=false;Rebuild();
 }
 void ApplyLootRule()
 {
@@ -80,7 +98,8 @@ void ApplyLootRule()
     if(LootEditIndex==INDEX_NONE)
     {
         if(Rules.Num()>=2048){Host->Notice=TEXT("Maximum 2048 loot rules.");return;}
-        LootEditIndex=Rules.Num();Rules.Add(MakeShared<FJsonValueObject>(LootDraft));
+        LootEditIndex=Rules.IsValidIndex(LootInsertAfter)?LootInsertAfter+1:Rules.Num();
+        Rules.Insert(MakeShared<FJsonValueObject>(LootDraft),LootEditIndex);
     }
     else if(Rules.IsValidIndex(LootEditIndex))Rules[LootEditIndex]=MakeShared<FJsonValueObject>(LootDraft);
     if(!WriteLootRules(Rules)){LootEditIndex=PreviousIndex;Rebuild();}
@@ -107,7 +126,7 @@ void LootPanel()
 {
     if(EditingSalvage){LootTabs();SalvagePanel();return;}
     if(LootHasSource&&LootSourceProfile.Pin()!=P())
-    {LootDraft.Reset();ConditionDraft.Reset();LootEditIndex=INDEX_NONE;ConditionIndex=INDEX_NONE;LootPage=0;LootRuleScroll.Reset();}
+    {LootUndo.Reset();LootRedo.Reset();LootInsertAfter=INDEX_NONE;LootDraft.Reset();ConditionDraft.Reset();LootEditIndex=INDEX_NONE;ConditionIndex=INDEX_NONE;LootPage=0;LootRuleScroll.Reset();}
     LootSourceProfile=P();LootHasSource=true;
     const auto Rules=CurrentLootRules();
     if(!LootDraft&&Rules.Num())
@@ -115,16 +134,22 @@ void LootPanel()
         LootEditIndex=FMath::Clamp(LootEditIndex,0,Rules.Num()-1);
         LootDraft=ACEUCMLootPresentation::Clone(Rules[LootEditIndex]->AsObject());LootDraftBaseline=LootDraftJson();
     }
+    const FString ClassicFilename=Str(P(),TEXT("loot_classic_filename"));
     if(Host->UCMSectionName(TEXT("Loot")).IsEmpty())
     {
         const FString Imported=FPaths::GetCleanFilename(Str(P(),TEXT("utl_source")));
-        const FString Source=Imported.IsEmpty()?Str(P(),TEXT("loot_profile")):Imported;
+        const FString Source=!ClassicFilename.IsEmpty()?ClassicFilename:Imported.IsEmpty()?Str(P(),TEXT("loot_profile")):Imported;
         if(!Source.IsEmpty())Add(Text(TEXT("Source: ")+Source,16,Accent));
     }
     if(Bool(P(),TEXT("loot_modified")))Add(Text(TEXT("Rules edited"),14,Muted));
     LootTabs();
     if(ShowLootFiles){LootProfileFiles();return;}
     if(ShowLootOptions){LootSettings();return;}
+    if(!ClassicFilename.IsEmpty()){
+        Add(Text(TEXT("Rules are read from the selected Classic file."),15,Muted));
+        Add(Button(TEXT("Browse active rules"),[this,ClassicFilename](){ShowLootFiles=true;OpenClassicBrowser(Host->GetProfileFolder()/ClassicFilename);}));
+        return;
+    }
     const auto NewRule=LootTool(TEXT("New rule"),[this](){NewLootRule();});
     if(Rules.IsEmpty()&&!LootDraft)
     {
@@ -177,6 +202,9 @@ void LootPanel()
     Tools->AddSlot()[SNew(SBox).IsEnabled(Rules.IsValidIndex(LootEditIndex))[LootTool(TEXT("Delete"),[this](){if(!CanLeaveLootRule())return;auto R=CurrentLootRules();if(R.IsValidIndex(LootEditIndex)){R.RemoveAt(LootEditIndex);WriteLootRules(R);}})]];
     for(int Direction:{-1,1})Tools->AddSlot()[SNew(SBox).IsEnabled(Rules.IsValidIndex(LootEditIndex)&&Rules.IsValidIndex(LootEditIndex+Direction))
         [LootTool(Direction<0?TEXT("Move up"):TEXT("Move down"),[this,Direction](){if(!CanLeaveLootRule())return;auto R=CurrentLootRules();if(!R.IsValidIndex(LootEditIndex+Direction))return;R.Swap(LootEditIndex,LootEditIndex+Direction);LootEditIndex+=Direction;WriteLootRules(R);})]];
+    for(bool Redo:{false,true})
+        Tools->AddSlot()[SNew(SBox).IsEnabled(!(Redo?LootRedo:LootUndo).IsEmpty())
+            [LootTool(Redo?TEXT("Redo"):TEXT("Undo"),[this,Redo](){RestoreLootRevision(Redo);})]];
     Add(Tools);
     auto Detail=SNew(SVerticalBox).Tag(TEXT("LootRuleDetail"));Body=Detail;SectionBody.Reset();
     Add(Text(LootEditIndex==INDEX_NONE?TEXT("New rule"):FString::Printf(TEXT("Rule %d"),LootEditIndex+1),18));
@@ -272,14 +300,32 @@ TArray<TSharedPtr<FJsonValue>> CurrentLootRules() const
     const TArray<TSharedPtr<FJsonValue>>* Rules=nullptr;
     return P()->TryGetArrayField(TEXT("loot_rules"),Rules)?*Rules:TArray<TSharedPtr<FJsonValue>>{};
 }
-bool WriteLootRules(const TArray<TSharedPtr<FJsonValue>>& Rules)
+bool SaveLootRevision(const FLootRuleRevision& Revision)
 {
     auto Updated=MakeShared<FJsonObject>();Updated->Values=P()->Values;
-    Updated->SetArrayField(TEXT("loot_rules"),Rules);
-    Updated->SetBoolField(TEXT("loot_modified"),true);
+    Updated->RemoveField(TEXT("loot_classic_filename"));
+    Updated->SetArrayField(TEXT("loot_rules"),Revision.Rules);
+    if(Revision.Modified)Updated->SetField(TEXT("loot_modified"),Revision.Modified);
+    else Updated->RemoveField(TEXT("loot_modified"));
     FString Json;FJsonSerializer::Serialize(Updated,TJsonWriterFactory<>::Create(&Json));
     if(!Host->SaveProfile(Plugin->Id,Plugin->ProfileName,Json))return false;
-    LootSourceProfile=P();LootDraft.Reset();ConditionDraft.Reset();ConditionIndex=INDEX_NONE;Rebuild();return true;
+    LootSourceProfile=P();LootDraft.Reset();ConditionDraft.Reset();ConditionIndex=INDEX_NONE;return true;
+}
+bool WriteLootRules(const TArray<TSharedPtr<FJsonValue>>& Rules)
+{
+    if(LootSourceProfile.Pin()!=P()){Rebuild();return false;}
+    auto Previous=LootRevision();
+    if(!SaveLootRevision({Rules,MakeShared<FJsonValueBoolean>(true)}))return false;
+    RememberLoot(LootUndo,MoveTemp(Previous));LootRedo.Reset();Rebuild();return true;
+}
+bool RestoreLootRevision(bool Redo)
+{
+    auto& From=Redo?LootRedo:LootUndo;
+    if(LootSourceProfile.Pin()!=P()){Rebuild();return false;}
+    if(From.IsEmpty()||!CanLeaveLootRule())return false;
+    auto Previous=LootRevision();
+    if(!SaveLootRevision(From.Last()))return false;
+    From.Pop();RememberLoot(Redo?LootUndo:LootRedo,MoveTemp(Previous));Rebuild();return true;
 }
 void LootDetails()
 {
@@ -360,8 +406,10 @@ void LootSettings()
     Add(Toggle(TEXT("autocram"),TEXT("Move loose items into packs"),TEXT("Keeps main-pack slots free using owned packs.")));
 
 }
+#include "ACEClassicLootBrowser.inl"
 void LootProfileFiles()
 {
+    ClassicBrowserPanel();
     Add(Text(TEXT("Enter a new name to save and select a copy. Switching profiles stops UCM."),15,Muted));
     Add(SNew(SACEPluginEditableTextBox).Style(&FACEPluginStyle::Current()->Edit).Font(FACEPluginStyle::NativeFont("Regular",16)).HintText(FText::FromString(TEXT("Profile name, e.g. Copper_W7")))
         .Text(FText::FromString(LootProfileName)).OnTextChanged_Lambda([this](const FText& V){LootProfileName=V.ToString();}));

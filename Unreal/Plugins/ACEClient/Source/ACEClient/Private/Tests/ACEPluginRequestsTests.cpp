@@ -39,6 +39,11 @@
 #include "HAL/IConsoleManager.h"
 #include "ACEGameEngine.h"
 
+// One long scenario test; MSVC refuses to optimize a function this size.
+#ifdef _MSC_VER
+#pragma warning(disable:4883)
+#endif
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEPluginRequestsTest,"ACE.Plugins.RouteAndTellRequests",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
 bool FACEPluginRequestsTest::RunTest(const FString&)
@@ -128,16 +133,42 @@ bool FACEPluginRequestsTest::RunTest(const FString&)
         FACEBinaryReader R(W.GetData());Session.HandleInventoryPutObjInContainer(R);
     };
     {
-        FACEBinaryWriter Login;Login.WriteUInt32(0x97);Login.WriteUInt32(1);
+        FACEBinaryWriter Login;Login.WriteUInt32(0xDF);Login.WriteUInt32(1);
         auto Header=[&](){Login.WriteUInt16(1);Login.WriteUInt16(1);};
         Header();Login.WriteUInt32(25);Login.WriteInt32(275);
         Header();Login.WriteUInt32(2);Login.WriteUInt64(8000000000000ULL);
         Header();Login.WriteUInt32(9001);Login.WriteUInt32(1);
         Header();Login.WriteUInt32(9002);Login.WriteDouble(0.25);
         Header();Login.WriteUInt32(9003);Login.WriteString16L(TEXT("Custom"));
+        Header();Login.WriteUInt32(8);Login.WriteUInt32(0xFEDCBA98);
+        Header();Login.WriteUInt32(11);Login.WriteUInt32(0x89ABCDEF);
         for(int I=0;I<8;++I)Login.WriteUInt32(0); // empty vectors, player module and inventory
         FACEBinaryReader LR(Login.GetData());Session.HandlePlayerDescription(LR);
         auto Snapshot=MakeShared<FJsonObject>();H->ExtendSnapshot(Snapshot);
+        TestEqual(TEXT("Login retains data ID"),Session.GetPlayerDataIds().FindRef(8),0xFEDCBA98u);
+        TestEqual(TEXT("Login retains instance ID"),Session.GetPlayerInstanceIds().FindRef(11),0x89ABCDEFu);
+        for(bool IsData:{true,false})
+        {
+            const uint32 Key=IsData?8:11;
+            const auto& Ids=IsData?Session.GetPlayerDataIds():Session.GetPlayerInstanceIds();
+            const uint32 Update=IsData?ACEOpcode::PrivateUpdatePropertyDataID:ACEOpcode::PrivateUpdateInstanceId;
+            const uint32 Remove=IsData?ACEOpcode::PublicRemoveDataID:ACEOpcode::PublicRemoveInstanceId;
+            auto UpdateId=[&](uint8 Stamp)
+            {
+                FACEBinaryWriter W;W.WriteUInt32(Update);W.WriteUInt8(Stamp);W.WriteUInt32(Key);W.WriteUInt32(0x80000001u);
+                Session.ReceiveGameMessage(W.GetData());
+            };
+            UpdateId(1);
+            TestEqual(TEXT("Private ID replacement"),Ids.FindRef(Key),0x80000001u);
+            for(int Offset:{1,0})
+            {
+                FACEBinaryWriter W;W.WriteUInt32(Remove);W.WriteUInt8(3);W.WriteUInt32(Session.PlayerGuid+Offset);W.WriteUInt32(Key);
+                Session.ReceiveGameMessage(W.GetData());
+                TestEqual(TEXT("Only self removal clears player ID"),Ids.Contains(Key),Offset!=0);
+            }
+            UpdateId(2);
+            TestFalse(TEXT("Stale update cannot restore removed ID"),Ids.Contains(Key));
+        }
         TestEqual(TEXT("Login quad reaches plugin snapshot without int32 truncation"),Snapshot->GetObjectField(TEXT("char_quads"))->GetNumberField(TEXT("2")),8000000000000.);
         TestEqual(TEXT("Login decimal reaches plugin snapshot"),Snapshot->GetObjectField(TEXT("char_doubles"))->GetNumberField(TEXT("9002")),0.25);
         TestEqual(TEXT("Login custom bool reaches plugin snapshot"),Snapshot->GetObjectField(TEXT("char_bools"))->GetNumberField(TEXT("9001")),1.);
@@ -1177,6 +1208,70 @@ bool FACEPluginRequestsTest::RunTest(const FString&)
         FFileHelper::SaveArrayToFile(Png,*(FPaths::ProjectSavedDir()/TEXT("Automation/UCM-Route-Overlay.png")));
         Target->ReleaseResource();View->Destroy();
     }
+    {
+        auto Companion=MakeShared<FACEClientPlugin>();
+        Companion->Id=TEXT("visual_nav_test");Companion->Enabled=Companion->Running=Companion->Companion=true;
+        H->Plugins.Add(Companion);
+        ON_SCOPE_EXIT {H->Plugins.Remove(Companion);H->RouteRebuiltAt=0;};
+        auto Style=MakeShared<FJsonObject>();auto Output=MakeShared<FJsonObject>();FString StyleError;
+        Output->SetObjectField(TEXT("route_style"),Style);
+        Style->SetBoolField(TEXT("active"),true);
+        Style->SetBoolField(TEXT("lines"),true);Style->SetNumberField(TEXT("line_color"),-65536);
+        Style->SetBoolField(TEXT("current"),true);Style->SetNumberField(TEXT("current_color"),-16776961);
+        Style->SetBoolField(TEXT("scale_current"),false);Style->SetNumberField(TEXT("offset_m"),.25);
+        TestFalse(TEXT("Route overlays require markers permission"),H->ApplyCompanionOutput(*Companion,Output,StyleError));
+        Companion->Permissions.Add(TEXT("markers"));
+        if(!TestTrue(TEXT("Retail route style is accepted"),H->ApplyCompanionOutput(*Companion,Output,StyleError)))return false;
+        H->DrawRoute();
+        int RedLines=0,BlueRings=0;
+        for(const auto& L:H->RouteSegments)
+        {
+            if(L.Thickness==10 && L.Color==FLinearColor::Red && FMath::IsNearlyEqual(L.Start.Z,25.,.1))++RedLines;
+            if(L.Thickness==8 && L.Color==FLinearColor::Blue && FMath::IsNearlyEqual(L.Start.Z,45.,.1))++BlueRings;
+        }
+        TestEqual(TEXT("Configured path color and meter elevation reach every segment"),RedLines,Path);
+        TestEqual(TEXT("Unscaled current ring uses its own color and 20 cm lift"),BlueRings,32);
+        TGuardValue<decltype(P->Profile)> RestoreProfile(P->Profile,MakeShared<FJsonObject>(*P->Profile));
+        P->Profile->SetNumberField(TEXT("waypoint_radius"),1.5);
+        Style->SetBoolField(TEXT("scale_current"),true);
+        Style->SetBoolField(TEXT("lines"),false);
+        if(!TestTrue(TEXT("A scaled current waypoint remains independent of the path"),H->ApplyCompanionOutput(*Companion,Output,StyleError)))return false;
+        H->DrawRoute();
+        FBox RingBounds(ForceInit);
+        int ScaledEdges=0,HiddenPathCount=0;
+        for(const auto& L:H->RouteSegments)
+        {
+            if(L.Thickness==8){RingBounds+=L.Start;RingBounds+=L.End;++ScaledEdges;}
+            if(L.Thickness==10)++HiddenPathCount;
+        }
+        TestEqual(TEXT("Hiding the path does not remove current ring"),ScaledEdges,32);
+        TestEqual(TEXT("Path is hidden independently"),HiddenPathCount,0);
+        if(ScaledEdges)
+        {
+            TestTrue(TEXT("Scaled ring diameter follows UCM arrival radius"),FMath::IsNearlyEqual(RingBounds.GetSize().X,300.,.1));
+            TestTrue(TEXT("Scaled ring uses the configured ground offset"),FMath::IsNearlyEqual(RingBounds.Min.Z,25.,.1));
+        }
+        Style->SetBoolField(TEXT("current"),false);
+        Style->SetNumberField(TEXT("offset_m"),101);
+        TestFalse(TEXT("Invalid route style rejected atomically"),H->ApplyCompanionOutput(*Companion,Output,StyleError));
+        TestTrue(TEXT("Invalid style retains previously accepted current marker"),Companion->RouteStyle.Current);
+        Style->SetNumberField(TEXT("offset_m"),.25);
+        if(!TestTrue(TEXT("Independent line and ring switches accepted"),H->ApplyCompanionOutput(*Companion,Output,StyleError)))return false;
+        H->DrawRoute();
+        for(const auto& L:H->RouteSegments)TestTrue(TEXT("Disabling lines and current ring preserves ordinary markers"),L.Thickness==2);
+        TestTrue(TEXT("Ordinary waypoint sphere remains visible"),H->RouteSegments.Num()>0);
+        Style->SetBoolField(TEXT("active"),false);
+        if(!TestTrue(TEXT("Companion releases style"),H->ApplyCompanionOutput(*Companion,Output,StyleError)))return false;
+        H->DrawRoute();
+        int DefaultLines=0,DefaultRing=0;
+        for(const auto& L:H->RouteSegments)
+        {
+            if(L.Thickness==10 && FMath::IsNearlyEqual(L.Start.Z,10.,.1))++DefaultLines;
+            if(L.Thickness==8 && L.Color==FLinearColor(.2f,1,.35f))++DefaultRing;
+        }
+        TestEqual(TEXT("UCM original ground offset is restored"),DefaultLines,Path);
+        TestEqual(TEXT("UCM original current ring is restored"),DefaultRing,32);
+    }
     const int32 PreviousLines=H->RouteSegments.Num();H->NextRouteCheck=0;H->DrawRoute();
     TestEqual(TEXT("Unchanged preview reuses geometry"),H->RouteSegments.Num(),PreviousLines);
     const auto PreviousCell=Session.PlayerPosition.CellId;const double BuiltAt=H->RouteRebuiltAt;
@@ -1864,6 +1959,9 @@ bool FACEPluginRequestsTest::RunTest(const FString&)
             Session.WorldObjects[Monster.Guid].Position.Location.Y+=10;
             const auto& Stale=Session.WorldObjects[Monster.Guid];
             TestFalse(TEXT("Combat sight follows the rat behind the corner, not its stale network position"),H->HasClearCombatSight(Stale));
+            auto Projectiles=H->MakeProjectileQuery();
+            TestFalse(TEXT("Retail bolt probe uses the rat's current body behind the wall"),Projectiles(uint32(Stale.Guid),1,2,.4,.7));
+            TestFalse(TEXT("Projectile probe rejects a released target"),Projectiles(0,2,3,.4,.7));
             auto TargetSight=[&]()
             {
                 auto Snapshot=H->Snapshot();
@@ -2617,6 +2715,14 @@ bool FACEPluginRequestsTest::RunTest(const FString&)
         FACEWorldObject Friend;Friend.Guid=989;Friend.Name=TEXT("Follow friend");Friend.bIsPlayer=true;Friend.bHasPosition=true;
         Friend.ItemType=ACEItemType::Creature;Friend.Position=Session.PlayerPosition;Session.WorldObjects.Add(Friend.Guid,Friend);
         C->SelectObject(Friend.Guid);
+        FACEWorldObject NamedFriend = Friend;
+        NamedFriend.Guid = 990;
+        NamedFriend.Name = TEXT("Named follow friend");
+        Session.WorldObjects.Add(NamedFriend.Guid, NamedFriend);
+        TestTrue(TEXT("Named follow accepts a player outside the current selection"), H->SetUCMFollowTarget(true, NamedFriend.Guid));
+        TestEqual(TEXT("Named follow preserves the selected object"), C->GetSelectedObject().Guid, Friend.Guid);
+        TestEqual(TEXT("Named follow records the requested player"), P->Profile->GetStringField(TEXT("follow_name")), NamedFriend.Name);
+        Session.WorldObjects.Remove(NamedFriend.Guid);
         const bool FollowSaved=H->SetUCMFollowSelected(true);
         TestTrue(*(FString(TEXT("Follow selects another player: "))+H->Notice),FollowSaved);
         TestTrue(TEXT("Follow enables navigation"),H->IsUCMFollowEnabled());
@@ -2627,6 +2733,11 @@ bool FACEPluginRequestsTest::RunTest(const FString&)
             auto Position=Friend.Position;Position.Location.X+=SampleIndex<2?SampleIndex*5:5;Position.Location.Y+=SampleIndex==2?5:0;
             H->ObserveFollowPosition(Friend.Guid,Position);
         }
+        NamedFriend.Name = Friend.Name;
+        Session.WorldObjects.Add(NamedFriend.Guid, NamedFriend);
+        H->ObserveFollowPosition(NamedFriend.Guid, NamedFriend.Position);
+        TestEqual(TEXT("A same-name player cannot replace the selected leader's footsteps"), H->FollowMovementTarget, Friend.Guid);
+        Session.WorldObjects.Remove(NamedFriend.Guid);
         TestEqual(TEXT("Follow records network footsteps during a pending cast"),H->FollowMovementSamples.Num(),3);
         TestEqual(TEXT("Pending footsteps reach the policy snapshot"),H->Snapshot()->GetArrayField(TEXT("follow_motion")).Num(),3);
         TestTrue(TEXT("Current status names the pending cast"),H->UCMCurrentStatus().Contains(TEXT("awaiting result")));

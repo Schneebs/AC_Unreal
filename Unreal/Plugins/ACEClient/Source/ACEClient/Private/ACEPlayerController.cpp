@@ -984,6 +984,8 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
 {
 	ACE_PROFILE_SCOPE(Player);
 	Super::PlayerTick(DeltaTime);
+	// Consume a tap even if this tick exits during a portal or a loading screen.
+	const uint64 MetaTap=MetaForwardTapSequence;MetaForwardTapSequence=0;
 	auto* VR = GetPawn() ? GetPawn()->FindComponentByClass<UACEVRComponent>() : nullptr;
 	const bool bVR = VR && VR->IsActive();
     const bool bMobile = IsMobileActive();
@@ -1177,7 +1179,7 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
 		SetDesktopInterfaceHidden(!bDesktopInterfaceHidden);
 	float F = 0.f, R = 0.f, T = 0.f;
 	const uint64 MovementGeneration = FMath::Max(MovementSuppressionSequence, ReadingMovementSequence);
-	F = ACEInputBindings::MovementAxis(this,EKeys::W,EKeys::S,MovementKeyPressOrder,FKey(),FKey(),MovementGeneration);
+	F = ReadKeyboardForward(MovementGeneration,bChatFocused||bMobile?0:MetaTap);
 	R = ACEInputBindings::MovementAxis(this,EKeys::E,EKeys::Q,MovementKeyPressOrder,FKey(),FKey(),MovementGeneration);
 	if (bMouseForwardActive && !bChatFocused) F = 1.f;
 	// Retail mouse turning temporarily converts turn commands into sidesteps.
@@ -1653,6 +1655,7 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
         Plugins->ApplyMovement(this, F, R, T, bManualKeys || bSpaceDown,
             (!bVR && bChatFocused) || (bVR && VR->IsMovementBlocked()) || bJumpAirborne || bServerMoveToActive || ReadingMovementSequence!=0, bVR, Facing,
             Client->GetLocomotionSpeed(bRunning) * GetLocalCreatureScale() * WorldScale * DeltaTime);
+        if (Plugins->RetailMotion.Wanted() & FACERetailMotion::Walk) bRunning=false;
         bPluginDrivingMovement=Plugins->IsDrivingMovement();
     }
 
@@ -1719,6 +1722,8 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
 	}
 
 	const float PreviousForwardAxis = ForwardAxis;
+	if(auto* Plugins=GetGameInstance()->GetSubsystem<UACEPluginSubsystem>())
+		Plugins->RetailMotion.Observe(F,R,T,!bRunning);
 	ForwardAxis = F;
 	RightAxis = R;
 	TurnAxis = T;
@@ -4594,6 +4599,24 @@ void AACEPlayerController::UpdateCombatTargetCameraAssist(float DeltaTime, USpri
 	RelRot.Yaw += FMath::Clamp(Error, -75.f * DeltaTime, 75.f * DeltaTime);
 	RelRot.Roll = 0.f;
 	Boom->SetRelativeRotation(RelRot);
+}
+
+void AACEPlayerController::TapMetaW()
+{
+    if(!PlayerInput||IsInputKeyDown(EKeys::W)||ACEInputBindings::IsEditing()||ACEInputBindings::IsTextEntryFocused())return;
+    const auto Mods=FSlateApplication::Get().GetModifierKeys();
+    const FInputChord Chord(EKeys::W,Mods.IsShiftDown(),Mods.IsControlDown(),Mods.IsAltDown(),Mods.IsCommandDown());
+    const uint64 Before=MovementKeySequence;
+    InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Pressed,1.f));
+    InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Released,0.f));
+    if(MovementKeySequence!=Before&&ACEInputBindings::Matches(EKeys::W,Chord,this))
+        MetaForwardTapSequence=MovementKeySequence;
+}
+
+float AACEPlayerController::ReadKeyboardForward(uint64 Generation,uint64 Tap)
+{
+    const float Held=ACEInputBindings::MovementAxis(this,EKeys::W,EKeys::S,MovementKeyPressOrder,FKey(),FKey(),Generation);
+    return Held==0.f&&Tap>Generation&&Tap==MovementKeySequence?1.f:Held;
 }
 
 void AACEPlayerController::MoveForward(float Value) { ForwardAxis = Value; }
@@ -8789,6 +8812,7 @@ void AACEPlayerController::PollObjectClick()
 		return;
 	}
 
+	Client->RecordItemClick(Guid,bLeft?1:2);
 	// Dual-use (mana stone / key): single click completes UseWithTarget on self or world object.
 	if (bLeft && (bPendingUseTargeting||ObjectCursorTargetMode) && DatGameplayBinder)
 	{

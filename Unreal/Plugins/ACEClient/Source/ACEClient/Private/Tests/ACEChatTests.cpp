@@ -203,6 +203,14 @@ bool FACEChatParityTest::RunTest(const FString&)
         TestEqual(TEXT("The input field supports copy as well as paste"),Main->GetText().ToString(),Copied);
         Main->SetChatText(TEXT(""));
     }
+    Focus(Other);
+    TestTrue(TEXT("Plugin draft targets the focused auxiliary entry"),Binder->PasteChatDraft(TEXT("/tell Friend, draft")));
+    TestEqual(TEXT("Pasting preserves command text verbatim"),Other->GetText().ToString(),FString(TEXT("/tell Friend, draft")));
+    Type(TEXT("!"));
+    TestEqual(TEXT("Typing continues after the pasted draft"),Other->GetText().ToString(),FString(TEXT("/tell Friend, draft!")));
+    TestFalse(TEXT("Single-line entry rejects multiline drafts"),Binder->PasteChatDraft(TEXT("first\nsecond")));
+    TestEqual(TEXT("Pasting sends no packets"),Session.CachedC2SPackets.Num(),0);
+    Other->SetChatText(TEXT(""));
     auto Submit = [&](const FString& Text, int32 W = 0)
     { Binder->TrySendChatFromEntry(&Text,W); };
     Main->SetChatText(TEXT("hello world")); Focus(Main); Key(EKeys::End);
@@ -425,12 +433,22 @@ bool FACEChatParityTest::RunTest(const FString&)
 
     Session.CachedC2SPackets.Reset();
     TestTrue(TEXT("Performance report is a recognized local command"),Binder->TryDispatchChatCommand(TEXT("/acueperf")));
-    for(const TCHAR* Command:{TEXT("@ACUEPERF"),TEXT("/aceperf"),TEXT("/aceobject"),TEXT("/acuehelp"),TEXT("/acueplugin"),TEXT("/plugin"),TEXT("/acueucm help"),TEXT("/ucm help"),TEXT("/acueitems help"),TEXT("/items help"),TEXT("/it help"),TEXT("/acueunknown")})
+    for(const TCHAR* Command:{TEXT("@ACUEPERF"),TEXT("/aceperf"),TEXT("/aceobject"),TEXT("/acuehelp"),TEXT("/acueplugin"),TEXT("/plugin"),TEXT("/ub"),TEXT("/UB mexec 6*7"),TEXT("  \uFF20Ub\tmexec 6*7"),TEXT("/acueucm help"),TEXT("/ucm help"),TEXT("/acueitems help"),TEXT("/items help"),TEXT("/it help"),TEXT("/acueunknown")})
         TestTrue(*(FString(TEXT("Client command stays local: "))+Command),Binder->TryDispatchChatCommand(Command));
     TestEqual(TEXT("Performance diagnostics never broadcast to the server"),Session.CachedC2SPackets.Num(),0);
     TestEqual(TEXT("Only the command token changes"),ACEClientChatCommands::CanonicalLine(TEXT("/UCM\techo /ucm start")),FString(TEXT("/acueucm\techo /ucm start")));
     TestEqual(TEXT("Server command names stay unchanged"),ACEClientChatCommands::CanonicalLine(TEXT("/acehelp")),FString(TEXT("/acehelp")));
     TestEqual(TEXT("Retail FPS command stays unchanged"),ACEClientChatCommands::CanonicalLine(TEXT("/fps")),FString(TEXT("/fps")));
+    {
+        auto& AliasResolver=ACEClientChatCommands::PluginChatAliasResolver();const auto SavedResolver=AliasResolver;
+        AliasResolver=nullptr;
+        TestEqual(TEXT("Without a plugin alias /ub stays a server command"),ACEClientChatCommands::CanonicalLine(TEXT("/UB mexec 6*7")),FString(TEXT("/UB mexec 6*7")));
+        AliasResolver=[](const FString& A){return A.Equals(TEXT("ub"),ESearchCase::IgnoreCase)?FString(TEXT("utilitybelt")):FString();};
+        ON_SCOPE_EXIT{AliasResolver=SavedResolver;};
+        TestEqual(TEXT("Built-in commands win over plugin aliases"),ACEClientChatCommands::CanonicalLine(TEXT("/ucm start")),FString(TEXT("/acueucm start")));
+        TestEqual(TEXT("Retail UtilityBelt expression reaches the companion"),ACEClientChatCommands::CanonicalLine(TEXT("/UB mexec 6*7")),FString(TEXT("/acueplugin utilitybelt mexec 6*7")));
+    }
+    TestEqual(TEXT("A similar server command keeps its name"),ACEClientChatCommands::CanonicalLine(TEXT("/ubfoo")),FString(TEXT("/ubfoo")));
     TestEqual(TEXT("Similar names are not aliases"),ACEClientChatCommands::CanonicalLine(TEXT("/ucmfoo stop")),FString(TEXT("/ucmfoo stop")));
     TestEqual(TEXT("Manager command uses client prefix"),ACEClientChatCommands::CanonicalLine(TEXT("/plugins")),FString(TEXT("/acueplugins")));
     Binder->TryDispatchChatCommand(TEXT("/acehelp"));

@@ -143,6 +143,23 @@ With `scroll=false`, fit your UI within the available `panel={width,height}`
 in logical units. The snapshot reports it after the panel first lays out,
 updates it on resize, and retains the last measurement when closed.
 
+## Character events
+
+API 2 companions with the data permission can subscribe by including `character_events` in
+`snapshot_fields`. The boolean snapshot field confirms support. The host adds
+`type="character_event"` records to the regular event queue. Each carries
+`event`, `player` (the character GUID) and `name`.
+
+- `Login` records the first valid player description during the character entry.
+- `LoginComplete` records when the description and in-world transition have both arrived.
+  Lua processes these two events on an in-world callback. Enabling or reloading a plugin
+  during play produces no login event.
+- `Logout` records the start of a requested character logoff. A disconnection can end
+  the session before a companion callback runs.
+- `CharacterDeath` pairs the victim notification and the server's subsequent item-loss,
+  retention or PK-lite message. It includes `deathmessage` and `droppeditems` (empty
+  when all items are retained).
+
 ## Read and filter chat
 
 `chat` grants `snapshot.chat_events`, with `raw_text`, formatted `text`,
@@ -166,6 +183,25 @@ retained messages from this login. Refresh preserves the delivery cursor.
 Each filtered inbox retains 2,048 matching events or 2 MiB of text. Callbacks
 receive up to 128 events or 64 KiB. Check `chat_pending`, `chat_more`,
 `chat_gap` and `chat_dropped` for backlog or loss.
+
+A companion with both `chat_filter` and `commands` can check
+`s.capabilities.chat_aliases` and return rules for manually submitted chat.
+
+```lua
+chat_aliases = {{id="greet", pattern="^/greet (?<name>.+)$", eat=true}}
+```
+
+Up to 32 rules can be registered. Each ID must be unique and 1–64 characters,
+and patterns may contain up to 256 characters. Matching is case-insensitive.
+Return an empty list to unregister or omit the field to retain the rules.
+For every match, in registration order, the next snapshot's `events` includes
+`{type="alias", id=..., text=..., captures=...}`. Captures use string keys:
+`"0"` holds the whole match, and numbered and named groups hold their original
+text. An unmatched optional group holds an empty string. If a delivered rule
+has `eat=true`, the chat entry consumes the original line. Plugin-generated
+messages and commands from files bypass this hook. Input over 1,024 characters,
+a match payload over 8,192 characters, or insufficient space in a plugin's
+64-event queue causes its rules to pass the submission through without delivery.
 
 Use the separate `chat_filter` permission and return `chat_filters` to alter
 how lines display. Rules apply to incoming `raw_text`. Hidden lines still reach
@@ -226,6 +262,14 @@ Each effect has `spell`, DAT `icon`, `remaining` in seconds, `duration` and
 casts. They cannot account for other casters, early dispels or custom durations.
 Expiry, death, loss of awareness, GUID reuse and session changes clear timers.
 
+Companions with `chat` and `state` permissions can check `capabilities.chat_file_log` and submit a `log` request with operation `append_chat`. Pass `lines` as an array of 1�64 single-line strings, up to 4,096 characters per line and 65,536 characters for the batch including line endings. The host appends UTF-8 text to `Logs/<plugin>/<character-key>/chat.txt` under the plugin user directory. Wait for the service result before retrying.
+
+Request `ucm_route_preview` with the `markers` permission to read the active UCM profile's world-route visibility. A `route` request with operation `set_preview_visible` and boolean `visible` updates that setting. UCM keeps running. The field is omitted when another policy owns the route or UCM is disabled.
+
+For an appraised essence with a long description, `pet_breeding_text` contains complete sex, growth, and mutation lines within a 4,096-character budget. For shorter descriptions read `string_properties["16"]`.
+
+When `capabilities.pet_owner_id` is set, nearby pet objects include the numeric `pet_owner_id`. Compare it with the snapshot's `player` to identify the current character's pets.
+
 Return `world_plates` with both `ui` and `markers` permissions:
 
 ```lua
@@ -250,6 +294,7 @@ remove the list.
   default to 1. The first fades the composed plate; the second fades the
   backing. Optional `vr_opacity` and `vr_background_opacity` inherit
   their desktop values unless supplied.
+- When `capabilities.nametag_layout` is true, `nametag=true` draws a centered name above the actor with its role directly below it. The optional `name_scale` and `ticker_scale` accept values from 0 to 4 and default to 1. Zero hides the corresponding line.
 - `color` styles the brackets and name. `text_color`, `background_color`,
   `health_color`, `stamina_color` and `mana_color` style those components.
   Colors accept green, yellow, red, blue, white, purple, black, transparent,
@@ -258,7 +303,7 @@ remove the list.
   -2,048–2,048 plate-local logical pixels (default 0), right/down positive.
   Offsets scale with the plate. `vr_scale`, `vr_offset_x` and `vr_offset_y`
   override individual values in VR.
-- Up to 4 plates per plugin and 16 globally. IDs must be unique. Names allow
+- Request `world_plate_limit` in `snapshot_fields` for the per-plugin limit (12). Older hosts omit it and accept four. The client renders up to 16 globally. IDs must be unique. Names allow
   128 single-line characters and roles 80. `level` is a nonnegative integer.
   Vitals require a valid pair or fraction. Up to 16 effects per plate, each
   with a `0x06xxxxxx` icon and `remaining` from 0 to 86,400 seconds.

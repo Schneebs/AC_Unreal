@@ -5,7 +5,7 @@
 #include "Protocol/ACEBinaryWriter.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEClosedContainerLifetimeTest, "ACE.RetailParity.ClosedContainerLifetime",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FACEClosedContainerLifetimeTest::RunTest(const FString&)
 {
     FACESession Session;
@@ -156,6 +156,22 @@ bool FACEClosedContainerLifetimeTest::RunTest(const FString&)
     Session.ClosedContainerItemDeadlines[701]=FPlatformTime::Seconds()-1;
     Session.NextClosedContainerExpiryAt=0;Session.Tick(0);
     TestFalse(TEXT("Stopped automation still receives session cleanup"),Session.WorldObjects.Contains(701));
+    FACEWorldObject Corpse = Item(801, 0, true);
+    Corpse.ObjectDescriptionFlags |= ACEObjectDescFlag::Corpse;
+    View(Corpse.Guid, {});
+    Session.UpsertWorldObject(Corpse);
+    TestTrue(TEXT("Contents received before the corpse description count as opened"),
+        Session.WorldObjects[Corpse.Guid].bCorpseOpenedByPlayer);
+    Close(Corpse.Guid);
+    Session.UpsertWorldObject(Corpse);
+    TestTrue(TEXT("Closing and refreshing the same corpse preserves opening history"),
+        Session.WorldObjects[Corpse.Guid].bCorpseOpenedByPlayer);
+    Session.UpsertWorldObject(Corpse, true);
+    TestFalse(TEXT("A replacement corpse starts unopened"),
+        Session.WorldObjects[Corpse.Guid].bCorpseOpenedByPlayer);
+    View(Corpse.Guid, {});
+    TestTrue(TEXT("Contents received after the corpse description count as opened"),
+        Session.WorldObjects[Corpse.Guid].bCorpseOpenedByPlayer);
     return !HasAnyErrors();
 }
 #endif

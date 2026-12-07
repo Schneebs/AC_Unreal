@@ -74,7 +74,7 @@ void PreviewLegacy(const FString& Path)
 {
     LegacyPath=Path;LegacyDocument=Host->InspectLegacyProfile(Path);LegacyIssues.Reset();LegacyConverted.Reset();
     LegacyName=FPaths::GetBaseFilename(Path);for(auto& Ch:LegacyName)if(!FChar::IsAlnum(Ch)&&Ch!='_'&&Ch!='-')Ch='_';LegacyName.LeftInline(64);
-    if(LegacyDocument)LegacyConverted=ACEVTProfile::ConvertFile(Path,LegacyIssues);
+    if(LegacyDocument)LegacyConverted=Host->ConvertSessionProfile(Path,LegacyIssues);
     Rebuild();
 }
 void ImportPanel()

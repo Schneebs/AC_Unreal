@@ -33,6 +33,33 @@
 #include "SocketSubsystem.h"
 #include "IPAddress.h"
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEPluginWorldPlateCapacityTest,"ACE.Plugins.WorldPlateCapacity",
+    EAutomationTestFlags::ClientContext|EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEPluginWorldPlateCapacityTest::RunTest(const FString&)
+{
+    TArray<TSharedPtr<FJsonValue>> Rows;
+    for(int32 Id=1;Id<=ACEPluginWorldPlate::MaxPerPlugin;++Id)
+    {
+        auto Row=MakeShared<FJsonObject>();
+        Row->SetNumberField(TEXT("id"),Id);
+        Row->SetBoolField(TEXT("nametag"),true);
+        Row->SetNumberField(TEXT("name_scale"),2.);
+        Row->SetNumberField(TEXT("ticker_scale"),.5);
+        Rows.Add(MakeShared<FJsonValueObject>(Row));
+    }
+    FString Error;
+    TArray<FACEPluginWorldPlate> Parsed;
+    TestTrue(TEXT("Full crowd accepted"),ACEPluginWorldPlate::Parse(Rows,Parsed,Error,0));
+    if(!TestEqual(TEXT("Twelve labels retained"),Parsed.Num(),12))return false;
+    TestTrue(TEXT("Nametag layout retains independent scales"),Parsed[0].Nametag && Parsed[0].NameScale==2. && Parsed[0].TickerScale==.5);
+    auto Extra=MakeShared<FJsonObject>();
+    Extra->SetNumberField(TEXT("id"),Rows.Num()+1);
+    Rows.Add(MakeShared<FJsonValueObject>(Extra));
+    TestFalse(TEXT("Oversized crowd rejected"),ACEPluginWorldPlate::Parse(Rows,Parsed,Error,0));
+    TestEqual(TEXT("Rejected replacement preserves crowd"),Parsed.Num(),12);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEPluginWorldPlateTest,"ACE.Plugins.WorldPlates",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
 bool FACEPluginWorldPlateTest::RunTest(const FString&)
@@ -312,6 +339,34 @@ bool FACEPluginWorldPlateTest::RunTest(const FString&)
             if(Variant==4)TestTrue(TEXT("VR can retain translucent backing independently of opaque desktop"),OpaqueDesktop>Opaque+4000);
             TArray64<uint8> PNG;FImageUtils::PNGCompressImageArray(1024,512,Pixels,PNG);
             FFileHelper::SaveArrayToFile(PNG,*(Folder/FString::Printf(TEXT("TargetPlate-%d.png"),Variant)));
+        }
+        {
+            const auto Original=Plate->GetPlate();
+            auto Label=Original;
+            Label.Nametag=true;
+            Label.Name=TEXT("Gateway");
+            Label.Role=TEXT("<Arwic>");
+            Label.NameScale=2.;
+            Label.TickerScale=1.;
+            Label.Color=FLinearColor::Red;
+            Label.TextColor=FLinearColor::Green;
+            Plate->SetPlate(Label,H);
+            for(int Pass=0;Pass<3;++Pass){Renderer.DrawWidget(Texture,Plate->GetSlateWidget().ToSharedRef(),Size,0);FlushRenderingCommands();}
+            TArray<FColor> Pixels;
+            Texture->GameThread_GetRenderTargetResource()->ReadPixels(Pixels);
+            FIntRect Title(1024,512,0,0),Ticker(1024,512,0,0);
+            for(int Index=0;Index<Pixels.Num();++Index)
+            {
+                const auto& Pixel=Pixels[Index];
+                if(Pixel.A<64)continue;
+                const FIntPoint Position(Index%1024,Index/1024);
+                if(Pixel.R>160 && Pixel.G<50)Title.Include(Position);
+                if(Pixel.G>160 && Pixel.R<50)Ticker.Include(Position);
+            }
+            TestTrue(TEXT("Retail name above destination"),Title.Height()>0 && Ticker.Height()>0 && Title.Max.Y<Ticker.Min.Y);
+            TestTrue(TEXT("Independent title size reaches renderer"),Title.Height()>Ticker.Height()*1.5);
+            TestTrue(TEXT("Text-only name has no target frame"),Title.Width()<400 && Ticker.Max.Y<=256);
+            Plate->SetPlate(Original,H);
         }
         auto Custom=Plate->GetPlate();Custom.Color=Custom.TextColor=Custom.BackgroundColor=FLinearColor::Transparent;
         Custom.Health={};Custom.Stamina={};Custom.Mana={};Custom.Effects.Reset();Plate->SetPlate(Custom,H);

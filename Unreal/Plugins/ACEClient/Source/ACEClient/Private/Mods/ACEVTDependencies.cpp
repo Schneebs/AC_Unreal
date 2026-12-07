@@ -6,7 +6,16 @@
 
 namespace ACEVTProfile
 {
-TSharedPtr<FJsonObject> ConvertFile(const FString& Path,TArray<FString>& Issues)
+FString CharacterSettingsFilename(const FString& Character,const FString& Server,const FString& Profile)
+{
+    if(Character.IsEmpty()||Server.IsEmpty())return {};
+    const FString Name=TEXT("--")+Character+TEXT("_")+Server+(Profile.IsEmpty()?TEXT(".usd"):TEXT("_")+Profile);
+    // Identity and profile must describe one filename under the import folder.
+    if(Name.Len()>255||FPaths::GetCleanFilename(Name)!=Name||Name.Contains(TEXT("..")))return {};
+    for(const TCHAR Ch:Name)if(Ch<32||FString(TEXT("/\\:\"<>|?*")).Contains(FString::Chr(Ch)))return {};
+    return Name.ToLower();
+}
+TSharedPtr<FJsonObject> ConvertFile(const FString& Path,TArray<FString>& Issues,const FString& Character,const FString& Server)
 {
     Issues.Reset();auto Library=MakeShared<FJsonObject>();TSet<FString> Seen;int64 TotalBytes=0;
     const FString Folder=FPaths::ConvertRelativePathToFull(FPaths::GetPath(Path));
@@ -95,13 +104,20 @@ TSharedPtr<FJsonObject> ConvertFile(const FString& Path,TArray<FString>& Issues)
         if(NeedMonsters&&HasMonsters)Document->SetObjectField(TEXT("monster_catalog"),Monsters);
         if(NeedGrenades)Document->SetObjectField(TEXT("grenade_catalog"),Grenades);
     };
-    TFunction<TSharedPtr<FJsonObject>(const FString&)> Visit;
-    Visit=[&](const FString& File)->TSharedPtr<FJsonObject>
+    constexpr int32 MaxProfiles=256;
+    TArray<FString> Pending;
+    auto Enqueue=[&](const FString& File)
     {
         const FString Key=File.ToLower();
-        if(Seen.Contains(Key))return Library->HasTypedField<EJson::Object>(Key)?Library->GetObjectField(Key):nullptr;
-        if(Seen.Num()>=64){Issues.AddUnique(TEXT("Profile graph exceeds 64 files"));return nullptr;}
+        if(Seen.Contains(Key))return;
+        if(Seen.Num()>=MaxProfiles){Issues.AddUnique(TEXT("Profile graph exceeds 256 files"));return;}
         Seen.Add(Key);
+        Pending.Add(File);
+    };
+    auto Visit=[&](const FString& File)->TSharedPtr<FJsonObject>
+    {
+        const FString Key=File.ToLower();
+
         // Never resolve an imported command as an arbitrary filesystem path.
         if(File!=FPaths::GetCleanFilename(File)||File.Contains(TEXT(".."))||File.Contains(TEXT(":")))
         {Issues.Add(TEXT("Invalid dependency filename: ")+File);return nullptr;}
@@ -111,10 +127,14 @@ TSharedPtr<FJsonObject> ConvertFile(const FString& Path,TArray<FString>& Issues)
             TArray<FString> Names;IFileManager::Get().FindFiles(Names,*(Folder/TEXT("*")),true,false);
             for(const auto& Name:Names)if(Name.Equals(File,ESearchCase::IgnoreCase)){Full=Folder/Name;break;}
         }
-        const int64 Bytes=IFileManager::Get().FileSize(*Full);TotalBytes+=FMath::Max<int64>(0,Bytes);
+        const int64 Bytes=IFileManager::Get().FileSize(*Full);
+        if(Bytes<0){Issues.Add(TEXT("Missing dependency: ")+File);return nullptr;}
+        if(Bytes>4*1024*1024){Issues.Add(TEXT("Dependency exceeds 4 MiB: ")+File);return nullptr;}
+        if(TotalBytes+Bytes>8*1024*1024){Issues.Add(TEXT("Profile graph exceeds 8 MiB at ")+File);return nullptr;}
+        TotalBytes+=Bytes;
         FString Source,Error;
-        if(Bytes<0||Bytes>4*1024*1024||TotalBytes>8*1024*1024||!FFileHelper::LoadFileToString(Source,*Full))
-        {Issues.Add(TEXT("Missing or oversized dependency: ")+File);return nullptr;}
+        if(!FFileHelper::LoadFileToString(Source,*Full))
+        {Issues.Add(TEXT("Could not read dependency: ")+File);return nullptr;}
         auto Document=Read(Source,FPaths::GetExtension(File).ToLower(),Error);
         if(!Document){Issues.Add(File+TEXT(": ")+Error);return nullptr;}
         if(FPaths::GetExtension(File).Equals(TEXT("usd"),ESearchCase::IgnoreCase))AttachPeaRecipes(Document);
@@ -128,14 +148,52 @@ TSharedPtr<FJsonObject> ConvertFile(const FString& Path,TArray<FString>& Issues)
             if(Value->Type==EJson::Object)
             {
                 const auto O=Value->AsObject();FString Op,Name;
-                if(O->TryGetStringField(TEXT("op"),Op)&&Op==TEXT("load")&&O->TryGetStringField(TEXT("profile"),Name))Visit(Name);
+                auto IncludeLoad=[&](const TSharedPtr<FJsonObject>& Command)
+                {
+                    if(!Command||!Command->TryGetStringField(TEXT("op"),Op)||Op!=TEXT("load")||!Command->TryGetStringField(TEXT("profile"),Name))return;
+                    FString Kind;Command->TryGetStringField(TEXT("kind"),Kind);
+                    if(Kind==TEXT("character_usd"))
+                    {
+                        const FString Scoped=CharacterSettingsFilename(Character,Server,Name);
+                        if(Scoped.IsEmpty()){Issues.AddUnique(TEXT("Character settings require an active character and server: ")+Name);return;}
+                        Enqueue(Scoped);
+                    }
+                    else Enqueue(Name);
+                };
+                IncludeLoad(O);
+                FString Function;const TArray<TSharedPtr<FJsonValue>>* Args=nullptr;
+                if(O->TryGetStringField(TEXT("name"),Function)&&O->TryGetArrayField(TEXT("args"),Args))
+                {
+                    const bool Chat=Function==TEXT("chatbox");
+                    const bool Lazy=Function==TEXT("ifthen")||Function==TEXT("listfilter")||Function==TEXT("listmap")||Function==TEXT("listreduce")||Function==TEXT("listsort")||Function==TEXT("delayexec");
+                    for(int32 Arg=Chat?0:1;(Chat||Lazy)&&Arg<Args->Num();++Arg)
+                    {
+                        const TSharedPtr<FJsonObject>* Literal=nullptr;FString Text;
+                        if(!(*Args)[Arg]->TryGetObject(Literal)||!(*Literal)->TryGetStringField(TEXT("value"),Text)||!Text.Contains(TEXT("settings loadchar")))continue;
+                        TArray<FString> Local;auto Parsed=CompileCommand(Chat?Text:TEXT("/ucm mexec ")+Text,Local);
+                        if(Local.IsEmpty()&&Parsed)
+                        {
+                            if(Chat)IncludeLoad(Parsed);
+                            else Walk(MakeShared<FJsonValueObject>(Parsed),Depth+1);
+                        }
+                    }
+                }
                 for(const auto& Pair:O->Values)Walk(Pair.Value,Depth+1);
             }
             else if(Value->Type==EJson::Array)for(const auto& Child:Value->AsArray())Walk(Child,Depth+1);
         };
         Walk(MakeShared<FJsonValueObject>(Profile),0);return Profile;
     };
-    auto Root=Visit(FPaths::GetCleanFilename(Path));
+    const FString RootName=FPaths::GetCleanFilename(Path);
+    Enqueue(RootName);
+    for(int32 Index=0;Index<Pending.Num();++Index)
+    {
+        const FString File=Pending[Index];
+        Visit(File);
+    }
+    const TSharedPtr<FJsonObject>* RootEntry=nullptr;
+    if(!Library->TryGetObjectField(RootName.ToLower(),RootEntry))return MakeShared<FJsonObject>();
+    const auto Root=*RootEntry;
     if(!Root)return MakeShared<FJsonObject>();
     auto Result=MakeShared<FJsonObject>(*Root);
     if(Library->Values.Num()>1)Result->SetObjectField(TEXT("vt_library"),Library);

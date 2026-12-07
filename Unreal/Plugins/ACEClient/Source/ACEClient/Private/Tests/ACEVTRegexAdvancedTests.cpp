@@ -6,7 +6,7 @@
 #include "Mods/ACEVTRegex.h"
 #include "Mods/ACEPluginVM.h"
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEVTRegexAdvancedTest,"ACE.Plugins.AdvancedRegex",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEVTRegexAdvancedTest,"ACE.Plugins.AdvancedRegex",EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
 bool FACEVTRegexAdvancedTest::RunTest(const FString&)
 {
     FString Json,Error;TSharedPtr<FJsonObject> Oracle;
@@ -57,6 +57,21 @@ bool FACEVTRegexAdvancedTest::RunTest(const FString&)
     TestTrue(TEXT("Load Lua capture consumer"),VM.Load(TEXT("return function(s,p) local c=regexmatch('abce','^(?<x>a)(?<X>b)(?(x)c|d)(?(X)e|f)$'); return {action='chat',text=c.x..c.X..c['1']..c['2']} end"),Error));
     TestTrue(TEXT("Lua receives distinct case-sensitive capture names"),VM.Step(MakeShared<FJsonObject>(),MakeShared<FJsonObject>(),Intent,Error));
     if(TestTrue(TEXT("Capture consumer returns intent"),Intent.IsValid()))TestEqual(TEXT("Capture values reach the plugin unchanged"),Intent->GetStringField(TEXT("text")),FString(TEXT("abab")));
+    FACEPluginVM Predicate;
+    const TCHAR* Script=TEXT(R"lua(return function()
+        assert(tryregextest("Case","[") == nil)
+        assert(tryregextest("Case",string.rep("x",8193)) == nil)
+        assert(tryregextest("Case","^case$") == false)
+        assert(tryregextest("Case","^C.*$") == true)
+        assert(tryregexmatchtext("ab12ab34","ab([0-9]+)")=="ab12")
+        assert(tryregexmatchtext("abc","^")=="")
+        assert(tryregexmatchtext("abc","ABC")==false)
+        assert(tryregexmatchtext("abc","[")==nil)
+        return {action="chat",text="ok"}
+    end)lua");
+    if(TestTrue(TEXT("Load recoverable regex predicate"),Predicate.Load(Script,Error)))
+        TestTrue(TEXT("Invalid and oversized patterns allow later matches in the same tick"),
+            Predicate.Step(MakeShared<FJsonObject>(),MakeShared<FJsonObject>(),Intent,Error));
     return true;
 }
 #endif

@@ -1,5 +1,6 @@
 #pragma once
 #include "ACEBarber.h"
+#include "ACERetailInventoryActivity.h"
 
 #include "CoreMinimal.h"
 #include "ACECharacterCreation.h"
@@ -162,6 +163,7 @@ class ACECLIENT_API FACESession : public TSharedFromThis<FACESession>
 	friend class FACENetworkPumpBudgetTest;
 	friend class FACERetailInteriorStreamingTest;
 	friend class FACERetailCombatProtocolTest;
+    friend class FACEVTCounterWireTest;
 	friend class FACERetailNetworkTest;
 	friend class FACENetworkAnimationParityTest;
 	friend class FACEAttackHeightMotionTest;
@@ -308,6 +310,9 @@ public:
 	/** Informational server messages close locally; they are not confirmation replies. */
 	bool DismissServerPopup(uint64 Id);
 	bool RespondToConfirmation(uint32 Type, uint32 Context, bool Accept);
+    bool PrepareNextConfirmation(bool Yes,int32 Seconds);
+    void CancelPreparedConfirmation(){PreparedConfirmationUntil=0;PreparedConfirmationPlayer=0;}
+
 
 	EACESessionState GetState() const { return State; }
 	const FString& GetConnectionError() const { return ConnectionError; }
@@ -324,6 +329,9 @@ public:
 	int32 GetPlayerGuid() const { return PlayerGuid; }
 	const FACEPosition& GetPlayerPosition() const { return PlayerPosition; }
 	/** Server position qualities, including retail LastOutsideDeath (14). */
+	const TMap<uint32,uint32>& GetPlayerDataIds() const { return PlayerDataIds; }
+	const TMap<uint32,uint32>& GetPlayerInstanceIds() const { return PlayerInstanceIds; }
+	const TMap<uint32, FACEPosition>& GetPlayerPositionQualities() const { return PlayerPositionQualities; }
 	const FACEPosition* GetPlayerPositionQuality(uint32 Key) const { return PlayerPositionQualities.Find(Key); }
 	uint16 GetTeleportSeq() const { return TeleportSeq; }
 	uint16 GetForcePositionSeq() const { return ForcePositionSeq; }
@@ -430,6 +438,7 @@ public:
 	void SendGameActionString(uint32 ActionType, const FString& Value);
 	void SendGameActionStringU32(uint32 ActionType, const FString& Value, uint32 Extra);
 	/** Explicit rejected inventory attempts; a successful UseDone is not a transfer acknowledgement. */
+	uint32 GetCombatKillSerial() const { return CombatKillSerial; }
 	uint32 GetInventoryFailureSerial() const { return InventoryFailureSerial; }
 	int32 GetInventoryFailureItem() const { return InventoryFailureItem; }
 	uint32 GetInventoryFailureError() const { return InventoryFailureError; }
@@ -439,6 +448,11 @@ public:
 	void SetAfkLocal(bool bAfk) { bAfkMode = bAfk; }
 	/** Last player who sent us a tell (for @r / @reply). */
 	int32 GetLastTellSenderGuid() const { return LastTellSenderGuid; }
+    FString FormatMetaTell(const FString& Text,const FString& Sender) const
+    {
+        if(bDispatchingSelfTell)return FString::Printf(TEXT("You think, \"%s\""),*Text);
+        return FString::Printf(TEXT("%s tells you, \"%s\""),Sender.IsEmpty()?TEXT("Someone"):*Sender,*Text);
+    }
 	const FString& GetLastTellSenderName() const { return LastTellSenderName; }
 	const FString& GetLastPatronTellSenderName() const { return LastPatronTellSenderName; }
 	const FString& GetLastMonarchTellSenderName() const { return LastMonarchTellSenderName; }
@@ -542,6 +556,7 @@ public:
 	int32 GetOpenExternalContainerGuid() const { return OpenExternalContainerGuid; }
 	int32 GetOpenVendorGuid() const { return OpenVendorGuid; }
 	int32 GetTradePartnerGuid() const { return TradePartnerGuid; }
+	double GetTradeStamp() const { return TradeStamp; }
 	/** Independent retail trade acceptance; both players can accept simultaneously. */
 	bool HasAcceptedTrade() const { return bTradeSelfAccepted; }
 	bool HasPartnerAcceptedTrade() const { return bTradePartnerAccepted; }
@@ -573,6 +588,9 @@ public:
 
 	bool EnterWorld(int32 CharacterId);
 	bool EnterWorldByName(const FString& CharacterName);
+    TArray<FACECharacterInfo> GetAvailableCharactersAlphabetically() const;
+    bool PrepareNextLogin(const FString& Selector,bool Relative,bool Loop,FString& Message);
+    void ClearNextLogin() { NextLoginId=0; }
 
 	/**
 	 * GameAction LoginComplete (0x00A1) — "exited portal space".
@@ -599,6 +617,9 @@ public:
 	bool IsCombatTarget(int32 Guid) const;
 
 	/** True while a Use / UseWithTarget is outstanding (cleared by UseDone 0x01C7). */
+	void WatchNamedDrop(int32 Item) { WatchedNamedDrop=Item; bNamedDropConfirmed=false; }
+	bool DidConfirmNamedDrop(int32 Item) const { return Item && Item==WatchedNamedDrop && bNamedDropConfirmed; }
+	int32 GetRetailInventoryBusyState() const { return State==EACESessionState::InWorld?RetailInventoryActivity.Current(FPlatformTime::Seconds()):0; }
 	bool IsUseBusy() const { return bUseBusy || PendingEquipmentGuid != 0; }
 	/** Presentation only: retail UI waits must never block input or automation. */
 	bool IsCursorBusy() const;
@@ -720,6 +741,8 @@ public:
 
 	/** Cast a known spell — targeted if TargetGuid != 0, else untargeted. */
 	void SendCastSpell(int32 SpellId, int32 TargetGuid = 0);
+	void SendItemSpell(int32 CasterGuid, int32 TargetGuid);
+	bool IsPlayerCasting() const { return State==EACESessionState::InWorld && FPlatformTime::Seconds()<PlayerCastDeadline; }
 	void RequestVRCapabilities(bool bLocalVR = true);
 	bool SupportsVRPoses() const { return (VRCapabilities & 16u) != 0; }
 	bool SupportsUniformVRMovement() const { return bLocalVRFeedback && (VRCapabilities & 262144u) != 0; }
@@ -967,6 +990,7 @@ private:
 	void HandleInventoryPutObjIn3D(FACEBinaryReader& Reader);
 	void HandlePickupEvent(FACEBinaryReader& Reader);
 	void HandleInventoryServerSaveFailed(FACEBinaryReader& Reader);
+	uint32 CombatKillSerial = 0;
 	uint32 InventoryFailureSerial = 0;
 	int32 InventoryFailureItem = 0;
 	uint32 InventoryFailureError = 0;
@@ -1119,6 +1143,10 @@ private:
 	FString AccountName;
 	EACESessionState State = EACESessionState::Disconnected;
 	TArray<FACEConfirmation> Confirmations;
+    double PreparedConfirmationUntil=0;
+    int32 PreparedConfirmationPlayer=0;
+    bool PreparedConfirmationAnswer=false;
+
 	TArray<FACEServerPopup> ServerPopups;
 	uint64 NextServerPopupId = 0;
 	double LastServerPacketAt = 0.0;
@@ -1238,11 +1266,13 @@ private:
 	float LogOffRetransmitTimer = 0.f;
 
 	TArray<FACECharacterInfo> Characters;
-	int32 PreferredCharacterId = 0;
+	int32 NextLoginId = 0;
+    int32 PreferredCharacterId = 0;
 	FString ServerName;
 	int32 PlayerGuid = 0;
 	FACEPosition PlayerPosition;
 	TMap<uint32, FACEPosition> PlayerPositionQualities;
+	TMap<uint32,uint32> PlayerDataIds, PlayerInstanceIds;
 	FACEPlayerVitals PlayerVitals;
 	FACESelectedObject SelectedObject;
 	int32 ManualAppraisalGuid = 0;
@@ -1296,6 +1326,12 @@ private:
 	// A completed trade must not remove an offered item twice if ACE returned it.
 	TSet<int32> TradeRemovedItems;
 	TArray<int32> TradePartnerItems;
+	// Retail releases a cast after five seconds if the server never reports completion.
+	double PlayerCastDeadline = 0.;
+	void BeginPlayerCast() { PlayerCastDeadline=FPlatformTime::Seconds()+5.; }
+	int32 WatchedNamedDrop=0;
+	bool bNamedDropConfirmed=false;
+	FACERetailInventoryActivity RetailInventoryActivity;
 	bool bUseBusy = false;
 	// Independent waits preserve the hourglass when one overlapping operation finishes.
 	TArray<TPair<uint32,double>> CursorUseWaits;
@@ -1313,6 +1349,7 @@ private:
 	uint64 InventoryDataRevision = 0;
 	bool bServerAttackInProgress = false;
 	uint32 LastAttackError = 0;
+    bool bDispatchingSelfTell=false;
 	int32 LastTellSenderGuid = 0;
 	FString LastTellSenderName;
 	FString LastPatronTellSenderName, LastMonarchTellSenderName;

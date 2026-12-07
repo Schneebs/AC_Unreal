@@ -4,6 +4,36 @@
 #include "ACEInventoryRules.h"
 #include "ACEVendorPricing.h"
 
+bool UACEUIGameplayBinder::StageMetaVendorItem(int32 Vendor,int32 Guid,const FString& Name,int32 Template,int32 Count)
+{
+    FACEWorldObject Item;
+    if(!Client||!Client->GetSession()||!Vendor||Vendor!=OpenVendorGuid||Vendor!=Client->GetOpenVendorGuid()
+        ||!Client->GetWorldObject(Guid,Item)||!CanStageVendorSellItem(Guid)||Item.WielderId||Item.CurrentWieldedLocation
+        ||Guid==Client->GetPlayerGuid()||(Item.ItemType&ACEItemType::Container)||Item.ItemsCapacity>0
+        ||Item.Name!=Name||Item.WeenieClassId!=Template||Count!=FMath::Max(1,Item.StackSize))return false;
+    // A named item is offered as its entire stack, independent of UI selection.
+    AddInventoryGuidToVendorSellCart(Guid,Count);
+    return VendorSellCart.ContainsByPredicate([&](const auto& E){return E.Value==Guid&&E.Key==Count;});
+}
+
+bool UACEUIGameplayBinder::CheckoutMetaVendor(int32 Vendor)
+{
+    if(!Client||!Client->GetSession()||!Vendor||Vendor!=OpenVendorGuid||Vendor!=Client->GetOpenVendorGuid()
+        ||TradeStackSplit.SourceGuid||VendorSellSplit.SourceGuid)return false;
+    // The desktop button may stage the selected item on an empty cart. A
+    // Mag-Tools sell command checks out only items already in that vendor's cart.
+    if(VendorSellCart.IsEmpty())return true;
+    for(const auto& Entry:VendorSellCart)
+    {
+        FACEWorldObject Item;
+        if(!Client->GetWorldObject(Entry.Value,Item)||!CanStageVendorSellItem(Entry.Value)||Item.WielderId
+            ||Item.CurrentWieldedLocation||(Item.ItemType&ACEItemType::Container)||Item.ItemsCapacity>0
+            ||Entry.Key!=FMath::Max(1,Item.StackSize))return false;
+    }
+    SellVendorCart();
+    return VendorSellCart.IsEmpty();
+}
+
 bool UACEUIGameplayBinder::SubmitVendorPurchase(const TArray<TPair<int32,int32>>& Items)
 {
 	const auto Session = Client ? Client->GetSession() : nullptr;

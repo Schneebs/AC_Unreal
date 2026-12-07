@@ -1325,6 +1325,30 @@ bool FACERetailScreenTest::RunTest(const FString& Parameters)
         Client->Session->SetLocalPosition(SavedPose);Client->Session->SelectedObject=SavedSelection;
         Gameplay->HandleSelectionChanged(SavedSelection);Gameplay->RefreshRadarOverlays();
     }
+    {
+        FACEWorldObject Gear;Gear.Guid=60147;Gear.WeenieClassId=1234;Gear.ContainerId=Client->GetPlayerGuid();Gear.Name=TEXT("Fixture Ring");
+        Client->Session->WorldObjects.Add(Gear.Guid,Gear);
+        FACEPluginChatItemLink Link;Link.Player=Client->GetPlayerGuid();Link.Server=Client->GetServerName();Link.Session=Client->GetSession();
+        Link.Scope=TEXT("owned");Link.Guid=Gear.Guid;Link.WCID=Gear.WeenieClassId;Link.Name=Gear.Name;Link.Notice=TEXT("[Tool] Fixture Ring at 2.0N, 3.0E");Link.Begin=7;
+        const FString Timestamp=TEXT("12:01:02 ");
+        TGuardValue<TOptional<FACEPluginChatItemLink>> ReplayLink(Client->CurrentChatItemLink,TOptional<FACEPluginChatItemLink>(Link));
+        Gameplay->AppendChatLineToLog(0,Timestamp+Link.Notice,FLinearColor::White,TEXT("Sender"));
+        auto* Log=Gameplay->GetChatLogWidget(0);
+        auto* Row=CastChecked<UACERetailTextBlock>(Log->GetChildAt(Log->GetChildrenCount()-1));
+        const int32 Offset=Timestamp.Len()+Link.Begin;
+        TestTrue(TEXT("Rebuilt row keeps timestamp-adjusted exact item range and waypoint range"),Row->TextLinks.Contains(FIntPoint(Offset,Offset+Link.Name.Len())) && Row->TextLinks.Num()==2);
+        TestTrue(TEXT("Sender retains its independent tell action"),Row->OnTextClicked.IsBound());
+        if(Row->OnLinkClicked)
+        {
+            TestTrue(TEXT("Typed item range handles click"),Row->OnLinkClicked(Offset));
+            TestEqual(TEXT("Item link selects original item"),Client->GetSelectedObject().Guid,Gear.Guid);
+            Client->Session->WorldObjects.Remove(Gear.Guid);Client->SelectObject(0);
+            TestTrue(TEXT("Expired item link consumes click without targeting new object"),Row->OnLinkClicked(Offset));
+            TestEqual(TEXT("Expired item leaves selection unchanged"),Client->GetSelectedObject().Guid,0);
+        }
+        else AddError(TEXT("Missing item click handler"));
+        Client->Session->WorldObjects.Remove(Gear.Guid);
+    }
     const FString LongChat = TEXT("A long incoming tell must wrap all of its words into several visible lines instead of hiding the rest of the message beneath the next row. This final sentence must also remain readable.");
     for (int32 W : {0, 1})
     {

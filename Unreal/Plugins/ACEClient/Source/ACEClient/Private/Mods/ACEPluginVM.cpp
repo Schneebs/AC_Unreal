@@ -1,4 +1,10 @@
 #include "ACEPluginVM.h"
+#include "ACEClassicLootIndex.h"
+#include "ACEPluginVTOptions.h"
+#include "ACEPluginQuests.h"
+#include "ACEPluginGlobals.h"
+#include "ACEPluginLandscape.h"
+#include "ACEDatSubsystem.h"
 #include "ACEProfiling.h"
 #include "ACEVTRegex.h"
 #include "ACEVTProfile.h"
@@ -153,6 +159,7 @@ namespace
     void PushObject(lua_State* L, const FJsonObject* O, int Depth)
     {
         if(Depth>64){luaL_error(L,"Plugin data nesting exceeds 64 levels");return;}
+        luaL_checkstack(L,4,"plugin object nesting");
         lua_createtable(L,0,O?O->Values.Num():0);
         if(!O)return;
         for (const auto& Pair : O->Values)
@@ -164,6 +171,7 @@ namespace
     void PushJson(lua_State* L, const FJsonValue* V, int Depth)
     {
         if(Depth>64){luaL_error(L,"Plugin data nesting exceeds 64 levels");return;}
+        luaL_checkstack(L,4,"plugin value nesting");
         if (!V) { lua_pushnil(L); return; }
         switch (V->Type)
         {
@@ -192,23 +200,34 @@ namespace
         }
         return 1;
     }
-    int RegexTest(lua_State* L)
+    int RunRegexTest(lua_State* L, bool ReturnFailure)
     {
         size_t TextBytes=0,PatternBytes=0;const char* Text=luaL_checklstring(L,1,&TextBytes);const char* Pattern=luaL_checklstring(L,2,&PatternBytes);
-        if(TextBytes>16384||PatternBytes>8192)return luaL_error(L,"Regex input exceeds limit");
+        if(TextBytes>16384||PatternBytes>8192||RegexWork>.02)
+        {
+            if(ReturnFailure){lua_pushnil(L);return 1;}
+            return luaL_error(L,"Regex input or work exceeds limit");
+        }
         bool Failed=false,Found=false;
         {
             const double Start=FPlatformTime::Seconds();FString Error;
             Found=ACEVTRegex::Test(UTF8_TO_TCHAR(Pattern),UTF8_TO_TCHAR(Text),Error);
             RegexWork+=FPlatformTime::Seconds()-Start;Failed=!Error.IsEmpty()||RegexWork>.02;
         }
+        if(Failed && ReturnFailure){lua_pushnil(L);return 1;}
         if(Failed)return luaL_error(L,"Regex failed or exceeded per-tick work limit");
         lua_pushboolean(L,Found);return 1;
     }
-    int RegexMatch(lua_State* L)
+    int RegexTest(lua_State* L){return RunRegexTest(L,false);}
+    int TryRegexTest(lua_State* L){return RunRegexTest(L,true);}
+    int RunRegexMatch(lua_State* L, bool WholeMatch)
     {
         size_t TextBytes=0,PatternBytes=0;const char* Text=luaL_checklstring(L,1,&TextBytes);const char* Pattern=luaL_checklstring(L,2,&PatternBytes);
-        if(TextBytes>16384||PatternBytes>8192)return luaL_error(L,"Regex input exceeds limit");
+        if(TextBytes>16384||PatternBytes>8192||(WholeMatch&&RegexWork>.02))
+        {
+            if(WholeMatch){lua_pushnil(L);return 1;}
+            return luaL_error(L,"Regex input exceeds limit");
+        }
         // C++ temporaries are destroyed before raising the Lua longjmp exception.
         bool Failed=false;int Result=0;
         {
@@ -217,7 +236,8 @@ namespace
             RegexWork+=FPlatformTime::Seconds()-Start;Failed=!Error.IsEmpty()||RegexWork>.02;
             if(!Failed)
             {
-                if(!Found)lua_pushnil(L);
+                if(WholeMatch && !Found)lua_pushboolean(L,false);
+                else if(!Found)lua_pushnil(L);
                 else
                 {
                     // JSON's FString keys fold case. Build the capture table
@@ -236,8 +256,13 @@ namespace
                 Result=1;
             }
         }
-        if(Failed)return luaL_error(L,"Regex failed or exceeded per-tick work limit");return Result;
+        if(Failed && WholeMatch){lua_pushnil(L);return 1;}
+        if(Failed)return luaL_error(L,"Regex failed or exceeded per-tick work limit");
+        if(WholeMatch && lua_istable(L,-1))lua_getfield(L,-1,"0");
+        return Result;
     }
+    int RegexMatch(lua_State* L){return RunRegexMatch(L,false);}
+    int TryRegexMatchText(lua_State* L){return RunRegexMatch(L,true);}
     int CompileCommand(lua_State* L)
     {
         size_t Bytes=0;const char* Text=luaL_checklstring(L,1,&Bytes);if(Bytes>4096)return luaL_error(L,"Command exceeds limit");
@@ -246,9 +271,280 @@ namespace
          if(!Failed){lua_pushcfunction(L,PushArgument);lua_pushlightuserdata(L,Command.Get());Failed=lua_pcall(L,1,1,0)!=LUA_OK;}}
         if(Failed)return luaL_error(L,"Generated command has no supported native adapter");return 1;
     }
+    int DatSpellName(lua_State* L)
+    {
+        const auto Id = luaL_checkinteger(L, 1);
+        const auto* Source = static_cast<TWeakObjectPtr<UACEDatSubsystem>*>(lua_touserdata(L, lua_upvalueindex(1)));
+        auto* Dat = Source->Get();
+        FString Name;
+        uint32 Icon = 0;
+        if (!Dat || Id < 0 || Id > MAX_uint32 || !Dat->TryGetSpellInfo(uint32(Id), Name, Icon))
+            lua_pushnil(L);
+        else
+            lua_pushstring(L, TCHAR_TO_UTF8(*Name));
+        return 1;
+    }
+    int DatSpellScarabs(lua_State* L)
+    {
+        const auto Id=luaL_checkinteger(L,1);
+        const auto* Source=static_cast<TWeakObjectPtr<UACEDatSubsystem>*>(lua_touserdata(L,lua_upvalueindex(1)));
+        auto* Dat=Source->Get();TMap<FString,int32> Needed;
+        if(!Dat||Id<=0||Id>MAX_uint32||!Dat->TryGetPluginSpellScarabs(uint32(Id),Needed)){lua_pushnil(L);return 1;}
+        lua_createtable(L,0,Needed.Num());
+        for(const auto& Pair:Needed){lua_pushinteger(L,Pair.Value);lua_setfield(L,-2,TCHAR_TO_UTF8(*Pair.Key));}
+        return 1;
+    }
+    int DatComparableSpells(lua_State* L)
+    {
+        const auto Id=luaL_checkinteger(L,1);
+        const auto* Source=static_cast<TWeakObjectPtr<UACEDatSubsystem>*>(lua_touserdata(L,lua_upvalueindex(1)));
+        auto* Dat=Source->Get();
+        const TArray<uint32> Ids=Dat&&Id>0&&Id<=MAX_uint32?Dat->GetComparableSpells(uint32(Id)):TArray<uint32>();
+        lua_createtable(L,Ids.Num(),0);
+        for(int32 I=0;I<Ids.Num();++I){lua_pushinteger(L,Ids[I]);lua_rawseti(L,-2,I+1);}
+        return 1;
+    }
+    int DatSpellData(lua_State* L)
+    {
+        const auto Id = luaL_checkinteger(L, 1);
+        const auto* Source = static_cast<TWeakObjectPtr<UACEDatSubsystem>*>(lua_touserdata(L, lua_upvalueindex(1)));
+        auto* Dat = Source->Get();
+        FString Name, Description;
+        uint32 Icon = 0, School = 0, Power = 0, Family = 0, Flags = 0, Caster = 0, Target = 0, Order = 0;
+        double Duration = 0;
+        if (!Dat || Id < 0 || Id > MAX_uint32 || !Dat->TryGetSpellInfo(uint32(Id), Name, Icon))
+        {
+            lua_pushnil(L);
+            return 1;
+        }
+        Dat->TryGetSpellDescription(Id, Description);
+        Dat->TryGetPluginSpellInfo(Id, School, Power, Family, Flags, Duration);
+        Dat->TryGetSpellEffects(Id, Caster, Target);
+        Dat->TryGetSpellDisplayOrder(Id, Order);
+        uint32 Mana = 0;
+        TArray<int32> Formula;
+        Dat->TryGetSpellCosts(Id, Mana, Formula);
+        uint32 Generation = 0, Type = 0, TargetMask = 0;
+        float Speed = 0;
+        Dat->TryGetDecalSpellMetadata(Id, Generation, Speed, Type, TargetMask, Duration);
+        lua_createtable(L, 0, 24);
+        lua_createtable(L, Formula.Num(), 0);
+        for (int32 Index = 0; Index < Formula.Num(); ++Index)
+        {
+            lua_pushinteger(L, Formula[Index]);
+            lua_rawseti(L, -2, Index + 1);
+        }
+        lua_setfield(L, -2, "ComponentIds");
+        auto Number = [L](const char* Key, double Value) { lua_pushnumber(L, Value); lua_setfield(L, -2, Key); };
+        Number("Mana", Mana);
+        Number("TargetMask", TargetMask);
+        uint32 RetailFlags=0,RetailTarget=0;bool Projectile=false;
+        if(Dat->TryGetRetailSpellTargeting(Id,RetailFlags,RetailTarget,Projectile))Number("RetailTargetType",RetailTarget);
+        Number("Generation", Generation);
+        Number("Speed", Speed);
+        Number("Type", Type);
+        Number("IsOffensive", (Flags & 1u) != 0);
+        Number("IsDebuff", (Flags & 0x10u) != 0);
+        Number("IsUntargetted", (Flags & 8u) != 0);
+        lua_pushstring(L, TCHAR_TO_UTF8(UACEDatSubsystem::SpellSchoolName(School))); lua_setfield(L, -2, "School");
+        lua_pushstring(L, TCHAR_TO_UTF8(*Name)); lua_setfield(L, -2, "Name");
+        lua_pushstring(L, TCHAR_TO_UTF8(*Description)); lua_setfield(L, -2, "Description");
+        Number("Id", Id); Number("IconId", Icon); Number("Difficulty", Power); Number("Duration", Duration);
+        Number("Family", Family); Number("Flags", Flags); Number("CasterEffect", Caster); Number("TargetEffect", Target);
+        Number("SortKey", Order); Number("IsFastWindup", (Flags & 0x4000) != 0);
+        Number("IsFellowship", (Flags & 0x2000) != 0); Number("IsIrresistible", (Flags & 4u) != 0);
+        return 1;
+    }
+    template<bool FullRecord>
+    int DatComponent(lua_State* L)
+    {
+        const auto Id = luaL_checkinteger(L, 1);
+        const auto* Source = static_cast<TWeakObjectPtr<UACEDatSubsystem>*>(lua_touserdata(L, lua_upvalueindex(1)));
+        auto* Dat = Source->Get();
+        const auto* Component = Dat && Id >= 0 && Id <= MAX_uint32 ? Dat->FindSpellComponent(uint32(Id)) : nullptr;
+        if (!Component)
+            lua_pushnil(L);
+        else if constexpr (!FullRecord)
+            lua_pushstring(L, TCHAR_TO_UTF8(*Component->Name));
+        else
+        {
+            lua_createtable(L, 0, 9);
+            auto Number = [L](const char* Key, double Value) { lua_pushnumber(L, Value); lua_setfield(L, -2, Key); };
+            auto Text = [L](const char* Key, const FString& Value) { lua_pushstring(L, TCHAR_TO_UTF8(*Value)); lua_setfield(L, -2, Key); };
+            Number("Id", Component->ComponentId);
+            Number("IconId", Component->IconDid);
+            Number("SortKey", static_cast<int32>(Component->Type));
+            Number("GestureId", static_cast<int32>(Component->GestureId));
+            Number("GestureSpeed", Component->GestureSpeed);
+            Number("BurnRate", Component->BurnRate);
+            Text("Name", Component->Name);
+            Text("Word", Component->Word);
+            static const TCHAR* Types[] = {TEXT("Scarab"), TEXT("Herb"), TEXT("Powder"), TEXT("Potion"), TEXT("Talisman"), TEXT("Taper"), TEXT("Pea")};
+            Text("Type", Component->Category < UE_ARRAY_COUNT(Types) ? Types[Component->Category] : TEXT("Unknown"));
+        }
+        return 1;
+    }
+    int UCMReadOption(lua_State* L)
+    {
+        if(lua_type(L,1)!=LUA_TSTRING || !lua_istable(L,2) || !lua_istable(L,3)){lua_pushliteral(L,"");return 1;}
+        const FString Name=UTF8_TO_TCHAR(lua_tostring(L,1));
+        for(const auto& Option:ACEPluginVTOptions::Options)if(Name.Equals(Option.Name,ESearchCase::IgnoreCase))
+        {
+            // Only look up the requested scalar, checking live meta overrides before the loaded profile.
+            auto V=ACEPluginVTOptions::Read(Option,[&](const TCHAR* Key)->TSharedPtr<FJsonValue>
+            {
+                for(int Table:{3,2})
+                {
+                    lua_getfield(L,Table,TCHAR_TO_UTF8(Key));
+                    TSharedPtr<FJsonValue> Result;
+                    switch(lua_type(L,-1))
+                    {
+                    case LUA_TBOOLEAN:Result=MakeShared<FJsonValueBoolean>(lua_toboolean(L,-1)!=0);break;
+                    case LUA_TNUMBER:Result=MakeShared<FJsonValueNumber>(lua_tonumber(L,-1));break;
+                    case LUA_TSTRING:Result=MakeShared<FJsonValueString>(UTF8_TO_TCHAR(lua_tostring(L,-1)));break;
+                    }
+                    lua_pop(L,1);if(Result)return Result;
+                }
+                return nullptr;
+            });
+            if(V && V->Type==EJson::Boolean){lua_pushinteger(L,V->AsBool()?1:0);return 1;}
+            if(V && V->Type==EJson::Number){lua_pushnumber(L,V->AsNumber());return 1;}
+            if(V && V->Type==EJson::String){lua_pushstring(L,TCHAR_TO_UTF8(*V->AsString()));return 1;}
+            break;
+        }
+        lua_pushliteral(L,"");return 1;
+    }
+    int UCMTextOptionValue(lua_State* L)
+    {
+        FString Name(UTF8_TO_TCHAR(luaL_checkstring(L, 1)));
+        if (!Name.Equals(TEXT("BuffProfile-Prots"), ESearchCase::IgnoreCase) &&
+            !Name.Equals(TEXT("BuffProfile-Banes"), ESearchCase::IgnoreCase)) return 0;
+        size_t Length = 0;
+        const char* Raw = luaL_checklstring(L, 2, &Length);
+        if (!Length || Length > 7) return 0;
+        for (size_t Index = 0; Index < Length; ++Index)
+            if (!((Raw[Index] >= 'A' && Raw[Index] <= 'Z') || (Raw[Index] >= 'a' && Raw[Index] <= 'z'))) return 0;
+        TArray<FString> Issues;
+        const auto Command = ACEVTProfile::CompileCommand(TEXT("/ucm opt set ") + Name + TEXT(" ") + UTF8_TO_TCHAR(Raw), Issues);
+        FString Selection;
+        if (!Command || !Issues.IsEmpty() || !Command->TryGetStringField(TEXT("value"), Selection)) return 0;
+        lua_pushstring(L, TCHAR_TO_UTF8(*Selection));
+        return 1;
+    }
+    int UCMOptionValue(lua_State* L)
+    {
+        const char* RawName = luaL_checkstring(L, 1);
+        const double Value = luaL_checknumber(L, 2);
+        FString Name(UTF8_TO_TCHAR(RawName));
+        if (!FMath::IsFinite(Value) || Name.IsEmpty() || Name.Len() > 128) return 0;
+        for (TCHAR C : Name) if (!FChar::IsAlnum(C) && C != '-' && C != '_') return 0;
+        double NumericValue = Value;
+        if (Name.StartsWith(TEXT("SpellCompMin-"), ESearchCase::IgnoreCase) ||
+            Name.StartsWith(TEXT("IdleCraftCount_"), ESearchCase::IgnoreCase))
+        {
+            // Retail converts these integer counts with Convert.ToInt32(double).
+            // Test the midpoint exactly so values just above it still round up.
+            if (Value < -0.5 || Value > 10000.5) return 0;
+            const double Lower = FMath::FloorToDouble(Value);
+            const double Fraction = Value - Lower;
+            NumericValue = Lower;
+            if (Fraction > 0.5 || (Fraction == 0.5 && static_cast<int32>(Lower) % 2 != 0))
+                NumericValue += 1.;
+        }
+        const FString Prefix = TEXT("/ucm opt set ") + Name + TEXT(" ");
+        for (const FString& Candidate : { FString(Value == 1 ? TEXT("true") : TEXT("false")), FString::Printf(TEXT("%.17g"), NumericValue) })
+        {
+            TArray<FString> Issues;
+            const auto Command = ACEVTProfile::CompileCommand(Prefix + Candidate, Issues);
+            if (Command && Issues.IsEmpty() && Command->GetStringField(TEXT("op")) == TEXT("option"))
+            {
+                lua_pushstring(L, TCHAR_TO_UTF8(*Candidate));
+                return 1;
+            }
+        }
+        return 0;
+    }
+    int ProjectileClear(lua_State* L)
+    {
+        const auto* Reader=ACEPluginLandscape::Reader;
+        const auto Target=luaL_checkinteger(L,1);const auto Kind=luaL_checkinteger(L,2);const auto Height=luaL_checkinteger(L,3);
+        const double Radius=luaL_checknumber(L,4),Step=luaL_checknumber(L,5);
+        const bool Valid=Target>0&&Target<=MAX_uint32&&Kind>=1&&Kind<=3&&Height>=1&&Height<=3
+            &&FMath::IsFinite(Radius)&&Radius>=0&&FMath::IsFinite(Step)&&Step>0;
+        lua_pushboolean(L,Valid&&(!Reader||!Reader->ProjectileClear||Reader->ProjectileClear(uint32(Target),int32(Kind),int32(Height),Radius,Step)));
+        return 1;
+    }
+    int MetaLandscape(lua_State* L)
+    {
+        const char* Op=luaL_checkstring(L,1);const double Key=luaL_checknumber(L,2);
+        if(!FMath::IsFinite(Key)||Key<0||Key>MAX_uint32||FMath::FloorToDouble(Key)!=Key)return luaL_error(L,"Invalid landscape query key");
+        const bool Names=FCStringAnsi::Strcmp(Op,"names")==0;
+        size_t PatternBytes=0;
+        const bool CastLookup=FCStringAnsi::Strcmp(Op,"cast_target")==0||FCStringAnsi::Strcmp(Op,"cast_spell")==0;
+        const char* Pattern=(Names||CastLookup)?luaL_checklstring(L,3,&PatternBytes):nullptr;
+        if(CastLookup&&(PatternBytes>1024||Key>1))return luaL_error(L,"Invalid cast lookup");
+        if(Names && (PatternBytes>8192 || RegexWork>=.02))return luaL_error(L,"Landscape regex exceeds input or work limit");
+        // Push returned JSON inside pcall so a Lua allocation failure cannot skip C++ destructors.
+        bool Failed=false;char Problem[160]={};
+        {
+            TSharedPtr<FJsonObject> Result;FString Error;
+            bool Ok;
+            if(Names)
+            {
+                const double Start=FPlatformTime::Seconds();
+                Ok=ACEPluginLandscape::QueryNames(UTF8_TO_TCHAR(Pattern),Start+.02-RegexWork,Result,Error);
+                RegexWork+=FPlatformTime::Seconds()-Start;
+                if(Ok && RegexWork>.02){Ok=false;Error=TEXT("Landscape regex exceeded per-tick work limit");}
+            }
+            else if(CastLookup)Ok=ACEPluginLandscape::QueryCast(UTF8_TO_TCHAR(Op),UTF8_TO_TCHAR(Pattern),Key!=0,Result,Error);
+            else Ok=ACEPluginLandscape::Query(UTF8_TO_TCHAR(Op),uint32(Key),Result,Error);
+            if(!Ok)
+            {FCStringAnsi::Strncpy(Problem,TCHAR_TO_UTF8(*Error),UE_ARRAY_COUNT(Problem));Failed=true;}
+            else
+            {
+                lua_pushcfunction(L,PushArgument);lua_pushlightuserdata(L,Result.Get());
+                if(lua_pcall(L,1,1,0)!=LUA_OK){FCStringAnsi::Strncpy(Problem,"Could not marshal landscape query",UE_ARRAY_COUNT(Problem));Failed=true;}
+            }
+        }
+        if(Failed)return luaL_error(L,"%s",Problem);
+        return 1;
+    }
+    int QuestLookup(lua_State* L)
+    {
+        const FString Op=UTF8_TO_TCHAR(luaL_checkstring(L,1));
+        if(Op!=TEXT("isrefreshingquests") && lua_type(L,2)!=LUA_TSTRING)return luaL_error(L,"Expected a quest flag name");
+        const FString Key=lua_type(L,2)==LUA_TSTRING ? UTF8_TO_TCHAR(lua_tostring(L,2)) : TEXT("");
+        double Result=0;
+        if(!ACEPluginQuests::Query(Op,Key,luaL_checknumber(L,3),Result))return luaL_error(L,"Quest tracker unavailable");
+        lua_pushnumber(L,Result);return 1;
+    }
+    int UCMGlobal(lua_State* L);
     int Open(lua_State* L)
     {
         luaL_requiref(L, "_G", luaopen_base, 1); lua_pop(L, 1);
+        lua_pushvalue(L, 1);
+        lua_pushcclosure(L, DatSpellName, 1);
+        lua_setglobal(L, "datspellname");
+        lua_pushcfunction(L,ProjectileClear);lua_setglobal(L,"projectileclear");
+        lua_pushcfunction(L, MetaLandscape);lua_setglobal(L,"metalandscape");
+        lua_pushcfunction(L,UCMGlobal);lua_setglobal(L,"ucmglobal");
+        lua_pushcfunction(L, QuestLookup);lua_setglobal(L,"questlookup");
+        lua_pushcfunction(L,UCMReadOption);lua_setglobal(L,"ucmreadoption");
+        lua_pushcfunction(L, UCMTextOptionValue); lua_setglobal(L, "ucmtextoptionvalue");
+        lua_pushcfunction(L, UCMOptionValue); lua_setglobal(L, "ucmoptionvalue");
+        lua_pushvalue(L, 1);
+        lua_pushcclosure(L, DatSpellScarabs, 1);lua_setglobal(L,"datspellscarabs");
+        lua_pushvalue(L, 1);
+        lua_pushcclosure(L, DatComparableSpells, 1);lua_setglobal(L,"datcomparablespells");
+        lua_pushvalue(L, 1);
+        lua_pushcclosure(L, DatSpellData, 1);
+        lua_setglobal(L, "datspelldata");
+        lua_pushvalue(L, 1);
+        lua_pushcclosure(L, DatComponent<false>, 1);
+        lua_setglobal(L, "datcomponentname");
+        lua_pushvalue(L, 1);
+        lua_pushcclosure(L, DatComponent<true>, 1);
+        lua_setglobal(L, "datcomponentdata");
         luaL_requiref(L, "table", luaopen_table, 1); lua_pop(L, 1);
         luaL_requiref(L, "string", luaopen_string, 1); lua_pop(L, 1);
         luaL_requiref(L, "math", luaopen_math, 1); lua_pop(L, 1);
@@ -265,7 +561,9 @@ namespace
         lua_pushcfunction(L,PlainFind);lua_setfield(L,-2,"findplain");
         lua_pop(L, 1);
         lua_pushcfunction(L,RegexMatch);lua_setglobal(L,"regexmatch");
+        lua_pushcfunction(L,TryRegexMatchText);lua_setglobal(L,"tryregexmatchtext");
         lua_pushcfunction(L,RegexTest);lua_setglobal(L,"regextest");
+        lua_pushcfunction(L,TryRegexTest);lua_setglobal(L,"tryregextest");
         lua_pushcfunction(L,CompileCommand);lua_setglobal(L,"vtcommand"); // Legacy plugin API alias.
         lua_pushcfunction(L,CompileCommand);lua_setglobal(L,"ucmcommand");
         lua_pushcfunction(L,SpellIndex);lua_setglobal(L,"spellindex");
@@ -321,9 +619,32 @@ namespace
         }
         Error=TEXT("Unsupported structured output value");return nullptr;
     }
+    int UCMGlobal(lua_State* L)
+    {
+        const char* Operation=luaL_checkstring(L,1);const char* KeyText=luaL_checkstring(L,2);
+        auto* Context=ACEPluginGlobals::PolicyContext;
+        if(!Context||++Context->Calls>64){lua_pushnil(L);lua_pushliteral(L,"Global variables unavailable or per-tick limit reached");return 2;}
+        const FString Op=UTF8_TO_TCHAR(Operation),Key=UTF8_TO_TCHAR(KeyText);
+        auto Input=MakeShared<FJsonObject>();auto Reply=MakeShared<FJsonObject>();FString Error;
+        Input->SetStringField(TEXT("operation"),Op);Input->SetStringField(TEXT("name"),Key);
+        if(Op==TEXT("set"))
+        {
+            if(lua_type(L,4)==LUA_TSTRING)Input->SetStringField(TEXT("expected_token"),UTF8_TO_TCHAR(lua_tostring(L,4)));
+            int Nodes=0,Bytes=0;auto Value=ReadOutput(L,3,0,Nodes,Bytes,Error,true);
+            if(Value)Input->SetField(TEXT("value"),Value);
+        }
+        if(Context->Provider.IsEmpty())Error=TEXT("No plugin provides global variables");
+        if(Error.IsEmpty()&&ACEPluginGlobals::Request(Context->Directory,Context->Provider,Context->Server,Input,Reply,Error,&Key))
+        {
+            lua_pushcfunction(L,PushArgument);lua_pushlightuserdata(L,&Reply.Get());
+            if(lua_pcall(L,1,1,0)==LUA_OK)return 1;
+            lua_pop(L,1);Error=TEXT("Global variable exceeds VM input limits");
+        }
+        lua_pushnil(L);lua_pushstring(L,TCHAR_TO_UTF8(*Error));return 2;
+    }
 }
 
-FACEPluginVM::FACEPluginVM()
+FACEPluginVM::FACEPluginVM(UACEDatSubsystem* InDat) : Dat(InDat)
 {
     State = lua_newstate([](void* Ud, void* Ptr, size_t Old, size_t New) -> void*
     {
@@ -336,14 +657,113 @@ FACEPluginVM::FACEPluginVM()
         return Result;
     }, this);
 }
+bool FACEPluginVM::PrepareClassicLoot(const FString& Folder,FJsonObject& TickProfile,FString& Error)
+{
+    FString Filename;
+    if(!TickProfile.TryGetStringField(TEXT("loot_classic_filename"),Filename) || Filename.IsEmpty())
+    {
+        if(ClassicActivation) SetClassicLootIndex(FString(),nullptr);
+        return true;
+    }
+    if(!ClassicActivation || ClassicFilename!=Filename || ClassicFolder!=Folder)
+    {
+        auto Fields=MakeShared<FJsonObject>();
+        if(!ActivateClassicLoot(Folder,Filename,*Fields,Error)) return false;
+        ClassicActivation=MoveTemp(Fields);
+        ClassicFilename=Filename;
+        ClassicFolder=Folder;
+    }
+    TickProfile.RemoveField(TEXT("loot_rules"));
+    TickProfile.RemoveField(TEXT("salvage_policy"));
+    for(const auto& Pair:ClassicActivation->Values) TickProfile.SetField(Pair.Key,Pair.Value);
+    return true;
+}
+bool FACEPluginVM::ActivateClassicLoot(const FString& ManagedFolder,const FString& Filename,FJsonObject& Profile,FString& Error)
+{
+    if(ManagedFolder.IsEmpty() || Filename!=FPaths::GetCleanFilename(Filename) ||
+        Filename.Contains(TEXT(":")) || !FPaths::GetExtension(Filename).Equals(TEXT("utl"),ESearchCase::IgnoreCase))
+    {
+        Error=TEXT("Select a Classic .utl file from the configured loot profile folder.");
+        return false;
+    }
+    auto Loaded=ACEClassicLootStream::FRuntimeIndex::Load(ManagedFolder/Filename,Error);
+    if(!Loaded || !Loaded->ValidateForRuntime(Error)) return false;
+    TArray<FString> Issues;
+    if(!Loaded->ApplySalvagePolicy(Profile,Issues))
+    {
+        Error=FString::Join(Issues,TEXT("; "));
+        return false;
+    }
+    const FString Id=FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    Profile.RemoveField(TEXT("loot_rules"));
+    Profile.SetStringField(TEXT("classic_profile_id"),Id);
+    Profile.SetNumberField(TEXT("classic_rule_count"),Loaded->Rules.Num());
+    TArray<TSharedPtr<FJsonValue>> ObserverLabels;
+    for(int32 N=0;N<FMath::Min(400,Loaded->Rules.Num());++N)
+        ObserverLabels.Add(MakeShared<FJsonValueString>(Loaded->Rules[N].Label));
+    Profile.SetArrayField(TEXT("classic_observer_labels"),ObserverLabels);
+    Profile.SetBoolField(TEXT("classic_has_salvage"),Loaded->HasEnabledSalvage);
+    SetClassicLootIndex(Id,MakeShareable(Loaded.Release()));
+    return true;
+}
+void FACEPluginVM::SetClassicLootIndex(const FString& Id,TSharedPtr<const ACEClassicLootStream::FRuntimeIndex> Index)
+{
+    ClassicActivation.Reset();
+    ClassicFilename.Reset();
+    ClassicFolder.Reset();
+    ClassicProfileId=Id;
+    ClassicIndex=MoveTemp(Index);
+    ClassicRule.Reset();
+    ClassicOrdinal=INDEX_NONE;
+}
+const char* FACEPluginVM::ResolveClassicLootRule(lua_State* L,const char* Id,lua_Integer Row)
+{
+    if(!ClassicIndex || ClassicProfileId!=UTF8_TO_TCHAR(Id) || Row<1 || Row>ClassicIndex->Rules.Num())
+        return "Unknown Classic loot profile or rule";
+    const int32 Ordinal=int32(Row-1);
+    if(ClassicOrdinal!=Ordinal)
+    {
+        TArray<FString> Issues;
+        ClassicRule=ClassicIndex->ConvertRule(Ordinal,Issues);
+        ClassicOrdinal=Ordinal;
+    }
+    if(!ClassicRule) return "Classic loot rule could not be converted";
+    PushObject(L,ClassicRule.Get(),0);
+    return nullptr;
+}
+int FACEPluginVM::PushClassicLootRule(lua_State* L)
+{
+    // Lua errors longjmp. Raise them only from this frame, which holds no C++
+    // objects; the FString/TArray work lives in ResolveClassicLootRule. With the
+    // two mixed, MSVC could abort while unwinding (seen in ClassicLootStream).
+    auto* VM=static_cast<FACEPluginVM*>(lua_touserdata(L,lua_upvalueindex(1)));
+    const char* Id=luaL_checkstring(L,1);
+    const lua_Integer Row=luaL_checkinteger(L,2);
+    const char* Failure=VM->ResolveClassicLootRule(L,Id,Row);
+    if(Failure) return luaL_error(L,"%s",Failure);
+    return 1;
+}
 FACEPluginVM::~FACEPluginVM() { if (State) lua_close(State); }
-bool FACEPluginVM::Load(const FString& Source, FString& Error, const FString& Policy)
+bool FACEPluginVM::Load(const FString& Source, FString& Error, const FString& Policy, int32 SourceLimit)
 {
     SpellIndexWork=0;Instructions=0;RegexWork=0;
-    if (!State || Source.Len() > 256 * 1024) { Error = TEXT("Plugin exceeds source/memory limit"); return false; }
+    // Native fixtures and the idle-mana path can load the shipped policy directly.
+    // Only the exact bundled source receives the larger allowance in that case.
+    if(State && SourceLimit==StandardSourceLimit && Source.Len()>SourceLimit && Source.Len()<=CompanionSourceLimit)
+    {
+        const auto BuiltIn=IPluginManager::Get().FindPlugin(TEXT("ACEClient"));
+        FString Shipped;
+        if(BuiltIn && FFileHelper::LoadFileToString(Shipped,*(BuiltIn->GetBaseDir()/TEXT("ClientMods/ucm/main.lua")))
+            && Source.Equals(Shipped,ESearchCase::CaseSensitive))SourceLimit=CompanionSourceLimit;
+    }
+    if (!State || Source.Len() > SourceLimit) { Error = TEXT("Plugin exceeds source/memory limit"); return false; }
     lua_pushcfunction(State, Open);
-    if (lua_pcall(State, 0, 0, 0) != LUA_OK) { Error = LuaError(State); return false; }
+    lua_pushlightuserdata(State, &Dat);
+    if (lua_pcall(State, 1, 0, 0) != LUA_OK) { Error = LuaError(State); return false; }
     lua_sethook(State, Budget, LUA_MASKCOUNT, 1000);
+    lua_pushlightuserdata(State,this);
+    lua_pushcclosure(State,PushClassicLootRule,1);
+    lua_setglobal(State,"classiclootrule");
     // One bounded rule evaluator is shared by UCM and Item Tools. Scripts still
     // have no filesystem access; this is an engine-supplied API module.
     FString Rules;
@@ -522,12 +942,22 @@ bool FACEPluginVM::Step(const TSharedPtr<FJsonObject>& Snapshot, const TSharedPt
             if(Value->Type!=EJson::Object){Error=TEXT("Invalid services profile");return false;}
             Intent->SetField(Key,Value);
         }
-        else if((Key==TEXT("presentation")||Key==TEXT("state")||Key==TEXT("ui")||Key==TEXT("chat_filters")||Key==TEXT("chat_subscriptions")||Key==TEXT("markers")||Key==TEXT("world_plates")||Key==TEXT("terrain_overlay")||Key==TEXT("messages")||Key==TEXT("client_channels")||Key==TEXT("client_messages")||Key==TEXT("requests")||Key==TEXT("profile_patch"))&&lua_istable(State,-1))
+        else if((Key==TEXT("gear_observations")||Key==TEXT("meta_echoes")||Key==TEXT("ucm_pvar_rows")||Key==TEXT("quest_tracker")||Key==TEXT("meta_views")||Key==TEXT("route_style")||Key==TEXT("presentation")||Key==TEXT("state")||Key==TEXT("ui")||Key==TEXT("chat_aliases")||Key==TEXT("chat_filters")||Key==TEXT("chat_subscriptions")||Key==TEXT("markers")||Key==TEXT("world_plates")||Key==TEXT("terrain_overlay")||Key==TEXT("messages")||Key==TEXT("client_channels")||Key==TEXT("client_messages")||Key==TEXT("requests")||Key==TEXT("profile_patch"))&&lua_istable(State,-1))
         {
-            int Nodes=0,OutputBytes=0;auto Value=ReadOutput(State,-1,0,Nodes,OutputBytes,Error,Key==TEXT("profile_patch")||Key==TEXT("requests"),Key==TEXT("client_messages"));
+            int Nodes=0,OutputBytes=0;auto Value=ReadOutput(State,-1,0,Nodes,OutputBytes,Error,Key==TEXT("quest_tracker")||Key==TEXT("profile_patch")||Key==TEXT("requests")||Key==TEXT("meta_views"),Key==TEXT("client_messages"));
             if(!Value){lua_settop(State,0);return false;}
             // Lua's empty table has no array/object distinction.
-            if(Key!=TEXT("terrain_overlay")&&Key!=TEXT("presentation")&&Key!=TEXT("state")&&Key!=TEXT("profile_patch")&&Value->Type==EJson::Object&&Value->AsObject()->Values.IsEmpty())Value=MakeShared<FJsonValueArray>(TArray<TSharedPtr<FJsonValue>>{});
+            if(Key!=TEXT("route_style")&&Key!=TEXT("terrain_overlay")&&Key!=TEXT("presentation")&&Key!=TEXT("state")&&Key!=TEXT("profile_patch")&&Value->Type==EJson::Object&&Value->AsObject()->Values.IsEmpty())Value=MakeShared<FJsonValueArray>(TArray<TSharedPtr<FJsonValue>>{});
+            if(Key==TEXT("meta_views") && Value->Type==EJson::Array)
+            {
+                for(const auto& Entry:Value->AsArray())if(Entry->Type==EJson::Object)
+                {
+                    const auto View=Entry->AsObject();
+                    const TSharedPtr<FJsonObject>* Empty=nullptr;
+                    if(View->TryGetObjectField(TEXT("controls"),Empty)&&(*Empty)->Values.IsEmpty())
+                        View->SetArrayField(TEXT("controls"),{});
+                }
+            }
             Intent->SetField(Key,Value);
         }
         else if(Key==TEXT("runtime_route")&&lua_istable(State,-1))

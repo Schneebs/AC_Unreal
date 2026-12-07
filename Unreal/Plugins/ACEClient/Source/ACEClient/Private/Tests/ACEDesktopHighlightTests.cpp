@@ -45,7 +45,7 @@
 #include "IPAddress.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEDesktopHighlightTest,"ACE.Input.DesktopHighlights",
- EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+ EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
 bool FACEDesktopHighlightTest::RunTest(const FString&)
 {
  TGuardValue<FString> Settings(GGameUserSettingsIni,FPaths::ProjectSavedDir()/TEXT("Automation/HighlightPreferences.ini"));
@@ -216,6 +216,21 @@ bool FACEDesktopHighlightTest::RunTest(const FString&)
     TestEqual(TEXT("An already open vendor needs no second Use"),Actions(ACEGameAction::Use),1);
     TestEqual(TEXT("Drag does not send Sell"),Actions(ACEGameAction::Sell),0);
     TestEqual(TEXT("Drag never sends GiveObject"),Actions(ACEGameAction::GiveObjectRequest),0);
+   }
+   {
+    Binder->VendorSellCart.Reset();Session->CachedC2SPackets.Reset();
+    auto& Item=Session->WorldObjects[Bread.Guid];const FString OldName=Item.Name;
+    Item.Name=TEXT("Letter From Mouf");
+    TestTrue(TEXT("Empty checkout cannot sell the selected item"),Binder->CheckoutMetaVendor(Object.Guid)&&Actions(ACEGameAction::Sell)==0);
+    TestFalse(TEXT("Changed name fails before offer"),Binder->StageMetaVendorItem(Object.Guid,Item.Guid,TEXT("Other Letter"),Item.WeenieClassId,12));
+    TestTrue(TEXT("Offer named stack without a network sale"),Binder->StageMetaVendorItem(Object.Guid,Item.Guid,Item.Name,Item.WeenieClassId,12)&&Actions(ACEGameAction::Sell)==0);
+    TestTrue(TEXT("Repeat offer retains one row"),Binder->StageMetaVendorItem(Object.Guid,Item.Guid,Item.Name,Item.WeenieClassId,12)&&Binder->VendorSellCart.Num()==1);
+    TestFalse(TEXT("Different vendor cannot check out"),Binder->CheckoutMetaVendor(Object.Guid+1));
+    Item.StackSize=11;TestFalse(TEXT("Changed stack prevents the transaction"),Binder->CheckoutMetaVendor(Object.Guid));Item.StackSize=12;
+    Item.Attuned=1;TestFalse(TEXT("Newly protected item prevents the transaction"),Binder->CheckoutMetaVendor(Object.Guid));Item.Attuned=0;
+    TestTrue(TEXT("Valid synthetic cart checks out once"),Binder->CheckoutMetaVendor(Object.Guid)&&Binder->VendorSellCart.IsEmpty()&&Actions(ACEGameAction::Sell)==1);
+    TestTrue(TEXT("Empty retry emits no second sale"),Binder->CheckoutMetaVendor(Object.Guid)&&Actions(ACEGameAction::Sell)==1);
+    Item.Name=OldName;
    }
    Binder->HideVendorPanel();Session->bUseBusy=false;Drop(Pack.Guid);Reply(Object.Guid+1);
    TestTrue(TEXT("A different vendor reply cannot inherit the pending pack"),Binder->VendorSellCart.IsEmpty());

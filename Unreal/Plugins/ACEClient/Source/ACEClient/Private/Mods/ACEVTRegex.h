@@ -17,5 +17,5 @@ int32 ValidationCacheEntriesForTests();
 // Boolean filters do not allocate capture maps. Compiled patterns and exact
 // predicate results use bounded, thread-local caches; failures are never cached.
 bool Test(const FString& Pattern, const FString& Text, FString& Error);
-bool Match(const FString& Pattern, const FString& Text, FCaptures& Captures, FString& Error);
+bool Match(const FString& Pattern, const FString& Text, FCaptures& Captures, FString& Error, bool IncludeUnmatched=false);
 }

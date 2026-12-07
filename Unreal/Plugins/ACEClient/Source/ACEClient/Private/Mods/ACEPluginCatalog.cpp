@@ -1,5 +1,6 @@
 #include "Mods/ACEPluginCatalog.h"
 #include "Mods/ACEPluginSubsystem.h"
+#include "Mods/ACEPluginVM.h"
 #include "ACEUpdateSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "XmlFile.h"
@@ -70,7 +71,7 @@ bool NativePanel(const FString& Id)
     static const TSet<FString> Panels={TEXT("ucmmicro"),TEXT("looteditor"),TEXT("waypoint"),TEXT("actiondeck"),TEXT("autocraft"),TEXT("huntledger"),TEXT("supplyledger")};
     return Panels.Contains(Id);
 }
-int32 FileLimit(const FString& Path,const FString& OfficialId)
+int32 FileLimit(const FString& Path,const FString& OfficialId,bool bCompanion)
 {
     if(OfficialId==TEXT("autocraft")&&Path==TEXT("catalog.json"))return 8*1024*1024;
     if((OfficialId==TEXT("autocraft")&&(Path==TEXT("NOTICE.txt")||Path==TEXT("LICENSE")))||
@@ -78,7 +79,9 @@ int32 FileLimit(const FString& Path,const FString& OfficialId)
         (OfficialId==TEXT("thirdeye")&&Path==TEXT("sounds/README.txt"))||
         (OfficialId==TEXT("waypoint")&&(Path==TEXT("MapRegions.xml")||Path==TEXT("locations.xml")||Path==TEXT("LICENSE_GOARROW.txt"))))return 2*1024*1024;
     if(Path.Equals(TEXT("plugin.json"),ESearchCase::CaseSensitive) || Path.Equals(TEXT("default.json"),ESearchCase::CaseSensitive))return 2*1024*1024;
-    if(Path.Equals(TEXT("main.lua"),ESearchCase::CaseSensitive))return 256*1024;
+    // Companions load from disk with the companion limit (ACEPluginCompanion.cpp), so a
+    // catalog package must be allowed the same size or it could not be installed.
+    if(Path.Equals(TEXT("main.lua"),ESearchCase::CaseSensitive))return bCompanion?FACEPluginVM::CompanionSourceLimit:FACEPluginVM::StandardSourceLimit;
     FString Dir,Name;
     if(!Path.Split(TEXT("/"),&Dir,&Name) || Name.IsEmpty() || Name.Len()>96 || DeviceName(Name))return 0;
     for(TCHAR C:Name)if(!(C<128&&(FChar::IsAlnum(C)||C=='_'||C=='-'||C=='.'||C==' ')))return 0;
@@ -258,11 +261,19 @@ bool Install(UACEPluginSubsystem& Host,const FEntry& E,const TArray<uint8>& Pack
     double Format=0;
     Error=TEXT("Unsupported plugin package.");
     if(!O||!O->TryGetNumberField(TEXT("format"),Format)||Format!=1||!O->TryGetObjectField(TEXT("files"),Files)||(*Files)->Values.Num()>128)return false;
+    // The mode is read from the same plugin.json that is verified after the loop.
+    bool bCompanion=false;
+    if(const auto* Manifest=(*Files)->Values.Find(TEXT("plugin.json")))
+    {
+        FString Encoded; TArray<uint8> Bytes;
+        if(*Manifest&&(*Manifest)->TryGetString(Encoded)&&Encoded.Len()<=((2*1024*1024+2)/3)*4&&FBase64::Decode(Encoded,Bytes))
+            if(const auto M=Json(Bytes)){FString Mode;bCompanion=M->TryGetStringField(TEXT("mode"),Mode)&&Mode==TEXT("companion");}
+    }
     TMap<FString,TArray<uint8>> Data; TSet<FString> Names;
     for(const auto& Pair:(*Files)->Values)
     {
         const FString Path(Pair.Key);
-        const int32 Limit=FileLimit(Path,IsOfficial(E)?E.Id:FString());
+        const int32 Limit=FileLimit(Path,IsOfficial(E)?E.Id:FString(),bCompanion);
         FString Encoded; TArray<uint8> Bytes;
         if(!Limit||Names.Contains(Path.ToLower())||!Pair.Value||Pair.Value->Type!=EJson::String||!Pair.Value->TryGetString(Encoded)||
             Encoded.Len()>((Limit+2)/3)*4||!FBase64::Decode(Encoded,Bytes)||Bytes.IsEmpty()||Bytes.Num()>Limit)return false;

@@ -20,32 +20,135 @@ J VTCommand(const FString& Source,TArray<FString>& Issues)
         {Command=Alias.Value+Command.Mid(Alias.Key.Len());break;}
     TArray<FString> Words;Command.ParseIntoArrayWS(Words);const FString Lower=Command.ToLower();
     if(Command.Len()>1024){Issues.Add(TEXT("Command exceeds 1024 characters"));return Out;}
+    if(Lower.StartsWith(TEXT("/mf lcmq "))||Lower.StartsWith(TEXT("/mf lmq ")))
+    {
+        const FString Tail=Command.Mid(Lower.StartsWith(TEXT("/mf lcmq "))?9:8).TrimStartAndEnd();
+        if(Tail.Equals(TEXT("clear"),ESearchCase::IgnoreCase))
+        {Out->SetStringField(TEXT("op"),TEXT("login_queue"));Out->SetStringField(TEXT("edit"),TEXT("clear"));return Out;}
+        if(Tail.StartsWith(TEXT("add "),ESearchCase::IgnoreCase))
+        {
+            const FString Nested=NativeCommand(Tail.Mid(4));
+            if(Nested.Len()<=512&&Nested.StartsWith(TEXT("/acueucm "),ESearchCase::IgnoreCase)&&!Nested.Contains(TEXT("\n"))&&!Nested.Contains(TEXT("\r")))
+            {
+                TArray<FString> Problems;auto Compiled=VTCommand(Nested,Problems);
+                if(Problems.IsEmpty()&&Compiled->HasField(TEXT("op")))
+                {
+                    Out->SetStringField(TEXT("op"),TEXT("login_queue"));Out->SetStringField(TEXT("edit"),TEXT("add"));
+                    Out->SetStringField(TEXT("line"),Nested.Mid(9));return Out;
+                }
+            }
+        }
+        Issues.Add(TEXT("Login queue expects clear or add followed by a supported VT/UCM command"));return Out;
+    }
+    if(Lower==TEXT("/ubs script start voidrarestrainskills")||Lower==TEXT("/ubs script stop voidrarestrainskills"))
+    {
+        Out->SetStringField(TEXT("op"),TEXT("void_rares_trainer"));
+        Out->SetBoolField(TEXT("enabled"),Lower.StartsWith(TEXT("/ubs script start ")));return Out;
+    }
+    if(Lower==TEXT("/ubs script start questtracker")||Lower==TEXT("/ubs script stop questtracker"))
+    {
+        Out->SetStringField(TEXT("op"),TEXT("retail_quest_tracker"));
+        Out->SetBoolField(TEXT("enabled"),Lower.StartsWith(TEXT("/ubs script start ")));return Out;
+    }
+    if(Lower==TEXT("/mt quit")||Lower==TEXT("/mt exit"))
+    {Out->SetStringField(TEXT("op"),TEXT("client_quit"));return Out;}
     if(Command.IsEmpty()){Out->SetStringField(TEXT("op"),TEXT("noop"));return Out;}
-    if(Lower.StartsWith(TEXT("/plugin "))&&Words.Num()>=2&&Command.Len()<=520&&!Command.Contains(TEXT("\n"))&&!Command.Contains(TEXT("\r")))
-    {Out->SetStringField(TEXT("op"),TEXT("plugin"));Out->SetStringField(TEXT("text"),Command.Mid(8));return Out;}
+    if(Words.Num() >= 2 && Words[0].Equals(TEXT("/plugin"), ESearchCase::IgnoreCase))
+    {
+        const FString Arguments = Command.Mid(Words[0].Len()).TrimStart();
+        const FString Payload = Arguments.Mid(Words[1].Len()).TrimStart();
+        if(Payload.Len() > 512 || Command.Contains(TEXT("\n")) || Command.Contains(TEXT("\r")))
+        {
+            Issues.Add(TEXT("Companion command must fit on one line of at most 512 characters after the plugin ID"));
+            return Out;
+        }
+        Out->SetStringField(TEXT("op"), TEXT("plugin"));
+        Out->SetStringField(TEXT("text"), Arguments);
+        return Out;
+    }
+    if(Lower==TEXT("/mt send msg w"))
+    {
+        Out->SetStringField(TEXT("op"),TEXT("tap_w"));
+        return Out;
+    }
     if(Lower==TEXT("/ucm tapjump")){Out->SetStringField(TEXT("op"),TEXT("jump"));Out->SetNumberField(TEXT("charge"),.1);return Out;}
     if(Lower==TEXT("/ucm reverseroute")||Lower==TEXT("/ucm reverseroutequery"))
     {Out->SetStringField(TEXT("op"),Lower.EndsWith(TEXT("query"))?TEXT("reverse_query"):TEXT("reverse_route"));return Out;}
     if(Lower.StartsWith(TEXT("/ucm setattackbar "))&&Words.Num()==3)
     {double Power=0;if(LexTryParseString(Power,*Words[2])&&FMath::IsFinite(Power)&&Power>=0&&Power<=1){Out->SetStringField(TEXT("op"),TEXT("attack_bar"));Out->SetNumberField(TEXT("power"),Power);return Out;}}
     if(Lower==TEXT("/ucm start")||Lower==TEXT("/ucm stop")){Out->SetStringField(TEXT("op"),Lower.EndsWith(TEXT("stop"))?TEXT("stop"):TEXT("start"));return Out;}
-    auto Expression=[&](const FString& Text){VTExpression Parser{Text};auto E=Parser.Expr(1,0);Parser.Space();if(!Parser.Error.IsEmpty()||Parser.At!=Text.Len())Issues.Add(TEXT("Invalid command expression: ")+Parser.Error);Out->SetStringField(TEXT("op"),TEXT("expression"));Out->SetObjectField(TEXT("expression"),E);return Out;};
+    auto Expression=[&](const FString& Text){VTExpression Parser{Text};auto E=Parser.Program();Parser.Space();if(!Parser.Error.IsEmpty()||Parser.At!=Text.Len())Issues.Add(TEXT("Invalid command expression: ")+Parser.Error);Out->SetStringField(TEXT("op"),TEXT("expression"));Out->SetObjectField(TEXT("expression"),E);return Out;};
     if(Words.Num()==3&&Words[0].Equals(TEXT("/ucm"),ESearchCase::IgnoreCase)&&TArray<FString>{TEXT("enablecombat"),TEXT("enablebuffing"),TEXT("enablenav"),TEXT("enablelooting")}.Contains(Words[1].ToLower()))return VTCommand(TEXT("/ucm opt set ")+Words[1]+TEXT(" ")+Words[2],Issues);
     const TMap<FString,FString> Recalls={{TEXT("/mp"),TEXT("marketplace")},{TEXT("/ls"),TEXT("lifestone")},{TEXT("/ah"),TEXT("allegiance")},{TEXT("/hr"),TEXT("house")},{TEXT("/hom"),TEXT("mansion")}};
     if(const FString* Recall=Recalls.Find(Lower)){Out->SetStringField(TEXT("op"),TEXT("recall"));Out->SetStringField(TEXT("destination"),*Recall);return Out;}
+    if(!Words.IsEmpty() && TArray<FString>{TEXT("/t"),TEXT("/tell"),TEXT("/send"),TEXT("/whisper"),TEXT("/w")}.Contains(Words[0].ToLower()))
+    {
+        FString Recipient,Body;
+        const bool HasComma=Command.Mid(Words[0].Len()).Split(TEXT(","),&Recipient,&Body);
+        Recipient.TrimStartAndEndInline();Recipient.TrimQuotesInline();Body.TrimStartAndEndInline();
+        if(!HasComma || Recipient.IsEmpty() || Recipient.Len()>128 || Body.IsEmpty() || Body.Len()>500
+            || Command.Contains(TEXT("\n")) || Command.Contains(TEXT("\r")))
+        {
+            Issues.Add(TEXT("Expected /tell name, message on one line"));
+            return Out;
+        }
+        Out->SetStringField(TEXT("op"),TEXT("say"));
+        Out->SetStringField(TEXT("recipient"),Recipient);
+        Out->SetStringField(TEXT("text"),Body);
+        return Out;
+    }
+    if(!Words.IsEmpty() && TArray<FString>{TEXT("/r"),TEXT("/rp"),TEXT("/reply")}.Contains(Words[0].ToLower()))
+    {
+        const FString Body=Command.Mid(Words[0].Len()).TrimStartAndEnd();
+        if(Body.IsEmpty()||Body.Len()>500||Command.Contains(TEXT("\r"))||Command.Contains(TEXT("\n")))
+        {Issues.Add(TEXT("Reply requires a message on one line of at most 500 characters"));return Out;}
+        Out->SetStringField(TEXT("op"),TEXT("say"));Out->SetBoolField(TEXT("reply"),true);
+        Out->SetStringField(TEXT("text"),Body);return Out;
+    }
+    if(Lower==TEXT("/myquests"))
+    {
+        Out->SetStringField(TEXT("op"),TEXT("say"));
+        Out->SetStringField(TEXT("text"),TEXT("/myquests"));
+        return Out;
+    }
+    if(!Words.IsEmpty() && TArray<FString>{TEXT("/a"),TEXT("/ca"),TEXT("/guild"),TEXT("/gu")}.Contains(Words[0].ToLower()))
+    {
+        const FString Body=Command.Mid(Words[0].Len()).TrimStartAndEnd();
+        if(Body.IsEmpty() || Body.Len()>500 || Body.Contains(TEXT("\r")) || Body.Contains(TEXT("\n")))
+        {
+            Issues.Add(TEXT("Allegiance chat requires a message on one line of at most 500 characters"));
+            return Out;
+        }
+        Out->SetStringField(TEXT("op"),TEXT("allegiance_chat"));
+        Out->SetStringField(TEXT("text"),Body);
+        return Out;
+    }
     if(Lower.StartsWith(TEXT("/f "))){Out->SetStringField(TEXT("op"),TEXT("say"));Out->SetStringField(TEXT("text"),Command.Mid(3));Out->SetNumberField(TEXT("channel"),2048);return Out;}
     if(Lower.StartsWith(TEXT("/ucm mexec ")))return Expression(Command.Mid(11));
+    if(Lower.StartsWith(TEXT("/ucm face "))&&Words.Num()==3)
+    {
+        double Heading=0;
+        if(LexTryParseString(Heading,*Words[2])&&FMath::IsFinite(Heading)&&Heading>=0)
+        {
+            Out->SetStringField(TEXT("op"),TEXT("face"));
+            Out->SetNumberField(TEXT("heading"),FMath::Fmod(Heading,360.));
+            return Out;
+        }
+    }
     if(Lower.StartsWith(TEXT("/mt face "))&&Words.Num()==3)
     {double Angle=0;if(LexTryParseString(Angle,*Words[2])&&FMath::IsFinite(Angle)&&Angle>=0&&Angle<=360){Out->SetStringField(TEXT("op"),TEXT("face"));Out->SetNumberField(TEXT("heading"),FMath::Fmod(Angle+90,360));return Out;}}
-    if(Lower.StartsWith(TEXT("/ucm jump "))&&(Words.Num()==5||Words.Num()==6))
+    if(Lower.StartsWith(TEXT("/ucm jump "))&&Words.Num()>=5&&Words.Num()<=7)
     {
-        double Heading=0,Millis=0;const FString Shift=Words[3].ToLower(),Direction=Words.Num()==6?Words[5].ToLower():TEXT("forward");
+        double Heading=0,Millis=0;const FString Shift=Words[3].ToLower(),Direction=Words.Num()>=6?Words[5].ToLower():TEXT("forward");
+        const FString Lateral=Words.Num()==7?Words[6].ToLower():Direction;
+        if(Words.Num()==7 && (!(Direction==TEXT("forward")||Direction==TEXT("backward")) || !(Lateral==TEXT("strafeleft")||Lateral==TEXT("straferight"))))
+        { Issues.Add(TEXT("A diagonal jump requires forward or backward followed by strafeleft or straferight."));return Out; }
         if(LexTryParseString(Heading,*Words[2])&&FMath::IsFinite(Heading)&&Heading>=0&&Heading<=700&&LexTryParseString(Millis,*Words[4])&&FMath::IsFinite(Millis)&&Millis>=0&&Millis<=10000
-            &&(Shift==TEXT("true")||Shift==TEXT("false"))&&TArray<FString>{TEXT("forward"),TEXT("strafeleft"),TEXT("straferight")}.Contains(Direction))
+            &&(Shift==TEXT("true")||Shift==TEXT("false"))&&TArray<FString>{TEXT("forward"),TEXT("backward"),TEXT("standing"),TEXT("strafeleft"),TEXT("straferight")}.Contains(Direction))
         {
             Out->SetStringField(TEXT("op"),TEXT("jump"));Out->SetNumberField(TEXT("heading"),FMath::Fmod(Heading+90,360));Out->SetBoolField(TEXT("current_heading"),Heading>360);
             Out->SetBoolField(TEXT("walk_jump"),Shift==TEXT("true"));Out->SetNumberField(TEXT("charge"),FMath::Clamp(Millis/1000,0.,1.));
-            Out->SetNumberField(TEXT("forward"),Direction==TEXT("forward")?1:0);Out->SetNumberField(TEXT("strafe"),Direction==TEXT("strafeleft")?-1:Direction==TEXT("straferight")?1:0);return Out;
+            Out->SetNumberField(TEXT("forward"),Direction==TEXT("forward")?1:Direction==TEXT("backward")?-1:0);Out->SetNumberField(TEXT("strafe"),Lateral==TEXT("strafeleft")?-1:Lateral==TEXT("straferight")?1:0);return Out;
         }
     }
     if(Words.Num()>=2&&Words[0]==TEXT("/mt")&&TArray<FString>{TEXT("jump"),TEXT("jumpw"),TEXT("jumpz"),TEXT("jumpx"),TEXT("jumpc"),TEXT("sjump"),TEXT("sjumpw"),TEXT("sjumpz"),TEXT("sjumpx"),TEXT("sjumpc")}.Contains(Words[1].ToLower()))
@@ -59,6 +162,15 @@ J VTCommand(const FString& Source,TArray<FString>& Issues)
         const FString Operation=Words[2].ToLower(),Name=Words.Num()>3?Command.Mid(Command.Find(Words[3])):FString();
         if((Words.Num()==3&&TArray<FString>{TEXT("open"),TEXT("close"),TEXT("quit"),TEXT("disband")}.Contains(Operation))||(!Name.IsEmpty()&&(Operation==TEXT("create")||Operation==TEXT("recruit"))))
         {Out->SetStringField(TEXT("op"),TEXT("fellowship"));Out->SetStringField(TEXT("operation"),Operation);Out->SetStringField(TEXT("name"),Name);return Out;}
+    }
+    if(Lower==TEXT("/ucm settings loadchar")||Lower.StartsWith(TEXT("/ucm settings loadchar ")))
+    {
+        FString Name=Command.Mid(22).TrimStartAndEnd();Name.TrimQuotesInline();
+        if(!Name.IsEmpty()&&!Name.EndsWith(TEXT(".usd"),ESearchCase::IgnoreCase))Name+=TEXT(".usd");
+        if(CharacterSettingsFilename(TEXT("character"),TEXT("server"),Name).IsEmpty())
+        {Issues.Add(TEXT("Character settings reference must be a filename"));return Out;}
+        Out->SetStringField(TEXT("op"),TEXT("load"));Out->SetStringField(TEXT("kind"),TEXT("character_usd"));
+        Out->SetStringField(TEXT("profile"),Name.ToLower());return Out;
     }
     for(const auto& Prefix:TArray<FString>{TEXT("/ucm meta load "),TEXT("/ucm loot load "),TEXT("/ucm looting load "),TEXT("/ucm settings load "),TEXT("/ucm nav load ")})if(Lower.StartsWith(Prefix))
     {
@@ -86,6 +198,72 @@ J VTCommand(const FString& Source,TArray<FString>& Issues)
     if(Lower==TEXT("/ucm forcebuff")||Lower==TEXT("/ucm cancelforcebuff")){Out->SetStringField(TEXT("op"),TEXT("forcebuff"));Out->SetBoolField(TEXT("value"),Lower==TEXT("/ucm forcebuff"));return Out;}
     if(Lower.StartsWith(TEXT("/ucm echo "))){Out->SetStringField(TEXT("op"),TEXT("echo"));Out->SetStringField(TEXT("text"),Command.Mid(10));return Out;}
     if(Lower==TEXT("/mt send space")){Out->SetStringField(TEXT("op"),TEXT("jump"));Out->SetNumberField(TEXT("charge"),0);return Out;}
+    if(Lower.StartsWith(TEXT("/mh vt addgemfooditem "))||Lower.StartsWith(TEXT("/mh vt addconsumable ")))
+    {
+        const bool Assist=Lower.StartsWith(TEXT("/mh vt addconsumable "));
+        const FString Args=Command.Mid(Assist?21:22).TrimStartAndEnd();
+        FString Name,Value;
+        int32 Code=0;
+        if(Args.Split(TEXT(" "),&Name,&Value,ESearchCase::CaseSensitive,ESearchDir::FromEnd)
+            && !Name.TrimEnd().IsEmpty() && Name.Len()<=256 && Value.IsNumeric()
+            && LexTryParseString(Code,*Value) && (Assist ? Code>=0&&Code<=11 : Code>0) && FString::FromInt(Code)==Value)
+        {
+            Out->SetStringField(TEXT("op"),Assist?TEXT("add_assist_item"):TEXT("add_buff_item"));
+            Out->SetStringField(TEXT("name"),Name.TrimEnd());Out->SetNumberField(Assist?TEXT("type"):TEXT("spell"),Code);return Out;
+        }
+    }
+    if(Command.StartsWith(TEXT("/mh vt addequippable "),ESearchCase::CaseSensitive))
+    {
+        const FString Selector=Command.RightChop(21);
+        if(!Selector.IsEmpty() && Selector.Len()<=256)
+        {
+            Out->SetStringField(TEXT("op"),TEXT("add_equippable"));
+            Out->SetStringField(TEXT("selector"),Selector);return Out;
+        }
+    }
+    if(Lower.StartsWith(TEXT("/mt cast "))||Lower.StartsWith(TEXT("/mt castp ")))
+    {
+        const bool Partial=Lower.StartsWith(TEXT("/mt castp "));
+        FString Name=Command.Mid(Partial?10:9).TrimStartAndEnd(),Target;
+        const int32 On=Name.Find(TEXT(" on "),ESearchCase::IgnoreCase);
+        if(On!=INDEX_NONE){Target=Name.Mid(On+4).TrimStartAndEnd();Name=Name.Left(On).TrimStartAndEnd();}
+        if(!Name.IsEmpty()&&Name.Len()<=256&&Target.Len()<=256&&(On==INDEX_NONE||!Target.IsEmpty()))
+        {
+            Out->SetStringField(TEXT("op"),TEXT("cast_named"));Out->SetStringField(TEXT("name"),Name);
+            if(On!=INDEX_NONE)Out->SetStringField(TEXT("target"),Target);
+            Out->SetBoolField(TEXT("partial"),Partial);return Out;
+        }
+    }
+    if(Lower.StartsWith(TEXT("/mt vendor addsell "))||Lower.StartsWith(TEXT("/mt vendor addsellp ")))
+    {
+        const bool Partial=Lower.StartsWith(TEXT("/mt vendor addsellp "));
+        const FString Name=Command.Mid(Partial?20:19).TrimStartAndEnd();
+        if(!Name.IsEmpty()&&Name.Len()<=256)
+        {
+            Out->SetStringField(TEXT("op"),TEXT("vendor_offer_named"));Out->SetStringField(TEXT("name"),Name);Out->SetBoolField(TEXT("partial"),Partial);return Out;
+        }
+    }
+    if(Lower==TEXT("/mt vendor sell")){Out->SetStringField(TEXT("op"),TEXT("vendor_checkout"));return Out;}
+    if(Lower.StartsWith(TEXT("/mt loot "))||Lower.StartsWith(TEXT("/mt lootp ")))
+    {
+        const bool Partial=Lower.StartsWith(TEXT("/mt lootp "));
+        const FString Name=Command.Mid(Partial?10:9).TrimStartAndEnd();
+        if(!Name.IsEmpty() && Name.Len()<=256)
+        {
+            Out->SetStringField(TEXT("op"),TEXT("loot_named"));Out->SetStringField(TEXT("item"),Name);
+            Out->SetBoolField(TEXT("prefix"),Partial);return Out;
+        }
+    }
+    if(Lower.StartsWith(TEXT("/mt drop "))||Lower.StartsWith(TEXT("/mt dropp ")))
+    {
+        const bool Partial=Lower.StartsWith(TEXT("/mt dropp "));
+        const FString Name=Command.Mid(Partial?10:9).TrimStartAndEnd();
+        if(!Name.IsEmpty()&&Name.Len()<=256)
+        {
+            Out->SetStringField(TEXT("op"),TEXT("drop_named"));Out->SetStringField(TEXT("item"),Name);
+            Out->SetBoolField(TEXT("prefix"),Partial);return Out;
+        }
+    }
     for(const auto& PrefixText:TArray<FString>{TEXT("/mt use "),TEXT("/mt usep "),TEXT("/mt usei "),TEXT("/mt useip "),TEXT("/mt usel "),TEXT("/mt uselp ")})if(Lower.StartsWith(PrefixText))
     {
         const bool Prefix=PrefixText.EndsWith(TEXT("p "));const FString Name=Command.Mid(PrefixText.Len());const int On=Name.Find(TEXT(" on "),ESearchCase::IgnoreCase);
@@ -101,6 +279,17 @@ J VTCommand(const FString& Source,TArray<FString>& Issues)
     if(Words.Num()==5&&Lower.StartsWith(TEXT("/ucm opt set ")))
     {
         const FString Key=Words[3].ToLower(),Value=Words[4].ToLower();
+        if(Key==TEXT("corpselootitemmaxattempts"))
+        {
+            double Number=0;
+            if(LexTryParseString(Number,*Value) && FMath::IsFinite(Number) && Number>=MIN_int32 && Number<=MAX_int32 && FMath::FloorToDouble(Number)==Number)
+            {
+                Out->SetStringField(TEXT("op"),TEXT("option"));
+                Out->SetStringField(TEXT("key"),TEXT("corpse_loot_item_max_attempts"));
+                Out->SetNumberField(TEXT("value"),Number);
+                return Out;
+            }
+        }
         const TMap<FString,FString> SupplyNumbers={{TEXT("manastonelootcount"),TEXT("mana_stone_loot_count")},{TEXT("manatankminimummana"),TEXT("mana_tank_minimum")},{TEXT("staminatohealthmultiplier"),TEXT("stamina_health_multiplier")},{TEXT("manatohealthmultiplier"),TEXT("mana_health_multiplier")},{TEXT("ghostmonsterspellattemptcount"),TEXT("ghost_spell_attempts")},{TEXT("ghostdeletehptrackerseconds"),TEXT("ghost_hp_seconds")}};
         if(SupplyNumbers.Contains(Key))
         {
@@ -206,10 +395,10 @@ J VTCommand(const FString& Source,TArray<FString>& Issues)
         if(ExtraNumbers.Contains(Key))
         {
             double Number=0;const bool Distance=Key==TEXT("corpseapproachrange-max")||Key.StartsWith(TEXT("helperdistance"));
-            if(LexTryParseString(Number,*Value)&&FMath::IsFinite(Number)&&Number>=0&&Number<=(Distance?200./240.:Key==TEXT("idlebufftopofftimeseconds")?86400.:Key.StartsWith(TEXT("spelldiff"))?10000.:100.))
+            if(LexTryParseString(Number,*Value)&&FMath::IsFinite(Number)&&Number>=(Key.StartsWith(TEXT("spelldiff"))?-10000.:0.)&&Number<=(Distance?200./240.:Key==TEXT("idlebufftopofftimeseconds")?86400.:Key.StartsWith(TEXT("spelldiff"))?10000.:100.))
             {Out->SetStringField(TEXT("op"),TEXT("option"));Out->SetStringField(TEXT("key"),ExtraNumbers[Key]);Out->SetNumberField(TEXT("value"),Distance?Number*240:Number);return Out;}
         }
-        const TMap<FString,FString> Bools={{TEXT("autocraftitems"),TEXT("auto_craft")},{TEXT("autofellowmanagement"),TEXT("auto_fellowship")},{TEXT("manachargeswhenoff"),TEXT("mana_charges_when_off")},{TEXT("deleteghostmonsters"),TEXT("delete_ghost_monsters")},{TEXT("deleteghostmonstersbyhptracker"),TEXT("delete_ghost_hp")},{TEXT("usekitsinmagicmode"),TEXT("kits_in_magic")},{TEXT("gotopeacemodetousekits"),TEXT("kit_peace")},{TEXT("idlebufftopoff"),TEXT("idle_buff_topoff")},{TEXT("autoattackpower"),TEXT("auto_attack_power")},{TEXT("userecklessness"),TEXT("use_recklessness")},{TEXT("lootfellowcorpses"),TEXT("loot_fellow_corpses")},{TEXT("lootallcorpses"),TEXT("loot_all_corpses")},{TEXT("refillwornmana"),TEXT("item_mana")},{TEXT("readunknownscrolls"),TEXT("read_unknown_scrolls")},{TEXT("enablebuffing"),TEXT("buffing")},{TEXT("enablenav"),TEXT("navigation")},{TEXT("enablelooting"),TEXT("looting")},{TEXT("autostack"),TEXT("autostack")},{TEXT("enablemeta"),TEXT("meta_enabled")},{TEXT("idlepeacemode"),TEXT("idle_peace")},{TEXT("opendoors"),TEXT("open_doors")},{TEXT("stopmacrondeath"),TEXT("stop_on_death")},{TEXT("stopmacroondeath"),TEXT("stop_on_death")},{TEXT("autocram"),TEXT("autocram")},{TEXT("navpriorityboost"),TEXT("nav_priority")},{TEXT("lootpriorityboost"),TEXT("loot_priority")},{TEXT("lootonlyrarecorpses"),TEXT("loot_only_rare")},{TEXT("autosalvage"),TEXT("salvage_combine")},{TEXT("combinesalvage"),TEXT("salvage_combine")},{TEXT("followaroundcorners"),TEXT("follow_corners")}};
+        const TMap<FString,FString> Bools={{TEXT("autocraftitems"),TEXT("auto_craft")},{TEXT("autofellowmanagement"),TEXT("auto_fellowship")},{TEXT("manachargeswhenoff"),TEXT("mana_charges_when_off")},{TEXT("deleteghostmonsters"),TEXT("delete_ghost_monsters")},{TEXT("deleteghostmonstersbyhptracker"),TEXT("delete_ghost_hp")},{TEXT("usekitsinmagicmode"),TEXT("kits_in_magic")},{TEXT("gotopeacemodetousekits"),TEXT("kit_peace")},{TEXT("idlebufftopoff"),TEXT("idle_buff_topoff")},{TEXT("autoattackpower"),TEXT("auto_attack_power")},{TEXT("userecklessness"),TEXT("use_recklessness")},{TEXT("lootfellowcorpses"),TEXT("loot_fellow_corpses")},{TEXT("lootallcorpses"),TEXT("loot_all_corpses")},{TEXT("refillwornmana"),TEXT("item_mana")},{TEXT("readunknownscrolls"),TEXT("read_unknown_scrolls")},{TEXT("enablebuffing"),TEXT("buffing")},{TEXT("enablenav"),TEXT("navigation")},{TEXT("enablelooting"),TEXT("looting")},{TEXT("autostack"),TEXT("autostack")},{TEXT("enablemeta"),TEXT("meta_enabled")},{TEXT("idlepeacemode"),TEXT("idle_peace")},{TEXT("peacemodewhenidle"),TEXT("idle_peace")},{TEXT("opendoors"),TEXT("open_doors")},{TEXT("useprojectileawareness"),TEXT("projectile_awareness")},{TEXT("stopmacrondeath"),TEXT("stop_on_death")},{TEXT("stopmacroondeath"),TEXT("stop_on_death")},{TEXT("autocram"),TEXT("autocram")},{TEXT("navpriorityboost"),TEXT("nav_priority")},{TEXT("lootpriorityboost"),TEXT("loot_priority")},{TEXT("boostlootpriority"),TEXT("loot_priority")},{TEXT("lootonlyrarecorpses"),TEXT("loot_only_rare")},{TEXT("autosalvage"),TEXT("salvage_combine")},{TEXT("combinesalvage"),TEXT("salvage_combine")},{TEXT("followaroundcorners"),TEXT("follow_corners")}};
         if((Bools.Contains(Key)||Key==TEXT("enablecombat"))&&(Value==TEXT("true")||Value==TEXT("false")))
         {
             Out->SetStringField(TEXT("op"),TEXT("option"));Out->SetStringField(TEXT("key"),Key==TEXT("enablecombat")?TEXT("combat"):Bools[Key]);
@@ -241,12 +430,12 @@ J VTCommand(const FString& Source,TArray<FString>& Issues)
                 return Out;
             }
         }
-        const TMap<FString,FString> Numbers={{TEXT("attackdistance"),TEXT("radius")},{TEXT("approachdistance"),TEXT("approach_range")},{TEXT("navclosestoprange"),TEXT("waypoint_radius")},{TEXT("rebufftimeremainingseconds"),TEXT("refresh_seconds")},{TEXT("defaultmeleeattackheight"),TEXT("height")},{TEXT("recharge-norm-mana"),TEXT("mana_threshold")},{TEXT("recharge-norm-hitp"),TEXT("health_threshold")},{TEXT("recharge-norm-stam"),TEXT("stamina_threshold")},{TEXT("dooropenrange"),TEXT("door_range")}};
+        const TMap<FString,FString> Numbers={{TEXT("attackdistance"),TEXT("radius")},{TEXT("approachdistance"),TEXT("approach_range")},{TEXT("navclosestoprange"),TEXT("waypoint_radius")},{TEXT("navfarstoprange"),TEXT("waypoint_far_radius")},{TEXT("rebufftimeremainingseconds"),TEXT("refresh_seconds")},{TEXT("defaultmeleeattackheight"),TEXT("height")},{TEXT("collisionprojectileradius"),TEXT("projectile_radius")},{TEXT("collisionstepdistance"),TEXT("projectile_step")},{TEXT("maximumcollisioncheckspertick"),TEXT("projectile_checks")},{TEXT("recharge-norm-mana"),TEXT("mana_threshold")},{TEXT("recharge-norm-hitp"),TEXT("health_threshold")},{TEXT("recharge-norm-stam"),TEXT("stamina_threshold")},{TEXT("dooropenrange"),TEXT("door_range")},{TEXT("dooridrange"),TEXT("door_id_range")}};
         double Number=0;
         if(Numbers.Contains(Key)&&LexTryParseString(Number,*Value)&&FMath::IsFinite(Number)&&Number>=0)
         {
-            if(Key.EndsWith(TEXT("distance"))||Key==TEXT("navclosestoprange")||Key==TEXT("dooropenrange"))Number*=240;
-            if((Key.Contains(TEXT("recharge"))&&Number>100)||(Key==TEXT("defaultmeleeattackheight")&&(Number<1||Number>3))||(Key.EndsWith(TEXT("distance"))&&Number>200))
+            if((Key.EndsWith(TEXT("distance"))&&Key!=TEXT("collisionstepdistance"))||Key==TEXT("navclosestoprange")||Key==TEXT("navfarstoprange")||Key==TEXT("dooropenrange")||Key==TEXT("dooridrange"))Number*=240;
+            if((Key.Contains(TEXT("recharge"))&&Number>100)||(Key==TEXT("defaultmeleeattackheight")&&(Number<1||Number>3))||(Key.EndsWith(TEXT("distance"))&&Key!=TEXT("collisionstepdistance")&&Number>200))
             {Issues.Add(TEXT("Option value is outside the supported range: ")+Command);return Out;}
             Out->SetStringField(TEXT("op"),TEXT("option"));Out->SetStringField(TEXT("key"),Numbers[Key]);Out->SetNumberField(TEXT("value"),Number);return Out;
         }
@@ -257,7 +446,75 @@ J VTCommand(const FString& Source,TArray<FString>& Issues)
     // Unknown slash commands still need an explicit adapter.
     if(!Command.IsEmpty()&&!Command.StartsWith(TEXT("/"))&&Command.Len()<=500&&!Command.Contains(TEXT("\n"))&&!Command.Contains(TEXT("\r")))
     {Out->SetStringField(TEXT("op"),TEXT("say"));Out->SetStringField(TEXT("text"),Command);return Out;}
+    if(Lower==TEXT("/acm start")||Lower==TEXT("/acm stop"))
+    {
+        Issues.AddUnique(TEXT("ACManager portal/buff bot service is unavailable: ")+Command);
+        Out->SetStringField(TEXT("op"),TEXT("unsupported"));return Out;
+    }
+    if(Lower==TEXT("/hax selected")||Lower==TEXT("/hax alldoors")||Lower==TEXT("/hax allmobs")||Lower.StartsWith(TEXT("/hax byname "))||Lower.StartsWith(TEXT("/hax closestbyname ")))
+    {
+        Issues.AddUnique(TEXT("Retail Hax client-side object removal is unsupported: ")+Command);
+        Out->SetStringField(TEXT("op"),TEXT("unsupported"));return Out;
+    }
     Issues.AddUnique(TEXT("Command needs an adapter: ")+Command);Out->SetStringField(TEXT("op"),TEXT("unsupported"));return Out;
+}
+// Native subset of the retail VVS XML used by CreateView. Unknown controls or
+// behavior-bearing attributes must block import instead of silently changing a meta.
+J VTMetaView(const J& Props,TArray<FString>& Issues)
+{
+    const FString Name=S(Props,TEXT("n"));
+    const TSharedPtr<FJsonObject>* Blob=nullptr;
+    const FString Xml=Props->TryGetObjectField(TEXT("x"),Blob)?S(*Blob,TEXT("blob")):FString();
+    auto Bad=[&](const FString& Why)->J{Issues.AddUnique(TEXT("Unsupported meta view ")+Name+TEXT(": ")+Why);return nullptr;};
+    if(Name.IsEmpty()||Name.Len()>64||Xml.IsEmpty()||Xml.Len()>65536||Xml.Contains(TEXT("<!")))return Bad(TEXT("invalid name or XML"));
+    FXmlFile File(Xml,EConstructMethod::ConstructFromBuffer);
+    const auto* Root=File.GetRootNode();
+    if(!File.IsValid()||!Root||Root->GetTag()!=TEXT("view"))return Bad(TEXT("expected a view element"));
+    auto Geometry=[](const FXmlNode* Node,const TCHAR* Key,int32 Low,int32 High,const J& Dest)
+    {
+        int32 V=0;
+        if(!LexTryParseString(V,*Node->GetAttribute(Key))||V<Low||V>High)return false;
+        Dest->SetNumberField(Key,V);return true;
+    };
+    auto Attributes=[](const FXmlNode* Node,const TSet<FString>& Allowed)
+    {
+        for(const auto& Attr:Node->GetAttributes())if(!Allowed.Contains(Attr.GetTag()))return false;
+        return true;
+    };
+    auto View=MakeShared<FJsonObject>();
+    const FString Title=Root->GetAttribute(TEXT("title"));
+    if(Title.Len()>256||!Attributes(Root,{TEXT("title"),TEXT("width"),TEXT("height")})
+        ||!Geometry(Root,TEXT("width"),1,2048,View)||!Geometry(Root,TEXT("height"),1,2048,View))return Bad(TEXT("unsupported window attributes"));
+    View->SetStringField(TEXT("name"),Name);View->SetStringField(TEXT("title"),Title.IsEmpty()?Name:Title);
+    const auto& Layouts=Root->GetChildrenNodes();
+    if(Layouts.Num()!=1||Layouts[0]->GetTag()!=TEXT("control")||Layouts[0]->GetAttribute(TEXT("type"))!=TEXT("layout")
+        ||!Attributes(Layouts[0],{TEXT("type")}))return Bad(TEXT("expected a single layout"));
+    A Controls;
+    for(const auto* Node:Layouts[0]->GetChildrenNodes())
+    {
+        const FString Kind=Node->GetAttribute(TEXT("type")),Key=Node->GetAttribute(TEXT("name")),Text=Node->GetAttribute(TEXT("text"));
+        if(Node->GetTag()!=TEXT("control")||(Kind!=TEXT("button")&&Kind!=TEXT("label")))return Bad(TEXT("control type ")+Kind);
+        if(Key.IsEmpty()||Key.Len()>64||Controls.Num()>=64||Text.Len()>256||!Node->GetChildrenNodes().IsEmpty())
+            return Bad(TEXT("invalid control ")+Key);
+        if(!Attributes(Node,{TEXT("type"),TEXT("name"),TEXT("text"),TEXT("left"),TEXT("top"),TEXT("width"),TEXT("height"),TEXT("setstate"),TEXT("actionexpr")}))
+            return Bad(TEXT("unsupported attribute on ")+Key);
+        auto C=MakeShared<FJsonObject>();
+        if(!Geometry(Node,TEXT("left"),0,2048,C)||!Geometry(Node,TEXT("top"),0,2048,C)
+            ||!Geometry(Node,TEXT("width"),1,2048,C)||!Geometry(Node,TEXT("height"),1,2048,C))return Bad(TEXT("invalid control geometry"));
+        C->SetStringField(TEXT("name"),Key);C->SetStringField(TEXT("type"),Kind);C->SetStringField(TEXT("text"),Text);
+        const FString Expr=Node->GetAttribute(TEXT("actionexpr")),State=Node->GetAttribute(TEXT("setstate"));
+        if(Kind!=TEXT("button")&&(!Expr.IsEmpty()||!State.IsEmpty()))return Bad(TEXT("actions require a button"));
+        if(!Expr.IsEmpty())
+        {
+            VTExpression Parser{Expr};auto E=Parser.Program();Parser.Space();
+            if(!Parser.Error.IsEmpty()||Parser.At!=Expr.Len())return Bad(TEXT("invalid button expression on ")+Key+TEXT(" ")+Parser.Error);
+            C->SetObjectField(TEXT("expression"),E);
+        }
+        if(!State.IsEmpty())C->SetStringField(TEXT("state"),State);
+        C->SetNumberField(TEXT("control_index"),Controls.Num()+1);
+        Controls.Add(Obj(C));
+    }
+    View->SetArrayField(TEXT("controls"),Controls);return View;
 }
 J VTNode(int32 Type,const V& Data,bool Action,TArray<FString>& Issues,int32 Depth=0)
 {
@@ -276,7 +533,7 @@ J VTNode(int32 Type,const V& Data,bool Action,TArray<FString>& Issues,int32 Dept
     if(Data->Type==EJson::Object)Out->RemoveField(TEXT("value"));
     if((Action&&(Type==7||Type==8))||(!Action&&Type==26))
     {
-        const FString Text=S(Props,TEXT("e"));VTExpression Parser{Text};auto Expression=Parser.Expr(1,0);Parser.Space();
+        const FString Text=S(Props,TEXT("e"));VTExpression Parser{Text};auto Expression=Parser.Program();Parser.Space();
         if(Parser.Error.IsEmpty()&&Parser.At!=Text.Len())Parser.Error=TEXT("Unexpected expression suffix");
         if(!Parser.Error.IsEmpty())Issues.AddUnique(Parser.Error+TEXT(": ")+Text.Left(200));
         else
@@ -319,10 +576,21 @@ J VTNode(int32 Type,const V& Data,bool Action,TArray<FString>& Issues,int32 Dept
             if(!Problems.IsEmpty()||S(Props,TEXT("v")).IsEmpty()){Issues.Add(TEXT("Unknown VT option or empty variable: ")+Option);return Out;}
             Out->SetStringField(TEXT("key"),S(Mapping,TEXT("key")));Out->SetBoolField(TEXT("boolean"),Boolean);
             Out->SetNumberField(TEXT("scale"),Boolean?1:N(Mapping,TEXT("value"),Probe)/Probe);
-            if(Type==12){const FString Text=S(Props,TEXT("v"));VTExpression Parser{Text};auto E=Parser.Expr(1,0);Parser.Space();if(!Parser.Error.IsEmpty()||Parser.At!=Text.Len())Issues.Add(TEXT("Invalid VT option expression: ")+Text);else Out->SetObjectField(TEXT("expression"),E);}
+            if(Type==12){const FString Text=S(Props,TEXT("v"));VTExpression Parser{Text};auto E=Parser.Program();Parser.Space();if(!Parser.Error.IsEmpty()||Parser.At!=Text.Len())Issues.Add(TEXT("Invalid VT option expression: ")+Text);else Out->SetObjectField(TEXT("expression"),E);}
             return Out;
         }
-        if(Type==0||Type==6||Type==10)return Out;
+        if(Type==13)
+        {
+            if(const J View=VTMetaView(Props,Issues))Out->SetObjectField(TEXT("view"),View);
+            Out->RemoveField(TEXT("properties"));return Out;
+        }
+        if(Type==14)
+        {
+            FString Name=Data->Type==EJson::String?Data->AsString():S(Props,TEXT("n"));
+            if(Name.IsEmpty()||Name.Len()>64)Issues.AddUnique(TEXT("Invalid DestroyView name"));
+            Out->SetStringField(TEXT("view_name"),Name);return Out;
+        }
+        if(Type==0||Type==6||Type==10||Type==15)return Out;
         if(Type==1&&Data->Type==EJson::String)return Out;
         if(Type==2&&Data->Type==EJson::String){Out->SetStringField(TEXT("value"),NativeCommand(Data->AsString()));Out->SetObjectField(TEXT("command"),VTCommand(Data->AsString(),Issues));return Out;}
         if(Type==5&&Props->HasTypedField<EJson::String>(TEXT("st"))&&Props->HasTypedField<EJson::String>(TEXT("ret")))return Out;
@@ -347,7 +615,17 @@ J VTNode(int32 Type,const V& Data,bool Action,TArray<FString>& Issues,int32 Dept
         if(Type==14&&Props->HasTypedField<EJson::Number>(TEXT("p"))&&N(Props,TEXT("c"))>=0&&N(Props,TEXT("r"))<=200)return Out;
         if(Type==28&&IsSupportedPattern(S(Props,TEXT("p"))))return Out;
         if(Type==4&&Data->Type==EJson::String&&IsSupportedPattern(Data->AsString()))return Out;
-        if((Type==11||Type==12||Type==13)&&Props->HasTypedField<EJson::String>(TEXT("n"))&&Props->HasTypedField<EJson::Number>(TEXT("c"))&&(Type!=13||(IsSupportedPattern(S(Props,TEXT("n")))&&N(Props,TEXT("c"))<=128&&N(Props,TEXT("r"))<=200)))return Out;
+        if((Type==11||Type==12||Type==13)&&Props->HasTypedField<EJson::String>(TEXT("n"))&&Props->HasTypedField<EJson::Number>(TEXT("c")))
+        {
+            if(Type!=13)return Out;
+            const FString Pattern=S(Props,TEXT("n"));FString PatternError;
+            if(!ACEVTRegex::Validate(Pattern,PatternError))
+            {
+                Issues.AddUnique(TEXT("Invalid monster-count regex '")+Pattern.Left(160)+TEXT("': ")+PatternError);
+                return Out;
+            }
+            if(N(Props,TEXT("c"))<=128&&N(Props,TEXT("r"))<=200)return Out;
+        }
         if(Type==16&&Props->HasTypedField<EJson::Number>(TEXT("r"))&&N(Props,TEXT("r"))<=200)return Out;
     }
     Issues.AddUnique(FString::Printf(TEXT("Meta %s %d needs an adapter or has invalid data."),Action?TEXT("action"):TEXT("condition"),Type));return Out;

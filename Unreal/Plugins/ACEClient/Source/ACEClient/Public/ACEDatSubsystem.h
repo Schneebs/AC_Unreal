@@ -435,6 +435,12 @@ public:
 
 	/** SpellTable (0x0E00000E) name + icon DID. Lazily parsed once portal.dat is ready. */
 	bool TryGetSpellInfo(uint32 SpellId, FString& OutName, uint32& OutIconDid);
+	uint32 FindMagToolsSpell(const FString& Name,bool Partial);
+	TArray<uint32> GetComparableSpells(uint32 Id);
+	static const TCHAR* SpellSchoolName(uint32 School);
+	bool TryGetSpellEffects(uint32 SpellId, uint32& OutCasterEffect, uint32& OutTargetEffect);
+	bool TryGetSpellCosts(uint32 SpellId, uint32& OutBaseMana, TArray<int32>& OutFormula);
+	bool TryGetDecalSpellMetadata(uint32 SpellId, uint32& Generation, float& Speed, uint32& Type, uint32& TargetMask, double& Duration);
 	bool TryGetPluginSpellInfo(uint32 SpellId, uint32& School, uint32& Power, uint32& Category, uint32& Flags, double& Duration);
 	bool IsPluginSingleTargetOffensiveSpell(uint32 SpellId);
 	bool TryGetPluginSpellScarabs(uint32 SpellId, TMap<FString, int32>& OutRequirements);
@@ -466,6 +472,7 @@ public:
 	 * SetDesiredComponentLevel. Sorted by component type then name, retail list order.
 	 */
 	const TArray<FACESpellComponentInfo>& GetSpellComponents();
+	const FACESpellComponentInfo* FindSpellComponent(uint32 ComponentId);
 
 	/** ContractTable (0x0E00001D) entry for a contract id from the server's tracker table. */
 	const FACEDatContractInfo* GetContractInfo(uint32 ContractId);
@@ -861,6 +868,8 @@ private:
 	TMap<uint32, FACEDatSoundTable> SoundTableCache;
 	struct FSpellInfoCacheEntry
 	{
+		uint32 CasterEffect = 0;
+		uint32 TargetEffect = 0;
 		FString Name;
 		FString Description;
 		uint32 IconDid = 0;
@@ -875,6 +884,10 @@ private:
 		uint32 IconPowerLevel = 0;
 		uint32 BaseMana = 0;
 		uint32 FormulaVersion = 0;
+		TArray<int32> DecalComponentIds;
+		float SpellSpeed = 0.f;
+		uint32 MetaSpellType = 0;
+		double PortalLifetime = 0.0;
 		TArray<uint32> Formula;
 		float BaseRange = 0.f, RangeMod = 0.f;
 		double Duration = 0.0;
@@ -887,12 +900,14 @@ private:
 	bool EnsureSpellTableLoaded();
 	bool EnsureSpellComponentTableLoaded();
 	TArray<FACESpellComponentInfo> SpellComponentCache;
+	TMap<uint32, int32> SpellComponentIndices;
 	bool bSpellComponentTableLoaded = false;
 	bool EnsureContractTableLoaded();
 	TMap<uint32, FACEDatContractInfo> ContractCache;
 	bool bContractTableLoaded = false;
 	bool EnsureChatPoseTableLoaded();
 	TMap<uint32, FSpellInfoCacheEntry> SpellInfoCache;
+	TMap<uint32,TSharedPtr<TArray<uint32>>> ComparableSpellGroups;
 	bool bSpellTableLoaded = false;
 	struct FChatPoseEntry
 	{

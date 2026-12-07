@@ -1,4 +1,5 @@
 #include "ACEVTProfile.h"
+#include "XmlFile.h"
 #include "ACEVTRegex.h"
 #include "ACEUCMLootPresentation.h"
 #include "ACEClientChatCommands.h"
@@ -88,7 +89,14 @@ J Read(const FString& Text,const FString& Extension,FString& Error)
             for(const auto& H:Header){int32 Code=0;if(!LexTryParseString(Code,*H)){R.Error=TEXT("Invalid rule code");break;}Codes.Add(Code);}
             if(!R.Error.IsEmpty())break;
             Rule->SetNumberField(TEXT("priority"),Codes[0]);Rule->SetNumberField(TEXT("action_id"),Codes[1]);
-            if(Codes[1]==10)Rule->SetNumberField(TEXT("amount"),R.Count(MAX_int32));A Requirements;
+            if(Codes[1]==10)
+            {
+                const double Amount=R.Number();
+                if(Amount<MIN_int32||Amount>MAX_int32||FMath::FloorToDouble(Amount)!=Amount)
+                    R.Error=TEXT("Invalid signed Keep count");
+                Rule->SetNumberField(TEXT("amount"),Amount);
+            }
+            A Requirements;
             for(int C=2;C<Codes.Num()&&R.Error.IsEmpty();++C)
             {
                 auto Q=MakeShared<FJsonObject>();Q->SetNumberField(TEXT("type"),Codes[C]);FString Body;
@@ -133,7 +141,20 @@ J Read(const FString& Text,const FString& Extension,FString& Error)
     }
     else R.Error=TEXT("Supported files: .utl, .nav, .met, .usd");
     if(R.Error.IsEmpty()&&!Text.Mid(R.At).TrimStartAndEnd().IsEmpty())R.Error=TEXT("Unexpected trailing data");
-    if(!R.Error.IsEmpty()){Error=FString::Printf(TEXT("%s at character %d"),*R.Error,R.At);return nullptr;}return D;
+    if(!R.Error.IsEmpty())
+    {
+        if(Ext==TEXT("utl") && Text.Contains(TEXT("\n")) && !Text.Contains(TEXT("\r")))
+        {
+            // Some exported UTLs retain the original CRLF character counts after a
+            // text transfer converted every newline to LF. Try that dialect only
+            // when the authored bytes failed; never discard an unparsed suffix.
+            FString RecoveredError;
+            auto Recovered=Read(Text.Replace(TEXT("\n"),TEXT("\r\n")),Extension,RecoveredError);
+            if(Recovered)return Recovered;
+        }
+        Error=FString::Printf(TEXT("%s at character %d"),*R.Error,R.At);return nullptr;
+    }
+    return D;
 }
 
 FString WriteLoot(const J& D,FString& Error)
@@ -183,6 +204,13 @@ bool IsSupportedPattern(const FString& Pattern)
 FString NativeCommand(const FString& Text)
 {
     FString Command=Text.TrimStartAndEnd();
+    if (!Command.IsEmpty() && (Command[0] == '@' || Command[0] == TCHAR(0xFF20)))
+    {
+        int32 End = 1;
+        while (End < Command.Len() && !FChar::IsWhitespace(Command[End])) ++End;
+        const FString Name = ACEClientChatCommands::CanonicalName(Command.Mid(1, End - 1));
+        if (Name == TEXT("acueplugin") || Name == TEXT("acueucm") || !ACEClientChatCommands::AliasedPlugin(Command.Mid(1, End - 1)).IsEmpty()) Command[0] = '/';
+    }
     Command=ACEClientChatCommands::CanonicalLine(Command);
     // Use the established parser spelling while normalizing VT subcommands.
     if(Command.StartsWith(TEXT("/acueucm")) && (Command.Len()==8 || FChar::IsWhitespace(Command[8])))
@@ -192,7 +220,7 @@ FString NativeCommand(const FString& Text)
         &&(Command.Len()==3||FChar::IsWhitespace(Command[3])))Command=TEXT("/ucm")+Command.Mid(3);
     if((Command.Equals(TEXT("/og summon off"),ESearchCase::IgnoreCase)||Command.Equals(TEXT("/og summon false"),ESearchCase::IgnoreCase)))return TEXT("/acueucm opt set SummonPets false");
     if((Command.Equals(TEXT("/og summon on"),ESearchCase::IgnoreCase)||Command.Equals(TEXT("/og summon true"),ESearchCase::IgnoreCase)))return TEXT("/acueucm opt set SummonPets true");
-    for(const auto& Alias:TArray<TPair<FString,FString>>{{TEXT("/ucm settings loadchar "),TEXT("/ucm settings load ")},{TEXT("/ucm lootprofile load "),TEXT("/ucm looting load ")}})
+    for(const auto& Alias:TArray<TPair<FString,FString>>{{TEXT("/ucm lootprofile load "),TEXT("/ucm looting load ")}})
         if(Command.StartsWith(Alias.Key,ESearchCase::IgnoreCase))return ACEClientChatCommands::CanonicalLine(Alias.Value+Command.Mid(Alias.Key.Len()));
     return ACEClientChatCommands::CanonicalLine(Command);
 }
