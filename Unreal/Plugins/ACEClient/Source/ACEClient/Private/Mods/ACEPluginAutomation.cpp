@@ -154,7 +154,9 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::AddObjectProperties(FJsonObject& J,
     {
         for(const auto& Prop:A->IntProperties)Ints->SetNumberField(FString::FromInt(Prop.Key),Prop.Value);
         for(const auto& Prop:A->FloatProperties)Floats->SetNumberField(FString::FromInt(Prop.Key),Prop.Value);
-        for(const auto& Prop:A->StringProperties)Strings->SetStringField(FString::FromInt(Prop.Key),Prop.Value.Left(1024));
+        // 8,192 characters keeps full gear use/description text (plugins compare item modifiers from it) while bounding
+        // the snapshot; essences still get pet_breeding_text when the description passes 1,024.
+        for(const auto& Prop:A->StringProperties)Strings->SetStringField(FString::FromInt(Prop.Key),Prop.Value.Left(8192));
         const FString* Description=A->StringProperties.Find(16);
         if(Description && Description->Len()>1024 && Item.Name.Contains(TEXT("Essence")))
         {

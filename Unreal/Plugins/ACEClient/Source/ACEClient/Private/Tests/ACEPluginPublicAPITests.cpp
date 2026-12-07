@@ -1096,7 +1096,11 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
         FJsonObject Row;
         H->AddObjectProperties(Row,Essence,&Appraisal);
         TestEqual(TEXT("Essence preserves complete trailing breeding lines"),Row.GetStringField(TEXT("pet_breeding_text")),Breeding);
-        TestEqual(TEXT("Generic description still uses its original limit"),Row.GetObjectField(TEXT("string_properties"))->GetStringField(TEXT("16")).Len(),1024);
+        TestEqual(TEXT("Long description arrives complete"),Row.GetObjectField(TEXT("string_properties"))->GetStringField(TEXT("16")),*Appraisal.StringProperties.Find(16));
+        Appraisal.StringProperties.Add(16,FString::ChrN(9000,TEXT('y')));
+        FJsonObject Capped;
+        H->AddObjectProperties(Capped,Essence,&Appraisal);
+        TestEqual(TEXT("Appraisal strings stop at 8,192 characters"),Capped.GetObjectField(TEXT("string_properties"))->GetStringField(TEXT("16")).Len(),8192);
     }
     {
         TGuardValue<decltype(P->Permissions)> RestorePermissions(P->Permissions,P->Permissions);
