@@ -346,7 +346,7 @@ bool FACEVTGlobalExpressionsTest::RunTest(const FString&)
     J Intent;FString Script;FACEPluginVM VM;
     FFileHelper::LoadFileToString(Script,*(IPluginManager::Get().FindPlugin(TEXT("ACEClient"))->GetBaseDir()/TEXT("ClientMods/ucm/main.lua")));
     if(!VM.Load(Script,Error,FString(),FACEPluginVM::CompanionSourceLimit)){AddError(Error);return false;}
-    ACEPluginGlobals::FPolicyContext Context{Root,TEXT("Server A")};
+    ACEPluginGlobals::FPolicyContext Context{Root,TEXT("Server A"),0,TEXT("utilitybelt")};
     TGuardValue<ACEPluginGlobals::FPolicyContext*> Bind(ACEPluginGlobals::PolicyContext,&Context);
     for(int32 I=0;I<10;++I){Context.Calls=0;Snap->SetNumberField(TEXT("time"),100+I);if(!VM.Step(Snap,Profile,Intent,Error)){AddError(Error);return false;}}
     if(!TestTrue(TEXT("UCM reads and updates the shared variables"),Intent&&Intent->GetStringField(TEXT("meta_state"))==TEXT("Done")))return false;

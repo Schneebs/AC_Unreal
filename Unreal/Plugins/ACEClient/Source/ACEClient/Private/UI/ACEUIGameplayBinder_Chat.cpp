@@ -1253,7 +1253,8 @@ bool UACEUIGameplayBinder::TryDispatchChatCommand(const FString& Message, UEdita
         {Host->EditLoginQueue(Args);AppendLocalChatLine(Host->Notice,ACEChatMessageType::System);}
         return true;
     }
-	if (Cmd == TEXT("ub")) Args = Args.IsEmpty() ? FString(TEXT("utilitybelt")) : FString(TEXT("utilitybelt ")) + Args;
+	const FString AliasedPlugin=ACEClientChatCommands::AliasedPlugin(Cmd);
+	if (!AliasedPlugin.IsEmpty()) { Args = Args.IsEmpty() ? AliasedPlugin : AliasedPlugin + TEXT(" ") + Args; Cmd = TEXT("acueplugin"); }
 	Cmd=ACEClientChatCommands::CanonicalName(Cmd);
 	if (Cmd == TEXT("acueplugins") || Cmd == TEXT("acueplugin") || Cmd == TEXT("acueucm") || Cmd == TEXT("acueitems"))
     {
@@ -2126,9 +2127,9 @@ bool UACEUIGameplayBinder::TryDispatchChatCommand(const FString& Message, UEdita
 	if (Cmd == TEXT("help") || Cmd == TEXT("house_help") || Cmd == TEXT("allegiance_help")
 		|| Cmd == TEXT("fellowship_help"))
 	{
-		if (Cmd == TEXT("help") && Args.Equals(TEXT("ub"), ESearchCase::IgnoreCase))
+		if (Cmd == TEXT("help") && !ACEClientChatCommands::AliasedPlugin(Args).IsEmpty())
 		{
-			AppendLocalChatLine(TEXT("/ub opens UtilityBelt. Use /ub help to list its commands or /ub help <command> for usage. Enable UtilityBelt in Plugin Manager first."), ACEChatMessageType::Help);
+			AppendLocalChatLine(FString::Printf(TEXT("/%s sends commands to the %s plugin. Try /%s help."), *Args.ToLower(), *ACEClientChatCommands::AliasedPlugin(Args), *Args.ToLower()), ACEChatMessageType::Help);
 			return true;
 		}
 		const FString Topic = (Cmd == TEXT("help")) ? ACEClientChatCommands::CanonicalName(Args) : Cmd;

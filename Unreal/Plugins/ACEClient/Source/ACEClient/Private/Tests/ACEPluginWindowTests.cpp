@@ -138,7 +138,7 @@ bool FACEPluginWindowTest::RunTest(const FString&)
         TestEqual(TEXT("Nonexistent control index is ignored"),UCM->PluginEvents.Num(),Before+2);
         {
             auto Mini=MakeShared<FACEClientPlugin>();
-            Mini->Id=TEXT("utilitybelt");Mini->Api=2;Mini->Companion=true;Mini->Enabled=true;Mini->Running=true;
+            Mini->Id=TEXT("utilitybelt");Mini->Provides.Add(TEXT("mini_window"));Mini->Api=2;Mini->Companion=true;Mini->Enabled=true;Mini->Running=true;
             Mini->Permissions.Add(TEXT("ui"));Mini->Profile=MakeShared<FJsonObject>();Mini->Manifest=MakeShared<FJsonObject>();
             Host->Plugins.Insert(Mini,0);
             ON_SCOPE_EXIT {Host->Plugins.RemoveSingle(Mini);Dock->SyncMetaViews();};
@@ -153,7 +153,7 @@ bool FACEPluginWindowTest::RunTest(const FString&)
             auto Bad=MakeShared<FJsonObject>();Bad->SetArrayField(TEXT("meta_views"),{MakeShared<FJsonValueObject>(Foreign)});
             TestFalse(TEXT("UtilityBelt may publish only MiniRemote windows"),Host->ApplyPublicOutput(*Mini,Bad,Error));
             Dock->SyncMetaViews();
-            const FString MiniId=TEXT("__ub_view.MiniRemoteV");
+            const FString MiniId=TEXT("__mini_view.MiniRemoteV");
             if(!TestTrue(TEXT("MiniRemote opens beside UCM"),Dock->IsOpen(MiniId)&&Dock->IsOpen(Id)))return false;
             auto MiniButton=StaticCastSharedPtr<SButton>(FindPluginControl(Dock->Windows.FindChecked(MiniId).Widget.ToSharedRef(),TEXT("MetaControl.1")));
             if(!TestTrue(TEXT("MiniRemote button rendered"),MiniButton.IsValid()))return false;

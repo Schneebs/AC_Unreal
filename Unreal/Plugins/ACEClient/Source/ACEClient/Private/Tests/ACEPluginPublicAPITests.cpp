@@ -1041,7 +1041,7 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
     }
     {
         FACEClientPlugin ProfessorPlugin;
-        ProfessorPlugin.Id=TEXT("utilitybelt");ProfessorPlugin.Enabled=true;ProfessorPlugin.Running=true;
+        ProfessorPlugin.Id=TEXT("utilitybelt");ProfessorPlugin.Companion=true;ProfessorPlugin.Enabled=true;ProfessorPlugin.Running=true;
         ProfessorPlugin.Player=Session.PlayerGuid;ProfessorPlugin.VMSession=C->GetSession();
         ProfessorPlugin.Permissions.Add(TEXT("say"));
         FACEWorldObject Tutor=Rat;Tutor.Guid=60770;Tutor.Name=TEXT("Professor of Life Magic");Tutor.ObjectDescriptionFlags=0;

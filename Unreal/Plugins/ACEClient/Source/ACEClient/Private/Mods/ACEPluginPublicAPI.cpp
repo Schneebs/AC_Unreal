@@ -4,7 +4,6 @@
 #include "ACEPluginQuests.h"
 #include "Mods/ACEPluginGlobals.h"
 #include "Mods/ACEPluginSubsystem.h"
-#include "Mods/ACEPluginGearBaseline.h"
 #include "ACEInventoryRules.h"
 #include "ACEVendorPricing.h"
 #include "ACEPluginChatAliases.h"
@@ -403,14 +402,8 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
         auto* Binder=PC ? PC->GetActionDeckBinder() : nullptr;
         if(Binder && Binder->GetChatDraftWindow()!=INDEX_NONE)Capabilities->SetBoolField(TEXT("chatbox_paste"),true);
     }
-    if(P.Companion && P.Id==TEXT("utilitybelt") && P.Permissions.Contains(TEXT("ui")))Capabilities->SetBoolField(TEXT("mini_remote"),true);
+    if(P.Companion && P.Provides.Contains(TEXT("mini_window")) && P.Permissions.Contains(TEXT("ui")))Capabilities->SetBoolField(TEXT("mini_remote"),true);
     if(P.Companion && P.Permissions.Contains(TEXT("markers")))Capabilities->SetBoolField(TEXT("route_style"),true);
-    if(P.Id==TEXT("utilitybelt") && P.Companion && P.Permissions.Contains(TEXT("profiles")) && P.Permissions.Contains(TEXT("inventory")))
-        { Capabilities->SetBoolField(TEXT("gear_baseline"),true);Capabilities->SetBoolField(TEXT("gear_history"),true);
-#if PLATFORM_WINDOWS
-        Capabilities->SetBoolField(TEXT("gear_check"),true);
-#endif
-    }
     if(P.Companion && P.Permissions.Contains(TEXT("inventory")) && P.Permissions.Contains(TEXT("commands")))Capabilities->SetBoolField(TEXT("equipment_profile_load"),true);
     if(ACEPluginChatAliases::Allowed(P))Capabilities->SetBoolField(TEXT("chat_aliases"),true);
     Result->SetObjectField(TEXT("capabilities"),Capabilities);
@@ -451,7 +444,7 @@ bool UACEPluginSubsystem::ApplyPublicOutput(FACEClientPlugin& P,const TSharedPtr
     if(O && O->HasField(TEXT("retail_motion")))
     {
         double Mask=0;
-        if(P.Id!=TEXT("utilitybelt") || !P.Permissions.Contains(TEXT("commands")) ||
+        if(!P.Companion || !P.Permissions.Contains(TEXT("commands")) ||
             !O->TryGetNumberField(TEXT("retail_motion"),Mask) || !RetailMotion.Apply(P.Id,Mask))
         {Error=TEXT("Invalid or unauthorized retail motion");return false;}
     }
@@ -459,7 +452,7 @@ bool UACEPluginSubsystem::ApplyPublicOutput(FACEClientPlugin& P,const TSharedPtr
     const TArray<TSharedPtr<FJsonValue>>* Views=nullptr;
     if(O->HasField(TEXT("meta_views")))
     {
-        const bool Mini=P.Id==TEXT("utilitybelt")&&P.Companion&&P.Permissions.Contains(TEXT("ui"));
+        const bool Mini=P.Companion&&P.Provides.Contains(TEXT("mini_window"))&&P.Permissions.Contains(TEXT("ui"));
         if((!Mini && (P.Id!=TEXT("ucm") || !P.IsPolicy())) || !O->TryGetArrayField(TEXT("meta_views"),Views) || Views->Num()>(Mini?1:8))
         { Error=TEXT("Invalid UCM meta views"); return false; }
         TSet<FString> Names;
@@ -513,7 +506,7 @@ bool UACEPluginSubsystem::ApplyPublicOutput(FACEClientPlugin& P,const TSharedPtr
     if(O->HasField(TEXT("quest_tracker")))
     {
         const TSharedPtr<FJsonObject>* QuestPatch=nullptr;
-        if(!P.Companion || P.Id!=TEXT("utilitybelt") || !P.Permissions.Contains(TEXT("data")) ||
+        if(!P.Companion || FindProvider(TEXT("quest_tracker")).Get()!=&P ||
             !O->TryGetObjectField(TEXT("quest_tracker"),QuestPatch)){Error=TEXT("Invalid quest tracker publisher");return false;}
         if(!ACEPluginQuests::Apply(GetGameInstance(),*QuestPatch,Error))return false;
         bool Complete=false;
@@ -795,7 +788,7 @@ bool UACEPluginSubsystem::ApplyPluginServices(FACEClientPlugin& P,const TSharedP
         {
             auto* Client=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();auto Session=Client->GetSession();
             const double Seconds=N(R,TEXT("seconds"));
-            if(!P.Permissions.Contains(TEXT("confirm"))||!P.Companion||!P.Enabled||!P.Running||P.Id!=TEXT("utilitybelt")
+            if(!P.Permissions.Contains(TEXT("confirm"))||!P.Companion||!P.Enabled||!P.Running
                 ||!Session||Session!=P.VMSession.Pin()||P.Player!=Client->GetPlayerGuid()||Session->GetState()!=EACESessionState::InWorld)
                 Failure=TEXT("PrepClick requires confirmation permission on the active character");
             else if(Op==TEXT("stop")){Session->CancelPreparedConfirmation();Ok=true;Reply->SetStringField(TEXT("message"),TEXT("Stopped watching for confirmations"));}
@@ -804,7 +797,7 @@ bool UACEPluginSubsystem::ApplyPluginServices(FACEClientPlugin& P,const TSharedP
             {Ok=true;Reply->SetStringField(TEXT("message"),FString::Printf(TEXT("Will click %s on the next confirmation within %d seconds"),*Op,int32(Seconds)));}
             else Failure=TEXT("Invalid PrepClick answer or time window");
         }
-        else if(Service==TEXT("landblock_spawns")&&P.Id==TEXT("utilitybelt")&&P.Permissions.Contains(TEXT("profiles"))&&P.Permissions.Contains(TEXT("state")))
+        else if(Service==TEXT("landblock_spawns")&&P.Companion&&P.Permissions.Contains(TEXT("profiles"))&&P.Permissions.Contains(TEXT("state")))
             Ok=ACEPluginLSD::Request(UserDirectory(),R,Reply,Failure);
         else if(Service==TEXT("global_variables") && P.Permissions.Contains(TEXT("state")) && P.Permissions.Contains(TEXT("profiles")))
             Ok=ACEPluginGlobals::Request(UserDirectory(),P.Id,GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->GetServerName(),R,Reply,Failure);
@@ -949,37 +942,7 @@ bool UACEPluginSubsystem::ApplyPluginServices(FACEClientPlugin& P,const TSharedP
         }
         else if(Service==TEXT("import"))
         {
-            if(Op==TEXT("gear_history_read")||Op==TEXT("gear_history_append")||Op==TEXT("gear_check")||Op==TEXT("gear_check_result")||Op==TEXT("gear_show")||Op==TEXT("gear_preview")||Op==TEXT("gear_confirm")||Op==TEXT("gear_cancel"))
-            {
-                auto* Client=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();const auto Session=Client->GetSession();
-                if(P.Id!=TEXT("utilitybelt")||!P.Companion||!P.Permissions.Contains(TEXT("inventory"))||!Session||Session->GetState()!=EACESessionState::InWorld)
-                    Failure=TEXT("Gear baseline requires an active character and inventory access");
-                else
-                {
-                    auto Items=MakeShared<FJsonObject>();TSharedPtr<FJsonObject> Data;
-                    const FString Observation=S(R,TEXT("observation"));
-                    if(Op==TEXT("gear_check") && !Observation.IsEmpty()){
-                        TSharedPtr<FJsonObject> Captured;
-                        if(P.GearObservations.RemoveAndCopyValue(Observation,Captured))
-                            Items->SetArrayField(TEXT("inventory"),{MakeShared<FJsonValueObject>(Captured)});
-                    }else if(Op==TEXT("gear_preview")||Op==TEXT("gear_check"))ExtendItemInventorySnapshot(Items);
-                    Ok=ACEPluginGearBaseline::Run(UserDirectory()/TEXT("Profiles/utilitybelt/GearBaselines"),
-                        Client->GetServerName(),Session->GetPlayerName(),Op,R,Items,P.GearBaselinePreview,Data,Failure,
-                        [&](uint32 Id,FJsonObject& Piece)
-                        {
-                            FACEWorldObject Item;
-                            if(!Client->GetWorldObject(int32(Id),Item))return;
-                            const auto* A=GetEquipmentAppraisal(Item);
-                            if(A && A->bSuccess)
-                            {
-                                Piece.SetStringField(TEXT("use"),A->StringProperties.FindRef(14));
-                                Piece.SetStringField(TEXT("description"),A->StringProperties.FindRef(16));
-                            }
-                        });
-                    if(Ok&&Data)Reply->SetObjectField(TEXT("data"),Data);
-                }
-            }
-            else if(Op==TEXT("active_loot_rules"))
+            if(Op==TEXT("active_loot_rules"))
             {
                 const auto UCM=Find(TEXT("ucm"));
                 if(!UCM || !UCM->Profile.IsValid())Failure=TEXT("UCM loot profile unavailable");
@@ -1018,9 +981,9 @@ bool UACEPluginSubsystem::ApplyPluginServices(FACEClientPlugin& P,const TSharedP
             {
                 const double From=N(R,TEXT("from"),-1),To=N(R,TEXT("to"),-1);
                 bool Force=false;int32 Records=0;
-                if(P.Id!=TEXT("utilitybelt")||!P.Companion||From<0||From>MAX_uint32||From!=FMath::FloorToDouble(From)
+                if(!P.Companion||From<0||From>MAX_uint32||From!=FMath::FloorToDouble(From)
                     ||To<0||To>MAX_uint32||To!=FMath::FloorToDouble(To)||!R->TryGetBoolField(TEXT("force"),Force))
-                    Failure=TEXT("Invalid UtilityBelt route translation");
+                    Failure=TEXT("Invalid route translation");
                 else if(ACETranslateRoute::Save(GetProfileFolder(),Key,S(R,TEXT("output")),uint32(From),uint32(To),Force,Records,Failure))
                 {
                     Reply->SetNumberField(TEXT("records"),Records);
@@ -1377,7 +1340,7 @@ bool UACEPluginSubsystem::ApplyPluginServices(FACEClientPlugin& P,const TSharedP
             const int64 Token=int64(N(R,TEXT("transaction")));
             const int32 Target=int32(uint32(N(R,TEXT("target"))));
             const bool Current=P.ProfessorSession.Pin()==Session && P.ProfessorPlayer==C->GetPlayerGuid() && P.ProfessorToken==Token && P.ProfessorTarget==Target;
-            if(!P.Permissions.Contains(TEXT("commands")) || !P.Enabled || !P.Running || P.Id!=TEXT("utilitybelt") ||
+            if(!P.Permissions.Contains(TEXT("commands")) || !P.Enabled || !P.Running || !P.Companion ||
                 !Session || C->GetSessionState()!=EACESessionState::InWorld || Session!=P.VMSession.Pin() || P.Player!=C->GetPlayerGuid())
                 Failure=TEXT("Professor command requires an active authorized character");
             else if(Op==TEXT("professor_cancel"))

@@ -515,7 +515,7 @@ namespace
         if(Op!=TEXT("isrefreshingquests") && lua_type(L,2)!=LUA_TSTRING)return luaL_error(L,"Expected a quest flag name");
         const FString Key=lua_type(L,2)==LUA_TSTRING ? UTF8_TO_TCHAR(lua_tostring(L,2)) : TEXT("");
         double Result=0;
-        if(!ACEPluginQuests::Query(Op,Key,luaL_checknumber(L,3),Result))return luaL_error(L,"UtilityBelt QuestTracker unavailable");
+        if(!ACEPluginQuests::Query(Op,Key,luaL_checknumber(L,3),Result))return luaL_error(L,"Quest tracker unavailable");
         lua_pushnumber(L,Result);return 1;
     }
     int UCMGlobal(lua_State* L);
@@ -633,7 +633,8 @@ namespace
             int Nodes=0,Bytes=0;auto Value=ReadOutput(L,3,0,Nodes,Bytes,Error,true);
             if(Value)Input->SetField(TEXT("value"),Value);
         }
-        if(Error.IsEmpty()&&ACEPluginGlobals::Request(Context->Directory,TEXT("utilitybelt"),Context->Server,Input,Reply,Error,&Key))
+        if(Context->Provider.IsEmpty())Error=TEXT("No plugin provides global variables");
+        if(Error.IsEmpty()&&ACEPluginGlobals::Request(Context->Directory,Context->Provider,Context->Server,Input,Reply,Error,&Key))
         {
             lua_pushcfunction(L,PushArgument);lua_pushlightuserdata(L,&Reply.Get());
             if(lua_pcall(L,1,1,0)==LUA_OK)return 1;

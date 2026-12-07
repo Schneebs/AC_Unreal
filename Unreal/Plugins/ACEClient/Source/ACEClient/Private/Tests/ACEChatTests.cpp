@@ -439,7 +439,15 @@ bool FACEChatParityTest::RunTest(const FString&)
     TestEqual(TEXT("Only the command token changes"),ACEClientChatCommands::CanonicalLine(TEXT("/UCM\techo /ucm start")),FString(TEXT("/acueucm\techo /ucm start")));
     TestEqual(TEXT("Server command names stay unchanged"),ACEClientChatCommands::CanonicalLine(TEXT("/acehelp")),FString(TEXT("/acehelp")));
     TestEqual(TEXT("Retail FPS command stays unchanged"),ACEClientChatCommands::CanonicalLine(TEXT("/fps")),FString(TEXT("/fps")));
-    TestEqual(TEXT("Retail UtilityBelt expression reaches the companion"),ACEClientChatCommands::CanonicalLine(TEXT("/UB mexec 6*7")),FString(TEXT("/acueplugin utilitybelt mexec 6*7")));
+    {
+        auto& AliasResolver=ACEClientChatCommands::PluginChatAliasResolver();const auto SavedResolver=AliasResolver;
+        AliasResolver=nullptr;
+        TestEqual(TEXT("Without a plugin alias /ub stays a server command"),ACEClientChatCommands::CanonicalLine(TEXT("/UB mexec 6*7")),FString(TEXT("/UB mexec 6*7")));
+        AliasResolver=[](const FString& A){return A.Equals(TEXT("ub"),ESearchCase::IgnoreCase)?FString(TEXT("utilitybelt")):FString();};
+        ON_SCOPE_EXIT{AliasResolver=SavedResolver;};
+        TestEqual(TEXT("Built-in commands win over plugin aliases"),ACEClientChatCommands::CanonicalLine(TEXT("/ucm start")),FString(TEXT("/acueucm start")));
+        TestEqual(TEXT("Retail UtilityBelt expression reaches the companion"),ACEClientChatCommands::CanonicalLine(TEXT("/UB mexec 6*7")),FString(TEXT("/acueplugin utilitybelt mexec 6*7")));
+    }
     TestEqual(TEXT("A similar server command keeps its name"),ACEClientChatCommands::CanonicalLine(TEXT("/ubfoo")),FString(TEXT("/ubfoo")));
     TestEqual(TEXT("Similar names are not aliases"),ACEClientChatCommands::CanonicalLine(TEXT("/ucmfoo stop")),FString(TEXT("/ucmfoo stop")));
     TestEqual(TEXT("Manager command uses client prefix"),ACEClientChatCommands::CanonicalLine(TEXT("/plugins")),FString(TEXT("/acueplugins")));

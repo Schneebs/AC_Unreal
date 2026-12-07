@@ -79,6 +79,10 @@ struct FACEClientPlugin
     bool SelectiveSnapshot = false;
     double UpdateInterval = .5;
     bool WantsSnapshotField(const TCHAR* Field) const { return !SelectiveSnapshot || SnapshotFields.Contains(Field); }
+    // Shared roles a companion offers other plugins ("provides" in plugin.json), and its
+    // optional chat shortcut ("chat_alias": "/<alias> ..." runs "/plugin <id> ...").
+    TArray<FString> Provides;
+    FString ChatAlias;
     TSharedPtr<FJsonObject> Manifest, Profile, Presentation;
     TSharedPtr<class FACEPluginImageCache> Images;
     FString DisplayTitle() const;
@@ -98,8 +102,6 @@ struct FACEClientPlugin
     bool WaitingAttackCancel = false, CombatTransitionRequested = false;
     bool Enabled = false;
     TArray<TSharedPtr<FJsonValue>> MetaViews;
-    TMap<FString,TSharedPtr<FJsonObject>> GearObservations;
-    TSharedPtr<FJsonObject> GearBaselinePreview;
     uint64 MetaViewRevision = 0;
     bool Running = false;
     bool LocalService = false, LocalServiceStopped = false;
@@ -182,6 +184,7 @@ class ACECLIENT_API UACEPluginSubsystem : public UGameInstanceSubsystem
     friend class FACEPluginCompanionTest;
     friend class FACEPluginWorldPlateTest;
     friend class UACEPluginWorldPlateComponent;
+    friend class SACEPluginDesktop;
     friend class FACEThirdEyeTest;
     friend class FACEDerethLensTest;
     friend class FACEPluginPublicAPITest;
@@ -603,6 +606,9 @@ private:
     void CheckPendingSpellTimeout();
     void SaveSettings();
     TSharedPtr<FACEClientPlugin> Find(const FString& Id) const;
+    // First running-capable companion that declares Role in "provides", in plugin order.
+    TSharedPtr<FACEClientPlugin> FindProvider(const TCHAR* Role) const;
+    TSharedPtr<FACEClientPlugin> FindChatAlias(const FString& Alias) const;
     FTSTicker::FDelegateHandle Ticker;
     FTSTicker::FDelegateHandle DecisionWakeTicker;
     double DecisionWakeAt = 0, NextMaintenanceAt = 0;

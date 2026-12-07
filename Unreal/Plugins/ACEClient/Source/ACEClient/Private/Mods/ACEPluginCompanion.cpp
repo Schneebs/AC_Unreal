@@ -118,7 +118,7 @@ bool UACEPluginSubsystem::StartCompanion(FACEClientPlugin& P, bool bReload)
     {Notice=TEXT("Enable this companion and enter the world first.");return false;}
     if (P.Running && !bReload) return true;
     if (bReload && (!P.Running || P.VMSession.Pin() != C->GetSession() || P.Player != C->GetPlayerGuid() || P.Server != C->GetServerName()))
-    { Notice = TEXT("Start UtilityBelt on this character before reloading it."); return false; }
+    { Notice = TEXT("Start the companion on this character before reloading it."); return false; }
     if (P.Api >= 2 && !ValidatePublicProfile(P.Profile))
     {
         Notice = TEXT("Invalid public profile structures");
@@ -140,7 +140,7 @@ bool UACEPluginSubsystem::StartCompanion(FACEClientPlugin& P, bool bReload)
     {
         FlushPluginState(P);
         if (P.StateDirty) { Notice = P.CompanionError; return false; }
-        StopCompanion(P, TEXT("Reloading UtilityBelt"));
+        StopCompanion(P, TEXT("Reloading"));
     }
     P.ProfessorSession.Reset();P.ProfessorUntil=0;
     P.VM=VM;P.VMSession=C->GetSession();P.Player=C->GetPlayerGuid();P.Server=C->GetServerName();
@@ -191,17 +191,16 @@ void UACEPluginSubsystem::FlushPluginState(FACEClientPlugin& P)
 
 void UACEPluginSubsystem::StopCompanion(FACEClientPlugin& P,const FString& Reason)
 {
-    P.GearObservations.Reset();P.GearBaselinePreview.Reset();
     if(!P.MetaViews.IsEmpty()){P.MetaViews.Reset();++P.MetaViewRevision;}
     RetailMotion.Clear(P.Id);
-    if(P.Id==TEXT("utilitybelt"))if(auto Session=P.VMSession.Pin())Session->CancelPreparedConfirmation();
-    if(P.Id==TEXT("utilitybelt"))ACEPluginQuests::Reset(GetGameInstance());
+    if(P.Permissions.Contains(TEXT("confirm")))if(auto Session=P.VMSession.Pin())Session->CancelPreparedConfirmation();
+    if(P.Provides.Contains(TEXT("quest_tracker")))ACEPluginQuests::Reset(GetGameInstance());
     ResetClientMessaging(P);
     if(P.RouteStyle.Active){P.RouteStyle={};RouteRebuiltAt=0;}
     using namespace ACEPluginCompanionPrivate; using ACEPluginCompanionPrivate::S; using ACEPluginCompanionPrivate::N;
     P.PortalNavigationUntil = 0;
     FlushPluginState(P);P.Running=false;P.CompanionStopped=true;P.VM.Reset();
-    if(P.Id==TEXT("utilitybelt")&&SuspendedWorldViewport.IsValid())UpdateWorldRendering();
+    if(SuspendedWorldViewport.IsValid())UpdateWorldRendering();
     P.ChatInbox.Empty();P.ChatInboxBytes=0;P.ChatInboxDropped=0;
     P.HudText.Reset();
     P.Terrain={};P.Markers.Reset();P.WorldPlates.Reset();++P.WorldPlateRevision;P.PanelRows.Reset();P.PluginEvents.Reset();P.ChatAliases.Reset();P.ChatFilters.Reset();++P.PanelRevision;P.Status=Reason+(P.StateDirty?TEXT("; ")+P.CompanionError:FString());
@@ -274,7 +273,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::CompanionSnapshot(FACEClientPlugin&
         Meter->SetNumberField(TEXT("lum"), Vitals.LuminanceEarned);
         Out->SetObjectField(TEXT("xp_meter"), Meter);
     }
-    if (P.Id==TEXT("utilitybelt") && P.WantsSnapshotField(TEXT("retail_motion"))) RetailMotion.Snapshot(P.Id,Out);
+    if (P.Companion && P.SelectiveSnapshot && P.WantsSnapshotField(TEXT("retail_motion"))) RetailMotion.Snapshot(P.Id,Out);
     if (P.WantsSnapshotField(TEXT("inventory_busy_state"))) Out->SetNumberField(TEXT("inventory_busy_state"),C->GetSession()?C->GetSession()->GetRetailInventoryBusyState():0);
     if (P.WantsSnapshotField(TEXT("is_casting")))
         Out->SetBoolField(TEXT("is_casting"),C->GetSession() && C->GetSession()->IsPlayerCasting());
@@ -1062,10 +1061,10 @@ bool UACEPluginSubsystem::RunPluginCommand(const FString& Arguments)
     const FString Text = Input.Mid(End).TrimStart();
     auto P=Find(Id);
     if(!P||!P->HasPresentation()){Notice=TEXT("/acueplugin <companion-id> start | stop | <command text>");return false;}
-    if (P->Companion && P->Id == TEXT("utilitybelt") && Text.Equals(TEXT("reload"), ESearchCase::IgnoreCase))
+    if (P->Companion && Text.Equals(TEXT("reload"), ESearchCase::IgnoreCase))
     {
         if (!StartCompanion(*P, true)) return false;
-        Notice = TEXT("Reloaded UtilityBelt");
+        Notice = TEXT("Reloaded ") + P->Name;
         return true;
     }
     if(Text==TEXT("start"))return Start(P->Id);

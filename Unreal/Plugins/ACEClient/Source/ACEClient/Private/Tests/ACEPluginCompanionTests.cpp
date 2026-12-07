@@ -3,6 +3,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
+#include "ACEClientChatCommands.h"
 #include "Interfaces/IPluginManager.h"
 #include "Mods/ACEPluginSubsystem.h"
 #include "Mods/ACEPluginVM.h"
@@ -62,7 +63,8 @@ bool FACEPluginCompanionTest::RunTest(const FString&)
         TEXT(R"({"update_interval":0.1})"),TEXT(R"({"update_interval":61})"),TEXT(R"({"update_interval":"2"})"),
         TEXT(R"({"snapshot_fields":[7]})"),TEXT(R"({"snapshot_fields":"health"})"),
         TEXT(R"({"chat_history":false,"chat_subscriptions":[{"id":"kills","prefix":"You have killed"}]})"),
-        TEXT(R"({"chat_history":"false"})"),TEXT(R"({"chat_subscriptions":[{"id":"bad","pattern":"["}]})")};
+        TEXT(R"({"chat_history":"false"})"),TEXT(R"({"chat_subscriptions":[{"id":"bad","pattern":"["}]})"),
+        TEXT(R"({"provides":["quest_tracker"]})"),TEXT(R"({"provides":["global_variables"]})"),TEXT(R"({"provides":["anything"]})"),TEXT(R"({"chat_alias":"ub"})")};
     for(int32 I=0;I<UE_ARRAY_COUNT(ManifestOptions);++I)
     {
         auto M=J(ManifestOptions[I]);const FString Id=FString::Printf(TEXT("snapshot_fixture_%d"),I);
@@ -76,7 +78,9 @@ bool FACEPluginCompanionTest::RunTest(const FString&)
     }
     H->Discover();auto P=H->Find(TEXT("test_tracker"));if(!TestTrue(TEXT("Companion manifest discovered"),P&&P->Companion))return false;
     for(int32 I=0;I<UE_ARRAY_COUNT(ManifestOptions);++I)
-        TestEqual(FString::Printf(TEXT("Manifest observation fixture %d accepts only valid options"),I),H->Find(FString::Printf(TEXT("snapshot_fixture_%d"),I)).IsValid(),I==0||I==6);
+        TestEqual(FString::Printf(TEXT("Manifest observation fixture %d accepts only valid options"),I),H->Find(FString::Printf(TEXT("snapshot_fixture_%d"),I)).IsValid(),I==0||I==6||I==9);
+    {auto Provider=H->FindProvider(TEXT("quest_tracker"));H->Find(TEXT("snapshot_fixture_9"))->Enabled=true;Provider=H->FindProvider(TEXT("quest_tracker"));
+    TestTrue(TEXT("A plugin declaring a role provides it; roles need their matching permission"),Provider&&Provider->Id==TEXT("snapshot_fixture_9")&&!H->FindProvider(TEXT("global_variables")));}
     if(auto Selected=H->Find(TEXT("snapshot_fixture_6")))
         TestTrue(TEXT("Manifest subscription and fresh-start option are applied"),Selected->SelectiveChat&&!Selected->ChatHistory&&Selected->ChatSubscriptions.Num()==1);
     if(auto Selected=H->Find(TEXT("snapshot_fixture_0")))
@@ -520,6 +524,9 @@ bool FACEPluginCompanionTest::RunTest(const FString&)
     TestTrue(TEXT("Native meta compiler accepts companion command"),Issues.IsEmpty()&&Compiled->GetStringField(TEXT("op"))==TEXT("plugin"));
     auto Legacy=ACEVTProfile::CompileCommand(TEXT("/plugin test_tracker from_meta"),Issues);
     TestTrue(TEXT("Saved companion command uses the same adapter"),Issues.IsEmpty()&&Legacy->GetStringField(TEXT("op"))==TEXT("plugin")&&Legacy->GetStringField(TEXT("source_command"))==Compiled->GetStringField(TEXT("source_command")));
+    auto& AliasResolver=ACEClientChatCommands::PluginChatAliasResolver();const auto SavedResolver=AliasResolver;
+    AliasResolver=[](const FString& A){return A.Equals(TEXT("ub"),ESearchCase::IgnoreCase)?FString(TEXT("utilitybelt")):FString();};
+    ON_SCOPE_EXIT{AliasResolver=SavedResolver;};
     const FString MaxPayload = FString::ChrN(512, TCHAR('x'));
     const auto RetailUB = ACEVTProfile::CompileCommand(TEXT("/UB ") + MaxPayload, Issues);
     TestTrue(TEXT("Imported /ub accepts the full companion payload"), Issues.IsEmpty()

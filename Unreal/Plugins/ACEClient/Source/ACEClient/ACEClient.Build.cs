@@ -38,7 +38,6 @@ public class ACEClient : ModuleRules
 		}
 		if (Target.Platform == UnrealTargetPlatform.Win64)
 		{
-			RuntimeDependencies.Add("$(TargetOutputDir)/UtilityBeltGearCheck.exe", Path.Combine(ModuleDirectory, "ThirdParty", "GearCheck", "UtilityBeltGearCheck.exe"), StagedFileType.NonUFS);
 			PublicSystemLibraries.Add("Crypt32.lib");
 			PublicSystemLibraries.Add("Ole32.lib");
 			PublicSystemLibraries.Add("Shell32.lib");

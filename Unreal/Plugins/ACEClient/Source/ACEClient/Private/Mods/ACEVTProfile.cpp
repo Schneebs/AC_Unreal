@@ -209,7 +209,7 @@ FString NativeCommand(const FString& Text)
         int32 End = 1;
         while (End < Command.Len() && !FChar::IsWhitespace(Command[End])) ++End;
         const FString Name = ACEClientChatCommands::CanonicalName(Command.Mid(1, End - 1));
-        if (Name == TEXT("acueplugin") || Name == TEXT("acueucm")) Command[0] = '/';
+        if (Name == TEXT("acueplugin") || Name == TEXT("acueucm") || !ACEClientChatCommands::AliasedPlugin(Command.Mid(1, End - 1)).IsEmpty()) Command[0] = '/';
     }
     Command=ACEClientChatCommands::CanonicalLine(Command);
     // Use the established parser spelling while normalizing VT subcommands.

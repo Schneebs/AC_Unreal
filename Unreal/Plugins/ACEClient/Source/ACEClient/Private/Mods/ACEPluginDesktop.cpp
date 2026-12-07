@@ -372,13 +372,16 @@ void UACEPluginSubsystem::SendMetaViewEvent(const FString& Type,const FString& V
 void SACEPluginDesktop::SyncMetaViews()
 {
     SyncOwnedViews(TEXT("ucm"),TEXT("__ucm_view."),SeenMetaRevision,MetaOwner);
-    SyncOwnedViews(TEXT("utilitybelt"),TEXT("__ub_view."),SeenMiniRevision,MiniOwner);
+    // The companion that provides "mini_window" owns the small floating views.
+    const auto Mini=Host.IsValid()?Host->FindProvider(TEXT("mini_window")):nullptr;
+    SyncOwnedViews(Mini?Mini->Id:FString(),TEXT("__mini_view."),SeenMiniRevision,MiniOwner);
 }
 void SACEPluginDesktop::SyncOwnedViews(const FString& OwnerId,const FString& Prefix,uint64& SeenRevision,TWeakPtr<FACEClientPlugin>& PreviousOwner)
 {
     if(!Host.IsValid())return;
     TSharedPtr<FACEClientPlugin> Owner;
     for(auto& P:Host->Plugins)if(P->Id==OwnerId&&P->Running){Owner=P;break;}
+    const bool bMini=Prefix==TEXT("__mini_view.");
     const uint64 Revision=Owner?Owner->MetaViewRevision:0;
     if(PreviousOwner.Pin()==Owner && SeenRevision==Revision)return;
     PreviousOwner=Owner;
@@ -399,7 +402,7 @@ void SACEPluginDesktop::SyncOwnedViews(const FString& OwnerId,const FString& Pre
         if(auto* Existing=Windows.Find(Id))
         {
             if(Existing->MetaDefinition && FJsonValue::CompareEqual(*Existing->MetaDefinition,*Entry))continue;
-            if(OwnerId==TEXT("utilitybelt") && Existing->MetaDefinition && !View->HasField(TEXT("reset_position")))
+            if(bMini && Existing->MetaDefinition && !View->HasField(TEXT("reset_position")))
             {
                 const auto Previous=Existing->MetaDefinition->AsObject();
                 const auto& NewControls=View->GetArrayField(TEXT("controls"));
@@ -428,7 +431,7 @@ void SACEPluginDesktop::SyncOwnedViews(const FString& OwnerId,const FString& Pre
             const FString Key=ReadText(Control,TEXT("name"));
             const FText Text=FText::FromString(ReadText(Control,TEXT("text")));
             TSharedPtr<SWidget> Child;
-            if(Kind==TEXT("button") && OwnerId==TEXT("utilitybelt"))
+            if(Kind==TEXT("button") && bMini)
                 Child=SNew(SButton).Tag(FName(*FString::Printf(TEXT("MetaControl.%d"),Index+1)))
                     .ContentPadding(FMargin(0)).HAlign(HAlign_Center).VAlign(VAlign_Center)
                     .OnClicked_Lambda([H=Host,Name,Key,Index,OwnerId]()
@@ -439,9 +442,9 @@ void SACEPluginDesktop::SyncOwnedViews(const FString& OwnerId,const FString& Pre
             else if(Kind==TEXT("label")||Kind==TEXT("statictext"))
             {
                 auto Label=SNew(STextBlock).Text(Text);
-                if(OwnerId==TEXT("utilitybelt"))Label->SetFont(FCoreStyle::GetDefaultFontStyle("Regular",8));
+                if(bMini)Label->SetFont(FCoreStyle::GetDefaultFontStyle("Regular",8));
                 Child=Label;
-                if(OwnerId==TEXT("utilitybelt"))W.MetaLabels.Add(Index,Label);
+                if(bMini)W.MetaLabels.Add(Index,Label);
             }
             else continue;
             Body->AddSlot().Alignment(FVector2D::ZeroVector).Offset(FMargin(Number(Control,TEXT("left"),0),
@@ -449,9 +452,9 @@ void SACEPluginDesktop::SyncOwnedViews(const FString& OwnerId,const FString& Pre
         }
         W.MetaDefinition=Entry;
         W.Id=Id;
-        W.Position=Host->GetPluginWindowPosition(Id,OwnerId==TEXT("utilitybelt")?FVector2D(Number(View,TEXT("left"),100),Number(View,TEXT("top"),100)):FVector2D(100,100));
+        W.Position=Host->GetPluginWindowPosition(Id,bMini?FVector2D(Number(View,TEXT("left"),100),Number(View,TEXT("top"),100)):FVector2D(100,100));
         W.Size=Host->GetPluginWindowPosition(SizeKey(Id),FVector2D(Number(View,TEXT("width"),300)+8,Number(View,TEXT("height"),180)+30));
-        if(OwnerId==TEXT("utilitybelt") && View->HasField(TEXT("reset_position")) && View->GetBoolField(TEXT("reset_position")))
+        if(bMini && View->HasField(TEXT("reset_position")) && View->GetBoolField(TEXT("reset_position")))
         {
             W.Position=FVector2D(100,100);
             W.Size=FVector2D(Number(View,TEXT("width"),300)+8,Number(View,TEXT("height"),180)+30);

@@ -1,4 +1,5 @@
 #include "Mods/ACEPluginSubsystem.h"
+#include "ACEClientChatCommands.h"
 #include "ACEClassicLootSelection.h"
 #include "Misc/SecureHash.h"
 #include "Framework/Application/SlateApplication.h"
@@ -316,6 +317,11 @@ namespace
 void UACEPluginSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
+    ACEClientChatCommands::PluginChatAliasResolver()=[WeakThis=TWeakObjectPtr<UACEPluginSubsystem>(this)](const FString& Alias)
+    {
+        const auto P=WeakThis.IsValid()?WeakThis->FindChatAlias(Alias):nullptr;
+        return P?P->Id:FString();
+    };
     UE_LOG(LogTemp,Display,TEXT("Client plugin capability: ACE.LocalCosmetics/1"));
     Collection.InitializeDependency<UACEClientSubsystem>();
     ACEPluginCharacterEvents::Bind(*this,[this](FACEClientPlugin& P,const TSharedPtr<FJsonObject>& E){QueuePluginEvent(P,E);});
@@ -332,6 +338,7 @@ void UACEPluginSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 }
 void UACEPluginSubsystem::Deinitialize()
 {
+    ACEClientChatCommands::PluginChatAliasResolver()=nullptr;
     LegacyRestore.Reset();
     ACEPluginCharacterEvents::Unbind(*this);
     FTSTicker::GetCoreTicker().RemoveTicker(ClientBusTicker);ClientBus.Reset();
@@ -450,6 +457,10 @@ void UACEPluginSubsystem::ValidateItemBuffTimers()
 }
 TSharedPtr<FACEClientPlugin> UACEPluginSubsystem::Find(const FString& Id) const
 { for (const auto& P : Plugins) if (P->Id == Id) return P; return nullptr; }
+TSharedPtr<FACEClientPlugin> UACEPluginSubsystem::FindProvider(const TCHAR* Role) const
+{ for (const auto& P : Plugins) if (P->Companion && P->Enabled && P->Provides.Contains(Role)) return P; return nullptr; }
+TSharedPtr<FACEClientPlugin> UACEPluginSubsystem::FindChatAlias(const FString& Alias) const
+{ for (const auto& P : Plugins) if (P->Companion && P->Enabled && !P->ChatAlias.IsEmpty() && P->ChatAlias.Equals(Alias, ESearchCase::IgnoreCase)) return P; return nullptr; }
 TSharedPtr<FACEClientPlugin> UACEPluginSubsystem::ParsePluginManifest(const TSharedPtr<FJsonObject>& M, FString& Error) const
 {
     Error.Reset();
@@ -500,6 +511,25 @@ TSharedPtr<FACEClientPlugin> UACEPluginSubsystem::ParsePluginManifest(const TSha
             for(TCHAR Ch:Key)if(!FChar::IsAlnum(Ch)&&Ch!='_')Valid=false;
             P->SnapshotFields.Add(Key);
         }
+    }
+    if(M->HasField(TEXT("provides")))
+    {
+        const TArray<TSharedPtr<FJsonValue>>* Roles=nullptr;
+        if(!P->Companion || P->Api<2 || !M->TryGetArrayField(TEXT("provides"),Roles) || Roles->Num()>8)Valid=false;
+        else for(const auto& Role:*Roles)
+        {
+            FString Name;
+            if(!Role || !Role->TryGetString(Name) || !TArray<FString>{TEXT("quest_tracker"),TEXT("global_variables"),TEXT("mini_window")}.Contains(Name)) {Valid=false;break;}
+            if((Name==TEXT("quest_tracker")&&!P->Permissions.Contains(TEXT("data"))) || (Name==TEXT("global_variables")&&!P->Permissions.Contains(TEXT("state"))) || (Name==TEXT("mini_window")&&!P->Permissions.Contains(TEXT("ui")))) {Valid=false;break;}
+            P->Provides.AddUnique(Name);
+        }
+    }
+    if(M->HasField(TEXT("chat_alias")))
+    {
+        FString Alias;
+        Valid &= P->Companion && P->Permissions.Contains(TEXT("commands")) && M->TryGetStringField(TEXT("chat_alias"),Alias) && Alias.Len()>=2 && Alias.Len()<=16;
+        for(TCHAR Ch:Alias)if(!FChar::IsAlnum(Ch))Valid=false;
+        if(Valid)P->ChatAlias=Alias.ToLower();
     }
     if(M->HasField(TEXT("chat_history")))Valid&=M->HasTypedField<EJson::Boolean>(TEXT("chat_history"))&&M->TryGetBoolField(TEXT("chat_history"),P->ChatHistory);
     if(M->HasField(TEXT("chat_subscriptions")))
@@ -927,7 +957,7 @@ bool UACEPluginSubsystem::ApplyMetaPVarEdits(FACEClientPlugin& Belt,const TArray
     double Revision=0;State->TryGetNumberField(TEXT("ucm_pvar_revision"),Revision);
     State->SetNumberField(TEXT("ucm_pvar_revision"),Revision+1);
     const FString Serialized=Encode(State);const FTCHARToUTF8 Bytes(*Serialized);
-    if(Bytes.Length()>65536){Error=TEXT("Character variables exceed UtilityBelt state limits");return false;}
+    if(Bytes.Length()>65536){Error=TEXT("Character variables exceed plugin state limits");return false;}
     Belt.SavedState=State;Belt.StateDirty=true;FlushPluginState(Belt);
     if(Belt.StateDirty){Error=Belt.CompanionError;return false;}
     return true;
@@ -1789,14 +1819,12 @@ void UACEPluginSubsystem::UpdateWorldRendering()
     auto* Client=GI->GetSubsystem<UACEClientSubsystem>();
     const auto UCM=PolicyPlugin();bool Requested=false;
     if(UCM&&UCM->Enabled&&UCM->Running)UCM->Profile->TryGetBoolField(TEXT("suspend_world_rendering"),Requested);
-    const auto Belt=Find(TEXT("utilitybelt"));
-    const bool Current=Belt&&Belt->Enabled&&Belt->Running&&Belt->Companion&&Belt->SavedState&&Belt->Permissions.Contains(TEXT("state"))
-        &&Client&&Belt->Player==Client->GetPlayerGuid()&&Belt->Server==Client->GetServerName()&&Belt->VMSession.Pin()==Client->GetSession();
-    if(Current)
-    {
-        const bool Focused=!FSlateApplication::IsInitialized()||FSlateApplication::Get().IsActive();
-        Requested|=VideoPatchRequested(Belt->SavedState,Focused);
-    }
+    // Any running companion on this character may ask for it through its saved state.
+    const bool Focused=!FSlateApplication::IsInitialized()||FSlateApplication::Get().IsActive();
+    for(const auto& Belt:Plugins)
+        if(Belt->Enabled&&Belt->Running&&Belt->Companion&&Belt->SavedState&&Belt->Permissions.Contains(TEXT("state"))
+            &&Client&&Belt->Player==Client->GetPlayerGuid()&&Belt->Server==Client->GetServerName()&&Belt->VMSession.Pin()==Client->GetSession())
+            Requested|=VideoPatchRequested(Belt->SavedState,Focused);
     const bool Suspend=Requested&&Viewport&&PC&&!PC->IsVRActive()&&Client&&Client->GetSessionState()==EACESessionState::InWorld;
     ApplyWorldRendering(Viewport,Suspend);
 }
@@ -1921,7 +1949,7 @@ bool UACEPluginSubsystem::Tick(float)
     }
     if(QuestScript.Enabled)
     {
-        const auto Policy=Find(TEXT("ucm")),UB=Find(TEXT("utilitybelt"));
+        const auto Policy=Find(TEXT("ucm")),UB=FindProvider(TEXT("quest_tracker"));
         const auto Session=C->GetSession();
         if(!Policy||!Policy->Enabled||!Policy->Permissions.Contains(TEXT("character_select"))||!Policy->Permissions.Contains(TEXT("client_quit"))||
             !UB||!UB->Enabled||!UB->Permissions.Contains(TEXT("data"))||!UB->Permissions.Contains(TEXT("say")))QuestScript.Set(false);
@@ -1946,7 +1974,9 @@ bool UACEPluginSubsystem::Tick(float)
                 },Chosen);
             if(Intent==FACEQuestScript::EIntent::Refresh)
             {
-                if(!RunPluginCommand(TEXT("utilitybelt myquests")))QuestScript.Handled=false;
+                // A quest_tracker provider answers "myquests" by publishing a fresh quest_tracker patch.
+                const auto Provider=FindProvider(TEXT("quest_tracker"));
+                if(!Provider||!RunPluginCommand(Provider->Id+TEXT(" myquests")))QuestScript.Handled=false;
             }
             else if(Intent==FACEQuestScript::EIntent::Select)C->EnterWorld(Chosen);
             else if(Intent==FACEQuestScript::EIntent::Quit)RequestScriptQuit();
@@ -2047,7 +2077,7 @@ bool UACEPluginSubsystem::Tick(float)
             if(Mode==TEXT("chest"))TickProfile->RemoveField(TEXT("profile_rules"));
         }
         auto PolicySnapshot=P->Api>=2?PublicSnapshot(*P):(P->Id==TEXT("itemtools")?ItemToolsSnapshot():Snapshot());
-        auto Belt=P->Id==TEXT("ucm")?Find(TEXT("utilitybelt")):nullptr;
+        auto Belt=P->Id==TEXT("ucm")?FindProvider(TEXT("global_variables")):nullptr;
         const bool CanSharePVars=Belt&&Belt->Running&&Belt->Permissions.Contains(TEXT("state"))&&Belt->SavedState&&Belt->Player==C->GetPlayerGuid()&&
             Belt->Server==C->GetServerName()&&Belt->VMSession.Pin()==C->GetSession();
         if(P->Id==TEXT("ucm"))
@@ -2101,7 +2131,8 @@ bool UACEPluginSubsystem::Tick(float)
             Landscape.Enchantments=[this,C](){return ACEPluginEnchantments::Read(C,GetGameInstance()->GetSubsystem<UACEDatSubsystem>());};
             Landscape.AppraisalTimes=&TargetAppraisalTimes;
             TGuardValue<const ACEPluginLandscape::FWorld*> LandscapeReader(ACEPluginLandscape::Reader,LandscapeSession?&Landscape:nullptr);
-            ACEPluginGlobals::FPolicyContext Globals{UserDirectory(),C->GetServerName()};
+            const auto GlobalsProvider=FindProvider(TEXT("global_variables"));
+            ACEPluginGlobals::FPolicyContext Globals{UserDirectory(),C->GetServerName(),0,GlobalsProvider?GlobalsProvider->Id:FString()};
             TGuardValue<ACEPluginGlobals::FPolicyContext*> BindGlobals(ACEPluginGlobals::PolicyContext,P->Id==TEXT("ucm")?&Globals:nullptr);
             TGuardValue<const UObject*> QuestReader(ACEPluginQuests::Reader,P->Id==TEXT("ucm") ? GetGameInstance() : nullptr);
             if(P->Id==TEXT("ucm") && !P->VM->PrepareClassicLoot(GetProfileFolder(),*TickProfile,Error)) return false;
@@ -2117,11 +2148,9 @@ bool UACEPluginSubsystem::Tick(float)
             if(CanSharePVars && PolicySnapshot->TryGetBoolField(TEXT("gear_dry_run"),ObserveGear) && ObserveGear && Intent->TryGetArrayField(TEXT("gear_observations"),Rows)){
                 const TArray<TSharedPtr<FJsonValue>>* Contents=nullptr;
                 const double Now=FPlatformTime::Seconds();
-                for(auto It=Belt->GearObservations.CreateIterator();It;++It)
-                    if(Now-Number(It.Value(),TEXT("observed_at"))>60)It.RemoveCurrent();
                 if(PolicySnapshot->TryGetArrayField(TEXT("contents"),Contents)){
                     for(int32 N=0;N<FMath::Min(8,Rows->Num());++N){
-                        const auto Row=(*Rows)[N]->AsObject();if(!Row || Belt->PluginEvents.Num()>=60 || Belt->GearObservations.Num()>=128)break;
+                        const auto Row=(*Rows)[N]->AsObject();if(!Row || Belt->PluginEvents.Num()>=60)break;
                         const auto Id=Number(Row,TEXT("id"));
                         for(const auto& Value:*Contents){
                             const auto Item=Value->AsObject();
@@ -2135,10 +2164,10 @@ bool UACEPluginSubsystem::Tick(float)
                                     Captured->SetStringField(TEXT("description"),Appraisal->StringProperties.FindRef(16));
                                 }
                             }
-                            const FString Token=FGuid::NewGuid().ToString(EGuidFormats::Digits);
-                            auto Event=MakeShared<FJsonObject>(*Row);Event->SetStringField(TEXT("type"),TEXT("gear_observation"));Event->SetStringField(TEXT("token"),Token);
-                            Event->SetStringField(TEXT("name"),String(Item,TEXT("name")));
-                            Belt->GearObservations.Add(Token,Captured);Belt->PluginEvents.Add(MakeShared<FJsonValueObject>(Event));Belt->NextDecision=0;
+                            // The provider receives the looted item itself; it does its own comparison.
+                            auto Event=MakeShared<FJsonObject>(*Row);Event->SetStringField(TEXT("type"),TEXT("gear_observation"));
+                            Event->SetStringField(TEXT("name"),String(Item,TEXT("name")));Event->SetObjectField(TEXT("item"),Captured);
+                            Belt->PluginEvents.Add(MakeShared<FJsonValueObject>(Event));Belt->NextDecision=0;
                             break;
                         }
                     }
@@ -2487,10 +2516,10 @@ void UACEPluginSubsystem::Execute(FACEClientPlugin& P, const TSharedPtr<FJsonObj
     {
         if(!P.Permissions.Contains(TEXT("client_quit"))){ReportActivityFailure(P,I,TEXT("Client exit permission is required"));return;}
         if(Action==TEXT("client_quit")){RequestScriptQuit();return;}
-        bool Enable=false;const auto UB=Find(TEXT("utilitybelt"));
+        bool Enable=false;const auto UB=FindProvider(TEXT("quest_tracker"));
         if(!I->TryGetBoolField(TEXT("enabled"),Enable)||!P.Permissions.Contains(TEXT("character_select"))||
             (Enable&&(!UB||!UB->Enabled||!UB->Companion||!UB->Permissions.Contains(TEXT("data"))||!UB->Permissions.Contains(TEXT("say")))))
-        {ReportActivityFailure(P,I,TEXT("QuestTracker needs character selection permission and an enabled UtilityBelt quest reader"));return;}
+        {ReportActivityFailure(P,I,TEXT("QuestTracker needs character selection permission and an enabled quest_tracker plugin"));return;}
         QuestScript.Set(Enable);return;
     }
     if(Action==TEXT("profile_load")&&P.IsPolicy())
