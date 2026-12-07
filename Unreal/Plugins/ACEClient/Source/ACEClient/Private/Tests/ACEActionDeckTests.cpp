@@ -70,6 +70,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEActionDeckTest,"ACE.Plugins.ActionDeck",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
 bool FACEActionDeckTest::RunTest(const FString&)
 {
+    // Every check draws the deck through FWidgetRenderer and reads its pixels; with -nullrhi that draw crashes the editor.
+    if(!FApp::CanEverRender()){AddInfo(TEXT("ActionDeck test skipped: it needs a renderer (not available with -nullrhi)."));return true;}
     const FString OriginalSettings=GGameUserSettingsIni;
     GGameUserSettingsIni=FPaths::ProjectSavedDir()/TEXT("Automation/ActionDeckKeys.ini");
     FConfigFile KeyConfig;KeyConfig.NoSave=false;KeyConfig.bCanSaveAllSections=true;
