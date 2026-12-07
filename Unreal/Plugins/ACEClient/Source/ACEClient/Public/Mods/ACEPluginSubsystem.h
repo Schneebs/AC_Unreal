@@ -186,6 +186,8 @@ class ACECLIENT_API UACEPluginSubsystem : public UGameInstanceSubsystem
     friend class UACEPluginWorldPlateComponent;
     friend class SACEPluginDesktop;
     friend class FACEThirdEyeTest;
+    friend class FACELiveCompanionTest;
+    friend class FACELiveCompanionCheck;
     friend class FACEDerethLensTest;
     friend class FACEPluginPublicAPITest;
     friend class FACEPluginEquipmentTest;
