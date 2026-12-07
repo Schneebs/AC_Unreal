@@ -266,7 +266,7 @@ Companions with `chat` and `state` permissions can check `capabilities.chat_file
 
 Request `ucm_route_preview` with the `markers` permission to read the active UCM profile's world-route visibility. A `route` request with operation `set_preview_visible` and boolean `visible` updates that setting. UCM keeps running. The field is omitted when another policy owns the route or UCM is disabled.
 
-For an appraised essence with a long description, `pet_breeding_text` contains complete sex, growth, and mutation lines within a 4,096-character budget. For shorter descriptions read `string_properties["16"]`.
+For an appraised essence with a long description, `pet_breeding_text` contains complete sex, growth, and mutation lines within a 4,096-character budget. For shorter descriptions read `string_properties["16"]`. Appraisal strings in `string_properties` (such as 14, use, and 16, description) carry up to 8,192 characters each.
 
 When `capabilities.pet_owner_id` is set, nearby pet objects include the numeric `pet_owner_id`. Compare it with the snapshot's `player` to identify the current character's pets.
 
