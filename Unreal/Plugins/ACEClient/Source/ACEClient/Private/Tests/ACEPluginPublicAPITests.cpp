@@ -224,11 +224,11 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
                     ||!Step(TEXT("ub_log_history_prev"),TEXT("ub_log_msg_1"),TEXT("Fixture tell 12")))return false;
             }
         }
-        if(!Step(TEXT("ub_grp_ILT"),TEXT("ub_opt_Leaftide.AutoClapEnabled")))return false;
+        if(!Step(TEXT("ub_grp_ILT"),TEXT("ub_tg_Leaftide.AutoClapEnabled")))return false;
         const TPair<const TCHAR*,const TCHAR*> ILT[]={
-            {TEXT("ub_i_Main"),TEXT("ub_opt_Leaftide.AutoClapEnabled")},{TEXT("ub_i_QB"),TEXT("ub_qb_filter")},{TEXT("ub_i_Bank"),TEXT("ub_bank_title")},
+            {TEXT("ub_i_Main"),TEXT("ub_tg_Leaftide.AutoClapEnabled")},{TEXT("ub_i_QB"),TEXT("ub_qb_filter")},{TEXT("ub_i_Bank"),TEXT("ub_bank_title")},
             {TEXT("ub_i_Trans"),TEXT("ub_tx_filters")},{TEXT("ub_i_XPCalc"),TEXT("ub_xp_level")},{TEXT("ub_i_Augs"),TEXT("ub_aug_head")},
-            {TEXT("ub_i_Enl"),TEXT("ub_enl_inputs")},{TEXT("ub_i_Pets"),TEXT("ub_pet_kinds")},{TEXT("ub_i_Tracking"),TEXT("ub_track_edit")},
+            {TEXT("ub_i_Enl"),TEXT("ub_enl_inputs")},{TEXT("ub_i_Pets"),TEXT("ub_pet_bar")},{TEXT("ub_i_Tracking"),TEXT("ub_track_edit")},
             {TEXT("ub_i_Split"),TEXT("ub_ltimb_target")},{TEXT("ub_i_Jewelry"),TEXT("ub_ltimb_materials")}};
         for(const auto& Tab:ILT)if(!Step(Tab.Key,Tab.Value))return false;
         if(!Step(TEXT("ub_grp_UB"),UB[UE_ARRAY_COUNT(UB)-1].Value))return false;
