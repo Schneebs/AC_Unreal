@@ -13,7 +13,8 @@
 
   Make the release folder first:
     python Unreal/Build/VR/Build-Release.py --windows-only --release-number 17001 --windows-version 2026.12.07.17001 --release-notes tools/ilt/RELEASE-NOTES.md
-    pwsh Unreal/Build/VR/Build-WindowsInstaller.ps1 -Leaftide -ReleaseDirectory Releases/<folder>
+    pwsh Unreal/Build/VR/Build-WindowsInstaller.ps1 -Leaftide -ReleaseDirectory Releases/<folder> -Compiler "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+  (Inno Setup on this PC is a per-user install, not the script's default Program Files path.)
 
 .EXAMPLE
   powershell -File tools/ilt/Publish-LeaftideRelease.ps1 -ReleaseDirectory Releases/2026.12.07-v17001-windows
