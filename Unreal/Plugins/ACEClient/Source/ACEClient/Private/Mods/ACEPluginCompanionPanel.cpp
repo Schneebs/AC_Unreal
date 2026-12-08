@@ -119,6 +119,8 @@ namespace ACEPluginCompanionPanelPrivate
             TSharedPtr<SOverlay> Overlay;
             TArray<TSharedPtr<SWidget>> Children;
             TArray<bool> AutoWidths;
+            // A row's "valign" (top, center or bottom); rows centre their children by default.
+            FString VAlign;
             // False means this control is being edited. Retry just this control,
             // never block other rows because the game viewport has mouse capture.
             TFunction<bool()> Sync;
@@ -155,7 +157,8 @@ namespace ACEPluginCompanionPanelPrivate
             TArray<TSharedPtr<SWidget>> Next;TArray<FString> Keys;
             TArray<bool> AutoWidths;
             if(Values)for(const auto& V:*Values){Next.Add(Build(V->AsObject()));Keys.Add(S(V->AsObject(),TEXT("id")));AutoWidths.Add(B(R,TEXT("compact"),false)||B(V->AsObject(),TEXT("auto_width"),false)||V->AsObject()->HasField(TEXT("width")));}
-            if(Node.Children!=Next||Node.AutoWidths!=AutoWidths)
+            const FString VAlign=S(R,TEXT("valign"));
+            if(Node.Children!=Next||Node.AutoWidths!=AutoWidths||Node.VAlign!=VAlign)
             {
                 // Reattach existing child widgets in their new order. In particular,
                 // a dropdown's anchor, text editor and section survive sibling edits.
@@ -166,7 +169,7 @@ namespace ACEPluginCompanionPanelPrivate
                     Node.Horizontal->ClearChildren();
                     for(int32 I=0;I<Next.Num();++I)
                     {
-                        auto Slot=Node.Horizontal->AddSlot();Slot.Padding(3).VAlign(VAlign_Center);
+                        auto Slot=Node.Horizontal->AddSlot();Slot.Padding(3).VAlign(VAlign==TEXT("top")?VAlign_Top:VAlign==TEXT("bottom")?VAlign_Bottom:VAlign_Center);
                         if(AutoWidths[I])Slot.AutoWidth();else Slot.FillWidth(1);
                         Slot[Next[I].ToSharedRef()];
                     }
@@ -186,7 +189,7 @@ namespace ACEPluginCompanionPanelPrivate
                     }
                 }
                 Node.Children=MoveTemp(Next);
-                Node.AutoWidths=MoveTemp(AutoWidths);
+                Node.AutoWidths=MoveTemp(AutoWidths);Node.VAlign=VAlign;
             }
             if(Node.Switch)
             {

@@ -560,6 +560,7 @@ bool UACEPluginSubsystem::ValidatePluginUI(const TArray<TSharedPtr<FJsonValue>>&
             }
             if(!TArray<FString>{TEXT(""),TEXT("blink"),TEXT("pulse"),TEXT("rotate")}.Contains(S(R,TEXT("effect")))){Error=TEXT("Unknown visual effect");return false;}
             if(!TArray<FString>{TEXT(""),TEXT("left"),TEXT("center"),TEXT("right")}.Contains(S(R,TEXT("align")))){Error=TEXT("Unknown text alignment");return false;}
+            if(!TArray<FString>{TEXT(""),TEXT("top"),TEXT("center"),TEXT("bottom")}.Contains(S(R,TEXT("valign")))){Error=TEXT("Unknown row alignment");return false;}
             const FString Action=S(R,TEXT("action"));
             if(!Action.IsEmpty()&&!TArray<FString>{TEXT("event"),TEXT("select"),TEXT("select_item"),TEXT("waypoint"),TEXT("command"),TEXT("content_folder"),TEXT("sound_file")}.Contains(Action))
             {Error=TEXT("Unknown UI button action");return false;}

@@ -211,7 +211,7 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
         };
         if(!Step(TEXT(""),TEXT("ub_tg_AutoVendor.Enabled")))return false;
         const TPair<const TCHAR*,const TCHAR*> UB[]={
-            {TEXT("ub_t_Main"),TEXT("ub_tg_AutoVendor.Enabled")},{TEXT("ub_t_Settings"),TEXT("ub_tool")},{TEXT("ub_t_Quests"),TEXT("ub_qt_tabs")},
+            {TEXT("ub_t_Main"),TEXT("ub_tg_AutoVendor.Enabled")},{TEXT("ub_t_Settings"),TEXT("ub_tools_list")},{TEXT("ub_t_Quests"),TEXT("ub_qt_tabs")},
             {TEXT("ub_t_AutoTinker"),TEXT("ub_tink_calculators")},{TEXT("ub_t_Aliases"),TEXT("ub_alias_pattern")},{TEXT("ub_t_Events"),TEXT("ub_ge_kind")},
             {TEXT("ub_t_ChatLog"),TEXT("ub_log_history")},{TEXT("ub_t_Import"),TEXT("ub_retail_import")},{TEXT("ub_t_Player"),TEXT("ub_player_kind_int")},
             {TEXT("ub_t_PackSorter"),TEXT("ub_ps_open")}};
@@ -818,8 +818,11 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
     TestEqual(TEXT("Bad color leaves event queue untouched"),P->PluginEvents.Num(),BeforeInvalidColor);
     for(const TCHAR* Bad:{TEXT(R"({"ui":[{"id":"bad","type":"color","value":"#12345G"}]})"),
         TEXT(R"({"ui":[{"id":"bad","type":"color","value":42}]})"),TEXT(R"({"ui":[{"id":"bad","scale":0}]})"),
-        TEXT(R"({"ui":[{"id":"bad","offset_y":2049}]})"),TEXT(R"({"ui":[{"id":"bad","scale":"large"}]})")})
+        TEXT(R"({"ui":[{"id":"bad","offset_y":2049}]})"),TEXT(R"({"ui":[{"id":"bad","scale":"large"}]})"),
+        TEXT(R"({"ui":[{"id":"bad","type":"row","valign":"middle","children":[]}]})")})
         TestFalse(TEXT("Invalid appearance controls are rejected"),H->ValidatePluginUI(ParseAPI(Bad)->GetArrayField(TEXT("ui")),Error));
+    for(const TCHAR* Align:{TEXT("top"),TEXT("center"),TEXT("bottom")})
+        TestTrue(FString::Printf(TEXT("Row valign %s is accepted"),Align),H->ValidatePluginUI(ParseAPI(*FString::Printf(TEXT(R"({"ui":[{"id":"r","type":"row","valign":"%s","children":[{"id":"t","text":"x"}]}]})"),Align))->GetArrayField(TEXT("ui")),Error));
     {
         FACEWorldObject Pack;Pack.Guid=501;Pack.Name=TEXT("Pack");Pack.ContainerId=Session.PlayerGuid;
         FACEWorldObject Item;Item.Guid=502;Item.Name=TEXT("Inside pack");Item.ContainerId=Pack.Guid;
