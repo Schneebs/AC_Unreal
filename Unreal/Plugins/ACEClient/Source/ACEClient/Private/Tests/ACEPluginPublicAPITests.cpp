@@ -209,9 +209,9 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
             AddInfo(FString::Printf(TEXT("%s: %d controls; expected page content %s"),*Button?Button:TEXT("Initial panel"),Count,Expected));
             return true;
         };
-        if(!Step(TEXT(""),TEXT("ub_main_note")))return false;
+        if(!Step(TEXT(""),TEXT("ub_tg_AutoVendor.Enabled")))return false;
         const TPair<const TCHAR*,const TCHAR*> UB[]={
-            {TEXT("ub_t_Main"),TEXT("ub_main_note")},{TEXT("ub_t_Settings"),TEXT("ub_tool")},{TEXT("ub_t_Quests"),TEXT("ub_qt_tabs")},
+            {TEXT("ub_t_Main"),TEXT("ub_tg_AutoVendor.Enabled")},{TEXT("ub_t_Settings"),TEXT("ub_tool")},{TEXT("ub_t_Quests"),TEXT("ub_qt_tabs")},
             {TEXT("ub_t_AutoTinker"),TEXT("ub_tink_calculators")},{TEXT("ub_t_Aliases"),TEXT("ub_alias_pattern")},{TEXT("ub_t_Events"),TEXT("ub_ge_kind")},
             {TEXT("ub_t_ChatLog"),TEXT("ub_log_history")},{TEXT("ub_t_Import"),TEXT("ub_retail_import")},{TEXT("ub_t_Player"),TEXT("ub_player_kind_int")},
             {TEXT("ub_t_PackSorter"),TEXT("ub_ps_open")}};
