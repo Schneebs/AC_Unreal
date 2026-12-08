@@ -23,7 +23,11 @@ Run `AC-Unreal-Setup-v17001.exe`. It installs to `%LOCALAPPDATA%\Programs\ACUnre
 need your own updated Asheron's Call DAT files and a server account. The installer is not code-signed,
 so Windows SmartScreen may ask you to confirm.
 
-Settings, saved logins and plugins are shared with the standard AC:Unreal on the same PC.
+Leaftide keeps its own settings, saved logins and plugins, separate from the standard AC:Unreal. To
+bring yours over, tick "Copy my settings, saved logins and plugins from AC:Unreal" at the end of the
+install, or later use **Copy settings from AC:Unreal** in the Start menu. It copies graphics and key
+settings, saved logins, the journal and your plugins. Anything it replaces is backed up first
+(`ACUnreal\Saved\ProfileBackups`). Close Leaftide before copying.
 
 ## Checksums
 
