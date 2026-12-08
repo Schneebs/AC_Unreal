@@ -3863,8 +3863,13 @@ local function tick(s,p)
      -- A late split can still succeed on the same GUID. Reopen and read fresh
      -- contents before requesting another partial stack without a rejection.
      local refresh=not same or (loot_pending.amount<loot_pending.count and not loot_pending.rejection)
-     local defer=(item_attempts[key] or 0)>=3 or (loot_item_attempts.items[loot_pending.id] or 0)>=option('corpse_loot_item_max_attempts',20) or (loot_pending.rejection and loot_pending.rejection~=0 and loot_pending.rejection~=0x1d)
-     if defer then until_time[key]=s.time+30;item_attempts[key]=nil end
+     -- CorpseLootItemMaxAttempts only skips the item until this corpse closes (the scan checks loot_item_attempts),
+     -- so it must not start the 30 s pickup delay that would outlive a reopen.
+     local maxed=(loot_item_attempts.items[loot_pending.id] or 0)>=option('corpse_loot_item_max_attempts',20)
+     local defer=(item_attempts[key] or 0)>=3 or (loot_pending.rejection and loot_pending.rejection~=0 and loot_pending.rejection~=0x1d)
+     if defer then until_time[key]=s.time+30 end
+     if defer or maxed then item_attempts[key]=nil end
+     defer=defer or maxed
      local previous=loot_pending.container
      loot_pending=nil;loot_scan={}
      if refresh then

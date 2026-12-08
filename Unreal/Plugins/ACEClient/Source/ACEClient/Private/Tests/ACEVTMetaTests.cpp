@@ -851,9 +851,9 @@ bool FACEVTMetaTest::RunTest(const FString&)
         FACEPluginVM Cyclic;Cyclic.Load(Script,Error);TestFalse(TEXT("Indirect list cycle is rejected"),Cyclic.Step(Snap,Cycle,Intent,Error));
         auto CountSnap=MakeShared<FJsonObject>(*Snap);
         CountSnap->SetArrayField(TEXT("inventory"),{
-            MakeShared<FJsonValueObject>(JSONMeta(TEXT(R"({"wcid":42,"name":"Red Scarab","max_stack":100,"count":7})"))),
-            MakeShared<FJsonValueObject>(JSONMeta(TEXT(R"({"wcid":42,"name":"Red Scarab","max_stack":1,"count":9})"))),
-            MakeShared<FJsonValueObject>(JSONMeta(TEXT(R"({"wcid":43,"name":"Blue Scarab","max_stack":100,"count":0})")))});
+            MakeShared<FJsonValueObject>(JSONMeta(TEXT(R"({"id":101,"wcid":42,"name":"Red Scarab","max_stack":100,"count":7})"))),
+            MakeShared<FJsonValueObject>(JSONMeta(TEXT(R"({"id":102,"wcid":42,"name":"Red Scarab","max_stack":1,"count":9})"))),
+            MakeShared<FJsonValueObject>(JSONMeta(TEXT(R"({"id":103,"wcid":43,"name":"Blue Scarab","max_stack":100,"count":0})")))});
         auto Counts=Base(ACEVTProfile::Convert(MetaDocument({RuleMeta(26,1,PropsMeta(JSONMeta(TEXT(R"({"e":"getinventorycountbytemplatetype[42]==8 && getitemcountininventorybyname[`red scarab`]==8 && getitemcountininventorybynamerx[`scarab$`]==9"})"))),StrMeta(TEXT("Counted")),TEXT("Default"))}),Issues));
         FACEPluginVM CountsVM;
         if(!CountsVM.Load(Script,Error)||!CountsVM.Step(CountSnap,Counts,Intent,Error)||!Intent){AddError(Error);return false;}
@@ -873,7 +873,14 @@ bool FACEVTMetaTest::RunTest(const FString&)
         auto Give=Base(ACEVTProfile::Convert(MetaDocument({RuleMeta(1,7,NumMeta(0),PropsMeta(JSONMeta(TEXT(R"({"e":"actiontrygiveitem[wobjectfindininventorybynamerx[`^Aerlinthe.*Note$`],wobjectfindnearestbyobjectclass[37]]"})"))),TEXT("Default"))}),Issues));
         auto GiveSnap=MakeShared<FJsonObject>(*Snap);GiveSnap->SetArrayField(TEXT("inventory"),{MakeShared<FJsonValueObject>(JSONMeta(TEXT(R"({"id":10,"name":"Aerlinthe C Note","equipped":false})")))});
         GiveSnap->SetArrayField(TEXT("route_objects"),{MakeShared<FJsonValueObject>(JSONMeta(TEXT(R"({"id":20,"name":"Collector","object_class":37,"distance":2})")))});
-        FACEPluginVM GiveVM;GiveVM.Load(Script,Error);TestTrue(TEXT("Give expression executes"),GiveVM.Step(GiveSnap,Give,Intent,Error));
+        // wobjectfindnearestbyobjectclass reads the client's world objects (metalandscape nearest_class), not route_objects,
+        // so the NPC also has to exist there: object class 37 is a creature that isn't attackable.
+        TMap<int32,FACEWorldObject> GiveWorld;FACEPosition GiveHere;GiveHere.CellId=0x7f7f0001;
+        {FACEWorldObject Npc;Npc.Guid=20;Npc.Name=TEXT("Collector");Npc.ItemType=16;Npc.bHasPosition=true;Npc.bHasServerPhysicsDescription=true;
+         Npc.Position=GiveHere;Npc.Position.Location.X+=2;GiveWorld.Add(20,Npc);}
+        const ACEPluginLandscape::FWorld GiveReader{&GiveWorld,1,GiveHere};
+        TGuardValue<const ACEPluginLandscape::FWorld*> GiveGuard(ACEPluginLandscape::Reader,&GiveReader);
+        FACEPluginVM GiveVM;GiveVM.Load(Script,Error);if(!TestTrue(TEXT("Give expression executes"),GiveVM.Step(GiveSnap,Give,Intent,Error)))AddError(Error);
         if(Intent){TestEqual(TEXT("Give emits normal give intent"),Intent->GetStringField(TEXT("action")),FString(TEXT("give")));TestEqual(TEXT("Give targets resolved NPC"),Intent->GetNumberField(TEXT("target")),20.);}
     }
     {

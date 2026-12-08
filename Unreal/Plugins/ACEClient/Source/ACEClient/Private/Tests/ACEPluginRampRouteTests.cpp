@@ -143,7 +143,9 @@ bool FACEPluginRampRouteTest::RunTest(const FString&)
   TestTrue(TEXT("Native and imported routes traverse step 4 under real player collision in both directions"),Completed);
   const FString Key=FString::Printf(TEXT("%d %.0f"),Reverse,Rate);
   if(!Legacy)NativeResults.Add(Key,PC->PredictedPose.Location);
-  else TestTrue(TEXT("Imported VT and native UCM arrive at the same position"),PC->PredictedPose.Location.Equals(NativeResults[Key],.001));
+  // Imported NAV points measure arrival in 2D like VT (nav_distance), native points in 3D, so on the ramp the last
+  // waypoint can be accepted a frame apart: the two runs end within centimetres, not bit-identical.
+  else TestTrue(TEXT("Imported VT and native UCM arrive at the same position"),PC->PredictedPose.Location.Equals(NativeResults[Key],.1));
  }
  Session->State=EACESessionState::Disconnected;
  return !HasAnyErrors();
