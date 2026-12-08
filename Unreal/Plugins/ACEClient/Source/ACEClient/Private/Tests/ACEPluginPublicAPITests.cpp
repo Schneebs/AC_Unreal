@@ -211,16 +211,16 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
         };
         if(!Step(TEXT(""),TEXT("ub_tg_AutoVendor.Enabled")))return false;
         const TPair<const TCHAR*,const TCHAR*> UB[]={
-            {TEXT("ub_t_Main"),TEXT("ub_tg_AutoVendor.Enabled")},{TEXT("ub_t_Settings"),TEXT("ub_tools_list")},{TEXT("ub_t_Quests"),TEXT("ub_qt_tabs")},
+            {TEXT("ub_t_Main"),TEXT("ub_tg_AutoVendor.Enabled")},{TEXT("ub_t_Settings"),TEXT("ub_tools_list")},{TEXT("ub_t_Quests"),TEXT("ub_qt_tab_bar")},
             {TEXT("ub_t_AutoTinker"),TEXT("ub_tink_calculators")},{TEXT("ub_t_Aliases"),TEXT("ub_alias_pattern")},{TEXT("ub_t_Events"),TEXT("ub_ge_kind")},
-            {TEXT("ub_t_ChatLog"),TEXT("ub_log_history")},{TEXT("ub_t_Import"),TEXT("ub_retail_import")},{TEXT("ub_t_Player"),TEXT("ub_player_kind_int")},
+            {TEXT("ub_t_ChatLog"),TEXT("ub_log_filter")},{TEXT("ub_t_Import"),TEXT("ub_retail_import")},{TEXT("ub_t_Player"),TEXT("ub_player_kind_int")},
             {TEXT("ub_t_PackSorter"),TEXT("ub_ps_open")}};
         for(const auto& Tab:UB)
         {
             if(!Step(Tab.Key,Tab.Value))return false;
             if(FCString::Strcmp(Tab.Key,TEXT("ub_t_ChatLog"))==0)
             {
-                if(!Step(TEXT("ub_log_history_next"),TEXT("ub_log_msg_9"),TEXT("Fixture tell 04"))
+                if(!Step(TEXT("ub_log_history_next"),TEXT("ub_log_msg_11"),TEXT("Fixture tell 02"))
                     ||!Step(TEXT("ub_log_history_prev"),TEXT("ub_log_msg_1"),TEXT("Fixture tell 12")))return false;
             }
         }
