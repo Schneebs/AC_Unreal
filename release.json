@@ -1,0 +1,21 @@
+{
+    "version":  17001,
+    "date":  "2026-12-07",
+    "product":  "AC:Unreal (Leaftide)",
+    "windowsVersion":  "2026.12.07.17001",
+    "windowsSigned":  false,
+    "gameDataIncluded":  false,
+    "windows":  {
+                    "file":  "AC-Unreal-Setup-v17001.exe",
+                    "bytes":  272470243,
+                    "sha256":  "0C591DCC04AE2BAE660DB4C90411354C71503BD1AF13F5E69BFE2BB18B4231E8"
+                },
+    "updates":  {
+                    "schema":  1,
+                    "windows":  {
+                                    "file":  "AC-Unreal-Setup-v17001.exe",
+                                    "bytes":  272470243,
+                                    "sha256":  "0C591DCC04AE2BAE660DB4C90411354C71503BD1AF13F5E69BFE2BB18B4231E8"
+                                }
+                }
+}
