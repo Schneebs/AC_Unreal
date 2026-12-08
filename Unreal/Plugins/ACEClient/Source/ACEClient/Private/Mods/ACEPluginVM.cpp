@@ -474,18 +474,12 @@ namespace
         lua_pushboolean(L,Valid&&(!Reader||!Reader->ProjectileClear||Reader->ProjectileClear(uint32(Target),int32(Kind),int32(Height),Radius,Step)));
         return 1;
     }
-    int MetaLandscape(lua_State* L)
+    // Runs the query and pushes its JSON result. Returns false with Problem filled on failure. Kept out of
+    // MetaLandscape so the frame that raises the Lua error (a longjmp) holds no C++ objects: with the two mixed,
+    // MSVC aborts while unwinding (seen in ACE.Plugins.VirindiRuntime), as with classiclootrule in 05c10e7c8.
+    FORCENOINLINE bool RunLandscapeQuery(lua_State* L,const char* Op,double Key,const char* Pattern,bool Names,bool CastLookup,char (&Problem)[160])
     {
-        const char* Op=luaL_checkstring(L,1);const double Key=luaL_checknumber(L,2);
-        if(!FMath::IsFinite(Key)||Key<0||Key>MAX_uint32||FMath::FloorToDouble(Key)!=Key)return luaL_error(L,"Invalid landscape query key");
-        const bool Names=FCStringAnsi::Strcmp(Op,"names")==0;
-        size_t PatternBytes=0;
-        const bool CastLookup=FCStringAnsi::Strcmp(Op,"cast_target")==0||FCStringAnsi::Strcmp(Op,"cast_spell")==0;
-        const char* Pattern=(Names||CastLookup)?luaL_checklstring(L,3,&PatternBytes):nullptr;
-        if(CastLookup&&(PatternBytes>1024||Key>1))return luaL_error(L,"Invalid cast lookup");
-        if(Names && (PatternBytes>8192 || RegexWork>=.02))return luaL_error(L,"Landscape regex exceeds input or work limit");
-        // Push returned JSON inside pcall so a Lua allocation failure cannot skip C++ destructors.
-        bool Failed=false;char Problem[160]={};
+        bool Failed=false;
         {
             TSharedPtr<FJsonObject> Result;FString Error;
             bool Ok;
@@ -506,7 +500,21 @@ namespace
                 if(lua_pcall(L,1,1,0)!=LUA_OK){FCStringAnsi::Strncpy(Problem,"Could not marshal landscape query",UE_ARRAY_COUNT(Problem));Failed=true;}
             }
         }
-        if(Failed)return luaL_error(L,"%s",Problem);
+        return !Failed;
+    }
+    int MetaLandscape(lua_State* L)
+    {
+        const char* Op=luaL_checkstring(L,1);const double Key=luaL_checknumber(L,2);
+        if(!FMath::IsFinite(Key)||Key<0||Key>MAX_uint32||FMath::FloorToDouble(Key)!=Key)return luaL_error(L,"Invalid landscape query key");
+        const bool Names=FCStringAnsi::Strcmp(Op,"names")==0;
+        size_t PatternBytes=0;
+        const bool CastLookup=FCStringAnsi::Strcmp(Op,"cast_target")==0||FCStringAnsi::Strcmp(Op,"cast_spell")==0;
+        const char* Pattern=(Names||CastLookup)?luaL_checklstring(L,3,&PatternBytes):nullptr;
+        if(CastLookup&&(PatternBytes>1024||Key>1))return luaL_error(L,"Invalid cast lookup");
+        if(Names && (PatternBytes>8192 || RegexWork>=.02))return luaL_error(L,"Landscape regex exceeds input or work limit");
+        // Push returned JSON inside pcall so a Lua allocation failure cannot skip C++ destructors.
+        char Problem[160]={};
+        if(!RunLandscapeQuery(L,Op,Key,Pattern,Names,CastLookup,Problem))return luaL_error(L,"%s",Problem);
         return 1;
     }
     int QuestLookup(lua_State* L)
