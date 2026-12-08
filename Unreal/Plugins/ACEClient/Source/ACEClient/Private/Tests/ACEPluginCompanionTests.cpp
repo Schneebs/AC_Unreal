@@ -511,6 +511,10 @@ bool FACEPluginCompanionTest::RunTest(const FString&)
         TestTrue(TEXT("Reload command accepts corrected script"), H->RunPluginCommand(TEXT("utilitybelt reload")));
         TestTrue(TEXT("Reload installs a fresh VM"), UB->Running && UB->VM != OriginalVM);
         TestTrue(TEXT("Reload saves character state and keeps peer running"), !UB->StateDirty && UB->SavedState->GetNumberField(TEXT("count")) == 12 && Peer->Running);
+        TestTrue(TEXT("Stop command ignores case"), H->RunPluginCommand(TEXT("utilitybelt Stop")) && !UB->Running && H->Notice.StartsWith(TEXT("Stopped")));
+        TestFalse(TEXT("Commands to a stopped companion fail"), H->RunPluginCommand(TEXT("utilitybelt hello")));
+        TestTrue(TEXT("Start command ignores case"), H->RunPluginCommand(TEXT("utilitybelt START")) && UB->Running);
+        TestTrue(TEXT("A successful start doesn't repeat the last failure"), H->Notice.StartsWith(TEXT("Started")));
         H->StopCompanion(*UB, TEXT("Fixture complete"));
         H->Plugins.Remove(UB);
     }

@@ -1054,6 +1054,8 @@ bool UACEPluginSubsystem::ApplyCompanionOutput(FACEClientPlugin& P,const TShared
 bool UACEPluginSubsystem::RunPluginCommand(const FString& Arguments)
 {
     using namespace ACEPluginCompanionPrivate; using ACEPluginCompanionPrivate::S; using ACEPluginCompanionPrivate::N;
+    // Callers print Notice after every command, so a success must not reprint the last failure.
+    Notice.Empty();
     const FString Input = Arguments.TrimStartAndEnd();
     int32 End = 0;
     while (End < Input.Len() && !FChar::IsWhitespace(Input[End])) ++End;
@@ -1067,8 +1069,12 @@ bool UACEPluginSubsystem::RunPluginCommand(const FString& Arguments)
         Notice = TEXT("Reloaded ") + P->Name;
         return true;
     }
-    if(Text==TEXT("start"))return Start(P->Id);
-    if(Text==TEXT("stop")){Stop(P->Id,TEXT("Stopped"));return true;}
+    if(Text.Equals(TEXT("start"),ESearchCase::IgnoreCase))
+    {
+        if(!Start(P->Id))return false;
+        Notice=TEXT("Started ")+P->Name;return true;
+    }
+    if(Text.Equals(TEXT("stop"),ESearchCase::IgnoreCase)){Stop(P->Id,TEXT("Stopped"));Notice=TEXT("Stopped ")+P->Name;return true;}
     if(!P->Enabled||!P->Running||Text.Len()>512){Notice=TEXT("Start the enabled companion before sending commands (512 characters maximum).");return false;}
     auto E=MakeShared<FJsonObject>();E->SetStringField(TEXT("type"),TEXT("command"));E->SetStringField(TEXT("text"),Text);Event(P->PluginEvents,E,++PluginEventSerial);P->NextDecision=0;Notice=TEXT("Command sent to ")+P->Name;return true;
 }
