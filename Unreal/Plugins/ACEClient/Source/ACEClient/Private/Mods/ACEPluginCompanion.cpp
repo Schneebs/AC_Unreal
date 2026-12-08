@@ -813,7 +813,10 @@ bool UACEPluginSubsystem::CompanionAction(FACEClientPlugin& P,const TSharedPtr<F
     {
         FACEWorldObject Item;const double Now=FPlatformTime::Seconds();
         if(Now<P.NextCommand){Error=TEXT("Identify rate limit (one per second)");return false;}
+        // Worn gear counts as owned: GearCheck baselines appraise every equipped piece.
         if(!C->GetWorldObject(Id(A,TEXT("target")),Item)||(!C->IsOwnedInventoryItem(Item)
+            && !(Item.WielderId && Item.WielderId==C->GetPlayerGuid())
+            && !(Item.CurrentWieldedLocation && Item.ParentGuid==C->GetPlayerGuid())
             && !(Item.ContainerId && Item.ContainerId==C->GetOpenExternalContainerGuid())
             &&(!Item.IsSelectableWorldObject()||!SameArea(C->GetPlayerPosition(),Item.Position)
                 ||FVector::DistSquared(C->GetPlayerPosition().ToUnrealLocation(),Item.Position.ToUnrealLocation())>FMath::Square(24000.))))
