@@ -5,23 +5,26 @@
 
 namespace ACEItemTools
 {
-inline bool Transferable(UACEClientSubsystem* C, FACEWorldObject Item)
+inline bool Transferable(UACEClientSubsystem* C, const FACEWorldObject& Start)
 {
-    if(!C||!C->IsOwnedInventoryItem(Item)
-        ||(Item.ObjectDescriptionFlags&ACEObjectDescFlag::Retained))return false;
+    if(!C||!C->IsOwnedInventoryItem(Start)
+        ||(Start.ObjectDescriptionFlags&ACEObjectDescFlag::Retained))return false;
+    auto Session=C->GetSession();if(!Session)return false;
     // Empty packs may be given individually, never their hidden contents.
-    if(ACEInventoryRules::IsContainer(Item))
+    if(ACEInventoryRules::IsContainer(Start))
     {
-        auto Session=C->GetSession();if(!Session)return false;
-        if(const auto* Contents=Session->GetContainerContents(Item.Guid);Contents&&!Contents->IsEmpty())return false;
-        for(const auto& Pair:Session->GetWorldObjects())if(Pair.Value.ContainerId==Item.Guid)return false;
+        if(const auto* Contents=Session->GetContainerContents(Start.Guid);Contents&&!Contents->IsEmpty())return false;
+        for(const auto& Pair:Session->GetWorldObjects())if(Pair.Value.ContainerId==Start.Guid)return false;
     }
+    // Walk up the containers by pointer: UtilityBelt asks this for every carried item each second.
     const auto Offered=C->GetTradeSelfItems();
+    const FACEWorldObject* Item=&Start;
     for(int32 Depth=0;Depth<32;++Depth)
     {
-        if(Item.WielderId||Item.ParentGuid||Item.CurrentWieldedLocation||Offered.Contains(Item.Guid))return false;
-        if(Item.ContainerId==C->GetPlayerGuid())return true;
-        if(!C->GetWorldObject(Item.ContainerId,Item))return false;
+        if(Item->WielderId||Item->ParentGuid||Item->CurrentWieldedLocation||Offered.Contains(Item->Guid))return false;
+        if(Item->ContainerId==C->GetPlayerGuid())return true;
+        Item=Session->GetWorldObjects().Find(Item->ContainerId);
+        if(!Item)return false;
     }
     return false;
 }

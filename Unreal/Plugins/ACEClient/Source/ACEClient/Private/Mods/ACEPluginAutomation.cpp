@@ -96,16 +96,50 @@ namespace
         O->SetNumberField(TEXT("x"),P.Location.X);O->SetNumberField(TEXT("y"),P.Location.Y);O->SetNumberField(TEXT("z"),P.Location.Z);
         return O;
     }
-    bool LootItemAvailable(UACEClientSubsystem* Client,FACEWorldObject Item,bool AllowRetained=false)
+    bool LootItemAvailable(UACEClientSubsystem* Client,const FACEWorldObject& Start,bool AllowRetained=false)
     {
-        if(!Client->IsOwnedInventoryItem(Item)||(!AllowRetained&&(Item.ObjectDescriptionFlags&ACEObjectDescFlag::Retained)))return false;
+        if(!Client->IsOwnedInventoryItem(Start)||(!AllowRetained&&(Start.ObjectDescriptionFlags&ACEObjectDescFlag::Retained)))return false;
+        // Walk the packs by pointer: this runs several times for every inventory row.
+        const auto Session=Client->GetSession();if(!Session)return false;
+        const auto& Offered=Session->GetTradeSelfItems();
+        const FACEWorldObject* Item=&Start;
         for(int Depth=0;Depth<32;++Depth)
         {
-            if(Item.WielderId||Item.ParentGuid||Item.CurrentWieldedLocation||Client->GetSession()->GetTradeSelfItems().Contains(Item.Guid))return false;
-            if(Item.ContainerId==Client->GetPlayerGuid())return true;
-            if(!Client->GetWorldObject(Item.ContainerId,Item))return false;
+            if(Item->WielderId||Item->ParentGuid||Item->CurrentWieldedLocation||Offered.Contains(Item->Guid))return false;
+            if(Item->ContainerId==Client->GetPlayerGuid())return true;
+            Item=Session->GetWorldObjects().Find(Item->ContainerId);
+            if(!Item)return false;
         }
         return false;
+    }
+    // Everything PluginItemSnapshot reads from the item itself and from the packs above it. A row whose hash is
+    // unchanged is reused when the inventory revision moves; character-wide inputs are covered by the caller.
+    uint32 PluginItemRowHash(UACEClientSubsystem* Client,const FACEWorldObject& Item)
+    {
+        uint32 H=GetTypeHash(Item.Guid);
+        auto Add=[&H](const auto& Value){H=HashCombine(H,GetTypeHash(Value));};
+        Add(Item.Name);Add(Item.PluralName);Add(Item.WeenieClassId);Add(Item.IconId);Add(Item.IconOverlayId);Add(Item.IconUnderlayId);
+        Add(Item.UiEffects);Add(Item.ContainerId);Add(Item.WielderId);Add(Item.MonarchGuid);Add(Item.Value);Add(Item.Burden);
+        Add(Item.ContainersCapacity);Add(Item.ItemsCapacity);Add(Item.StackSize);Add(Item.MaxStackSize);Add(Item.Structure);Add(Item.MaxStructure);
+        Add(Item.SpellDID);Add(Item.ItemUseable);Add(Item.TargetType);Add(Item.MaterialType);Add(Item.SalvageWorkmanship);
+        Add(Item.ItemCurrentMana);Add(Item.ItemMaximumMana);Add(Item.ItemType);Add(Item.CooldownDuration);Add(Item.CreateFlags1);Add(Item.CreateFlags2);
+        Add(Item.HookType);Add(Item.HouseOwnerId);Add(Item.ParentGuid);Add(Item.PlacementPosition);Add(Item.Position.CellId);
+        Add(Item.PublicPhysicsScript);Add(Item.RadarBehavior);Add(Item.RadarBlipColor);Add(Item.UseRadius);Add(Item.ValidLocations);
+        Add(Item.CurrentWieldedLocation);Add(Item.AmmoType);Add(Item.Attuned);Add(Item.ObjectDescriptionFlags);Add(Item.PhysicsDataFlags);
+        Add(Item.ClothingPriority);Add(Item.CombatUse);Add(Item.Appearance.bHasWireSubPalettes);
+        for(const auto* List:{&Item.Appearance.SubPalettes,&Item.Appearance.WireSubPalettes})
+        {Add(List->Num());for(const auto& P:*List){Add(P.SubPaletteId);Add(P.Offset);Add(P.NumColors);}}
+        Add(Client->IsOwnedInventoryItem(Item));
+        const auto Session=Client->GetSession();
+        const FACEWorldObject* Pack=&Item;
+        for(int32 Depth=0;Session&&Depth<32&&Pack->ContainerId&&Pack->ContainerId!=Client->GetPlayerGuid();++Depth)
+        {
+            const int32 Next=Pack->ContainerId;
+            Pack=Session->GetWorldObjects().Find(Next);Add(Next);Add(Pack!=nullptr);
+            if(!Pack)break;
+            Add(Pack->WielderId);Add(Pack->ParentGuid);Add(Pack->CurrentWieldedLocation);Add(Pack->ObjectDescriptionFlags);
+        }
+        return H;
     }
     bool SalvageToolAvailable(UACEClientSubsystem* Client,const FACEWorldObject& Item)
     {
@@ -728,7 +762,7 @@ void UACEPluginSubsystem::RefreshAutomationData()
         SaveItemBuffTimers();SaveEquipmentAppraisals();EquipmentAssessments.Empty();ActionOutcomes.Empty();FellowshipTells.Reset();UCMCraft.Reset();UCMServicesProfile.Reset();FellowshipManagerStatus.Empty();
         CombatTarget=0;DefeatedTargets.Empty();LastCombatDeath.Reset();LastCombatVitals=FIntVector(-1,-1,-1);
         ConfirmedBuffAckAt=BuffRetryAt=0;ConfirmedBuffOwner.Empty();DeferredBuffIntent.Reset();DeferredBuffOwner.Empty();PendingBuffResultDriven=false;
-        DataPlayer=0;Appraisals.Empty();TargetAppraisalTimes.Empty();TargetHealthSamples.Empty();CorpseFirstSeen.Empty();LootedCorpses.Empty();AppraisalRequests.Empty();ItemBuffs.Empty();CachedInventory.Empty();CachedInventoryArray.Reset();CachedInventoryIndices.Empty();bCachedInventoryTruncated=false;DirtyInventoryAppraisals.Empty();ClearBuffRequests();
+        DataPlayer=0;Appraisals.Empty();TargetAppraisalTimes.Empty();TargetHealthSamples.Empty();CorpseFirstSeen.Empty();LootedCorpses.Empty();AppraisalRequests.Empty();ItemBuffs.Empty();CachedInventory.Empty();CachedInventoryArray.Reset();CachedInventoryIndices.Empty();bCachedInventoryTruncated=false;DirtyInventoryAppraisals.Empty();InventoryRowCache.Empty();ItemToolsRows.Empty();ItemToolsArray.Reset();ClearBuffRequests();
         PendingSpell=0;PendingSpellOwner.Empty();FastCastOwner.Empty();OptionalCastOwner.Empty();PendingManaRefresh=false;PendingResourceRefresh.Empty();Debuffs.Empty();PendingDebuffCasts.Empty();OffensiveCasts.Empty();InventoryRevision=MAX_uint64;C->BackgroundAppraisals.Empty();return;
     }
     if(DataPlayer!=C->GetPlayerGuid()||DataServer!=C->GetServerName()||ObservedSession.Pin()!=Session)
@@ -756,7 +790,7 @@ void UACEPluginSubsystem::RefreshAutomationData()
         TellHandle=Session->OnPlayerTell.AddUObject(this,&UACEPluginSubsystem::ObservePlayerTell);ClearBuffRequests();
         DataPlayer=C->GetPlayerGuid();DataServer=C->GetServerName();NextAppraisalScan=0;Appraisals.Empty();TargetAppraisalTimes.Empty();TargetHealthSamples.Empty();CachedSpeciesNames.Reset();CorpseFirstSeen.Empty();LootedCorpses.Empty();AppraisalRequests.Empty();ItemBuffs.Empty();
         LoadItemBuffTimers();LoadEquipmentAppraisals();
-        CachedInventory.Empty();CachedInventoryArray.Reset();CachedInventoryIndices.Empty();bCachedInventoryTruncated=false;DirtyInventoryAppraisals.Empty();
+        CachedInventory.Empty();CachedInventoryArray.Reset();CachedInventoryIndices.Empty();bCachedInventoryTruncated=false;DirtyInventoryAppraisals.Empty();InventoryRowCache.Empty();ItemToolsRows.Empty();ItemToolsArray.Reset();
         PendingSpell=0;PendingSpellOwner.Empty();FastCastOwner.Empty();OptionalCastOwner.Empty();PendingResourceRefresh.Empty();PendingManaRefresh=false;Debuffs.Empty();PendingDebuffCasts.Empty();InventoryRevision=MAX_uint64;++DataRevision;C->BackgroundAppraisals.Empty();
     }
     ExpireOffensiveCasts(FPlatformTime::Seconds());
@@ -2503,18 +2537,33 @@ void UACEPluginSubsystem::ExtendInventorySnapshot(const TSharedPtr<FJsonObject>&
         Eligibility=HashCombine(Eligibility,GetTypeHash(V.QualityInt64s.FindRef(Key)));
     }
     ACE_PLUGIN_MARK("ExtendInventory:L2466");
-    if(InventoryRevision!=Session->GetInventoryDataRevision() || InventoryEligibility!=Eligibility
-        || (InventoryAppraisalRevision!=DataRevision && DirtyInventoryAppraisals.IsEmpty()))
+    // Character-wide inputs of every row: requirements (Eligibility), who the player is, and what is offered in trade.
+    uint32 Context=HashCombine(Eligibility,GetTypeHash(C->GetPlayerGuid()));
+    for(int32 Id:Session->GetTradeSelfItems())Context=HashCombine(Context,GetTypeHash(Id));
+    const bool bRebuildAll=InventoryEligibility!=Context || InventoryRevision==MAX_uint64
+        || (InventoryAppraisalRevision!=DataRevision && DirtyInventoryAppraisals.IsEmpty());
+    if(bRebuildAll || InventoryRevision!=Session->GetInventoryDataRevision())
     {
-        CachedInventory.Empty();CachedInventoryArray.Reset();CachedInventoryIndices.Empty();bCachedInventoryTruncated=false;
+        // Any inventory change used to rebuild every row (70-95 ms with 900+ items, a visible spike). Rows whose
+        // item, packs and appraisal are unchanged are now carried over; only a character-wide change rebuilds all.
+        if(bRebuildAll)InventoryRowCache.Empty();
+        TMap<int32,FInventoryRowCache> Rows;Rows.Reserve(InventoryRowCache.Num());
+        CachedInventory.Reset();CachedInventoryArray.Reset();CachedInventoryIndices.Empty();bCachedInventoryTruncated=false;
         for(const auto& Pair:Session->GetWorldObjects())
             if(IsOwnedPluginItem(Pair.Value))
             {
                 if(CachedInventory.Num()>=1024){bCachedInventoryTruncated=true;break;}
+                uint32 Hash=PluginItemRowHash(C,Pair.Value);
+                const auto* A=Appraisals.Find(Pair.Key);Hash=HashCombine(Hash,GetTypeHash(A!=nullptr));if(A)Hash=HashCombine(Hash,GetTypeHash(A->bSuccess));
+                if(const double* Received=TargetAppraisalTimes.Find(Pair.Key))Hash=HashCombine(Hash,GetTypeHash(*Received));
+                const auto* Old=InventoryRowCache.Find(Pair.Key);
+                TSharedPtr<FJsonValue> Row=Old&&Old->Hash==Hash&&!DirtyInventoryAppraisals.Contains(Pair.Key)?Old->Row:ItemJson(Pair.Value);
+                Rows.Add(Pair.Key,FInventoryRowCache{Row,Hash});
                 CachedInventoryIndices.Add(Pair.Key,CachedInventory.Num());
-                CachedInventory.Add(ItemJson(Pair.Value));
+                CachedInventory.Add(Row);
             }
-        InventoryRevision=Session->GetInventoryDataRevision();InventoryEligibility=Eligibility;
+        InventoryRowCache=MoveTemp(Rows);
+        InventoryRevision=Session->GetInventoryDataRevision();InventoryEligibility=Context;
     }
     else if(InventoryAppraisalRevision!=DataRevision)
         for(int32 Id:DirtyInventoryAppraisals)
@@ -2522,6 +2571,7 @@ void UACEPluginSubsystem::ExtendInventorySnapshot(const TSharedPtr<FJsonObject>&
                 if(const auto* Item=Session->GetWorldObjects().Find(Id))
                 {
                     CachedInventory[*Index]=ItemJson(*Item);
+                    if(auto* Cached=InventoryRowCache.Find(Id))Cached->Row=CachedInventory[*Index];
                     CachedInventoryArray.Reset();
                 }
     InventoryAppraisalRevision=DataRevision;DirtyInventoryAppraisals.Reset();

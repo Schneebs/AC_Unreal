@@ -288,21 +288,56 @@ void UACEPluginSubsystem::ExtendItemInventorySnapshot(const TSharedPtr<FJsonObje
     ACE_PLUGIN_SCOPE("ItemInventory");
     auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();auto Session=C->GetSession();if(!Session)return;
     ACE_PLUGIN_MARK("ItemInventory:L283");
-    ExtendInventorySnapshot(S);TArray<TSharedPtr<FJsonValue>> Inventory;
+    ExtendInventorySnapshot(S);
     ACE_PLUGIN_MARK("ItemInventory:inventory");
-    for(const auto& V:S->GetArrayField(TEXT("inventory")))
+    // UtilityBelt runs this every second with the whole inventory (900+ rows on a big character). Copying every row
+    // into a new object defeated the VM's row reuse, so each step re-marshalled the inventory into Lua (40-60 ms, a
+    // stutter every second). Rows are now rebuilt only when the base row or one of the added fields changes, and the
+    // array itself is reused when no row changed.
+    const TSharedPtr<FJsonValue> BaseField=S->TryGetField(TEXT("inventory"));
+    if(!BaseField||BaseField->Type!=EJson::Array)return;
+    const auto& Base=BaseField->AsArray();
+    const float Rate=C->GetVendorBuyRate();
+    TArray<TSharedPtr<FJsonValue>> Inventory;Inventory.Reserve(Base.Num());
+    TMap<const FJsonValue*,FItemToolsRow> Rows;Rows.Reserve(Base.Num());
+    bool bChanged=!ItemToolsArray||ItemToolsArray->AsArray().Num()!=Base.Num();
+    for(int32 I=0;I<Base.Num();++I)
     {
-        auto J=MakeShared<FJsonObject>(*V->AsObject());FACEWorldObject Item;
-        if(C->GetWorldObject(Guid(J,TEXT("id")),Item))
+        const auto& V=Base[I];if(!V)continue;
+        const auto Object=V->AsObject();
+        const FACEWorldObject* Item=Object?Session->GetWorldObjects().Find(Guid(Object,TEXT("id"))):nullptr;
+        bool Allowed=false,CanSell=false;double Payout=0,SellUnit=0;
+        uint32 Hash=Item?1u:0u;
+        if(Item)
         {
-            const bool Allowed=Transferable(C,Item);J->SetBoolField(TEXT("transferable"),Allowed);J->SetBoolField(TEXT("attuned"),Item.Attuned!=0);
-            J->SetBoolField(TEXT("can_sell"),Allowed&&Session->CanVendorBuyItem(Item));
-            J->SetBoolField(TEXT("trade_note"),Item.ItemType==ACEItemType::PromissoryNote);
-            if(IsPea(Item))J->SetBoolField(TEXT("pea"),true);
-            J->SetNumberField(TEXT("payout_per_unit"),ACEVendorPricing::PayoutPerUnit(Item,C->GetVendorBuyRate()));
-            J->SetNumberField(TEXT("sell_unit"),ACEVendorPricing::VendorBuyPayout(Item,1,C->GetVendorBuyRate()));
+            Allowed=Transferable(C,*Item);CanSell=Allowed&&Session->CanVendorBuyItem(*Item);
+            Payout=ACEVendorPricing::PayoutPerUnit(*Item,Rate);SellUnit=ACEVendorPricing::VendorBuyPayout(*Item,1,Rate);
+            Hash=HashCombine(Hash,GetTypeHash(Allowed));Hash=HashCombine(Hash,GetTypeHash(CanSell));
+            Hash=HashCombine(Hash,GetTypeHash(Item->Attuned));Hash=HashCombine(Hash,GetTypeHash(int64(Item->ItemType)));
+            Hash=HashCombine(Hash,GetTypeHash(IsPea(*Item)));Hash=HashCombine(Hash,GetTypeHash(Payout));Hash=HashCombine(Hash,GetTypeHash(SellUnit));
         }
-        Inventory.Add(MakeShared<FJsonValueObject>(J));
+        const FItemToolsRow* Old=ItemToolsRows.Find(V.Get());
+        TSharedPtr<FJsonValue> Row;
+        if(Old&&Old->Hash==Hash&&Old->Base.Pin()==V)Row=Old->Row;
+        else
+        {
+            auto J=Object?MakeShared<FJsonObject>(*Object):MakeShared<FJsonObject>();
+            if(Item)
+            {
+                J->SetBoolField(TEXT("transferable"),Allowed);J->SetBoolField(TEXT("attuned"),Item->Attuned!=0);
+                J->SetBoolField(TEXT("can_sell"),CanSell);
+                J->SetBoolField(TEXT("trade_note"),Item->ItemType==ACEItemType::PromissoryNote);
+                if(IsPea(*Item))J->SetBoolField(TEXT("pea"),true);
+                J->SetNumberField(TEXT("payout_per_unit"),Payout);
+                J->SetNumberField(TEXT("sell_unit"),SellUnit);
+            }
+            Row=MakeShared<FJsonValueObject>(J);
+        }
+        if(!bChanged&&ItemToolsArray->AsArray()[Inventory.Num()]!=Row)bChanged=true;
+        Rows.Add(V.Get(),FItemToolsRow{V,Row,Hash});
+        Inventory.Add(Row);
     }
-    S->SetArrayField(TEXT("inventory"),Inventory);
+    if(bChanged||!ItemToolsArray||ItemToolsArray->AsArray().Num()!=Inventory.Num())ItemToolsArray=MakeShared<FJsonValueArray>(Inventory);
+    ItemToolsRows=MoveTemp(Rows);
+    S->SetField(TEXT("inventory"),ItemToolsArray);
 }

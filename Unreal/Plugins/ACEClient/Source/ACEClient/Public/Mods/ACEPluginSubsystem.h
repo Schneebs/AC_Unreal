@@ -690,6 +690,14 @@ private:
     bool bCachedInventoryTruncated=false;
     TArray<TSharedPtr<FJsonValue>> CachedInventory;
     TSharedPtr<FJsonValue> CachedInventoryArray;
+    // Item Tools rows (inventory row plus vendor/transfer fields), reused while the base row and those fields are
+    // unchanged, so the plugin VM can keep its Lua tables instead of re-marshalling the whole inventory each step.
+    struct FItemToolsRow { TWeakPtr<FJsonValue> Base; TSharedPtr<FJsonValue> Row; uint32 Hash=0; };
+    TMap<const FJsonValue*, FItemToolsRow> ItemToolsRows;
+    // Inventory rows by item, with a hash of what the row was built from (PluginItemRowHash plus appraisal state).
+    struct FInventoryRowCache { TSharedPtr<FJsonValue> Row; uint32 Hash=0; };
+    TMap<int32, FInventoryRowCache> InventoryRowCache;
+    TSharedPtr<FJsonValue> ItemToolsArray;
     TMap<int32,int32> CachedInventoryIndices;
     TSet<int32> InventoryWieldInt64Keys;
     TSet<int32> DirtyInventoryAppraisals;
