@@ -2843,7 +2843,7 @@ local function tick(s,p)
   if attacks then target_candidates[#target_candidates+1]={target=t,rule=rule,rank=rank} end
   if attacks and (rank>priority or (rank==priority and nearer(t,target))) then target=t;target_rule=rule;priority=rank end
  end end
- if not target and s.nearest~=0 and s.targets==nil then
+ if not target and s.nearest~=0 and s.targets==nil and (s.distance or 0)<=acquisition and (s.distance or 0)>=option('minimum_range',0) then
   local candidate={id=s.nearest,name='',distance=s.distance or 0,resists={}}
   local rule=monster_rule(candidate,p)
   if eligible(candidate,rule) then target=candidate;target_rule=rule end

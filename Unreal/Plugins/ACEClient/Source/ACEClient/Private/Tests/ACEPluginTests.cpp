@@ -202,9 +202,14 @@ bool FACEUCMTest::RunTest(const FString&)
     S->SetNumberField(TEXT("health"),1);VM.Step(S,P,I,Error);TestFalse(TEXT("Low health alone does not stop UCM"),I->HasField(TEXT("action")));
     S->SetNumberField(TEXT("health"),100);P->SetBoolField(TEXT("buffing"),false);P->SetStringField(TEXT("combat"),TEXT("missile"));P->SetBoolField(TEXT("manual_combat"),true);S->SetNumberField(TEXT("nearest"),123);S->SetNumberField(TEXT("distance"),5);
     VM.Step(S,P,I,Error);TestEqual(TEXT("Missile action"),I->GetNumberField(TEXT("mode")),4.);
-    S->SetNumberField(TEXT("distance"),100);VM.Step(S,P,I,Error);TestFalse(TEXT("Targets beyond profile radius not attacked"),I->HasField(TEXT("action")));
+    // A target outside the search radius is not attacked; UCM may release the lock it held on it (cancel_attack).
+    S->SetNumberField(TEXT("distance"),100);VM.Step(S,P,I,Error);
+    {FString A;I->TryGetStringField(TEXT("action"),A);TestTrue(*(TEXT("Targets beyond profile radius not attacked: ")+A),(A.IsEmpty()||A==TEXT("cancel_attack"))&&!I->HasField(TEXT("mode")));}
     P->SetBoolField(TEXT("navigation"),true);P->SetArrayField(TEXT("route"),{MakeShared<FJsonValueObject>(Json(TEXT(R"({"cell":2103705613,"x":27,"y":97,"z":12})")))});
     VM.Step(S,P,I,Error);TestEqual(TEXT("Route requests collision-driven movement"),I->GetStringField(TEXT("action")),FString(TEXT("move")));
+    // Engage again in range so the meta transition below has a live attack to cancel.
+    P->SetBoolField(TEXT("navigation"),false);S->SetNumberField(TEXT("distance"),5);VM.Step(S,P,I,Error);
+    TestEqual(TEXT("Re-engages a target back in range"),I->GetNumberField(TEXT("mode")),4.);
     auto Rules=Json(TEXT(R"({"name":"Default","transitions":[{"when":"elapsed","value":10,"next":"Done"}]})"));
     auto Done=Json(TEXT(R"({"name":"Done","buffing":false,"combat":"off","navigation":false})"));
     P->SetArrayField(TEXT("states"),{MakeShared<FJsonValueObject>(Rules),MakeShared<FJsonValueObject>(Done)});

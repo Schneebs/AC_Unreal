@@ -128,8 +128,10 @@ bool FACEWeaponSkillLootTest::RunTest(const FString&)
     FACEWorldObject Self;Self.Guid=Session->PlayerGuid;Self.ItemsCapacity=100;Session->WorldObjects.Add(Self.Guid,Self);
     FACEWorldObject Corpse;Corpse.Guid=9;Corpse.ItemType=ACEItemType::Container;Corpse.ObjectDescriptionFlags=ACEObjectDescFlag::Corpse;
     Session->WorldObjects.Add(Corpse.Guid,Corpse);Session->OpenExternalContainerGuid=Corpse.Guid;Session->ContainerContents.Add(Corpse.Guid,{});
-    FACEWorldObject Item;Item.Guid=10;Item.Name=TEXT("Test weapon");Item.ItemType=ACEItemType::MeleeWeapon;Item.ContainerId=Corpse.Guid;
+    FACEWorldObject Item;Item.Guid=10;Item.Name=TEXT("Test weapon");Item.ItemType=ACEItemType::MeleeWeapon;Item.ContainerId=Corpse.Guid;Item.WeenieClassId=30000;
     Session->WorldObjects.Add(Item.Guid,Item);
+    // Snapshots list only items the server's ViewContents names.
+    {FACEContainerItemRef Ref;Ref.ItemGuid=Item.Guid;Session->ContainerContents[Corpse.Guid].Add(Ref);}
     FString Script,Error;
     if(!TestTrue(TEXT("Load shipped UCM"),FFileHelper::LoadFileToString(Script,*(IPluginManager::Get().FindPlugin(TEXT("ACEClient"))->GetBaseDir()/TEXT("ClientMods/ucm/main.lua")))))return false;
     auto Decision=[&](const TSharedPtr<FJsonObject>& Profile,const TCHAR* Expected)
@@ -139,7 +141,7 @@ bool FACEWeaponSkillLootTest::RunTest(const FString&)
         FACEPluginVM VM;if(!TestTrue(TEXT("UCM loads"),VM.Load(Script,Error)))return;
         auto State=Host->Snapshot();State->SetNumberField(TEXT("time"),100);
         TSharedPtr<FJsonObject> Intent;if(!TestTrue(TEXT("UCM evaluates native snapshot"),VM.Step(State,Profile,Intent,Error)&&Intent.IsValid()))return;
-        TestEqual(TEXT("Loot decision uses the chosen skill property"),Intent->GetStringField(TEXT("action")),FString(Expected));
+        FString Status;Intent->TryGetStringField(TEXT("status"),Status);TestEqual(*(TEXT("Loot decision uses the chosen skill property; UCM status: ")+Status),Intent->GetStringField(TEXT("action")),FString(Expected));
     };
     auto Appraise=[&](int32 AttackSkill,int32 RequiredSkill,bool HasWeapon=true)
     {

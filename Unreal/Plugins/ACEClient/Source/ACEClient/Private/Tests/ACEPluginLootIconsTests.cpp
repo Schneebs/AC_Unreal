@@ -37,8 +37,8 @@ bool FACEPluginLootIconsTest::RunTest(const FString&)
     FACEWorldObject Self;Self.Guid=Session->PlayerGuid;Self.ItemsCapacity=100;Session->WorldObjects.Add(Self.Guid,Self);
     FACEWorldObject Corpse;Corpse.Guid=9;Corpse.ItemType=ACEItemType::Container;Corpse.ObjectDescriptionFlags=ACEObjectDescFlag::Corpse;
     Session->WorldObjects.Add(Corpse.Guid,Corpse);Session->OpenExternalContainerGuid=Corpse.Guid;
-    // An empty ViewContents list is sufficient here: the native snapshot still
-    // serializes the objects assigned to this container, without a live server.
+    // The native snapshot lists only items the server's ViewContents names (v166), so each
+    // fixture item is added to this list as it is created.
     Session->ContainerContents.Add(Corpse.Guid,{});
 
     // Classic LootSnob's actual level tests use IconOverlay, not ItemMaxLevel.
@@ -85,7 +85,11 @@ bool FACEPluginLootIconsTest::RunTest(const FString&)
         FACEWorldObject Item;Item.Guid=Decoded.Guid;Item.WeenieClassId=Decoded.WeenieClassId;Item.Name=Decoded.Name;
         Item.ItemType=Decoded.ItemType;Item.ContainerId=Decoded.ContainerId;Item.IconId=Decoded.IconId;
         Item.IconOverlayId=Decoded.IconOverlayId;Item.IconUnderlayId=Decoded.IconUnderlayId;
-        Session->WorldObjects.Add(Item.Guid,Item);return Item;
+        Session->WorldObjects.Add(Item.Guid,Item);
+        auto& Listed=Session->ContainerContents.FindOrAdd(Corpse.Guid);
+        if(!Listed.ContainsByPredicate([&](const FACEContainerItemRef& R){return R.ItemGuid==Item.Guid;}))
+        {FACEContainerItemRef Ref;Ref.ItemGuid=Item.Guid;Listed.Add(Ref);}
+        return Item;
     };
     auto Decision=[&](const TSharedPtr<FJsonObject>& State)
     {

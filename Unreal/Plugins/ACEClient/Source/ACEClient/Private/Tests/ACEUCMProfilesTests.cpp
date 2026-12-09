@@ -303,7 +303,10 @@ bool FACEUCMProfilePanelTest::RunTest(const FString&)
     TestTrue(TEXT("Import all and clear notices available"),ImportText.Contains(TEXT("Import all files"))&&ImportText.Contains(TEXT("Clear")));
     auto UCM=Host->Find(TEXT("ucm"));auto Micro=Host->MakeUCMMicroPanel();
     TestTrue(TEXT("Micro starts with full width Start UCM action"),CollectText(Micro).Contains(TEXT("Start UCM")));
-    UCM->Running=true;TestTrue(TEXT("Micro action updates to Stop UCM"),CollectText(Micro).Contains(TEXT("Stop UCM")));UCM->Running=false;
+    // The micro panel drives full UCM only when it is enabled, otherwise the standalone ucmmicro plugin.
+    if(auto Policy=Host->CompactPolicy(TEXT("ucmmicro")))
+    {Policy->Running=true;TestTrue(TEXT("Micro action updates to Stop UCM"),CollectText(Micro).Contains(TEXT("Stop UCM")));Policy->Running=false;}
+    else AddError(TEXT("Micro panel has no UCM plugin to drive"));
     TestFalse(TEXT("Micro removes running checkbox"),CollectText(Micro).Contains(TEXT("UCM running")));
     auto Rat=MakeShared<FJsonObject>();Rat->SetStringField(TEXT("name"),TEXT("Brown Rat"));UCM->Profile->SetArrayField(TEXT("monsters"),{MakeShared<FJsonValueObject>(Rat)});
     auto MonstersPanel=Host->MakeUCMPanel(TEXT("Monsters"));
@@ -361,8 +364,10 @@ bool FACEUCMProfilePanelTest::RunTest(const FString&)
     }
     return true;
 }
+// Clicks real painted controls through Slate hit-testing, so it needs a GPU renderer: NonNullRHI keeps it out of
+// -nullrhi runs instead of failing them.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEUCMRouteSaveEndToEndTest, "ACE.Plugins.RouteSaveEndToEnd",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
 bool FACEUCMRouteSaveEndToEndTest::RunTest(const FString&)
 {
     if(!FApp::CanEverRender()){AddError(TEXT("Route UI verification requires rendering"));return false;}
