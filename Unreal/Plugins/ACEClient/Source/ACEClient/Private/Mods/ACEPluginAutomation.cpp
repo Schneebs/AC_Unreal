@@ -1,4 +1,5 @@
 #include "Mods/ACEPluginSubsystem.h"
+#include "Mods/ACEPluginHitchLog.h"
 #include "Mods/ACEAutoCraft.h"
 #include "ACEClientSubsystem.h"
 #include "ACEDatSubsystem.h"
@@ -1139,16 +1140,19 @@ void UACEPluginSubsystem::ExtendUCMCombatSnapshot(const TSharedPtr<FJsonObject>&
 
 void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
 {
+    ACE_PLUGIN_SCOPE("ExtendSnapshot");
     TRACE_CPUPROFILER_EVENT_SCOPE(ACEPluginSnapshot);
     auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();auto Session=C->GetSession();if(!Session)return;
     const auto& V=C->GetPlayerVitalsView();const double Now=FPlatformTime::Seconds();
     const bool* ComponentsRequired=V.QualityBools.Find(68); // SpellComponentsRequired, absent means true.
     Out->SetBoolField(TEXT("components_required"),!ComponentsRequired||*ComponentsRequired);
+    ACE_PLUGIN_MARK("ExtendSnapshot:jumping");
     if(auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController()))Out->SetBoolField(TEXT("jumping"),PC->IsPluginJumpPending());
     Out->SetNumberField(TEXT("player"),uint32(C->GetPlayerGuid()));Out->SetNumberField(TEXT("action_serial"),ActionSerial);
     Out->SetNumberField(TEXT("action_error"),LastActionError);Out->SetNumberField(TEXT("container"),uint32(C->GetOpenExternalContainerGuid()));
     Out->SetNumberField(TEXT("teleport_sequence"),C->GetTeleportSeq());
     const double PortalNow = FPlatformTime::Seconds();
+    ACE_PLUGIN_MARK("ExtendSnapshot:L1152");
     for (const auto& Peer : Plugins)
     {
         if (Peer->Running && Peer->Enabled && Peer->PortalNavigationUntil > PortalNow
@@ -1162,6 +1166,7 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     Out->SetNumberField(TEXT("last_spell"),LastCompletedSpell);
     Out->SetBoolField(TEXT("last_spell_confirmed"),LastSpellConfirmed);
     TArray<TSharedPtr<FJsonValue>> Confirmations;
+    ACE_PLUGIN_MARK("ExtendSnapshot:type");
     for(const auto& Dialog:Session->GetConfirmations()){auto D=MakeShared<FJsonObject>();D->SetNumberField(TEXT("type"),Dialog.Type);D->SetNumberField(TEXT("context"),Dialog.Context);Confirmations.Add(MakeShared<FJsonValueObject>(D));}
     Out->SetArrayField(TEXT("confirmations"),Confirmations);
     Out->SetNumberField(TEXT("chat_serial"),MetaChatSerial);Out->SetArrayField(TEXT("chat_events"),MetaChatEvents);
@@ -1170,6 +1175,7 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     Out->SetNumberField(TEXT("inventory_failure_serial"),Session->GetInventoryFailureSerial());
     Out->SetNumberField(TEXT("inventory_failure_item"),uint32(Session->GetInventoryFailureItem()));
     Out->SetNumberField(TEXT("inventory_failure_error"),Session->GetInventoryFailureError());
+    ACE_PLUGIN_MARK("ExtendSnapshot:combat_death");
     if(LastCombatDeath)Out->SetObjectField(TEXT("combat_death"),LastCombatDeath);
     else Out->RemoveField(TEXT("combat_death"));
     Out->SetNumberField(TEXT("portal_serial"),MetaPortalSerial);Out->SetArrayField(TEXT("portal_events"),MetaPortalEvents);Out->SetBoolField(TEXT("portal_space"),MetaPortalSpace);
@@ -1179,6 +1185,7 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     TArray<TSharedPtr<FJsonValue>> Stock;
     TArray<TSharedPtr<FJsonValue>> Notes;
     int64 Pyreals=0;
+    ACE_PLUGIN_MARK("ExtendSnapshot:L1182");
     if(C->GetOpenVendorGuid()&&C->GetWorldObject(C->GetOpenVendorGuid(),Vendor))
     {
         const auto Space=ACEItemTools::VendorSpace(C);
@@ -1222,6 +1229,7 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     int32 Encumbrance=0;Session->TryGetPlayerEncumbrance(Encumbrance);
     Out->SetNumberField(TEXT("burden_percent"),100.*FMath::Max(0,Encumbrance)/(FMath::Max(1,V.GetBuffedStrength())*(150.+30.*FMath::Clamp(V.CarryingCapacityAugs,0,5))));Out->SetNumberField(TEXT("level"),V.Level);
     auto CharStrings=MakeShared<FJsonObject>();for(const auto& Pair:V.QualityStrings)CharStrings->SetStringField(FString::FromInt(Pair.Key),Pair.Value);FACEWorldObject PlayerObject;
+    ACE_PLUGIN_MARK("ExtendSnapshot:1");
     if(C->GetWorldObject(C->GetPlayerGuid(),PlayerObject) && !CharStrings->HasField(TEXT("1")))CharStrings->SetStringField(TEXT("1"),PlayerObject.Name);
     Out->SetObjectField(TEXT("char_strings"),CharStrings);
     auto CharInts=MakeShared<FJsonObject>();for(const auto& Pair:V.StatQualityInts)CharInts->SetNumberField(FString::FromInt(Pair.Key),Pair.Value);Out->SetObjectField(TEXT("char_ints"),CharInts);
@@ -1233,14 +1241,17 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     Out->SetNumberField(TEXT("base_mana"),V.ManaStart+V.ManaRanks+V.Self);
     const auto Packs=C->GetPlayerPacks();
     TMap<int32,int32> PackCounts;PackCounts.Add(C->GetPlayerGuid(),0);
+    ACE_PLUGIN_MARK("ExtendSnapshot:L1236");
     for(const auto& Pack:Packs)PackCounts.Add(Pack.Guid,0);
     Session->GetPackItemCounts(PackCounts);
     auto Free=[&](int32 Id,int32 Capacity){return Capacity==-1?MAX_int32:FMath::Max(0,Capacity-PackCounts.FindRef(Id));};
     int FreeSlots=Free(C->GetPlayerGuid(),PlayerObject.ItemsCapacity!=0?PlayerObject.ItemsCapacity:102);
     Out->SetNumberField(TEXT("main_pack_slots"),FreeSlots);
     Out->SetNumberField(TEXT("main_pack_item_count"),PackCounts.FindRef(C->GetPlayerGuid()));
+    ACE_PLUGIN_MARK("ExtendSnapshot:free_container_slots");
     if(PlayerObject.Guid)Out->SetNumberField(TEXT("free_container_slots"),PlayerObject.ContainersCapacity-Packs.Num());
     const auto OfferedPacks=C->GetTradeSelfItems();
+    ACE_PLUGIN_MARK("ExtendSnapshot:L1244");
     for(const auto& Pack:Packs)if(!OfferedPacks.Contains(Pack.Guid))
         FreeSlots=int32(FMath::Min(int64(MAX_int32),int64(FreeSlots)+Free(Pack.Guid,Pack.ItemsCapacity)));
     Out->SetNumberField(TEXT("meta_unix_time"),(FDateTime::UtcNow()-FDateTime(1970,1,1)).GetTotalSeconds());
@@ -1248,6 +1259,7 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     Out->SetBoolField(TEXT("in_fellowship"),C->GetFellowship().bValid);
     Out->SetStringField(TEXT("world_name"),C->GetServerName());
     TArray<TSharedPtr<FJsonValue>> CharacterNames;
+    ACE_PLUGIN_MARK("ExtendSnapshot:L1251");
     for(const auto& Character:Session->GetAvailableCharactersAlphabetically())
         CharacterNames.Add(MakeShared<FJsonValueString>(Character.Name));
     Out->SetArrayField(TEXT("character_names"),CharacterNames);
@@ -1257,6 +1269,7 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     Fellow->SetBoolField(TEXT("share_xp"), Fellowship.bShareXP);
     Fellow->SetBoolField(TEXT("even_split"), Fellowship.bEvenShare);
     TArray<TSharedPtr<FJsonValue>> Members;
+    ACE_PLUGIN_MARK("ExtendSnapshot:L1260");
     for(const auto& M:Fellowship.Members)
     {
         auto Member=MakeShared<FJsonObject>();Member->SetNumberField(TEXT("id"),uint32(M.Guid));Member->SetStringField(TEXT("name"),M.Name);Member->SetBoolField(TEXT("share_loot"),M.bShareLoot);
@@ -1269,6 +1282,7 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     }
     Fellow->SetArrayField(TEXT("members"),Members);Out->SetObjectField(TEXT("fellowship"),Fellow);
     TArray<TSharedPtr<FJsonValue>> PackJson;
+    ACE_PLUGIN_MARK("ExtendSnapshot:L1272");
     for(const auto& Pack:Packs)
     {
         if(OfferedPacks.Contains(Pack.Guid))continue;
@@ -1282,6 +1296,7 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     Out->SetArrayField(TEXT("packs"),PackJson);
     TArray<TSharedPtr<FJsonValue>> Skills,UsableSkills;
     auto* Dat=GetGameInstance()->GetSubsystem<UACEDatSubsystem>();
+    ACE_PLUGIN_MARK("ExtendSnapshot:L1285");
     for(const auto& Skill:V.Skills)
     {
         if(Skill.AdvancementClass>=2)Skills.Add(MakeShared<FJsonValueNumber>(Skill.SkillId));
@@ -1289,13 +1304,16 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
         if(Skill.AdvancementClass>=2 || (Skill.AdvancementClass>=1 && MinLevel==1))UsableSkills.Add(MakeShared<FJsonValueNumber>(Skill.SkillId));
     }
     auto SkillStats=MakeShared<FJsonObject>();
+    ACE_PLUGIN_MARK("ExtendSnapshot:base");
     for(const auto& Skill:V.Skills){auto Record=MakeShared<FJsonObject>();Record->SetNumberField(TEXT("base"),Skill.Base);Record->SetNumberField(TEXT("current"),Skill.Current);Record->SetNumberField(TEXT("training"),Skill.AdvancementClass);SkillStats->SetObjectField(FString::FromInt(Skill.SkillId),Record);}
     Out->SetObjectField(TEXT("skills"),SkillStats);
+    ACE_PLUGIN_MARK("ExtendSnapshot:portal_year_ticks");
     if(C->HasGameTime())Out->SetNumberField(TEXT("portal_year_ticks"),C->GetGameTimeTicks());
     float VitaeMultiplier=1.f;
     C->TryGetVitaeMultiplier(VitaeMultiplier);
     Out->SetNumberField(TEXT("vitae_penalty"),FMath::Clamp(100-FMath::RoundToInt(VitaeMultiplier*100.f),0,100));
     TArray<TSharedPtr<FJsonValue>> BaseAttributes,CurrentAttributes;
+    ACE_PLUGIN_MARK("ExtendSnapshot:L1299");
     for(int32 Id=1;Id<=6;++Id)
     {
         BaseAttributes.Add(MakeShared<FJsonValueNumber>(V.GetAttributeBase(Id)));
@@ -1305,10 +1323,14 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     Out->SetArrayField(TEXT("attribute_current"),CurrentAttributes);
     Out->SetArrayField(TEXT("trained_skills"),Skills);
     Out->SetArrayField(TEXT("usable_skills"),UsableSkills);
+    ACE_PLUGIN_MARK("ExtendSnapshot:L1308");
     ExtendInventorySnapshot(Out);
+    ACE_PLUGIN_MARK("ExtendSnapshot:L1309");
     auto ItemJson=[this](const FACEWorldObject& Item){return PluginItemSnapshot(Item);};
     bool AcceptOthers=false;if(auto Plugin=PolicyPlugin())Plugin->Profile->TryGetBoolField(TEXT("buff_others"),AcceptOthers);
+    ACE_PLUGIN_MARK("ExtendSnapshot:L1311");
     if(!AcceptOthers)ClearBuffRequests();
+    ACE_PLUGIN_MARK("ExtendSnapshot:L1312");
     if(BuffRequests.Num())
     {
         auto Request=MakeShared<FJsonObject>(*BuffRequests[0]->AsObject());
@@ -1328,6 +1350,7 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     auto Position=Out->GetObjectField(TEXT("position"));const FVector Global=P.ToUnrealLocation()/100;
     Position->SetNumberField(TEXT("gx"),Global.X);Position->SetNumberField(TEXT("gy"),Global.Y);Position->SetNumberField(TEXT("gz"),Global.Z);
     FACEWorldObject Container;
+    ACE_PLUGIN_MARK("ExtendSnapshot:L1331");
     if(!CachedSpeciesNames||CachedSpeciesNames->Values.IsEmpty())
     {
         CachedSpeciesNames=MakeShared<FJsonObject>();
@@ -1341,9 +1364,11 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     const int32 OpenContainer = Session->GetOpenExternalContainerGuid();
     const auto* ExpectedContents = Session->GetContainerContents(OpenContainer);
     TSet<int32> ListedItems;
+    ACE_PLUGIN_MARK("ExtendSnapshot:L1344");
     if (ExpectedContents)
         for (const auto& Ref : *ExpectedContents) ListedItems.Add(Ref.ItemGuid);
     TArray<int32> StoragePacks;
+    ACE_PLUGIN_MARK("ExtendSnapshot:L1347");
     for(const auto& Pair:Session->GetWorldObjects())
     {
         const auto& Obj=Pair.Value;
@@ -1460,6 +1485,7 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     Targets.Sort(Sort);Corpses.Sort(Sort);RouteObjects.Sort(Sort);
     Contents.Sort([](const auto& A,const auto& B){return N(A->AsObject(),TEXT("id"))<N(B->AsObject(),TEXT("id"));});
     bool Ready=true;
+    ACE_PLUGIN_MARK("ExtendSnapshot:L1463");
     if(OpenContainer)
     {
         Ready=ExpectedContents!=nullptr;
@@ -1472,6 +1498,7 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     Out->SetBoolField(TEXT("contents_ready"),Ready);
     // Keep contents direct: corpse policies use its size to decide when to close.
     TArray<TSharedPtr<FJsonValue>> PackContents;
+    ACE_PLUGIN_MARK("ExtendSnapshot:L1475");
     for (int32 Pack : StoragePacks)
     {
         if (!AccessibleForPackMove(*Session, Pack)) continue;
@@ -1482,8 +1509,11 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
                 PackContents.Add(ItemJson(*Item));
     }
     Out->SetArrayField(TEXT("external_pack_contents"),MoveTemp(PackContents));
+    ACE_PLUGIN_MARK("ExtendSnapshot:L1485");
     if(Targets.Num()>128)Targets.SetNum(128);if(Corpses.Num()>64)Corpses.SetNum(64);if(RouteObjects.Num()>256)RouteObjects.SetNum(256);
+    ACE_PLUGIN_MARK("ExtendSnapshot:has_shield");
     for(const auto& Value:Targets)Value->AsObject()->SetBoolField(TEXT("has_shield"),ArmoredParents.Contains(int32(uint32(N(Value->AsObject(),TEXT("id"))))));
+    ACE_PLUGIN_MARK("ExtendSnapshot:L1487");
     if(UWorld* World=GetWorld())
     {
         auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
@@ -1554,6 +1584,7 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
             J->SetBoolField(TEXT("line_of_sight"),Clear);
         }
     }
+    ACE_PLUGIN_MARK("ExtendSnapshot:L1557");
     if(NearestUnknownDoor)
     {
         Out->SetNumberField(TEXT("unidentified_door"),uint32(NearestUnknownDoor));
@@ -2429,9 +2460,12 @@ void UACEPluginSubsystem::ObserveMetaChat(const FString& Text,const FString& Sen
 
 void UACEPluginSubsystem::ExtendInventorySnapshot(const TSharedPtr<FJsonObject>& Out)
 {
+    ACE_PLUGIN_SCOPE("ExtendInventory");
     auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();auto Session=C->GetSession();if(!Session)return;
     const auto& V=C->GetPlayerVitalsView();
+    ACE_PLUGIN_MARK("ExtendInventory:L2434");
     auto ItemJson=[this](const FACEWorldObject& Item){return PluginItemSnapshot(Item);};
+    ACE_PLUGIN_MARK("ExtendInventory:L2435");
     if(InventoryRevision!=Session->GetInventoryDataRevision() || InventoryAppraisalRevision!=DataRevision)
     {
         InventoryWieldInt64Keys.Reset();
@@ -2443,7 +2477,9 @@ void UACEPluginSubsystem::ExtendInventorySnapshot(const TSharedPtr<FJsonObject>&
     // Keep immutable rows across background assessments. A one-item reply used
     // to reconstruct every item's property/spell tables on the game thread.
     uint32 Eligibility=GetTypeHash(V.Level);
+    ACE_PLUGIN_MARK("ExtendInventory:L2446");
     for(int32 Id=1;Id<=6;++Id){Eligibility=HashCombine(Eligibility,GetTypeHash(V.GetAttributeBase(Id)));Eligibility=HashCombine(Eligibility,GetTypeHash(V.GetAttributeCurrent(Id)));}
+    ACE_PLUGIN_MARK("ExtendInventory:L2447");
     for(const auto& Skill:V.Skills)
     {
         Eligibility=HashCombine(Eligibility,GetTypeHash(Skill.GetDisplayBase()));
@@ -2453,8 +2489,11 @@ void UACEPluginSubsystem::ExtendInventorySnapshot(const TSharedPtr<FJsonObject>&
     Eligibility=HashCombine(Eligibility,GetTypeHash(V.MaxHealth));Eligibility=HashCombine(Eligibility,GetTypeHash(V.MaxStamina));Eligibility=HashCombine(Eligibility,GetTypeHash(V.MaxMana));
     Eligibility=HashCombine(Eligibility,GetTypeHash(V.HeritageGroup));
     Eligibility=HashCombine(Eligibility,GetTypeHash(V.EffectiveAllegianceRank));
+    ACE_PLUGIN_MARK("ExtendInventory:L2456");
     for(int32 Id:{1,3,5})Eligibility=HashCombine(Eligibility,GetTypeHash(V.GetVitalBase(Id)));
+    ACE_PLUGIN_MARK("ExtendInventory:L2457");
     for(const auto& Pair:V.StatQualityInts)Eligibility=HashCombine(Eligibility,HashCombine(GetTypeHash(Pair.Key),GetTypeHash(Pair.Value)));
+    ACE_PLUGIN_MARK("ExtendInventory:L2458");
     for(const auto& Pair:V.QualityBools)Eligibility=HashCombine(Eligibility,HashCombine(GetTypeHash(Pair.Key),GetTypeHash(Pair.Value)));
     // XP/luminance change throughout combat. Rebuild rows only for Int64
     // qualities actually used by carried equipment's requirements.
@@ -2463,6 +2502,7 @@ void UACEPluginSubsystem::ExtendInventorySnapshot(const TSharedPtr<FJsonObject>&
         Eligibility=HashCombine(Eligibility,HashCombine(GetTypeHash(Key),GetTypeHash(V.QualityInt64s.Contains(Key))));
         Eligibility=HashCombine(Eligibility,GetTypeHash(V.QualityInt64s.FindRef(Key)));
     }
+    ACE_PLUGIN_MARK("ExtendInventory:L2466");
     if(InventoryRevision!=Session->GetInventoryDataRevision() || InventoryEligibility!=Eligibility
         || (InventoryAppraisalRevision!=DataRevision && DirtyInventoryAppraisals.IsEmpty()))
     {
@@ -2485,6 +2525,7 @@ void UACEPluginSubsystem::ExtendInventorySnapshot(const TSharedPtr<FJsonObject>&
                     CachedInventoryArray.Reset();
                 }
     InventoryAppraisalRevision=DataRevision;DirtyInventoryAppraisals.Reset();
+    ACE_PLUGIN_MARK("ExtendInventory:L2488");
     if(!CachedInventoryArray)CachedInventoryArray=MakeShared<FJsonValueArray>(CachedInventory);
     Out->SetField(TEXT("inventory"),CachedInventoryArray);
     Out->SetBoolField(TEXT("inventory_truncated"),bCachedInventoryTruncated);

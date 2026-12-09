@@ -526,6 +526,9 @@ namespace
         if(!ACEPluginQuests::Query(Op,Key,luaL_checknumber(L,3),Result))return luaL_error(L,"Quest tracker unavailable");
         lua_pushnumber(L,Result);return 1;
     }
+    // Milliseconds from an arbitrary start, for a plugin timing its own phases (UtilityBelt reports them in the
+    // plugin hitch log). Only differences are meaningful.
+    int PluginClock(lua_State* L){static const double Start=FPlatformTime::Seconds();lua_pushnumber(L,(FPlatformTime::Seconds()-Start)*1000.0);return 1;}
     int UCMGlobal(lua_State* L);
     int Open(lua_State* L)
     {
@@ -576,6 +579,7 @@ namespace
         lua_pushcfunction(L,CompileCommand);lua_setglobal(L,"ucmcommand");
         lua_pushcfunction(L,SpellIndex);lua_setglobal(L,"spellindex");
         lua_pushcfunction(L,WorkAvailable);lua_setglobal(L,"workavailable");
+        lua_pushcfunction(L,PluginClock);lua_setglobal(L,"plugin_clock");
         return 0;
     }
     int PushArgument(lua_State* L)

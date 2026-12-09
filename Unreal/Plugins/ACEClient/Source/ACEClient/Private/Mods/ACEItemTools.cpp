@@ -1,4 +1,5 @@
 #include "ACEItemTools.h"
+#include "Mods/ACEPluginHitchLog.h"
 #include "ACEPluginCatalog.h"
 #include "Mods/ACEPluginSubsystem.h"
 #include "ACEVTProfile.h"
@@ -124,10 +125,12 @@ bool UACEPluginSubsystem::LoadItemToolsRules(const FString& Key,const FString& F
 
 TSharedPtr<FJsonObject> UACEPluginSubsystem::ItemToolsSnapshot(FACEClientPlugin* Policy)
 {
+    ACE_PLUGIN_SCOPE("ItemTools");
     auto S=Policy?Snapshot():MakeShared<FJsonObject>();auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();auto Session=C->GetSession();
     const double Now=FPlatformTime::Seconds();auto Builtin=Find(TEXT("itemtools"));auto* P=Policy?Policy:Builtin.Get();
     const bool Merging=!Policy&&P&&String(P->Profile,TEXT("mode"))==TEXT("merge");
     auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
+    ACE_PLUGIN_MARK("ItemTools:L131");
     if(!Policy)
     {
         S->SetNumberField(TEXT("time"),Now);S->SetBoolField(TEXT("ready"),!P||Now>=P->NextAction);
@@ -137,6 +140,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::ItemToolsSnapshot(FACEClientPlugin*
     S->SetNumberField(TEXT("it_failure_serial"),Session->GetInventoryFailureSerial());
     S->SetNumberField(TEXT("it_failure_item"),uint32(Session->GetInventoryFailureItem()));
     S->SetNumberField(TEXT("it_failure_error"),Session->GetInventoryFailureError());
+    ACE_PLUGIN_MARK("ItemTools:L140");
     if(Merging)
     {
         S->SetNumberField(TEXT("action_serial"),ActionSerial);
@@ -164,7 +168,9 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::ItemToolsSnapshot(FACEClientPlugin*
     S->SetNumberField(TEXT("it_currency"),Session->GetVendorCurrencyCount());
     TArray<TSharedPtr<FJsonValue>> Targets;
     FACEPosition Here=C->GetPlayerPosition();if(PC)PC->TryGetLocallyPredictedPosition(Here);
+    ACE_PLUGIN_MARK("ItemTools:L167");
     ExtendItemInventorySnapshot(S);
+    ACE_PLUGIN_MARK("ItemTools:L168");
     for(const auto& Pair:Session->GetWorldObjects())
     {
         const auto& Item=Pair.Value;if(!Item.IsSelectableWorldObject()||Item.bDying)continue;
@@ -279,8 +285,11 @@ bool UACEPluginSubsystem::ExecuteItemTools(FACEClientPlugin& P,const TSharedPtr<
 
 void UACEPluginSubsystem::ExtendItemInventorySnapshot(const TSharedPtr<FJsonObject>& S)
 {
+    ACE_PLUGIN_SCOPE("ItemInventory");
     auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();auto Session=C->GetSession();if(!Session)return;
+    ACE_PLUGIN_MARK("ItemInventory:L283");
     ExtendInventorySnapshot(S);TArray<TSharedPtr<FJsonValue>> Inventory;
+    ACE_PLUGIN_MARK("ItemInventory:inventory");
     for(const auto& V:S->GetArrayField(TEXT("inventory")))
     {
         auto J=MakeShared<FJsonObject>(*V->AsObject());FACEWorldObject Item;

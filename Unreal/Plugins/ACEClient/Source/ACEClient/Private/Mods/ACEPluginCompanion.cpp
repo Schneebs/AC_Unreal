@@ -1,4 +1,5 @@
 #include "ACEPluginQuests.h"
+#include "Mods/ACEPluginHitchLog.h"
 #include "ACEVTObjectClass.h"
 #include "../UI/ACEEquipmentLocation.h"
 #include "ACEPluginEquipment.h"
@@ -209,10 +210,12 @@ void UACEPluginSubsystem::StopCompanion(FACEClientPlugin& P,const FString& Reaso
 
 TSharedPtr<FJsonObject> UACEPluginSubsystem::CompanionSnapshot(FACEClientPlugin& P)
 {
+    ACE_PLUGIN_SCOPE("Companion");
     TRACE_CPUPROFILER_EVENT_SCOPE(ACEPluginObserverSnapshot);
     using namespace ACEPluginCompanionPrivate; using ACEPluginCompanionPrivate::S; using ACEPluginCompanionPrivate::N;
     auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();auto Out=MakeShared<FJsonObject>();
     FACEPosition Player=C->GetPlayerPosition();if(auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController()))PC->TryGetLocallyPredictedPosition(Player);
+    ACE_PLUGIN_MARK("Companion:vendor_info");
     if(P.SnapshotFields.Contains(TEXT("vendor_info")) && P.Permissions.Contains(TEXT("data")) && P.Permissions.Contains(TEXT("inventory")))
     {
         auto Info=MakeShared<FJsonObject>();
@@ -228,8 +231,10 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::CompanionSnapshot(FACEClientPlugin&
         }
         Out->SetObjectField(TEXT("vendor_info"),Info);
     }
+    ACE_PLUGIN_MARK("Companion:character_events");
     if(P.SnapshotFields.Contains(TEXT("character_events")) && P.Permissions.Contains(TEXT("data")))
         Out->SetBoolField(TEXT("character_events"),true);
+    ACE_PLUGIN_MARK("Companion:trade");
     if(P.WantsSnapshotField(TEXT("trade")) && P.Permissions.Contains(TEXT("inventory")))
     {
         const int32 Partner=C->GetTradePartnerGuid();
@@ -250,14 +255,17 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::CompanionSnapshot(FACEClientPlugin&
             Out->SetObjectField(TEXT("trade"),Trade);
         }
     }
+    ACE_PLUGIN_MARK("Companion:world_plate_limit");
     if(P.WantsSnapshotField(TEXT("world_plate_limit")))
         Out->SetNumberField(TEXT("world_plate_limit"),ACEPluginWorldPlate::MaxPerPlugin);
+    ACE_PLUGIN_MARK("Companion:vitae_penalty");
     if(P.WantsSnapshotField(TEXT("vitae_penalty")))
     {
         float Multiplier=1.f;
         C->TryGetVitaeMultiplier(Multiplier);
         Out->SetNumberField(TEXT("vitae_penalty"),FMath::Clamp(100-FMath::RoundToInt(Multiplier*100.f),0,100));
     }
+    ACE_PLUGIN_MARK("Companion:character_names");
     if (P.SnapshotFields.Contains(TEXT("character_names")))
     {
         TArray<TSharedPtr<FJsonValue>> Names;
@@ -265,6 +273,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::CompanionSnapshot(FACEClientPlugin&
             Names.Add(MakeShared<FJsonValueString>(Character.Name));
         Out->SetArrayField(TEXT("character_names"), Names);
     }
+    ACE_PLUGIN_MARK("Companion:xp_meter");
     if (P.WantsSnapshotField(TEXT("xp_meter")))
     {
         const auto& Vitals = C->GetPlayerVitalsView();
@@ -273,20 +282,27 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::CompanionSnapshot(FACEClientPlugin&
         Meter->SetNumberField(TEXT("lum"), Vitals.LuminanceEarned);
         Out->SetObjectField(TEXT("xp_meter"), Meter);
     }
+    ACE_PLUGIN_MARK("Companion:retail_motion");
     if (P.Companion && P.SelectiveSnapshot && P.WantsSnapshotField(TEXT("retail_motion"))) RetailMotion.Snapshot(P.Id,Out);
+    ACE_PLUGIN_MARK("Companion:inventory_busy_state");
     if (P.WantsSnapshotField(TEXT("inventory_busy_state"))) Out->SetNumberField(TEXT("inventory_busy_state"),C->GetSession()?C->GetSession()->GetRetailInventoryBusyState():0);
+    ACE_PLUGIN_MARK("Companion:is_casting");
     if (P.WantsSnapshotField(TEXT("is_casting")))
         Out->SetBoolField(TEXT("is_casting"),C->GetSession() && C->GetSession()->IsPlayerCasting());
+    ACE_PLUGIN_MARK("Companion:portal_year_ticks");
     if (P.WantsSnapshotField(TEXT("portal_year_ticks")) && C->HasGameTime())
         Out->SetNumberField(TEXT("portal_year_ticks"), C->GetGameTimeTicks());
+    ACE_PLUGIN_MARK("Companion:teleport_sequence");
     if (P.WantsSnapshotField(TEXT("teleport_sequence")))
         Out->SetNumberField(TEXT("teleport_sequence"), C->GetTeleportSeq());
+    ACE_PLUGIN_MARK("Companion:is_portaling");
     if(P.WantsSnapshotField(TEXT("is_portaling")))
     {
         const auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
         Out->SetBoolField(TEXT("is_portaling"),C->GetSessionState()!=EACESessionState::InWorld
             || C->IsInPortalSpace() || (PC && PC->IsWorldTransitionActive()));
     }
+    ACE_PLUGIN_MARK("Companion:clock_parts");
     if(P.WantsSnapshotField(TEXT("clock_parts")))
     {
         auto Clock=MakeShared<FJsonObject>();
@@ -311,6 +327,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::CompanionSnapshot(FACEClientPlugin&
         Out->SetObjectField(TEXT("clock_parts"),Clock);
     }
     Out->SetNumberField(TEXT("api"),P.Api);Out->SetNumberField(TEXT("unix_time"),FDateTime::UtcNow().ToUnixTimestamp());Out->SetNumberField(TEXT("time"),FPlatformTime::Seconds());Out->SetNumberField(TEXT("player"),uint32(C->GetPlayerGuid()));Out->SetStringField(TEXT("server"),C->GetServerName());
+    ACE_PLUGIN_MARK("Companion:waypoint_target");
     if(P.WantsSnapshotField(TEXT("waypoint_target")) && P.Permissions.Contains(TEXT("waypoint")))
     {
         FVector2D Coordinates;uint32 Dungeon=0;
@@ -322,8 +339,10 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::CompanionSnapshot(FACEClientPlugin&
         }
         Out->SetObjectField(TEXT("waypoint_target"),Target);
     }
+    ACE_PLUGIN_MARK("Companion:waypoint_arrow_visible");
     if(P.WantsSnapshotField(TEXT("waypoint_arrow_visible")) && P.Permissions.Contains(TEXT("waypoint")))
         Out->SetBoolField(TEXT("waypoint_arrow_visible"),WaypointOption(TEXT("arrow")));
+    ACE_PLUGIN_MARK("Companion:enlightenment_dialogs");
     if(P.WantsSnapshotField(TEXT("enlightenment_dialogs")) && C->GetSession())
     {
         TArray<TSharedPtr<FJsonValue>> Dialogs;
@@ -343,6 +362,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::CompanionSnapshot(FACEClientPlugin&
     Out->SetObjectField(TEXT("state"),P.SavedState?P.SavedState:MakeShared<FJsonObject>());Out->SetStringField(TEXT("error"),P.CompanionError);P.CompanionError.Empty();
     Out->SetArrayField(TEXT("events"),P.PluginEvents);P.PluginEvents.Reset();
     TArray<TSharedPtr<FJsonValue>> Chat;
+    ACE_PLUGIN_MARK("Companion:chat");
     if(P.Permissions.Contains(TEXT("chat")))
     {
         uint64 Dropped=0;int32 Bytes=0;
@@ -437,11 +457,13 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::CompanionSnapshot(FACEClientPlugin&
             CompanionReadBatch->Objects->SetBoolField(TEXT("objects_truncated"),Nearby.Num()>512);
         }
     }
+    ACE_PLUGIN_MARK("Companion:inventory_busy");
     if (P.WantsSnapshotField(TEXT("inventory_busy")))
     {
         const auto Session = C->GetSession();
         Out->SetBoolField(TEXT("inventory_busy"), !Session || Session->IsUseBusy() || Session->IsCursorBusy());
     }
+    ACE_PLUGIN_MARK("Companion:corpse_history");
     if (P.WantsSnapshotField(TEXT("corpse_history")))
     {
         auto History = MakeShared<FJsonObject>();
@@ -451,6 +473,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::CompanionSnapshot(FACEClientPlugin&
                     History->SetBoolField(FString::Printf(TEXT("%u"), uint32(Pair.Key)), Pair.Value.bCorpseOpenedByPlayer);
         Out->SetObjectField(TEXT("corpse_history"), History);
     }
+    ACE_PLUGIN_MARK("Companion:selection");
     if(P.WantsSnapshotField(TEXT("selection")) || P.WantsSnapshotField(TEXT("tracked_targets")) || P.WantsSnapshotField(TEXT("target_effects")))AddTargetDetails(Out);
     auto Peers=MakeShared<FJsonObject>();for(const auto& Other:Plugins){auto Info=MakeShared<FJsonObject>();Info->SetBoolField(TEXT("enabled"),Other->Enabled);Info->SetBoolField(TEXT("running"),Other->Running);Peers->SetObjectField(Other->Id,Info);}Out->SetObjectField(TEXT("plugins"),Peers);
     return Out;
@@ -1118,7 +1141,14 @@ void UACEPluginSubsystem::TickCompanions()
         // reads those rows, so it gets the cached tables while the client's cached
         // inventory is unchanged. Other companions keep private copies.
         const bool ReuseInputs=P->Id==TEXT("utilitybelt");
-        bool Ok=P->VM->Step(P->Api>=2?PublicSnapshot(*P):CompanionSnapshot(*P),P->Profile,Output,Error,ReuseInputs);
+        // Hitch log: time each part of the step (see ACEPluginHitchLog.h).
+        const int32 HitchLevel=ACEPluginHitch::Level();auto& Trace=ACEPluginHitch::Current();
+        const SIZE_T HeapBefore=P->VM->GetMemoryUsage();const uint32 GCBefore=ACEPluginHitch::GCCount();
+        if(HitchLevel>0)Trace.Begin(TEXT("Step:snapshot"));
+        const auto StepSnapshot=P->Api>=2?PublicSnapshot(*P):CompanionSnapshot(*P);
+        ACE_PLUGIN_MARK("Step:lua");
+        bool Ok=P->VM->Step(StepSnapshot,P->Profile,Output,Error,ReuseInputs);
+        ACE_PLUGIN_MARK("Step:apply_output");
         // Commands and services can change selection, inventory, policy or
         // session context synchronously, including nested snapshot consumers.
         const bool Mutates=Output && (Output->HasField(TEXT("action")) || Output->HasField(TEXT("requests")) || Output->HasField(TEXT("profile_patch")));
@@ -1126,13 +1156,50 @@ void UACEPluginSubsystem::TickCompanions()
         if(Ok&&Output)Ok=P->Api>=2?ApplyPublicOutput(*P,Output,Error):ApplyCompanionOutput(*P,Output,Error);
         if(Mutates)Batch.Reset();
         if(!Ok)StopCompanion(*P,TEXT("Script error: ")+Error);
+        ACE_PLUGIN_MARK("Step:state_save");
         if(Now>=P->NextStateSave){FlushPluginState(*P);P->NextStateSave=Now+5;}
+        if(HitchLevel>0)
+        {
+            const double StepMs=Trace.End();
+            if(StepMs>=ACEPluginHitch::StepThresholdMs()||HitchLevel>=2)
+            {
+                const auto& Lua=P->VM->GetLastStepCosts();const SIZE_T HeapAfter=P->VM->GetMemoryUsage();
+                // Big inputs are the usual cost: name the arrays and objects with many entries.
+                FString Sizes;
+                if(StepSnapshot)for(const auto& Pair:StepSnapshot->Values)
+                {
+                    int32 Entries=0;
+                    if(Pair.Value->Type==EJson::Array)Entries=Pair.Value->AsArray().Num();
+                    else if(Pair.Value->Type==EJson::Object)Entries=Pair.Value->AsObject()->Values.Num();
+                    if(Entries>=40)Sizes+=FString::Printf(TEXT(" %s=%d"),*Pair.Key,Entries);
+                }
+                FString Keys;
+                if(Output)for(const auto& Pair:Output->Values){if(!Keys.IsEmpty())Keys+=TEXT(",");Keys+=Pair.Key;}
+                const FString Line=FString::Printf(TEXT("%s step %.1f ms | %s | lua inputs=%.2f callback=%.2f output=%.2f | lua heap %.1f->%.1f MB%s | UObject GC: %s | snapshot fields=%d big:%s | output: %s"),
+                    *P->Id,StepMs,*Trace.Describe(.25,14),Lua.Inputs*1000.,Lua.Callback*1000.,Lua.Output*1000.,
+                    HeapBefore/1048576.,HeapAfter/1048576.,HeapAfter+(256*1024)<HeapBefore?TEXT(" (Lua GC)"):TEXT(""),
+                    ACEPluginHitch::GCCount()!=GCBefore?TEXT("yes"):TEXT("no"),StepSnapshot?StepSnapshot->Values.Num():0,*Sizes,*Keys);
+                FString LuaSections;if(Output&&Output->TryGetStringField(TEXT("perf"),LuaSections))LuaSections=TEXT(" | script sections: ")+LuaSections;
+                UE_LOG(LogTemp,Warning,TEXT("ACE plugin hitch: %s%s"),*Line,*LuaSections);
+                ACEPluginHitch::FrameNote(Line.Left(600));
+            }
+            else ACEPluginHitch::FrameNote(FString::Printf(TEXT("%s step %.1f ms"),*P->Id,StepMs));
+        }
         break;
     }
     CompanionSession=C->GetSession();CompanionPlayer=InWorld?C->GetPlayerGuid():0;CompanionServer=C->GetServerName();
+    // Per-frame plugin presentation work, logged with the frame's record when it is not trivial.
+    const bool HitchOn=ACEPluginHitch::Level()>0;double T0=HitchOn?FPlatformTime::Seconds():0;
     DrawPluginMarkers();
+    const double T1=HitchOn?FPlatformTime::Seconds():0;
     UpdatePluginWorldPlates();
+    const double T2=HitchOn?FPlatformTime::Seconds():0;
     UpdatePluginTerrain();
+    if(HitchOn)
+    {
+        const double T3=FPlatformTime::Seconds();
+        if((T3-T0)*1000.>=2.)ACEPluginHitch::FrameNote(FString::Printf(TEXT("presentation markers=%.2f plates=%.2f terrain=%.2f ms"),(T1-T0)*1000.,(T2-T1)*1000.,(T3-T2)*1000.));
+    }
 }
 
 TArray<FACEPluginMarker> UACEPluginSubsystem::GetPluginMarkers() const
