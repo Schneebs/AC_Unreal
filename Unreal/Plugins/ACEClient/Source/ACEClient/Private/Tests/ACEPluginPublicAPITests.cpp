@@ -1368,10 +1368,11 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
             // GearCheck baselines appraise every worn piece; worn gear has no container and no world position.
             FACEWorldObject Worn;Worn.Guid=0x70000F01;Worn.Name=TEXT("Worn ring");Worn.WielderId=Session.PlayerGuid;Worn.CurrentWieldedLocation=0x40000;
             Session.WorldObjects.Add(Worn.Guid,Worn);Observer.NextCommand=0;
-            TestTrue(TEXT("Companion can appraise gear the character is wearing"),H->CompanionAction(Observer,ParseAPI(TEXT(R"({"action":"identify","target":1879051009})")),Error));
+            {const bool WornOk=H->CompanionAction(Observer,ParseAPI(TEXT(R"({"action":"identify","target":1879052033})")),Error);
+            TestTrue(FString::Printf(TEXT("Companion can appraise gear the character is wearing (%s)"),*Error),WornOk);}
             FACEWorldObject Other=Worn;Other.Guid=0x70000F02;Other.WielderId=Session.PlayerGuid+1;Other.ParentGuid=Session.PlayerGuid+1;
             Session.WorldObjects.Add(Other.Guid,Other);Observer.NextCommand=0;
-            TestFalse(TEXT("Companion cannot appraise gear someone else is wearing"),H->CompanionAction(Observer,ParseAPI(TEXT(R"({"action":"identify","target":1879051010})")),Error));
+            TestFalse(TEXT("Companion cannot appraise gear someone else is wearing"),H->CompanionAction(Observer,ParseAPI(TEXT(R"({"action":"identify","target":1879052034})")),Error));
             Session.WorldObjects.Remove(Worn.Guid);Session.WorldObjects.Remove(Other.Guid);Observer.NextCommand=0;
         }
         Request(TEXT(R"({"requests":[{"id":"sound-denied","service":"sound","operation":"play","asset":"alert.wav"}]})"));
