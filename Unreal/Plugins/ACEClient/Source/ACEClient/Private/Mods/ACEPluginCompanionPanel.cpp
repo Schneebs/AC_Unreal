@@ -44,6 +44,9 @@ namespace ACEPluginCompanionPanelPrivate
     {double V;return O->TryGetNumberField(K,V)&&FMath::IsFinite(V)?V:D;}
     bool B(const TSharedPtr<FJsonObject>& O,const TCHAR* K,bool D=true)
     {bool V;return O->TryGetBoolField(K,V)?V:D;}
+    // Text fields, spin boxes and drop-downs use the control's size like labels do (default 15), so a plugin that
+    // draws compact text gets matching fields.
+    int32 FieldFontSize(const TSharedPtr<FJsonObject>& O){return FMath::Clamp(int32(N(O,TEXT("size"),15)),10,36);}
     FLinearColor Color(const FString& Name)
     {
         FLinearColor Parsed;
@@ -256,7 +259,7 @@ namespace ACEPluginCompanionPanelPrivate
             else if(Type==TEXT("input"))
             {
                 auto Applying=MakeShared<bool>(false);
-                auto Input=SNew(SACEPluginEditableTextBox).Style(&FACEPluginStyle::Current()->Edit).Font(FACEPluginStyle::NativeFont("Regular",15)).Text(FText::FromString(S(R,TEXT("value"))))
+                auto Input=SNew(SACEPluginEditableTextBox).Style(&FACEPluginStyle::Current()->Edit).Font(FACEPluginStyle::NativeFont("Regular",FieldFontSize(R))).Text(FText::FromString(S(R,TEXT("value"))))
                     .HintText_Lambda([R](){return FText::FromString(S(R,TEXT("placeholder")));}).SelectAllTextWhenFocused(false)
                     .OnTextChanged_Lambda([Changed,R,Applying](const FText& Text){if(!*Applying&&B(R,TEXT("live"),false))Changed(MakeShared<FJsonValueString>(Text.ToString().Left(1024)));})
                     .OnTextCommitted_Lambda([Changed,Applying](const FText& Text,ETextCommit::Type){if(!*Applying)Changed(MakeShared<FJsonValueString>(Text.ToString().Left(1024)));});
@@ -270,7 +273,7 @@ namespace ACEPluginCompanionPanelPrivate
                 auto Commit=[Changed](FLinearColor C){Changed(MakeShared<FJsonValueString>(ACEPluginColor::Encode(C)));};
                 auto Weak=MakeShared<TWeakPtr<SEditableTextBox>>();
                 auto Input=SNew(SACEPluginEditableTextBox).Style(&FACEPluginStyle::Current()->Edit)
-                    .Font(FACEPluginStyle::NativeFont("Regular",15)).Text(FText::FromString(S(R,TEXT("value"))))
+                    .Font(FACEPluginStyle::NativeFont("Regular",FieldFontSize(R))).Text(FText::FromString(S(R,TEXT("value"))))
                     .SelectAllTextWhenFocused(false)
                     .OnTextCommitted_Lambda([Changed,Weak](const FText& Text,ETextCommit::Type)
                 {
@@ -303,7 +306,7 @@ namespace ACEPluginCompanionPanelPrivate
             }
             else if(Type==TEXT("number"))
             {
-                auto Input=SNew(SACEPluginSpinBox<double>).Style(&FACEPluginStyle::Current()->Spin).Font(FACEPluginStyle::NativeFont("Regular",15)).MinValue(N(R,TEXT("min"))).MaxValue(N(R,TEXT("max"),100)).Delta(N(R,TEXT("step"),1)).Value(N(R,TEXT("value")))
+                auto Input=SNew(SACEPluginSpinBox<double>).Style(&FACEPluginStyle::Current()->Spin).Font(FACEPluginStyle::NativeFont("Regular",FieldFontSize(R))).MinValue(N(R,TEXT("min"))).MaxValue(N(R,TEXT("max"),100)).Delta(N(R,TEXT("step"),1)).Value(N(R,TEXT("value")))
                     .OnValueCommitted_Lambda([Changed](double V,ETextCommit::Type){Changed(MakeShared<FJsonValueNumber>(V));})
                     .OnEndSliderMovement_Lambda([Changed](double V){Changed(MakeShared<FJsonValueNumber>(V));});
                 Node->Sync=[R,Input](){if(Input->HasAnyUserFocusOrFocusedDescendants()||Input->HasMouseCapture())return false;
@@ -316,7 +319,7 @@ namespace ACEPluginCompanionPanelPrivate
                     .OnValueChanged_Lambda([Changed](float V){Changed(MakeShared<FJsonValueNumber>(V));});
                 Node->Sync=[R,Input](){if(Input->HasMouseCapture()||Input->HasAnyUserFocusOrFocusedDescendants())return false;
                     Input->SetMinAndMaxValues(N(R,TEXT("min")),N(R,TEXT("max"),100));Input->SetValue(float(N(R,TEXT("value"))));return true;};
-                Content=SNew(SVerticalBox)+SVerticalBox::Slot().AutoHeight()[SNew(SHorizontalBox)+SHorizontalBox::Slot().FillWidth(1)[Label(R)]+SHorizontalBox::Slot().AutoWidth()[SNew(SACEPluginText).Font(FACEPluginStyle::NativeFont("Regular",15)).Text_Lambda([R](){return FText::AsNumber(N(R,TEXT("value")));})]]
+                Content=SNew(SVerticalBox)+SVerticalBox::Slot().AutoHeight()[SNew(SHorizontalBox)+SHorizontalBox::Slot().FillWidth(1)[Label(R)]+SHorizontalBox::Slot().AutoWidth()[SNew(SACEPluginText).Font(FACEPluginStyle::NativeFont("Regular",FieldFontSize(R))).Text_Lambda([R](){return FText::AsNumber(N(R,TEXT("value")));})]]
                     +SVerticalBox::Slot().AutoHeight()[Input];
             }
             else if(Type==TEXT("select"))
@@ -324,9 +327,9 @@ namespace ACEPluginCompanionPanelPrivate
                 auto Options=MakeShared<TArray<TSharedPtr<FString>>>();auto Applying=MakeShared<bool>(false);
                 auto Combo=SNew(SComboBox<TSharedPtr<FString>>).ContentPadding(FMargin(FACEPluginStyle::ButtonPadding)).OptionsSource(&Options.Get())
                     .ComboBoxStyle(&FACEPluginStyle::Current()->ComboBox).ItemStyle(&FACEPluginStyle::Current()->ComboRow)
-                    .OnGenerateWidget_Lambda([Options](TSharedPtr<FString> V){return SNew(SACEPluginText).Font(FACEPluginStyle::NativeFont("Regular",15)).Text(FText::FromString(V?*V:FString()));})
+                    .OnGenerateWidget_Lambda([Options,R](TSharedPtr<FString> V){return SNew(SACEPluginText).Font(FACEPluginStyle::NativeFont("Regular",FieldFontSize(R))).Text(FText::FromString(V?*V:FString()));})
                     .OnSelectionChanged_Lambda([Options,Changed,Applying](TSharedPtr<FString> V,ESelectInfo::Type){if(V&&!*Applying)Changed(MakeShared<FJsonValueString>(*V));})
-                    [SNew(SACEPluginText).Justification(ETextJustify::Center).Font(FACEPluginStyle::NativeFont("Regular",15)).Text_Lambda([R](){return FText::FromString(S(R,TEXT("value")));})];
+                    [SNew(SACEPluginText).Font(FACEPluginStyle::NativeFont("Regular",FieldFontSize(R))).Text_Lambda([R](){return FText::FromString(S(R,TEXT("value")));})];
                 Node->Sync=[R,Options,Combo,Applying]()
                 {
                     // Keep the open menu's rows/highlight stable until it closes.
