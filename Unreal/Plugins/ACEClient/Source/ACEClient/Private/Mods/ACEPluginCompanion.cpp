@@ -1112,7 +1112,13 @@ void UACEPluginSubsystem::TickCompanions()
         const double Now=FPlatformTime::Seconds();if(Now<P->NextDecision)continue;
         NextCompanionIndex=(Index+1)%Count;P->NextDecision=Now+P->UpdateInterval;
         TSharedPtr<FJsonObject> Output;FString Error;
-        bool Ok=P->VM->Step(P->Api>=2?PublicSnapshot(*P):CompanionSnapshot(*P),P->Profile,Output,Error);
+        // UtilityBelt asks for the whole inventory every second. Turning a few
+        // hundred appraised items into Lua tables cost 6-11 ms a step and more
+        // (measured by ACE.Plugins.UtilityBeltStepCost), a visible hitch. It only
+        // reads those rows, so it gets the cached tables while the client's cached
+        // inventory is unchanged. Other companions keep private copies.
+        const bool ReuseInputs=P->Id==TEXT("utilitybelt");
+        bool Ok=P->VM->Step(P->Api>=2?PublicSnapshot(*P):CompanionSnapshot(*P),P->Profile,Output,Error,ReuseInputs);
         // Commands and services can change selection, inventory, policy or
         // session context synchronously, including nested snapshot consumers.
         const bool Mutates=Output && (Output->HasField(TEXT("action")) || Output->HasField(TEXT("requests")) || Output->HasField(TEXT("profile_patch")));

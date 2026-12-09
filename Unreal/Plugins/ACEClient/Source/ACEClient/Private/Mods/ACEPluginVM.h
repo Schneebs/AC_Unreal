@@ -25,6 +25,10 @@ public:
     void SetClassicLootIndex(const FString& Id,TSharedPtr<const ACEClassicLootStream::FRuntimeIndex> Index);
     SIZE_T GetMemoryUsage() const { return Bytes; }
     SIZE_T GetPeakMemoryUsage() const { return PeakBytes; }
+    // Wall time of the last Step, by phase: host data into Lua, the script's
+    // callback, and its result back out. Lua's collector runs inside all three.
+    struct FStepCosts { double Inputs = 0, Callback = 0, Output = 0; };
+    const FStepCosts& GetLastStepCosts() const { return LastStepCosts; }
 private:
     // The stock policy reads these host-owned arrays without modifying their Lua tables.
     struct FInputTable
@@ -47,6 +51,7 @@ private:
     lua_State* State = nullptr;
     SIZE_T Bytes = 0;
     SIZE_T PeakBytes = 0;
+    FStepCosts LastStepCosts;
     int Function = 0;
     FString RuntimeError(const TCHAR* Phase, int Result, const FJsonObject* Snapshot, const FJsonObject* Profile) const;
 };

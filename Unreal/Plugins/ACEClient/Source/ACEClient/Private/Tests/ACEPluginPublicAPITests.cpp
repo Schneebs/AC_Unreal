@@ -101,6 +101,87 @@ bool FACEUtilityBeltBundleTest::RunTest(const FString&)
     AddError(bExpressionPassed ? TEXT("UtilityBelt did not emit the expected UCM settings command") : TEXT("UtilityBelt did not emit the expected /ub mexec result"));
     return false;
 }
+namespace
+{
+    // One carried, appraised item about as large as the rows PluginItemSnapshot builds.
+    TSharedPtr<FJsonValue> StepCostItem(int32 Index)
+    {
+        auto J=MakeShared<FJsonObject>();
+        J->SetNumberField(TEXT("id"),0x80001000u+Index);J->SetStringField(TEXT("name"),FString::Printf(TEXT("Covenant Breastplate of Testing %d"),Index));
+        static const TCHAR* Numbers[]={TEXT("wcid"),TEXT("type"),TEXT("icon"),TEXT("icon_overlay"),TEXT("icon_underlay"),TEXT("ui_effects"),TEXT("object_class"),TEXT("material"),TEXT("value"),TEXT("count"),
+            TEXT("max_stack"),TEXT("container"),TEXT("placement"),TEXT("spell"),TEXT("slots"),TEXT("burden"),TEXT("structure"),TEXT("max_structure"),TEXT("icon_effects"),TEXT("workmanship"),TEXT("ammo_type"),
+            TEXT("equipped_slot"),TEXT("appraisal_received_at"),TEXT("damage_type"),TEXT("weapon_type"),TEXT("attack_type"),TEXT("slayer"),TEXT("slayer_mod"),TEXT("element_mod"),TEXT("boost_vital"),TEXT("boost"),
+            TEXT("mana"),TEXT("max_mana"),TEXT("damage_rating"),TEXT("armor")};
+        for(const TCHAR* Name:Numbers)J->SetNumberField(Name,Index*7+31);
+        static const TCHAR* Flags[]={TEXT("auto_wield_left"),TEXT("retained"),TEXT("equipped"),TEXT("resource_available"),TEXT("mana_supply_available"),TEXT("salvage_tool_available"),TEXT("targeted"),
+            TEXT("usable"),TEXT("healing_kit"),TEXT("identified"),TEXT("pet_device"),TEXT("mana_empty")};
+        for(const TCHAR* Name:Flags)J->SetBoolField(Name,(Index&1)!=0);
+        auto Map=[&](const TCHAR* Field,int32 Count,bool Text)
+        {
+            auto O=MakeShared<FJsonObject>();
+            for(int32 Key=1;Key<=Count;++Key){if(Text)O->SetStringField(FString::FromInt(Key),TEXT("Inscribed by a test"));else O->SetNumberField(FString::FromInt(Key*3),Key+Index);}
+            J->SetObjectField(Field,O);
+        };
+        Map(TEXT("int_properties"),24,false);Map(TEXT("float_properties"),8,false);Map(TEXT("bool_properties"),4,false);Map(TEXT("string_properties"),2,true);
+        TArray<TSharedPtr<FJsonValue>> Ids,Names,Palettes;
+        for(int32 Spell=0;Spell<5;++Spell){Ids.Add(MakeShared<FJsonValueNumber>(4000+Spell));Names.Add(MakeShared<FJsonValueString>(FString::Printf(TEXT("Legendary Test Ward %d"),Spell)));}
+        for(int32 Palette=0;Palette<3;++Palette)Palettes.Add(MakeShared<FJsonValueNumber>(0x04001000+Palette));
+        J->SetArrayField(TEXT("spell_ids"),Ids);J->SetArrayField(TEXT("spell_names"),Names);J->SetArrayField(TEXT("palettes"),Palettes);J->SetArrayField(TEXT("palette_colors"),Palettes);
+        return MakeShared<FJsonValueObject>(J);
+    }
+    // The snapshot of an idle, well-stocked character: the big host-owned
+    // tables are the same JSON values from step to step, as the client caches them.
+    TSharedPtr<FJsonObject> StepCostSnapshot(int32 Items)
+    {
+        auto S=ParseAPI(TEXT(R"({"api":2,"time":10,"unix_time":1700000000,"player":42,"server":"Fixture","character_name":"Fixture","level":275,"state":{"ub_settings":{}},"events":[],"error":"","capabilities":{}})"));
+        TArray<TSharedPtr<FJsonValue>> Inventory,Spells,Objects;
+        for(int32 I=0;I<Items;++I)Inventory.Add(StepCostItem(I));
+        for(int32 I=0;I<3000;++I)Spells.Add(MakeShared<FJsonValueNumber>(I+1));
+        for(int32 I=0;I<60;++I)Objects.Add(MakeShared<FJsonValueObject>(ParseAPI(*FString::Printf(TEXT(R"({"id":%d,"name":"Olthoi Swarm Eviscerator","wcid":1234,"type":16,"object_class":5,"distance":12.5,"x":1,"y":2,"z":3,"cell":123456,"health":1,"selectable":true})"),5000+I))));
+        S->SetArrayField(TEXT("inventory"),Inventory);S->SetArrayField(TEXT("known_spells"),Spells);S->SetArrayField(TEXT("objects"),Objects);
+        auto Skills=MakeShared<FJsonObject>();
+        for(int32 I=1;I<=54;++I)Skills->SetObjectField(FString::FromInt(I),ParseAPI(TEXT(R"({"base":400,"current":520,"training":3,"name":"Test Skill"})")));
+        S->SetObjectField(TEXT("skills"),Skills);
+        for(const TCHAR* Field:{TEXT("char_ints"),TEXT("char_quads"),TEXT("char_doubles"),TEXT("char_bools"),TEXT("char_dids"),TEXT("char_iids")})
+        {auto O=MakeShared<FJsonObject>();for(int32 Key=1;Key<=120;++Key)O->SetNumberField(FString::FromInt(Key),Key*11);S->SetObjectField(Field,O);}
+        return S;
+    }
+}
+// Prints what one idle UtilityBelt step costs in each phase, for a character
+// with a full inventory. Run with -UtilityBeltScript=<main.lua>.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEUtilityBeltStepCostTest,"ACE.Plugins.UtilityBeltStepCost",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::ProductFilter)
+bool FACEUtilityBeltStepCostTest::RunTest(const FString&)
+{
+    FString Path,Source,Error;
+    if(!FParse::Value(FCommandLine::Get(),TEXT("UtilityBeltScript="),Path))
+    {AddInfo(TEXT("UtilityBelt step cost skipped. Supply -UtilityBeltScript=<main.lua> to run it."));return true;}
+    if(!TestTrue(TEXT("Read supplied UtilityBelt bundle"),FFileHelper::LoadFileToString(Source,*Path)))return false;
+    double Fresh400=0,Reused400=0;
+    for(int32 Items:{0,200,400})for(bool Reuse:{false,true})
+    {
+        FACEPluginVM VM;
+        if(!VM.Load(Source,Error,FString(),FACEPluginVM::CompanionSourceLimit)){AddError(Error);return false;}
+        auto Snapshot=StepCostSnapshot(Items);auto Profile=MakeShared<FJsonObject>();
+        FACEPluginVM::FStepCosts Sum,Max;int32 Measured=0,UI=0;
+        for(int32 Tick=0;Tick<70;++Tick)
+        {
+            TSharedPtr<FJsonObject> Output;Snapshot->SetNumberField(TEXT("time"),10+Tick);
+            // Half way through one item changes, as after an appraisal: only that row is rebuilt.
+            if(Tick==40&&Items){auto Rows=Snapshot->GetArrayField(TEXT("inventory"));Rows[0]=StepCostItem(9999);Snapshot->SetArrayField(TEXT("inventory"),Rows);}
+            if(!VM.Step(Snapshot,Profile,Output,Error,Reuse)){AddError(Error);return false;}
+            if(Tick<10)continue; // login work and first window build
+            const auto& C=VM.GetLastStepCosts();++Measured;if(Output&&Output->HasField(TEXT("ui")))++UI;
+            Sum.Inputs+=C.Inputs;Sum.Callback+=C.Callback;Sum.Output+=C.Output;
+            Max.Inputs=FMath::Max(Max.Inputs,C.Inputs);Max.Callback=FMath::Max(Max.Callback,C.Callback);Max.Output=FMath::Max(Max.Output,C.Output);
+        }
+        if(Items==400)(Reuse?Reused400:Fresh400)=Sum.Inputs/Measured;
+        UE_LOG(LogTemp,Display,TEXT("UB step cost, %d items, %s inventory tables, %d idle steps (%d with ui): inputs avg %.2f max %.2f ms; callback avg %.2f max %.2f ms; output avg %.2f max %.2f ms; Lua heap %.1f MiB"),
+            Items,Reuse?TEXT("reused"):TEXT("fresh"),Measured,UI,Sum.Inputs/Measured*1000,Max.Inputs*1000,Sum.Callback/Measured*1000,Max.Callback*1000,Sum.Output/Measured*1000,Max.Output*1000,VM.GetMemoryUsage()/1048576.);
+    }
+    TestTrue(TEXT("An unchanged inventory is not marshalled again every step"),Reused400<Fresh400*.5);
+    return true;
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEPluginPublicAPITest,"ACE.Plugins.PublicAPI",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
 bool FACEPluginPublicAPITest::RunTest(const FString&)

@@ -895,7 +895,9 @@ bool FACEPluginVM::Step(const TSharedPtr<FJsonObject>& Snapshot, const TSharedPt
     TRACE_CPUPROFILER_EVENT_SCOPE(ACEPluginLuaStep);
     Intent.Reset();RegexWork=0;SpellIndexWork=0;Instructions=0;
     lua_settop(State, 0);
-    ON_SCOPE_EXIT { lua_settop(State, 0); };
+    LastStepCosts={};double PhaseStart=FPlatformTime::Seconds();double* Phase=&LastStepCosts.Inputs;
+    auto NextPhase=[&](double* Next){const double Now=FPlatformTime::Seconds();*Phase+=Now-PhaseStart;PhaseStart=Now;Phase=Next;};
+    ON_SCOPE_EXIT { NextPhase(Phase); lua_settop(State, 0); };
     lua_sethook(State, Budget, LUA_MASKCOUNT, 1000);
     lua_rawgeti(State, LUA_REGISTRYINDEX, Function);
     {
@@ -913,9 +915,11 @@ bool FACEPluginVM::Step(const TSharedPtr<FJsonObject>& Snapshot, const TSharedPt
     }
     {
         TRACE_CPUPROFILER_EVENT_SCOPE(ACEPluginLuaCallback);
+        NextPhase(&LastStepCosts.Callback);
         const int Result=lua_pcall(State,2,1,0);
         if(Result!=LUA_OK){Error=RuntimeError(TEXT("callback"),Result,Snapshot.Get(),Profile.Get());return false;}
     }
+    NextPhase(&LastStepCosts.Output);
     if (lua_isnil(State, -1)) return true;
     if (!lua_istable(State, -1)) { Error = TEXT("Tick must return nil or an intent table"); return false; }
     Intent = MakeShared<FJsonObject>();
