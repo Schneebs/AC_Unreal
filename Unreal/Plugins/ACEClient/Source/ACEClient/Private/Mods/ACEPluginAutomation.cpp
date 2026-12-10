@@ -129,7 +129,6 @@ namespace
         Add(Item.ClothingPriority);Add(Item.CombatUse);Add(Item.Appearance.bHasWireSubPalettes);
         for(const auto* List:{&Item.Appearance.SubPalettes,&Item.Appearance.WireSubPalettes})
         {Add(List->Num());for(const auto& P:*List){Add(P.SubPaletteId);Add(P.Offset);Add(P.NumColors);}}
-        Add(Item.SetupId);
         Add(Client->IsOwnedInventoryItem(Item));
         const auto Session=Client->GetSession();
         // Trade offers of the item or a pack above it change the *_available fields.

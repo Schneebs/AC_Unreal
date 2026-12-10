@@ -114,8 +114,8 @@ void UACEPluginSubsystem::QueuePluginEvent(FACEClientPlugin& P,const TSharedPtr<
 
 const TArray<FString>& UACEPluginSubsystem::LazySnapshotFields()
 {
-    // Large fields UtilityBelt reads only in rare paths (quest script functions); ~1-2 ms a step to build and marshal.
-    static const TArray<FString> Fields={TEXT("physics_object_ids"),TEXT("char_dids"),TEXT("char_iids")};
+    // Every world object's id, read only by UtilityBelt's wobjectisvalid quest function; ~0.9 ms a step to build.
+    static const TArray<FString> Fields={TEXT("physics_object_ids")};
     return Fields;
 }
 
@@ -129,11 +129,6 @@ TSharedPtr<FJsonValue> UACEPluginSubsystem::BuildLazySnapshotField(const FACECli
         for(const auto& Pair:Session->GetWorldObjects())
             if(Pair.Value.bHasServerPhysicsDescription && !Pair.Value.bPhysicsDescriptionPending)
                 Values->SetBoolField(FString::Printf(TEXT("%u"),uint32(Pair.Key)),true);
-    }
-    else if(Field==TEXT("char_dids")||Field==TEXT("char_iids"))
-    {
-        for(const auto& Pair:Field==TEXT("char_dids")?Session->GetPlayerDataIds():Session->GetPlayerInstanceIds())
-            Values->SetNumberField(FString::FromInt(Pair.Key),double(Pair.Value));
     }
     else return nullptr;
     return MakeShared<FJsonValueObject>(Values);
@@ -237,9 +232,19 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
         Result->SetArrayField(TEXT("character_enchantments"),ACEPluginEnchantments::Read(Client,Dat));
     }
     ACE_PLUGIN_MARK("Public:char_dids");
-    if(DataAllowed && !bLazyPublicSnapshot)
-        for(const TCHAR* Field:{TEXT("char_dids"),TEXT("char_iids")})
-            if(P.WantsSnapshotField(Field))if(auto Value=BuildLazySnapshotField(P,Field))Result->SetField(Field,Value);
+    if(DataAllowed && (P.WantsSnapshotField(TEXT("char_dids")) || P.WantsSnapshotField(TEXT("char_iids"))))
+        if(auto Session=GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->GetSession())
+        {
+            auto AddIds=[&](const TCHAR* Field,const TMap<uint32,uint32>& Ids)
+            {
+                if(!P.WantsSnapshotField(Field))return;
+                auto Values=MakeShared<FJsonObject>();
+                for(const auto& Pair:Ids)Values->SetNumberField(FString::FromInt(Pair.Key),double(Pair.Value));
+                Result->SetObjectField(Field,Values);
+            };
+            AddIds(TEXT("char_dids"),Session->GetPlayerDataIds());
+            AddIds(TEXT("char_iids"),Session->GetPlayerInstanceIds());
+        }
     ACE_PLUGIN_MARK("Public:item_click");
     if(DataAllowed && (P.WantsSnapshotField(TEXT("item_click")) || P.WantsSnapshotField(TEXT("item_loot"))))
     {

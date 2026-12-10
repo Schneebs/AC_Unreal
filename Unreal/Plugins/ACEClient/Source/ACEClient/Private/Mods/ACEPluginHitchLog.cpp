@@ -2,7 +2,6 @@
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/CommandLine.h"
-#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Misc/Parse.h"
 #include "UObject/UObjectGlobals.h"
 
@@ -94,18 +93,10 @@ FScope::FScope(const TCHAR* Label)
     if (!Trace.bActive) return;
     Saved = Trace.Segment;
     Trace.Mark(Label);
-#if CPUPROFILERTRACE_ENABLED
-    // Scopes also show as events on Unreal Insights' game-thread timeline (when CPU tracing is on). Only scopes:
-    // they nest like the engine's own trace scopes, while flat marks would close whichever event is innermost.
-    if (UE_TRACE_CHANNELEXPR_IS_ENABLED(CpuChannel)) { FCpuProfilerTrace::OutputBeginDynamicEvent(Label); bTraced = true; }
-#endif
 }
 
 FScope::~FScope()
 {
-#if CPUPROFILERTRACE_ENABLED
-    if (bTraced) FCpuProfilerTrace::OutputEndEvent();
-#endif
     auto& Trace = Current();
     if (Trace.bActive && Saved) Trace.Mark(Saved);
 }

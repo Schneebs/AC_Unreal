@@ -1646,7 +1646,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::Snapshot(bool bEquipmentManaOnly)
         ExtendInventorySnapshot(O);
         return O;
     }
-    const auto Known = C->GetKnownSpells();
+    const auto Known = C->GetKnownSpells(); TSet<int32> KnownIds(Known);
     auto SpellIds=Known;
     // Profile references may be a higher tier learned by a different character.
     // Include their DAT family metadata, but never treat them as castable.
@@ -1668,7 +1668,6 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::Snapshot(bool bEquipmentManaOnly)
     ACE_PLUGIN_MARK("Snapshot:L1656");
     if(!CachedSpellArray || CachedSpellIds!=SpellIds || CachedSchoolSkills!=SchoolSkills || Revision!=CachedSpellRevision || FocusMask!=CachedSpellFocusMask)
     {
-    const TSet<int32> KnownIds(Known); // only the rebuild needs it; ~1,800 ids
     TArray<TSharedPtr<FJsonValue>> Spells; Spells.Reserve(SpellIds.Num());
     CachedSpellIds=SpellIds;CachedSchoolSkills=SchoolSkills;CachedSpellRevision=Revision;CachedSpellFocusMask=FocusMask;
     CachedKnownSpellValues.Reset(Known.Num());for(int32 Id:Known)CachedKnownSpellValues.Add(MakeShared<FJsonValueNumber>(Id));
