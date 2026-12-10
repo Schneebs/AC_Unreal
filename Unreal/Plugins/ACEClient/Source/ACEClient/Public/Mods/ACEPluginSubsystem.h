@@ -492,6 +492,11 @@ private:
     bool ValidatePluginUI(const TArray<TSharedPtr<FJsonValue>>& Rows, FString& Error) const;
     void QueuePluginEvent(FACEClientPlugin& Plugin, const TSharedPtr<FJsonObject>& Event);
     TSharedPtr<FJsonObject> PublicSnapshot(FACEClientPlugin& Plugin);
+    // While set, PublicSnapshot leaves out the fields LazySnapshotFields names; the plugin VM builds them with
+    // BuildLazySnapshotField only if the script reads them during the step.
+    bool bLazyPublicSnapshot=false;
+    static const TArray<FString>& LazySnapshotFields();
+    TSharedPtr<FJsonValue> BuildLazySnapshotField(const FACEClientPlugin& Plugin, const FString& Field);
     bool ApplyPublicOutput(FACEClientPlugin& Plugin, const TSharedPtr<FJsonObject>& Output, FString& Error);
     bool ApplyClientMessaging(FACEClientPlugin& Plugin,const TSharedPtr<FJsonObject>& Output,FString& Error);
     bool TickClientMessaging(float Delta);
@@ -694,8 +699,9 @@ private:
     // unchanged, so the plugin VM can keep its Lua tables instead of re-marshalling the whole inventory each step.
     struct FItemToolsRow { TWeakPtr<FJsonValue> Base; TSharedPtr<FJsonValue> Row; uint32 Hash=0; };
     TMap<const FJsonValue*, FItemToolsRow> ItemToolsRows;
-    // Inventory rows by item, with a hash of what the row was built from (PluginItemRowHash plus appraisal state).
-    struct FInventoryRowCache { TSharedPtr<FJsonValue> Row; uint32 Hash=0; };
+    // Inventory rows by item, with a hash of what the row was built from (PluginItemRowHash plus appraisal state)
+    // and a hash of its character-dependent results (wield, activation, scroll learning).
+    struct FInventoryRowCache { TSharedPtr<FJsonValue> Row; uint32 Hash=0; uint32 CharHash=0; };
     TMap<int32, FInventoryRowCache> InventoryRowCache;
     TSharedPtr<FJsonValue> ItemToolsArray;
     // The base inventory array and vendor/trade context ItemToolsArray was built from; both unchanged skips the pass.
@@ -707,6 +713,8 @@ private:
     TSet<int32> DirtyInventoryAppraisals;
     uint64 InventoryRevision = MAX_uint64, InventoryAppraisalRevision = MAX_uint64;
     uint32 InventoryEligibility = 0;
+    // Character stats and trade offers the rows were last checked against.
+    uint32 InventoryCharacter = 0;
     int32 DataPlayer = 0;
     FString DataServer;
     TWeakPtr<class FACESession> ObservedSession;
@@ -797,6 +805,7 @@ private:
     TArray<int32> CachedSpellIds, CachedSchoolSkills;
     TSharedPtr<FJsonValue> CachedSpellArray;
     TArray<TSharedPtr<FJsonValue>> CachedKnownSpellValues;
+    TSharedPtr<FJsonValue> CachedKnownSpellArray;
     uint64 CachedSpellRevision = MAX_uint64;
     uint32 CachedSpellFocusMask = MAX_uint32;
     TSharedPtr<class FACEPluginVM> IdleManaVM;

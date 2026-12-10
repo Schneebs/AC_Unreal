@@ -8678,6 +8678,18 @@ void FACESession::GetPlayerPackGuids(TArray<int32>& Out) const
 	GetContainerPackGuids(PlayerGuid, Out);
 }
 
+bool FACESession::IsPlayerPack(int32 Guid) const
+{
+	// Mirrors GetInventorySlotGuids(PlayerGuid, true): listed pack refs first, then loose pack-slot children.
+	if(!Guid||!PlayerGuid||Guid==PlayerGuid)return false;
+	const auto* Obj=WorldObjects.Find(Guid);
+	if(!Obj)return false; // GetPlayerPacks drops packs with no description yet.
+	if (const TArray<FACEContainerItemRef>* Contents = ContainerContents.Find(PlayerGuid))
+		for (const FACEContainerItemRef& Ref : *Contents)
+			if (Ref.ItemGuid==Guid) return Ref.ContainerType != 0 || (Obj && IsPackSlotItem(*Obj));
+	return Obj && (Obj->ContainerId==PlayerGuid || (Obj->ParentGuid==PlayerGuid && !Obj->CurrentWieldedLocation)) && IsPackSlotItem(*Obj);
+}
+
 void FACESession::GetContainerPackGuids(int32 ContainerGuid, TArray<int32>& Out) const
 {
 	GetInventorySlotGuids(ContainerGuid,true,Out);

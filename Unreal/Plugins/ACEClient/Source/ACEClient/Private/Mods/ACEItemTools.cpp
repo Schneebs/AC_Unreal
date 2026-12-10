@@ -301,6 +301,7 @@ void UACEPluginSubsystem::ExtendItemInventorySnapshot(const TSharedPtr<FJsonObje
     // inventory revision (packs, wielding, contents), the open vendor and the trade offer. All unchanged: reuse.
     uint32 Context=HashCombine(GetTypeHash(Session->GetInventoryDataRevision()),GetTypeHash(Session->GetOpenVendorGuid()));
     Context=HashCombine(Context,GetTypeHash(Rate));Context=HashCombine(Context,GetTypeHash(C->GetPlayerGuid()));
+    Context=HashCombine(Context,Session->GetVendorProfileHash());
     for(int32 Id:Session->GetTradeSelfItems())Context=HashCombine(Context,GetTypeHash(Id));
     if(ItemToolsArray&&ItemToolsBase==BaseField&&ItemToolsContext==Context){S->SetField(TEXT("inventory"),ItemToolsArray);return;}
     ItemToolsBase=BaseField;ItemToolsContext=Context;

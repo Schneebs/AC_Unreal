@@ -347,8 +347,8 @@ bool UACEClientSubsystem::IsOwnedInventoryItem(const FACEWorldObject& Object) co
 {
 	if (!Object.ContainerId || Object.WielderId || Object.ParentGuid || Object.CurrentWieldedLocation) return false;
 	if (Object.ContainerId==GetPlayerGuid()) return true;
-	for (const auto& Pack:GetPlayerPacks()) if (Pack.Guid==Object.ContainerId) return true;
-	return false;
+	// UtilityBelt asks this for every carried item each pass; the pack list scans every world object.
+	return Session && Session->IsPlayerPack(Object.ContainerId);
 }
 
 int32 UACEClientSubsystem::ResolvePickupContainer(int32 ItemGuid, int32 OpenPackGuid, int32 Amount) const

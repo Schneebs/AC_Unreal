@@ -1145,7 +1145,23 @@ void UACEPluginSubsystem::TickCompanions()
         const int32 HitchLevel=ACEPluginHitch::Level();auto& Trace=ACEPluginHitch::Current();
         const SIZE_T HeapBefore=P->VM->GetMemoryUsage();const uint32 GCBefore=ACEPluginHitch::GCCount();
         if(HitchLevel>0)Trace.Begin(TEXT("Step:snapshot"));
-        const auto StepSnapshot=P->Api>=2?PublicSnapshot(*P):CompanionSnapshot(*P);
+        // Bundled-input plugins (UtilityBelt) get rarely read large fields on demand instead of every step.
+        const bool LazyFields=ReuseInputs&&P->Api>=2;
+        TSharedPtr<FJsonObject> StepSnapshot;
+        {
+            TGuardValue<bool> LazyGuard(bLazyPublicSnapshot,LazyFields);
+            StepSnapshot=P->Api>=2?PublicSnapshot(*P):CompanionSnapshot(*P);
+        }
+        if(LazyFields)
+        {
+            TWeakObjectPtr<UACEPluginSubsystem> Self(this);const TWeakPtr<FACEClientPlugin> Plugin(P);
+            P->VM->SetLazyFields(LazySnapshotFields(),[Self,Plugin](const FString& Field)->TSharedPtr<FJsonValue>
+            {
+                ACE_PLUGIN_SCOPE("Step:lazy_field");
+                const auto Pinned=Plugin.Pin();
+                return Self.IsValid()&&Pinned?Self->BuildLazySnapshotField(*Pinned,Field):nullptr;
+            });
+        }
         ACE_PLUGIN_MARK("Step:lua");
         bool Ok=P->VM->Step(StepSnapshot,P->Profile,Output,Error,ReuseInputs);
         ACE_PLUGIN_MARK("Step:apply_output");

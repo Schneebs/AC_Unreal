@@ -112,6 +112,33 @@ void UACEPluginSubsystem::QueuePluginEvent(FACEClientPlugin& P,const TSharedPtr<
     P.PluginEvents.Add(MakeShared<FJsonValueObject>(E));P.NextDecision=0;
 }
 
+const TArray<FString>& UACEPluginSubsystem::LazySnapshotFields()
+{
+    // Large fields UtilityBelt reads only in rare paths (quest script functions); ~1-2 ms a step to build and marshal.
+    static const TArray<FString> Fields={TEXT("physics_object_ids"),TEXT("char_dids"),TEXT("char_iids")};
+    return Fields;
+}
+
+TSharedPtr<FJsonValue> UACEPluginSubsystem::BuildLazySnapshotField(const FACEClientPlugin& P, const FString& Field)
+{
+    if(!P.WantsSnapshotField(*Field)||(P.Companion&&!P.Permissions.Contains(TEXT("data"))))return nullptr;
+    auto Session=GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->GetSession();if(!Session)return nullptr;
+    auto Values=MakeShared<FJsonObject>();
+    if(Field==TEXT("physics_object_ids"))
+    {
+        for(const auto& Pair:Session->GetWorldObjects())
+            if(Pair.Value.bHasServerPhysicsDescription && !Pair.Value.bPhysicsDescriptionPending)
+                Values->SetBoolField(FString::Printf(TEXT("%u"),uint32(Pair.Key)),true);
+    }
+    else if(Field==TEXT("char_dids")||Field==TEXT("char_iids"))
+    {
+        for(const auto& Pair:Field==TEXT("char_dids")?Session->GetPlayerDataIds():Session->GetPlayerInstanceIds())
+            Values->SetNumberField(FString::FromInt(Pair.Key),double(Pair.Value));
+    }
+    else return nullptr;
+    return MakeShared<FJsonValueObject>(Values);
+}
+
 TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
 {
     ACE_PLUGIN_SCOPE("Public");
@@ -210,19 +237,9 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
         Result->SetArrayField(TEXT("character_enchantments"),ACEPluginEnchantments::Read(Client,Dat));
     }
     ACE_PLUGIN_MARK("Public:char_dids");
-    if(DataAllowed && (P.WantsSnapshotField(TEXT("char_dids")) || P.WantsSnapshotField(TEXT("char_iids"))))
-        if(auto Session=GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->GetSession())
-        {
-            auto AddIds=[&](const TCHAR* Field,const TMap<uint32,uint32>& Ids)
-            {
-                if(!P.WantsSnapshotField(Field))return;
-                auto Values=MakeShared<FJsonObject>();
-                for(const auto& Pair:Ids)Values->SetNumberField(FString::FromInt(Pair.Key),double(Pair.Value));
-                Result->SetObjectField(Field,Values);
-            };
-            AddIds(TEXT("char_dids"),Session->GetPlayerDataIds());
-            AddIds(TEXT("char_iids"),Session->GetPlayerInstanceIds());
-        }
+    if(DataAllowed && !bLazyPublicSnapshot)
+        for(const TCHAR* Field:{TEXT("char_dids"),TEXT("char_iids")})
+            if(P.WantsSnapshotField(Field))if(auto Value=BuildLazySnapshotField(P,Field))Result->SetField(Field,Value);
     ACE_PLUGIN_MARK("Public:item_click");
     if(DataAllowed && (P.WantsSnapshotField(TEXT("item_click")) || P.WantsSnapshotField(TEXT("item_loot"))))
     {
@@ -238,15 +255,8 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
         Add(TEXT("item_loot"),TEXT("rule"),Client->LastLootItem);
     }
     ACE_PLUGIN_MARK("Public:physics_object_ids");
-    if(DataAllowed && P.WantsSnapshotField(TEXT("physics_object_ids")))
-    {
-        auto Ids=MakeShared<FJsonObject>();
-        if(auto Session=GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->GetSession())
-            for(const auto& Pair:Session->GetWorldObjects())
-                if(Pair.Value.bHasServerPhysicsDescription && !Pair.Value.bPhysicsDescriptionPending)
-                    Ids->SetBoolField(FString::Printf(TEXT("%u"),uint32(Pair.Key)),true);
-        Result->SetObjectField(TEXT("physics_object_ids"),Ids);
-    }
+    if(DataAllowed && !bLazyPublicSnapshot && P.WantsSnapshotField(TEXT("physics_object_ids")))
+        if(auto Value=BuildLazySnapshotField(P,TEXT("physics_object_ids")))Result->SetField(TEXT("physics_object_ids"),Value);
     ACE_PLUGIN_MARK("Public:xp_training");
     if (DataAllowed && P.SnapshotFields.Contains(TEXT("xp_training")))
     {

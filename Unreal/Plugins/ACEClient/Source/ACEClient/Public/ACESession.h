@@ -398,6 +398,8 @@ public:
 	void GetPlayerPacks(TArray<FACEWorldObject>& Out) const;
 	/** Same ordered pack IDs as GetPlayerPacks; query afresh after session changes. */
 	void GetPlayerPackGuids(TArray<int32>& Out) const;
+	/** True when GetPlayerPackGuids would list Guid, without scanning every world object. */
+	bool IsPlayerPack(int32 Guid) const;
 	void GetContainerPackGuids(int32 ContainerGuid, TArray<int32>& Out) const;
 	int32 CountContainerSlots(int32 ContainerGuid, bool bPackSlots, int32 Exclude = 0) const;
 	bool HasRoomForInventoryMove(const FACEWorldObject& Item, const FACEWorldObject& Destination, int32 Amount) const;
@@ -570,6 +572,8 @@ public:
 	int32 GetVendorCurrencyCount() const;
 	bool HasPendingVendorCurrencyPurchase() const { return PendingVendorCurrencyCost > 0; }
 	bool VendorUsesPyreals() const { return VendorCurrencyWeenie == 0; }
+	/** Changes when the open vendor's buy profile (accepted types, value limits, currency) changes. */
+	uint32 GetVendorProfileHash() const { return HashCombine(HashCombine(GetTypeHash(VendorItemTypes), GetTypeHash(VendorCurrencyWeenie)), HashCombine(GetTypeHash(VendorMinValue), GetTypeHash(VendorMaxValue))); }
 	/** Retail UI reads CoinValue (20), not custom bank qualities or inferred coin stacks. */
 	int32 GetVendorPurchaseFunds() const { return VendorUsesPyreals() ? FMath::Max(0, PlayerVitals.StatQualityInts.FindRef(20)) : GetVendorCurrencyCount(); }
 	bool CanVendorBuyItem(const FACEWorldObject& Item) const;

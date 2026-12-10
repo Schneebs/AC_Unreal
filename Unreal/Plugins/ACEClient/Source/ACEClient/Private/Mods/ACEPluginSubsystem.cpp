@@ -774,7 +774,7 @@ bool UACEPluginSubsystem::Start(const FString& Id)
     if(P->IsPolicy()){IdleManaVM.Reset();IdleManaOwner.Empty();IdleManaFailed=false;bRouteJoinRequested=true;RouteVisibilityOffset=0;
         bTrackRouteMovement=false;RouteMovementSamples.Reset();bRouteMovementOverflow=false;}
     if(P->IsPolicy()){CombatTarget=0;PhysicalAttackTarget=0;PhysicalAttackOwner.Empty();CombatOutcomes.Empty();ClearBuffRequests();RouteShortcutAnchor.Reset();if(!Resume){RuntimeRoute.Reset();RoutePoint=1;}RouteRebuiltAt=0;}
-    CachedSpellArray.Reset();
+    CachedSpellArray.Reset();CachedKnownSpellArray.Reset();
     P->LoggedActivity.Empty();P->LoggedRouteStatus.Empty();
     LogUCMEvent(*P,Resume?TEXT("UCM resumed"):TEXT("UCM started"));
     P->NextAction = 0; P->NextDecision=0;P->WaitAction.Empty();P->Status = TEXT("Running"); Notice.Empty(); return true;
@@ -1646,7 +1646,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::Snapshot(bool bEquipmentManaOnly)
         ExtendInventorySnapshot(O);
         return O;
     }
-    const auto Known = C->GetKnownSpells(); TSet<int32> KnownIds(Known);
+    const auto Known = C->GetKnownSpells();
     auto SpellIds=Known;
     // Profile references may be a higher tier learned by a different character.
     // Include their DAT family metadata, but never treat them as castable.
@@ -1668,9 +1668,12 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::Snapshot(bool bEquipmentManaOnly)
     ACE_PLUGIN_MARK("Snapshot:L1656");
     if(!CachedSpellArray || CachedSpellIds!=SpellIds || CachedSchoolSkills!=SchoolSkills || Revision!=CachedSpellRevision || FocusMask!=CachedSpellFocusMask)
     {
+    const TSet<int32> KnownIds(Known); // only the rebuild needs it; ~1,800 ids
     TArray<TSharedPtr<FJsonValue>> Spells; Spells.Reserve(SpellIds.Num());
     CachedSpellIds=SpellIds;CachedSchoolSkills=SchoolSkills;CachedSpellRevision=Revision;CachedSpellFocusMask=FocusMask;
     CachedKnownSpellValues.Reset(Known.Num());for(int32 Id:Known)CachedKnownSpellValues.Add(MakeShared<FJsonValueNumber>(Id));
+    // One array object while the spellbook is unchanged, so the plugin VM keeps its Lua table (1,800+ ids).
+    CachedKnownSpellArray=MakeShared<FJsonValueArray>(CachedKnownSpellValues);
     ACE_PLUGIN_MARK("Snapshot:L1661");
     for (int32 Id : SpellIds)
     {
@@ -1702,7 +1705,8 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::Snapshot(bool bEquipmentManaOnly)
     CachedSpellArray=MakeShared<FJsonValueArray>(MoveTemp(Spells));
     }
     O->SetField(TEXT("spells"), CachedSpellArray);
-    O->SetArrayField(TEXT("known_spells"),CachedKnownSpellValues);
+    if(!CachedKnownSpellArray)CachedKnownSpellArray=MakeShared<FJsonValueArray>(CachedKnownSpellValues);
+    O->SetField(TEXT("known_spells"),CachedKnownSpellArray);
     const auto Selection=C->GetSelectedObject();
     const int32 Dead=Selection.bShowHealth && Selection.HealthFraction<=0 ? Selection.Guid:0;
     const int32 Target = PC ? PC->FindNearbyTarget(true,0,Dead) : 0; FACEWorldObject Obj;

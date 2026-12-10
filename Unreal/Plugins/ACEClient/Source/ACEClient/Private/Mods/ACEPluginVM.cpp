@@ -861,6 +861,7 @@ int FACEPluginVM::PushUCMArgument(lua_State* L)
     else
     {
         Invalidate(VM->SpellTable,TEXT("spells"));
+        Invalidate(VM->KnownSpellTable,TEXT("known_spells"));
         if(!Object->HasTypedField<EJson::Array>(TEXT("inventory")))
         {
             Invalidate(VM->InventoryTable,TEXT("inventory"));
@@ -873,6 +874,7 @@ int FACEPluginVM::PushUCMArgument(lua_State* L)
         FInputTable* Table=nullptr;
         if(Profile && Field.Key==TEXT("loot_rules"))Table=&VM->LootRulesTable;
         else if(!Profile && Field.Key==TEXT("spells"))Table=&VM->SpellTable;
+        else if(!Profile && Field.Key==TEXT("known_spells"))Table=&VM->KnownSpellTable;
         else if(!Profile && Field.Key==TEXT("inventory"))Table=&VM->InventoryTable;
         if(Table && Table->Ref!=LUA_NOREF && Table->Source.Pin()==Field.Value)lua_rawgeti(L,LUA_REGISTRYINDEX,Table->Ref);
         else
@@ -889,6 +891,30 @@ int FACEPluginVM::PushUCMArgument(lua_State* L)
         }
         lua_setfield(L,-2,TCHAR_TO_UTF8(*Field.Key));
     }
+    // Lazy fields: reading one of them from the snapshot during this step builds it once (metatable __index).
+    if(!Profile && !VM->LazyFields.IsEmpty() && VM->LazyResolver)
+    {
+        lua_createtable(L,0,1);
+        lua_pushlightuserdata(L,VM);
+        lua_pushinteger(L,lua_Integer(VM->LazyGeneration));
+        lua_pushcclosure(L,ResolveLazyField,2);
+        lua_setfield(L,-2,"__index");
+        lua_setmetatable(L,-2);
+    }
+    return 1;
+}
+
+int FACEPluginVM::ResolveLazyField(lua_State* L)
+{
+    auto* VM=static_cast<FACEPluginVM*>(lua_touserdata(L,lua_upvalueindex(1)));
+    if(!VM || lua_tointeger(L,lua_upvalueindex(2))!=lua_Integer(VM->LazyGeneration) || !VM->LazyResolver || lua_type(L,2)!=LUA_TSTRING)
+    {lua_pushnil(L);return 1;}
+    const FString Key=UTF8_TO_TCHAR(lua_tostring(L,2));
+    if(!VM->LazyFields.Contains(Key)){lua_pushnil(L);return 1;}
+    TSharedPtr<FJsonValue> Value=VM->LazyResolver(Key);
+    if(!Value||Value->IsNull()){lua_pushnil(L);return 1;}
+    PushJson(L,Value.Get(),1);
+    lua_pushvalue(L,2);lua_pushvalue(L,-2);lua_rawset(L,1); // cache on the snapshot table for the rest of the step
     return 1;
 }
 
@@ -901,7 +927,8 @@ bool FACEPluginVM::Step(const TSharedPtr<FJsonObject>& Snapshot, const TSharedPt
     lua_settop(State, 0);
     LastStepCosts={};double PhaseStart=FPlatformTime::Seconds();double* Phase=&LastStepCosts.Inputs;
     auto NextPhase=[&](double* Next){const double Now=FPlatformTime::Seconds();*Phase+=Now-PhaseStart;PhaseStart=Now;Phase=Next;};
-    ON_SCOPE_EXIT { NextPhase(Phase); lua_settop(State, 0); };
+    ON_SCOPE_EXIT { NextPhase(Phase); lua_settop(State, 0); ++LazyGeneration; LazyFields.Reset(); LazyResolver = nullptr; };
+    if(!bBundledUCMInputs){ LazyFields.Reset(); LazyResolver = nullptr; }
     lua_sethook(State, Budget, LUA_MASKCOUNT, 1000);
     lua_rawgeti(State, LUA_REGISTRYINDEX, Function);
     {

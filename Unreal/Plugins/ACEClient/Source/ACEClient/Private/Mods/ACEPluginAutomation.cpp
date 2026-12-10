@@ -129,13 +129,16 @@ namespace
         Add(Item.ClothingPriority);Add(Item.CombatUse);Add(Item.Appearance.bHasWireSubPalettes);
         for(const auto* List:{&Item.Appearance.SubPalettes,&Item.Appearance.WireSubPalettes})
         {Add(List->Num());for(const auto& P:*List){Add(P.SubPaletteId);Add(P.Offset);Add(P.NumColors);}}
+        Add(Item.SetupId);
         Add(Client->IsOwnedInventoryItem(Item));
         const auto Session=Client->GetSession();
+        // Trade offers of the item or a pack above it change the *_available fields.
+        if(Session)Add(Session->GetTradeSelfItems().Contains(Item.Guid));
         const FACEWorldObject* Pack=&Item;
         for(int32 Depth=0;Session&&Depth<32&&Pack->ContainerId&&Pack->ContainerId!=Client->GetPlayerGuid();++Depth)
         {
             const int32 Next=Pack->ContainerId;
-            Pack=Session->GetWorldObjects().Find(Next);Add(Next);Add(Pack!=nullptr);
+            Pack=Session->GetWorldObjects().Find(Next);Add(Next);Add(Pack!=nullptr);Add(Session->GetTradeSelfItems().Contains(Next));
             if(!Pack)break;
             Add(Pack->WielderId);Add(Pack->ParentGuid);Add(Pack->CurrentWieldedLocation);Add(Pack->ObjectDescriptionFlags);
         }
@@ -2548,12 +2551,48 @@ void UACEPluginSubsystem::ExtendInventorySnapshot(const TSharedPtr<FJsonObject>&
         Eligibility=HashCombine(Eligibility,GetTypeHash(V.QualityInt64s.FindRef(Key)));
     }
     ACE_PLUGIN_MARK("ExtendInventory:L2466");
-    // Character-wide inputs of every row: requirements (Eligibility), who the player is, and what is offered in trade.
-    uint32 Context=HashCombine(Eligibility,GetTypeHash(C->GetPlayerGuid()));
-    for(int32 Id:Session->GetTradeSelfItems())Context=HashCombine(Context,GetTypeHash(Id));
+    // Only who the player is rebuilds every row. Character stats and trade offers used to as well, so each buff
+    // landing or expiring cost a 70-95 ms rebuild of 900+ rows; now they trigger a pass in which each row compares
+    // its own character-dependent results (CharacterRowHash) and trade state (PluginItemRowHash).
+    const uint32 Context=GetTypeHash(C->GetPlayerGuid());
+    uint32 Character=Eligibility;
+    for(int32 Id:Session->GetTradeSelfItems())Character=HashCombine(Character,GetTypeHash(Id));
+    const bool bCharacterChanged=InventoryCharacter!=Character;
     const bool bRebuildAll=InventoryEligibility!=Context || InventoryRevision==MAX_uint64
         || (InventoryAppraisalRevision!=DataRevision && DirtyInventoryAppraisals.IsEmpty());
-    if(bRebuildAll || InventoryRevision!=Session->GetInventoryDataRevision())
+    auto* Dat=GetGameInstance()->GetSubsystem<UACEDatSubsystem>();
+    const int32 Player=C->GetPlayerGuid();
+    // Every row field PluginItemSnapshot and AddEquipmentSnapshot derive from the character's stats.
+    auto CharacterRowHash=[&](const FACEWorldObject& Item)
+    {
+        uint32 H=0;
+        const bool Equipped=Player&&(Item.WielderId==Player||(Item.CurrentWieldedLocation&&Item.ParentGuid==Player));
+        const auto* A=Appraisals.Find(Item.Guid);
+        if(A&&A->bSuccess)
+        {
+            bool ServerCheck=false;
+            if(!Equipped)H=HashCombine(H,GetTypeHash(ACEPluginEquipment::WieldFailure(*A,V,&ServerCheck)));
+            H=HashCombine(H,GetTypeHash(ServerCheck));H=HashCombine(H,GetTypeHash(ACEPluginEquipment::CanActivate(*A,V)));
+        }
+        else if(const auto* Saved=GetEquipmentAppraisal(Item);Saved&&!Equipped)
+        {
+            bool ServerCheck=false;
+            H=HashCombine(H,GetTypeHash(ACEPluginEquipment::WieldFailure(*Saved,V,&ServerCheck)));H=HashCombine(H,GetTypeHash(ServerCheck));
+        }
+        uint32 School=0,Power=0,Category=0,Flags=0;double Duration=0;
+        if(Item.SpellDID&&ACEVTObjectClass::Classify(Item)==42&&Dat&&Dat->TryGetPluginSpellInfo(Item.SpellDID,School,Power,Category,Flags,Duration))
+            H=HashCombine(H,GetTypeHash(ACEScrollLearning::CanLearn(Power,School,V))+1);
+        return H;
+    };
+    auto RowHash=[&](const FACEWorldObject& Item)
+    {
+        uint32 Hash=PluginItemRowHash(C,Item);
+        const auto* A=Appraisals.Find(Item.Guid);Hash=HashCombine(Hash,GetTypeHash(A!=nullptr));if(A)Hash=HashCombine(Hash,GetTypeHash(A->bSuccess));
+        if(const double* Received=TargetAppraisalTimes.Find(Item.Guid))Hash=HashCombine(Hash,GetTypeHash(*Received));
+        // A saved combat appraisal can expire or be evicted without the item changing.
+        return HashCombine(Hash,GetTypeHash(GetEquipmentAppraisal(Item)!=nullptr));
+    };
+    if(bRebuildAll || bCharacterChanged || InventoryRevision!=Session->GetInventoryDataRevision())
     {
         // Any inventory change used to rebuild every row (70-95 ms with 900+ items, a visible spike). Rows whose
         // item, packs and appraisal are unchanged are now carried over; only a character-wide change rebuilds all.
@@ -2561,7 +2600,7 @@ void UACEPluginSubsystem::ExtendInventorySnapshot(const TSharedPtr<FJsonObject>&
         {
             if(ACEPluginHitch::Level()>0 && InventoryRevision!=MAX_uint64)
                 UE_LOG(LogTemp,Log,TEXT("ACE plugin hitch: inventory rows all rebuilt (%s%s%s)"),
-                    InventoryEligibility!=Context?TEXT("character requirements/trade changed "):TEXT(""),
+                    InventoryEligibility!=Context?TEXT("player changed "):TEXT(""),
                     InventoryAppraisalRevision!=DataRevision&&DirtyInventoryAppraisals.IsEmpty()?TEXT("appraisal revision without item "):TEXT(""),
                     InventoryRowCache.IsEmpty()?TEXT("first build"):TEXT(""));
             InventoryRowCache.Empty();
@@ -2572,17 +2611,18 @@ void UACEPluginSubsystem::ExtendInventorySnapshot(const TSharedPtr<FJsonObject>&
             if(IsOwnedPluginItem(Pair.Value))
             {
                 if(CachedInventory.Num()>=1024){bCachedInventoryTruncated=true;break;}
-                uint32 Hash=PluginItemRowHash(C,Pair.Value);
-                const auto* A=Appraisals.Find(Pair.Key);Hash=HashCombine(Hash,GetTypeHash(A!=nullptr));if(A)Hash=HashCombine(Hash,GetTypeHash(A->bSuccess));
-                if(const double* Received=TargetAppraisalTimes.Find(Pair.Key))Hash=HashCombine(Hash,GetTypeHash(*Received));
+                const uint32 Hash=RowHash(Pair.Value);
                 const auto* Old=InventoryRowCache.Find(Pair.Key);
-                TSharedPtr<FJsonValue> Row=Old&&Old->Hash==Hash&&!DirtyInventoryAppraisals.Contains(Pair.Key)?Old->Row:ItemJson(Pair.Value);
-                Rows.Add(Pair.Key,FInventoryRowCache{Row,Hash});
+                const bool SameItem=Old&&Old->Hash==Hash&&!DirtyInventoryAppraisals.Contains(Pair.Key);
+                // Character results are only re-derived when stats changed or the row is rebuilt anyway.
+                const uint32 CharHash=SameItem&&!bCharacterChanged?Old->CharHash:CharacterRowHash(Pair.Value);
+                TSharedPtr<FJsonValue> Row=SameItem&&Old->CharHash==CharHash?Old->Row:ItemJson(Pair.Value);
+                Rows.Add(Pair.Key,FInventoryRowCache{Row,Hash,CharHash});
                 CachedInventoryIndices.Add(Pair.Key,CachedInventory.Num());
                 CachedInventory.Add(Row);
             }
         InventoryRowCache=MoveTemp(Rows);
-        InventoryRevision=Session->GetInventoryDataRevision();InventoryEligibility=Context;
+        InventoryRevision=Session->GetInventoryDataRevision();InventoryEligibility=Context;InventoryCharacter=Character;
     }
     else if(InventoryAppraisalRevision!=DataRevision)
         for(int32 Id:DirtyInventoryAppraisals)
@@ -2590,7 +2630,8 @@ void UACEPluginSubsystem::ExtendInventorySnapshot(const TSharedPtr<FJsonObject>&
                 if(const auto* Item=Session->GetWorldObjects().Find(Id))
                 {
                     CachedInventory[*Index]=ItemJson(*Item);
-                    if(auto* Cached=InventoryRowCache.Find(Id))Cached->Row=CachedInventory[*Index];
+                    if(auto* Cached=InventoryRowCache.Find(Id))
+                    {Cached->Row=CachedInventory[*Index];Cached->Hash=RowHash(*Item);Cached->CharHash=CharacterRowHash(*Item);}
                     CachedInventoryArray.Reset();
                 }
     InventoryAppraisalRevision=DataRevision;DirtyInventoryAppraisals.Reset();

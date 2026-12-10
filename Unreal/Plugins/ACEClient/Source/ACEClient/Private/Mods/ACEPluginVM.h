@@ -29,14 +29,22 @@ public:
     // callback, and its result back out. Lua's collector runs inside all three.
     struct FStepCosts { double Inputs = 0, Callback = 0, Output = 0; };
     const FStepCosts& GetLastStepCosts() const { return LastStepCosts; }
+    // Snapshot fields built only if the script reads them during the next Step (bundled inputs only). The resolver
+    // runs on the game thread inside Step; a table kept past the step no longer resolves them.
+    void SetLazyFields(TArray<FString> Fields, TFunction<TSharedPtr<FJsonValue>(const FString&)> Resolver)
+    { LazyFields = MoveTemp(Fields); LazyResolver = MoveTemp(Resolver); }
 private:
+    TArray<FString> LazyFields;
+    TFunction<TSharedPtr<FJsonValue>(const FString&)> LazyResolver;
+    uint32 LazyGeneration = 0;
+    static int ResolveLazyField(lua_State* L);
     // The stock policy reads these host-owned arrays without modifying their Lua tables.
     struct FInputTable
     {
         TWeakPtr<FJsonValue> Source;
         int Ref = -2; // LUA_NOREF
     };
-    FInputTable SpellTable, InventoryTable, LootRulesTable;
+    FInputTable SpellTable, InventoryTable, LootRulesTable, KnownSpellTable;
     TArray<TWeakPtr<FJsonValue>> InventoryRows;
     void PushInventory(lua_State* L,const TArray<TSharedPtr<FJsonValue>>& Rows);
     static int PushUCMArgument(lua_State* L);

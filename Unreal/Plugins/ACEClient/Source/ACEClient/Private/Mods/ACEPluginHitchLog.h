@@ -37,6 +37,7 @@ namespace ACEPluginHitch
     struct FScope
     {
         const TCHAR* Saved = nullptr;
+        bool bTraced = false;
         explicit FScope(const TCHAR* Label);
         ~FScope();
     };
