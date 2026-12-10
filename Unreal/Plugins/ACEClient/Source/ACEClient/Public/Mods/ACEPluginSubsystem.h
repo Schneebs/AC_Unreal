@@ -698,6 +698,10 @@ private:
     struct FInventoryRowCache { TSharedPtr<FJsonValue> Row; uint32 Hash=0; };
     TMap<int32, FInventoryRowCache> InventoryRowCache;
     TSharedPtr<FJsonValue> ItemToolsArray;
+    // The base inventory array and vendor/trade context ItemToolsArray was built from; both unchanged skips the pass.
+    TSharedPtr<FJsonValue> ItemToolsBase;
+    uint32 ItemToolsContext=0;
+    TSet<int32> InventoryWieldIntKeys, InventoryWieldBoolKeys;
     TMap<int32,int32> CachedInventoryIndices;
     TSet<int32> InventoryWieldInt64Keys;
     TSet<int32> DirtyInventoryAppraisals;

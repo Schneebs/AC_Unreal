@@ -296,8 +296,15 @@ void UACEPluginSubsystem::ExtendItemInventorySnapshot(const TSharedPtr<FJsonObje
     // array itself is reused when no row changed.
     const TSharedPtr<FJsonValue> BaseField=S->TryGetField(TEXT("inventory"));
     if(!BaseField||BaseField->Type!=EJson::Array)return;
-    const auto& Base=BaseField->AsArray();
     const float Rate=C->GetVendorBuyRate();
+    // The added fields depend on the rows (the same array object while nothing in the inventory changed), the
+    // inventory revision (packs, wielding, contents), the open vendor and the trade offer. All unchanged: reuse.
+    uint32 Context=HashCombine(GetTypeHash(Session->GetInventoryDataRevision()),GetTypeHash(Session->GetOpenVendorGuid()));
+    Context=HashCombine(Context,GetTypeHash(Rate));Context=HashCombine(Context,GetTypeHash(C->GetPlayerGuid()));
+    for(int32 Id:Session->GetTradeSelfItems())Context=HashCombine(Context,GetTypeHash(Id));
+    if(ItemToolsArray&&ItemToolsBase==BaseField&&ItemToolsContext==Context){S->SetField(TEXT("inventory"),ItemToolsArray);return;}
+    ItemToolsBase=BaseField;ItemToolsContext=Context;
+    const auto& Base=BaseField->AsArray();
     TArray<TSharedPtr<FJsonValue>> Inventory;Inventory.Reserve(Base.Num());
     TMap<const FJsonValue*,FItemToolsRow> Rows;Rows.Reserve(Base.Num());
     bool bChanged=!ItemToolsArray||ItemToolsArray->AsArray().Num()!=Base.Num();

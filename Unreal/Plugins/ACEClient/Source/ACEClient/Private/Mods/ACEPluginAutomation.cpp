@@ -762,7 +762,7 @@ void UACEPluginSubsystem::RefreshAutomationData()
         SaveItemBuffTimers();SaveEquipmentAppraisals();EquipmentAssessments.Empty();ActionOutcomes.Empty();FellowshipTells.Reset();UCMCraft.Reset();UCMServicesProfile.Reset();FellowshipManagerStatus.Empty();
         CombatTarget=0;DefeatedTargets.Empty();LastCombatDeath.Reset();LastCombatVitals=FIntVector(-1,-1,-1);
         ConfirmedBuffAckAt=BuffRetryAt=0;ConfirmedBuffOwner.Empty();DeferredBuffIntent.Reset();DeferredBuffOwner.Empty();PendingBuffResultDriven=false;
-        DataPlayer=0;Appraisals.Empty();TargetAppraisalTimes.Empty();TargetHealthSamples.Empty();CorpseFirstSeen.Empty();LootedCorpses.Empty();AppraisalRequests.Empty();ItemBuffs.Empty();CachedInventory.Empty();CachedInventoryArray.Reset();CachedInventoryIndices.Empty();bCachedInventoryTruncated=false;DirtyInventoryAppraisals.Empty();InventoryRowCache.Empty();ItemToolsRows.Empty();ItemToolsArray.Reset();ClearBuffRequests();
+        DataPlayer=0;Appraisals.Empty();TargetAppraisalTimes.Empty();TargetHealthSamples.Empty();CorpseFirstSeen.Empty();LootedCorpses.Empty();AppraisalRequests.Empty();ItemBuffs.Empty();CachedInventory.Empty();CachedInventoryArray.Reset();CachedInventoryIndices.Empty();bCachedInventoryTruncated=false;DirtyInventoryAppraisals.Empty();InventoryRowCache.Empty();ItemToolsRows.Empty();ItemToolsArray.Reset();ItemToolsBase.Reset();ClearBuffRequests();
         PendingSpell=0;PendingSpellOwner.Empty();FastCastOwner.Empty();OptionalCastOwner.Empty();PendingManaRefresh=false;PendingResourceRefresh.Empty();Debuffs.Empty();PendingDebuffCasts.Empty();OffensiveCasts.Empty();InventoryRevision=MAX_uint64;C->BackgroundAppraisals.Empty();return;
     }
     if(DataPlayer!=C->GetPlayerGuid()||DataServer!=C->GetServerName()||ObservedSession.Pin()!=Session)
@@ -790,7 +790,7 @@ void UACEPluginSubsystem::RefreshAutomationData()
         TellHandle=Session->OnPlayerTell.AddUObject(this,&UACEPluginSubsystem::ObservePlayerTell);ClearBuffRequests();
         DataPlayer=C->GetPlayerGuid();DataServer=C->GetServerName();NextAppraisalScan=0;Appraisals.Empty();TargetAppraisalTimes.Empty();TargetHealthSamples.Empty();CachedSpeciesNames.Reset();CorpseFirstSeen.Empty();LootedCorpses.Empty();AppraisalRequests.Empty();ItemBuffs.Empty();
         LoadItemBuffTimers();LoadEquipmentAppraisals();
-        CachedInventory.Empty();CachedInventoryArray.Reset();CachedInventoryIndices.Empty();bCachedInventoryTruncated=false;DirtyInventoryAppraisals.Empty();InventoryRowCache.Empty();ItemToolsRows.Empty();ItemToolsArray.Reset();
+        CachedInventory.Empty();CachedInventoryArray.Reset();CachedInventoryIndices.Empty();bCachedInventoryTruncated=false;DirtyInventoryAppraisals.Empty();InventoryRowCache.Empty();ItemToolsRows.Empty();ItemToolsArray.Reset();ItemToolsBase.Reset();
         PendingSpell=0;PendingSpellOwner.Empty();FastCastOwner.Empty();OptionalCastOwner.Empty();PendingResourceRefresh.Empty();PendingManaRefresh=false;Debuffs.Empty();PendingDebuffCasts.Empty();InventoryRevision=MAX_uint64;++DataRevision;C->BackgroundAppraisals.Empty();
     }
     ExpireOffensiveCasts(FPlatformTime::Seconds());
@@ -2502,11 +2502,16 @@ void UACEPluginSubsystem::ExtendInventorySnapshot(const TSharedPtr<FJsonObject>&
     ACE_PLUGIN_MARK("ExtendInventory:L2435");
     if(InventoryRevision!=Session->GetInventoryDataRevision() || InventoryAppraisalRevision!=DataRevision)
     {
-        InventoryWieldInt64Keys.Reset();
+        InventoryWieldInt64Keys.Reset();InventoryWieldIntKeys.Reset();InventoryWieldBoolKeys.Reset();
         for(const auto& Pair:Session->GetWorldObjects())if(IsOwnedPluginItem(Pair.Value))
             if(const auto* A=GetEquipmentAppraisal(Pair.Value);A&&A->bSuccess)
-                for(int32 Key:{158,270,273,276})if(A->IntProperties.FindRef(Key)==13)
-                    InventoryWieldInt64Keys.Add(A->IntProperties.FindRef(Key+1));
+                for(int32 Key:{158,270,273,276})
+                {
+                    const int32 Kind=A->IntProperties.FindRef(Key),Id=A->IntProperties.FindRef(Key+1);
+                    if(Kind==13)InventoryWieldInt64Keys.Add(Id);
+                    else if(Kind==9)InventoryWieldIntKeys.Add(Id);
+                    else if(Kind==10)InventoryWieldBoolKeys.Add(Id);
+                }
     }
     // Keep immutable rows across background assessments. A one-item reply used
     // to reconstruct every item's property/spell tables on the game thread.
@@ -2526,9 +2531,15 @@ void UACEPluginSubsystem::ExtendInventorySnapshot(const TSharedPtr<FJsonObject>&
     ACE_PLUGIN_MARK("ExtendInventory:L2456");
     for(int32 Id:{1,3,5})Eligibility=HashCombine(Eligibility,GetTypeHash(V.GetVitalBase(Id)));
     ACE_PLUGIN_MARK("ExtendInventory:L2457");
-    for(const auto& Pair:V.StatQualityInts)Eligibility=HashCombine(Eligibility,HashCombine(GetTypeHash(Pair.Key),GetTypeHash(Pair.Value)));
+    // Only the character qualities rows read: creature type (2) and allegiance rank (30) for requirements, plus the
+    // integer and boolean qualities named by carried equipment's wield requirements. Hashing every quality rebuilt
+    // all 900+ rows whenever an unrelated one changed (every ~7 s in play, an 80 ms spike).
+    for(int32 Key:{2,30})Eligibility=HashCombine(Eligibility,HashCombine(GetTypeHash(Key),GetTypeHash(V.StatQualityInts.FindRef(Key))));
+    for(int32 Key:InventoryWieldIntKeys)
+        Eligibility=HashCombine(Eligibility,HashCombine(GetTypeHash(Key),HashCombine(GetTypeHash(V.StatQualityInts.Contains(Key)),GetTypeHash(V.StatQualityInts.FindRef(Key)))));
     ACE_PLUGIN_MARK("ExtendInventory:L2458");
-    for(const auto& Pair:V.QualityBools)Eligibility=HashCombine(Eligibility,HashCombine(GetTypeHash(Pair.Key),GetTypeHash(Pair.Value)));
+    for(int32 Key:InventoryWieldBoolKeys)
+        Eligibility=HashCombine(Eligibility,HashCombine(GetTypeHash(Key),HashCombine(GetTypeHash(V.QualityBools.Contains(Key)),GetTypeHash(V.QualityBools.FindRef(Key)))));
     // XP/luminance change throughout combat. Rebuild rows only for Int64
     // qualities actually used by carried equipment's requirements.
     for(int32 Key:InventoryWieldInt64Keys)
@@ -2546,7 +2557,15 @@ void UACEPluginSubsystem::ExtendInventorySnapshot(const TSharedPtr<FJsonObject>&
     {
         // Any inventory change used to rebuild every row (70-95 ms with 900+ items, a visible spike). Rows whose
         // item, packs and appraisal are unchanged are now carried over; only a character-wide change rebuilds all.
-        if(bRebuildAll)InventoryRowCache.Empty();
+        if(bRebuildAll)
+        {
+            if(ACEPluginHitch::Level()>0 && InventoryRevision!=MAX_uint64)
+                UE_LOG(LogTemp,Log,TEXT("ACE plugin hitch: inventory rows all rebuilt (%s%s%s)"),
+                    InventoryEligibility!=Context?TEXT("character requirements/trade changed "):TEXT(""),
+                    InventoryAppraisalRevision!=DataRevision&&DirtyInventoryAppraisals.IsEmpty()?TEXT("appraisal revision without item "):TEXT(""),
+                    InventoryRowCache.IsEmpty()?TEXT("first build"):TEXT(""));
+            InventoryRowCache.Empty();
+        }
         TMap<int32,FInventoryRowCache> Rows;Rows.Reserve(InventoryRowCache.Num());
         CachedInventory.Reset();CachedInventoryArray.Reset();CachedInventoryIndices.Empty();bCachedInventoryTruncated=false;
         for(const auto& Pair:Session->GetWorldObjects())
