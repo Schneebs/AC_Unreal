@@ -15,13 +15,15 @@ bool FACERetailMotionTest::RunTest(const FString&)
     const auto Row=View->GetObjectField(TEXT("retail_motion"));
     TestEqual(TEXT("Snapshot reports effective axes and walk"),Row->GetNumberField(TEXT("active")),97.);
     TestEqual(TEXT("Snapshot reports only this owner's claims"),Row->GetNumberField(TEXT("wanted")),65.);
-    TestFalse(TEXT("Untrusted plugin cannot modify motion"),Motion.Apply(TEXT("other"),127));
+    TestFalse(TEXT("Claims need an owner (callers check the commands permission)"),Motion.Apply(FString(),127));
     TestFalse(TEXT("Invalid bits rejected"),Motion.Apply(TEXT("ucm"),128));
     TestFalse(TEXT("Fractional input rejected"),Motion.Apply(TEXT("ucm"),2.5));
     Motion.Clear(TEXT("utilitybelt"));Motion.Drive(F,R,T);
     TestTrue(TEXT("Stopping Belt preserves UCM forward"),F==1 && R==0);
     Motion.Apply(TEXT("utilitybelt"),2);Motion.Drive(F,R,T);
     TestEqual(TEXT("Opposing axes cancel"),F,0.f);
+    TestTrue(TEXT("Any companion can claim"),Motion.Apply(TEXT("other"),4));Motion.Drive(F,R,T);
+    TestTrue(TEXT("A third owner adds its turn"),T==1);
     Motion.Reset();Motion.Drive(F,R,T);
     TestTrue(TEXT("Manual takeover and portal reset release all held inputs"),Motion.Wanted()==0 && Motion.Active==0 && F==0 && R==0 && T==0);
     return true;

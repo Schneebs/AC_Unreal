@@ -5,17 +5,16 @@
 // Each plugin releases only the inputs it claimed. Manual takeover releases both.
 struct FACERetailMotion
 {
-    uint8 UCM=0, Belt=0, Active=0;
+    TMap<FString,uint8> Claims; // plugin id -> inputs it holds
+    uint8 Active=0;
     static constexpr uint8 Walk=64;
-    uint8 Wanted() const { return UCM|Belt; }
-    void Clear(const FString& Owner) { if(Owner==TEXT("ucm")) UCM=0; else if(Owner==TEXT("utilitybelt")) Belt=0; }
-    void Reset() { UCM=Belt=Active=0; }
+    uint8 Wanted() const { uint8 Mask=0; for(const auto& Claim:Claims) Mask|=Claim.Value; return Mask; }
+    void Clear(const FString& Owner) { Claims.Remove(Owner); }
+    void Reset() { Claims.Reset(); Active=0; }
     bool Apply(const FString& Owner,double Mask)
     {
-        if(!FMath::IsFinite(Mask)||Mask<0||Mask>127||int32(Mask)!=Mask)return false;
-        if(Owner==TEXT("ucm")) UCM=uint8(Mask);
-        else if(Owner==TEXT("utilitybelt")) Belt=uint8(Mask);
-        else return false;
+        if(Owner.IsEmpty()||!FMath::IsFinite(Mask)||Mask<0||Mask>127||int32(Mask)!=Mask)return false;
+        if(Mask==0) Claims.Remove(Owner); else Claims.Add(Owner,uint8(Mask));
         return true;
     }
     void Observe(float F,float R,float T,bool Walking)
@@ -30,7 +29,7 @@ struct FACERetailMotion
     }
     void Snapshot(const FString& Owner,const TSharedPtr<FJsonObject>& Out) const
     {
-        auto Row=MakeShared<FJsonObject>();Row->SetNumberField(TEXT("wanted"),Owner==TEXT("ucm")?UCM:Belt);
+        auto Row=MakeShared<FJsonObject>();Row->SetNumberField(TEXT("wanted"),Claims.FindRef(Owner));
         Row->SetNumberField(TEXT("active"),Active);Out->SetObjectField(TEXT("retail_motion"),Row);
     }
 };
