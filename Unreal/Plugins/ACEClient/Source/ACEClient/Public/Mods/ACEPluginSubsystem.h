@@ -83,6 +83,9 @@ struct FACEClientPlugin
     // optional chat shortcut ("chat_alias": "/<alias> ..." runs "/plugin <id> ...").
     TArray<FString> Provides;
     FString ChatAlias;
+    // "reuse_inputs": true in plugin.json: the plugin treats step inputs as read-only, so
+    // unchanged inventory tables are reused between steps and rarely read fields are built on demand.
+    bool ReuseInputs = false;
     TSharedPtr<FJsonObject> Manifest, Profile, Presentation;
     TSharedPtr<class FACEPluginImageCache> Images;
     FString DisplayTitle() const;

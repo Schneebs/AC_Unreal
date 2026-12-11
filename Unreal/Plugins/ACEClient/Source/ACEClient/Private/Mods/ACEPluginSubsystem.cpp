@@ -532,6 +532,7 @@ TSharedPtr<FACEClientPlugin> UACEPluginSubsystem::ParsePluginManifest(const TSha
         for(TCHAR Ch:Alias)if(!FChar::IsAlnum(Ch))Valid=false;
         if(Valid)P->ChatAlias=Alias.ToLower();
     }
+    if(M->HasField(TEXT("reuse_inputs")))Valid&=P->Companion&&M->HasTypedField<EJson::Boolean>(TEXT("reuse_inputs"))&&M->TryGetBoolField(TEXT("reuse_inputs"),P->ReuseInputs);
     if(M->HasField(TEXT("chat_history")))Valid&=M->HasTypedField<EJson::Boolean>(TEXT("chat_history"))&&M->TryGetBoolField(TEXT("chat_history"),P->ChatHistory);
     if(M->HasField(TEXT("chat_subscriptions")))
     {

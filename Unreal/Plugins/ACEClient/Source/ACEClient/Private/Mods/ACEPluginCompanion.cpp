@@ -1135,17 +1135,16 @@ void UACEPluginSubsystem::TickCompanions()
         const double Now=FPlatformTime::Seconds();if(Now<P->NextDecision)continue;
         NextCompanionIndex=(Index+1)%Count;P->NextDecision=Now+P->UpdateInterval;
         TSharedPtr<FJsonObject> Output;FString Error;
-        // UtilityBelt asks for the whole inventory every second. Turning a few
-        // hundred appraised items into Lua tables cost 6-11 ms a step and more
-        // (measured by ACE.Plugins.UtilityBeltStepCost), a visible hitch. It only
-        // reads those rows, so it gets the cached tables while the client's cached
-        // inventory is unchanged. Other companions keep private copies.
-        const bool ReuseInputs=P->Id==TEXT("utilitybelt");
+        // Turning a few hundred appraised items into Lua tables can cost 6-11 ms a
+        // step (measured by ACE.Plugins.UtilityBeltStepCost). Plugins that declare
+        // "reuse_inputs" only read their inputs, so they get the cached tables while
+        // the client's cached inventory is unchanged. Others keep private copies.
+        const bool ReuseInputs=P->ReuseInputs;
         // Hitch log: time each part of the step (see ACEPluginHitchLog.h).
         const int32 HitchLevel=ACEPluginHitch::Level();auto& Trace=ACEPluginHitch::Current();
         const SIZE_T HeapBefore=P->VM->GetMemoryUsage();const uint32 GCBefore=ACEPluginHitch::GCCount();
         if(HitchLevel>0)Trace.Begin(TEXT("Step:snapshot"));
-        // Bundled-input plugins (UtilityBelt) get rarely read large fields on demand instead of every step.
+        // Read-only-input plugins get rarely read large fields on demand instead of every step.
         const bool LazyFields=ReuseInputs&&P->Api>=2;
         TSharedPtr<FJsonObject> StepSnapshot;
         {

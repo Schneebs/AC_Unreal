@@ -54,6 +54,12 @@ Companions default to a 0.5-second callback interval. The manifest may set
 `update_interval` from 0.5 to 60 seconds. Due companions run round-robin, with
 at most one callback per rendered frame. Input events may wake them sooner.
 
+Companions that only read their step input may set `"reuse_inputs": true`.
+The host then reuses unchanged inventory tables between steps instead of
+copying them, and builds rarely read large fields (such as
+`physics_object_ids`) only when the script reads them. Do not modify input
+tables in a plugin that sets this: changes would persist into later steps.
+
 Companions may set `snapshot_fields` to the top-level fields they need.
 Omit it for the full permitted snapshot. `api`, `time`, `unix_time`,
 `player`, `server`, `state`, `error`, `events` and `capabilities` are
