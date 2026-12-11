@@ -941,10 +941,7 @@ void UACEPluginSubsystem::Stop(const FString& Id, const FString& Reason, bool Pr
 void UACEPluginSubsystem::StopAll(const FString& Reason, bool PreserveMeta) { for (const auto& P : Plugins) if (P->Running) Stop(P->Id, Reason, PreserveMeta); }
 bool UACEPluginSubsystem::ApplyMetaPVarEdits(FACEClientPlugin& Belt,const TArray<TSharedPtr<FJsonValue>>& Rows,FString& Error)
 {
-    const TSharedPtr<FJsonObject>* Old=nullptr;
-    auto State=MakeShared<FJsonObject>(*Belt.SavedState);
-    auto Data=State->TryGetObjectField(TEXT("ub_data"),Old)?MakeShared<FJsonObject>(**Old):MakeShared<FJsonObject>();
-    auto Vars=Data->TryGetObjectField(TEXT("pvars"),Old)?MakeShared<FJsonObject>(**Old):MakeShared<FJsonObject>();
+    auto Vars=Belt.PublishedGlobals?MakeShared<FJsonObject>(*Belt.PublishedGlobals):MakeShared<FJsonObject>();
     for(const auto& Row:Rows)
     {
         const TSharedPtr<FJsonObject>* Entry=nullptr;FString Key;bool Remove=false;
@@ -954,13 +951,15 @@ bool UACEPluginSubsystem::ApplyMetaPVarEdits(FACEClientPlugin& Belt,const TArray
         else if((*Entry)->HasField(TEXT("value")))Vars->SetField(Key,(*Entry)->TryGetField(TEXT("value")));
         else {Error=TEXT("Missing character variable value");return false;}
     }
-    Data->SetObjectField(TEXT("pvars"),Vars);State->SetObjectField(TEXT("ub_data"),Data);
-    double Revision=0;State->TryGetNumberField(TEXT("ucm_pvar_revision"),Revision);
-    State->SetNumberField(TEXT("ucm_pvar_revision"),Revision+1);
-    const FString Serialized=Encode(State);const FTCHARToUTF8 Bytes(*Serialized);
-    if(Bytes.Length()>65536){Error=TEXT("Character variables exceed plugin state limits");return false;}
-    Belt.SavedState=State;Belt.StateDirty=true;FlushPluginState(Belt);
-    if(Belt.StateDirty){Error=Belt.CompanionError;return false;}
+    if(FTCHARToUTF8(*Encode(Vars)).Length()>65536){Error=TEXT("Character variables exceed plugin state limits");return false;}
+    if(Belt.PluginEvents.Num()>=60){Error=TEXT("The global variable provider is not reading its events");return false;}
+    // Apply at once so the next UCM step sees the edit; the provider gets the edit as an event and
+    // republishes with this revision. Its older publications are ignored until then.
+    Belt.PendingGlobalsRevision=FMath::Max(Belt.PendingGlobalsRevision,Belt.PublishedGlobalsRevision)+1;
+    Belt.PublishedGlobals=Vars;Belt.PublishedGlobalsRevision=Belt.PendingGlobalsRevision;
+    auto Event=MakeShared<FJsonObject>();Event->SetStringField(TEXT("type"),TEXT("global_variables_set"));
+    Event->SetNumberField(TEXT("revision"),Belt.PendingGlobalsRevision);Event->SetArrayField(TEXT("edits"),Rows);
+    Belt.PluginEvents.Add(MakeShared<FJsonValueObject>(Event));Belt.NextDecision=0;
     return true;
 }
 
@@ -1807,14 +1806,9 @@ void UACEPluginSubsystem::RestoreWorldRendering()
     if(auto* Viewport=SuspendedWorldViewport.Get())Viewport->bDisableWorldRendering=PreviousWorldRenderingDisabled;
     SuspendedWorldViewport.Reset();
 }
-bool UACEPluginSubsystem::VideoPatchRequested(const TSharedPtr<FJsonObject>& State,bool Focused)
+bool UACEPluginSubsystem::WorldRenderingRequested(uint8 Mode,bool Focused)
 {
-    const TSharedPtr<FJsonObject>* Settings=nullptr;const TSharedPtr<FJsonObject>* Plugin=nullptr;
-    if(!State||!State->TryGetObjectField(TEXT("ub_settings"),Settings)||!(*Settings)->TryGetObjectField(TEXT("Plugin"),Plugin))return false;
-    bool Enabled=false,BackgroundOnly=false;
-    (*Plugin)->TryGetBoolField(TEXT("VideoPatch"),Enabled);
-    (*Plugin)->TryGetBoolField(TEXT("VideoPatchFocus"),BackgroundOnly);
-    return Enabled&&(!BackgroundOnly||!Focused);
+    return Mode==1||(Mode==2&&!Focused);
 }
 void UACEPluginSubsystem::UpdateWorldRendering()
 {
@@ -1823,12 +1817,12 @@ void UACEPluginSubsystem::UpdateWorldRendering()
     auto* Client=GI->GetSubsystem<UACEClientSubsystem>();
     const auto UCM=PolicyPlugin();bool Requested=false;
     if(UCM&&UCM->Enabled&&UCM->Running)UCM->Profile->TryGetBoolField(TEXT("suspend_world_rendering"),Requested);
-    // Any running companion on this character may ask for it through its saved state.
+    // Any running companion on this character may ask for it through its output.
     const bool Focused=!FSlateApplication::IsInitialized()||FSlateApplication::Get().IsActive();
     for(const auto& Belt:Plugins)
-        if(Belt->Enabled&&Belt->Running&&Belt->Companion&&Belt->SavedState&&Belt->Permissions.Contains(TEXT("state"))
+        if(Belt->Enabled&&Belt->Running&&Belt->Companion&&Belt->SuspendWorldRendering
             &&Client&&Belt->Player==Client->GetPlayerGuid()&&Belt->Server==Client->GetServerName()&&Belt->VMSession.Pin()==Client->GetSession())
-            Requested|=VideoPatchRequested(Belt->SavedState,Focused);
+            Requested|=WorldRenderingRequested(Belt->SuspendWorldRendering,Focused);
     const bool Suspend=Requested&&Viewport&&PC&&!PC->IsVRActive()&&Client&&Client->GetSessionState()==EACESessionState::InWorld;
     ApplyWorldRendering(Viewport,Suspend);
 }
@@ -2082,7 +2076,7 @@ bool UACEPluginSubsystem::Tick(float DeltaSeconds)
         }
         auto PolicySnapshot=P->Api>=2?PublicSnapshot(*P):(P->Id==TEXT("itemtools")?ItemToolsSnapshot():Snapshot());
         auto Belt=P->Id==TEXT("ucm")?FindProvider(TEXT("global_variables")):nullptr;
-        const bool CanSharePVars=Belt&&Belt->Running&&Belt->Permissions.Contains(TEXT("state"))&&Belt->SavedState&&Belt->Player==C->GetPlayerGuid()&&
+        const bool CanSharePVars=Belt&&Belt->Running&&Belt->Permissions.Contains(TEXT("state"))&&Belt->Player==C->GetPlayerGuid()&&
             Belt->Server==C->GetServerName()&&Belt->VMSession.Pin()==C->GetSession();
         if(P->Id==TEXT("ucm"))
         {
@@ -2090,20 +2084,10 @@ bool UACEPluginSubsystem::Tick(float DeltaSeconds)
             PolicySnapshot=MakeShared<FJsonObject>(*PolicySnapshot);
             if(CanSharePVars)
             {
-                const TSharedPtr<FJsonObject>* Data=nullptr;
-                const TSharedPtr<FJsonObject>* Vars=nullptr;
-                const TSharedPtr<FJsonObject>* SettingsObject=nullptr;const TSharedPtr<FJsonObject>* VTank=nullptr;bool Patched=false;
-                if(Belt->SavedState->TryGetObjectField(TEXT("ub_settings"),SettingsObject)&&(*SettingsObject)->TryGetObjectField(TEXT("VTank"),VTank))
-                    (*VTank)->TryGetBoolField(TEXT("PatchExpressionEngine"),Patched);
-                const TSharedPtr<FJsonObject>* Gear=nullptr;bool Observe=false;
-                if(SettingsObject && (*SettingsObject)->TryGetObjectField(TEXT("GearBrowser"),Gear))(*Gear)->TryGetBoolField(TEXT("UpgradeDryRun"),Observe);
-                bool Force=false;const TSharedPtr<FJsonObject>* PluginSettings=nullptr;
-                if(SettingsObject && (*SettingsObject)->TryGetObjectField(TEXT("Plugin"),PluginSettings))(*PluginSettings)->TryGetBoolField(TEXT("ForceLeaftideFeatures"),Force);
-                if(Observe && (Force || C->GetServerName().Equals(TEXT("InfiniteLeaftide"),ESearchCase::IgnoreCase)) && Belt->Permissions.Contains(TEXT("inventory")))PolicySnapshot->SetBoolField(TEXT("gear_dry_run"),true);
-                PolicySnapshot->SetBoolField(TEXT("ub_expression_engine"),Patched);
-                if(Belt->SavedState->TryGetObjectField(TEXT("ub_data"),Data)&&(*Data)->TryGetObjectField(TEXT("pvars"),Vars))
-                    PolicySnapshot->SetObjectField(TEXT("ucm_pvars"),*Vars);
-                else PolicySnapshot->SetObjectField(TEXT("ucm_pvars"),MakeShared<FJsonObject>());
+                // The global_variables provider decides these itself (ucm_options and global_variables outputs).
+                if(Belt->UCMGearObserver)PolicySnapshot->SetBoolField(TEXT("gear_dry_run"),true);
+                PolicySnapshot->SetBoolField(TEXT("ub_expression_engine"),Belt->UCMExpressionEngine);
+                PolicySnapshot->SetObjectField(TEXT("ucm_pvars"),Belt->PublishedGlobals?Belt->PublishedGlobals:MakeShared<FJsonObject>());
             }
             PolicySnapshot->SetArrayField(TEXT("fellowship_tells"),FellowshipTells);
             // The bundled UCM uses the original policy API. Its queued UI events

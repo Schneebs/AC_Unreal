@@ -200,6 +200,7 @@ void UACEPluginSubsystem::StopCompanion(FACEClientPlugin& P,const FString& Reaso
     using namespace ACEPluginCompanionPrivate; using ACEPluginCompanionPrivate::S; using ACEPluginCompanionPrivate::N;
     P.PortalNavigationUntil = 0;
     FlushPluginState(P);P.Running=false;P.CompanionStopped=true;P.VM.Reset();
+    P.SuspendWorldRendering=0;P.PublishedGlobals.Reset();P.PublishedGlobalsRevision=P.PendingGlobalsRevision=0;P.UCMExpressionEngine=P.UCMGearObserver=false;
     if(SuspendedWorldViewport.IsValid())UpdateWorldRendering();
     P.ChatInbox.Empty();P.ChatInboxBytes=0;P.ChatInboxDropped=0;
     P.HudText.Reset();
@@ -1003,6 +1004,38 @@ bool UACEPluginSubsystem::ApplyCompanionOutput(FACEClientPlugin& P,const TShared
             return false;
         }
         P.HudText = MoveTemp(Text);
+    }
+    if(O->HasField(TEXT("suspend_world_rendering")))
+    {
+        uint8 Mode=0;bool Flag=false;FString Text;
+        if(O->HasTypedField<EJson::Boolean>(TEXT("suspend_world_rendering"))&&O->TryGetBoolField(TEXT("suspend_world_rendering"),Flag))Mode=Flag?1:0;
+        else if(O->HasTypedField<EJson::String>(TEXT("suspend_world_rendering"))&&O->TryGetStringField(TEXT("suspend_world_rendering"),Text)&&Text==TEXT("unfocused"))Mode=2;
+        else {Error=TEXT("suspend_world_rendering must be true, false or \"unfocused\"");return false;}
+        if(!P.Permissions.Contains(TEXT("ui"))){Error=TEXT("suspend_world_rendering requires ui permission");return false;}
+        P.SuspendWorldRendering=Mode;
+    }
+    const bool GlobalsProvider=P.Provides.Contains(TEXT("global_variables"));
+    if(O->HasField(TEXT("global_variables")))
+    {
+        const TSharedPtr<FJsonObject>* Globals=nullptr;const TSharedPtr<FJsonObject>* Values=nullptr;double Revision=0;
+        // Lua cannot tell an empty table from an empty list.
+        const TSharedPtr<FJsonObject> NoValues=MakeShared<FJsonObject>();const TArray<TSharedPtr<FJsonValue>>* EmptyList=nullptr;
+        if(GlobalsProvider&&O->TryGetObjectField(TEXT("global_variables"),Globals)&&(*Globals)->TryGetArrayField(TEXT("values"),EmptyList)&&EmptyList->IsEmpty())Values=&NoValues;
+        if(!GlobalsProvider||!O->TryGetObjectField(TEXT("global_variables"),Globals)||(!Values&&!(*Globals)->TryGetObjectField(TEXT("values"),Values))
+            ||!(*Globals)->TryGetNumberField(TEXT("revision"),Revision)||!FMath::IsFinite(Revision)||Revision<0||FTCHARToUTF8(*Encode(*Values)).Length()>65536)
+        {Error=TEXT("global_variables requires the global_variables role and {values={...}, revision=n} under 64 KiB");return false;}
+        if(Revision>=P.PendingGlobalsRevision){P.PublishedGlobals=*Values;P.PublishedGlobalsRevision=Revision;}
+    }
+    if(O->HasField(TEXT("ucm_options")))
+    {
+        const TSharedPtr<FJsonObject>* Options=nullptr;bool Expression=false,Gear=false;
+        if(!GlobalsProvider||!O->TryGetObjectField(TEXT("ucm_options"),Options)){Error=TEXT("ucm_options requires the global_variables role and an object");return false;}
+        for(const auto& Pair:(*Options)->Values)
+            if((Pair.Key!=TEXT("expression_engine")&&Pair.Key!=TEXT("gear_observer"))||!Pair.Value||Pair.Value->Type!=EJson::Boolean)
+            {Error=TEXT("ucm_options accepts boolean expression_engine and gear_observer");return false;}
+        (*Options)->TryGetBoolField(TEXT("expression_engine"),Expression);(*Options)->TryGetBoolField(TEXT("gear_observer"),Gear);
+        if(Gear&&!P.Permissions.Contains(TEXT("inventory"))){Error=TEXT("ucm_options.gear_observer requires inventory permission");return false;}
+        P.UCMExpressionEngine=Expression;P.UCMGearObserver=Gear;
     }
     if(HasRouteStyle && !(P.RouteStyle==RouteStyle)){P.RouteStyle=RouteStyle;RouteRebuiltAt=0;}
     if(O->HasField(TEXT("terrain_overlay")))P.Terrain=ParsedTerrain;

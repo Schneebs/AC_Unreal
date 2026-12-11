@@ -86,6 +86,13 @@ struct FACEClientPlugin
     // "reuse_inputs": true in plugin.json: the plugin treats step inputs as read-only, so
     // unchanged inventory tables are reused between steps and rarely read fields are built on demand.
     bool ReuseInputs = false;
+    // Hooks a companion sets through its output (see PublicAPI.md, "Shared hooks").
+    uint8 SuspendWorldRendering = 0; // 0 off, 1 always, 2 while the game window is unfocused
+    // The "global_variables" provider's published variables. PendingGlobalsRevision is the newest edit sent to it;
+    // older publications are ignored so an edit is never undone by a stale copy.
+    TSharedPtr<FJsonObject> PublishedGlobals;
+    double PublishedGlobalsRevision = 0, PendingGlobalsRevision = 0;
+    bool UCMExpressionEngine = false, UCMGearObserver = false;
     TSharedPtr<FJsonObject> Manifest, Profile, Presentation;
     TSharedPtr<class FACEPluginImageCache> Images;
     FString DisplayTitle() const;
@@ -608,7 +615,7 @@ private:
     void LogUCMEvent(const FACEClientPlugin& Plugin, const FString& Message,
         EACEUCMLogLevel Level = EACEUCMLogLevel::Info, const TSharedPtr<FJsonObject>& Intent = nullptr);
     void LogUCMIntent(FACEClientPlugin& Plugin, const TSharedPtr<FJsonObject>& Intent);
-    static bool VideoPatchRequested(const TSharedPtr<FJsonObject>& State,bool Focused);
+    static bool WorldRenderingRequested(uint8 Mode,bool Focused);
     void UpdateWorldRendering();
     void ApplyWorldRendering(UGameViewportClient* Viewport,bool Suspend);
     void RestoreWorldRendering();

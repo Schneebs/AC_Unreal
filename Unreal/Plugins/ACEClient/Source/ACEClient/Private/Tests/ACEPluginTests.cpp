@@ -312,24 +312,17 @@ bool FACEPluginHostTest::RunTest(const FString&)
     }
     {
         auto* Viewport=NewObject<UGameViewportClient>(GEngine);
-        auto Saved=MakeShared<FJsonObject>();auto Settings=MakeShared<FJsonObject>();auto Options=MakeShared<FJsonObject>();
-        Saved->SetObjectField(TEXT("ub_settings"),Settings);Settings->SetObjectField(TEXT("Plugin"),Options);
-        TestFalse(TEXT("Video Patch defaults off"),H->VideoPatchRequested(Saved,false));
-        Options->SetBoolField(TEXT("VideoPatch"),true);
-        TestTrue(TEXT("Video Patch can suppress the focused desktop"),H->VideoPatchRequested(Saved,true));
-        Options->SetBoolField(TEXT("VideoPatchFocus"),true);
-        TestFalse(TEXT("Focus override renders the active game window"),H->VideoPatchRequested(Saved,true));
-        TestTrue(TEXT("Focus override still suppresses the inactive window"),H->VideoPatchRequested(Saved,false));
-        Options->SetBoolField(TEXT("VideoPatch"),false);
-        TestFalse(TEXT("Turning the patch off releases its inactive request"),H->VideoPatchRequested(Saved,false));
+        TestFalse(TEXT("World rendering request defaults off"),H->WorldRenderingRequested(0,false));
+        TestTrue(TEXT("Always request suppresses the focused desktop"),H->WorldRenderingRequested(1,true));
+        TestFalse(TEXT("Unfocused request renders the active game window"),H->WorldRenderingRequested(2,true));
+        TestTrue(TEXT("Unfocused request suppresses the inactive window"),H->WorldRenderingRequested(2,false));
         for(bool Previous:{false,true})
         {
             Viewport->bDisableWorldRendering=Previous;
-            Options->SetBoolField(TEXT("VideoPatch"),true);
-            H->ApplyWorldRendering(Viewport,H->VideoPatchRequested(Saved,false));
+            H->ApplyWorldRendering(Viewport,H->WorldRenderingRequested(2,false));
             H->ApplyWorldRendering(Viewport,true); // UCM retains ownership when UB regains focus.
             TestTrue(TEXT("Second request retains suspension"),Viewport->bDisableWorldRendering);
-            H->ApplyWorldRendering(Viewport,H->VideoPatchRequested(Saved,true));
+            H->ApplyWorldRendering(Viewport,H->WorldRenderingRequested(2,true));
             TestEqual(TEXT("Last request release restores the original state"),bool(Viewport->bDisableWorldRendering),Previous);
             H->SuspendedWorldViewport=Viewport;H->PreviousWorldRenderingDisabled=Previous;
             Viewport->bDisableWorldRendering=true;

@@ -1008,6 +1008,25 @@ mean; sending a message cannot grant permissions or start its automation.
 The `/acueucm` command bridge intentionally controls built-in UCM; use the policy
 service when the command should belong to your own automation plugin instead.
 
+## Shared hooks
+
+Companions can return these fields. A supplied value replaces the previous one,
+omission retains it, and stopping the plugin clears it.
+
+- `suspend_world_rendering` (`ui` permission): `true`, `false` or `"unfocused"`.
+  Skips only the world draw, like UCM's option of the same name: Slate, ticks,
+  collision and networking continue. `"unfocused"` applies only while the game
+  window is inactive. Any running request suspends; VR never does.
+- `global_variables` (the `global_variables` role): `{values={...}, revision=n}`,
+  at most 64 KiB. UCM metas read these values. When a meta edits a variable, the
+  host applies it at once and sends the provider a `global_variables_set` event
+  with `edits` and a new `revision`; publications with an older revision are
+  ignored until the provider republishes with that revision.
+- `ucm_options` (the `global_variables` role): booleans `expression_engine`
+  and `gear_observer` (`gear_observer` also needs `inventory`). UCM then uses
+  the provider's expression rules or reports looted gear to it as
+  `gear_observation` events.
+
 ## Validation and portability
 
 Run the public API, UCM and companion automation suites described in the

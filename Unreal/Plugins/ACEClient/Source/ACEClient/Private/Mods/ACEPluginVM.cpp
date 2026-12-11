@@ -528,7 +528,6 @@ namespace
     }
     // Milliseconds from an arbitrary start, for a plugin timing its own phases (UtilityBelt reports them in the
     // plugin hitch log). Only differences are meaningful.
-    int PluginClock(lua_State* L){static const double Start=FPlatformTime::Seconds();lua_pushnumber(L,(FPlatformTime::Seconds()-Start)*1000.0);return 1;}
     int UCMGlobal(lua_State* L);
     int Open(lua_State* L)
     {
@@ -579,7 +578,6 @@ namespace
         lua_pushcfunction(L,CompileCommand);lua_setglobal(L,"ucmcommand");
         lua_pushcfunction(L,SpellIndex);lua_setglobal(L,"spellindex");
         lua_pushcfunction(L,WorkAvailable);lua_setglobal(L,"workavailable");
-        lua_pushcfunction(L,PluginClock);lua_setglobal(L,"plugin_clock");
         return 0;
     }
     int PushArgument(lua_State* L)
@@ -985,12 +983,12 @@ bool FACEPluginVM::Step(const TSharedPtr<FJsonObject>& Snapshot, const TSharedPt
             if(Value->Type!=EJson::Object){Error=TEXT("Invalid services profile");return false;}
             Intent->SetField(Key,Value);
         }
-        else if((Key==TEXT("gear_observations")||Key==TEXT("meta_echoes")||Key==TEXT("ucm_pvar_rows")||Key==TEXT("quest_tracker")||Key==TEXT("meta_views")||Key==TEXT("route_style")||Key==TEXT("presentation")||Key==TEXT("state")||Key==TEXT("ui")||Key==TEXT("chat_aliases")||Key==TEXT("chat_filters")||Key==TEXT("chat_subscriptions")||Key==TEXT("markers")||Key==TEXT("world_plates")||Key==TEXT("terrain_overlay")||Key==TEXT("messages")||Key==TEXT("client_channels")||Key==TEXT("client_messages")||Key==TEXT("requests")||Key==TEXT("profile_patch"))&&lua_istable(State,-1))
+        else if((Key==TEXT("gear_observations")||Key==TEXT("meta_echoes")||Key==TEXT("ucm_pvar_rows")||Key==TEXT("global_variables")||Key==TEXT("ucm_options")||Key==TEXT("quest_tracker")||Key==TEXT("meta_views")||Key==TEXT("route_style")||Key==TEXT("presentation")||Key==TEXT("state")||Key==TEXT("ui")||Key==TEXT("chat_aliases")||Key==TEXT("chat_filters")||Key==TEXT("chat_subscriptions")||Key==TEXT("markers")||Key==TEXT("world_plates")||Key==TEXT("terrain_overlay")||Key==TEXT("messages")||Key==TEXT("client_channels")||Key==TEXT("client_messages")||Key==TEXT("requests")||Key==TEXT("profile_patch"))&&lua_istable(State,-1))
         {
-            int Nodes=0,OutputBytes=0;auto Value=ReadOutput(State,-1,0,Nodes,OutputBytes,Error,Key==TEXT("quest_tracker")||Key==TEXT("profile_patch")||Key==TEXT("requests")||Key==TEXT("meta_views"),Key==TEXT("client_messages"));
+            int Nodes=0,OutputBytes=0;auto Value=ReadOutput(State,-1,0,Nodes,OutputBytes,Error,Key==TEXT("quest_tracker")||Key==TEXT("profile_patch")||Key==TEXT("requests")||Key==TEXT("meta_views")||Key==TEXT("global_variables"),Key==TEXT("client_messages"));
             if(!Value){lua_settop(State,0);return false;}
             // Lua's empty table has no array/object distinction.
-            if(Key!=TEXT("route_style")&&Key!=TEXT("terrain_overlay")&&Key!=TEXT("presentation")&&Key!=TEXT("state")&&Key!=TEXT("profile_patch")&&Value->Type==EJson::Object&&Value->AsObject()->Values.IsEmpty())Value=MakeShared<FJsonValueArray>(TArray<TSharedPtr<FJsonValue>>{});
+            if(Key!=TEXT("route_style")&&Key!=TEXT("terrain_overlay")&&Key!=TEXT("global_variables")&&Key!=TEXT("ucm_options")&&Key!=TEXT("presentation")&&Key!=TEXT("state")&&Key!=TEXT("profile_patch")&&Value->Type==EJson::Object&&Value->AsObject()->Values.IsEmpty())Value=MakeShared<FJsonValueArray>(TArray<TSharedPtr<FJsonValue>>{});
             if(Key==TEXT("meta_views") && Value->Type==EJson::Array)
             {
                 for(const auto& Entry:Value->AsArray())if(Entry->Type==EJson::Object)
