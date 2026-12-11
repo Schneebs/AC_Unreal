@@ -1,5 +1,4 @@
 #include "ACEPluginLSD.h"
-#include "Mods/ACEPluginHitchLog.h"
 #include "ACEVTObjectClass.h"
 #include "ACEPluginVTOptions.h"
 #include "ACEPluginQuests.h"
@@ -136,9 +135,9 @@ TSharedPtr<FJsonValue> UACEPluginSubsystem::BuildLazySnapshotField(const FACECli
 
 TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
 {
-    ACE_PLUGIN_SCOPE("Public");
+    
     using namespace ACEPluginPublicAPIPrivate; using ACEPluginPublicAPIPrivate::S; using ACEPluginPublicAPIPrivate::N;
-    ACE_PLUGIN_MARK("Public:L117");
+    
     auto Common=CompanionSnapshot(P);
     const bool DataAllowed=!P.Companion||P.Permissions.Contains(TEXT("data"));
     // Character-only observers should never build inventory, spell tables,
@@ -152,11 +151,11 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
         TEXT("ucm_route_preview"),TEXT("world_plate_limit"),TEXT("objects"),TEXT("objects_truncated"),TEXT("selection"),TEXT("tracked_targets"),TEXT("target_effects"),TEXT("client_bus"),TEXT("hunt_ledger"),
         TEXT("supply_ledger")};
     bool FullData=!P.SelectiveSnapshot;
-    ACE_PLUGIN_MARK("Public:L130");
+    
     if(P.SelectiveSnapshot)for(const auto& Field:P.SnapshotFields)if(!Common->HasField(Field)&&!Lightweight.Contains(Field)){FullData=true;break;}
-    ACE_PLUGIN_MARK("Public:L131");
+    
     auto Result=(DataAllowed&&FullData)?ItemToolsSnapshot(&P):MakeShared<FJsonObject>();
-    ACE_PLUGIN_MARK("Public:L132");
+    
     if(DataAllowed && !FullData)
     {
         auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();const auto& V=C->GetPlayerVitalsView();
@@ -185,7 +184,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
             Result->SetNumberField(TEXT("inventory_failure_error"),Session->GetInventoryFailureError());
         }
     }
-    ACE_PLUGIN_MARK("Public:hunt_ledger");
+    
     if(DataAllowed && P.WantsSnapshotField(TEXT("hunt_ledger")) && UpdateLedgerCharacter())
     {
         const double Now=FPlatformTime::Seconds();
@@ -198,7 +197,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
         Hunt->SetNumberField(TEXT("luminance_last_five_minutes"),Recent.Lum);
         Result->SetObjectField(TEXT("hunt_ledger"),Hunt);
     }
-    ACE_PLUGIN_MARK("Public:supply_ledger");
+    
     if(DataAllowed && P.WantsSnapshotField(TEXT("supply_ledger")) && UpdateLedgerCharacter())
     {
         UpdateLedgers();
@@ -218,20 +217,20 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
         }
         Result->SetArrayField(TEXT("supply_ledger"),Supplies);
     }
-    ACE_PLUGIN_MARK("Public:airborne");
+    
     if(DataAllowed && P.WantsSnapshotField(TEXT("airborne")))
     {
         const auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
         if(PC)Result->SetBoolField(TEXT("airborne"),PC->IsJumpAirborne());
     }
-    ACE_PLUGIN_MARK("Public:character_enchantments");
+    
     if(DataAllowed && P.SelectiveSnapshot && P.WantsSnapshotField(TEXT("character_enchantments")))
     {
         auto* Client=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
         auto* Dat=GetGameInstance()->GetSubsystem<UACEDatSubsystem>();
         Result->SetArrayField(TEXT("character_enchantments"),ACEPluginEnchantments::Read(Client,Dat));
     }
-    ACE_PLUGIN_MARK("Public:char_dids");
+    
     if(DataAllowed && (P.WantsSnapshotField(TEXT("char_dids")) || P.WantsSnapshotField(TEXT("char_iids"))))
         if(auto Session=GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->GetSession())
         {
@@ -245,7 +244,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
             AddIds(TEXT("char_dids"),Session->GetPlayerDataIds());
             AddIds(TEXT("char_iids"),Session->GetPlayerInstanceIds());
         }
-    ACE_PLUGIN_MARK("Public:item_click");
+    
     if(DataAllowed && (P.WantsSnapshotField(TEXT("item_click")) || P.WantsSnapshotField(TEXT("item_loot"))))
     {
         auto* Client=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
@@ -259,10 +258,10 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
         Add(TEXT("item_click"),TEXT("button"),Client->LastItemClick);
         Add(TEXT("item_loot"),TEXT("rule"),Client->LastLootItem);
     }
-    ACE_PLUGIN_MARK("Public:physics_object_ids");
+    
     if(DataAllowed && !bLazyPublicSnapshot && P.WantsSnapshotField(TEXT("physics_object_ids")))
         if(auto Value=BuildLazySnapshotField(P,TEXT("physics_object_ids")))Result->SetField(TEXT("physics_object_ids"),Value);
-    ACE_PLUGIN_MARK("Public:xp_training");
+    
     if (DataAllowed && P.SnapshotFields.Contains(TEXT("xp_training")))
     {
         const auto& V = GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->GetPlayerVitalsView();
@@ -303,7 +302,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
             Result->SetObjectField(TEXT("xp_training"), Training);
         }
     }
-    ACE_PLUGIN_MARK("Public:ucm_vt_settings");
+    
     if (DataAllowed && P.SnapshotFields.Contains(TEXT("ucm_vt_settings")))
     {
         auto Options = MakeShared<FJsonObject>();
@@ -316,7 +315,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
         }
         Result->SetObjectField(TEXT("ucm_vt_settings"), Options);
     }
-    ACE_PLUGIN_MARK("Public:ucm_weapon_selection");
+    
     if(DataAllowed && P.WantsSnapshotField(TEXT("ucm_weapon_selection")))
     {
         auto Selection=MakeShared<FJsonObject>();
@@ -326,7 +325,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
                 if(auto Value=UCM->Profile->TryGetField(Key))Selection->SetField(Key,Value);
         Result->SetObjectField(TEXT("ucm_weapon_selection"),Selection);
     }
-    ACE_PLUGIN_MARK("Public:ucm_spell_margins");
+    
     if(DataAllowed && P.WantsSnapshotField(TEXT("ucm_spell_margins")))
     {
         const auto UCM=Find(TEXT("ucm"));
@@ -336,7 +335,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
         Margins->SetNumberField(TEXT("buff"),N(Profile,TEXT("buff_skill_margin"),5));
         Result->SetObjectField(TEXT("ucm_spell_margins"),Margins);
     }
-    ACE_PLUGIN_MARK("Public:char_positions");
+    
     if(DataAllowed && P.WantsSnapshotField(TEXT("char_positions")))
     {
         if(auto Session=GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->GetSession())
@@ -360,7 +359,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
             Result->SetObjectField(TEXT("char_positions"),Positions);
         }
     }
-    ACE_PLUGIN_MARK("Public:attributes");
+    
     if(DataAllowed && P.WantsSnapshotField(TEXT("attributes")))
     {
         const auto& Vitals=GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->GetPlayerVitalsView();
@@ -374,34 +373,34 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
         }
         Result->SetObjectField(TEXT("attributes"),Attributes);
     }
-    ACE_PLUGIN_MARK("Public:character_name");
+    
     if(DataAllowed && P.WantsSnapshotField(TEXT("character_name")))
         if(auto Session=GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->GetSession())Result->SetStringField(TEXT("character_name"),Session->GetPlayerName());
     // Preserve the extended position (global coordinates) and merge observer data.
     for(const auto& Pair:Common->Values)if(Pair.Key!=TEXT("position")||!Result->HasField(Pair.Key))Result->SetField(Pair.Key,Pair.Value);
-    ACE_PLUGIN_MARK("Public:chat");
+    
     if(!P.Permissions.Contains(TEXT("chat")))Result->RemoveField(TEXT("meta_chat"));
     Result->SetBoolField(TEXT("window_chrome_hidden"),IsPluginWindowChromeHidden(P.Id));
     Result->SetArrayField(TEXT("log"),P.LogEntries);
     Result->SetStringField(TEXT("profile_name"),P.ProfileName);
     Result->SetStringField(TEXT("waiting_action"),P.WaitAction);
-    ACE_PLUGIN_MARK("Public:L352");
+    
     if(!P.ScrollPanel()&&P.PanelSize.X>0&&P.PanelSize.Y>0)
     {
         auto Panel=MakeShared<FJsonObject>();Panel->SetNumberField(TEXT("width"),P.PanelSize.X);Panel->SetNumberField(TEXT("height"),P.PanelSize.Y);
         Result->SetObjectField(TEXT("panel"),Panel);
     }
-    ACE_PLUGIN_MARK("Public:activity_failure");
+    
     if(P.ActivityFailure){Result->SetObjectField(TEXT("activity_failure"),P.ActivityFailure);P.ActivityFailure.Reset();}
     auto Capabilities=MakeShared<FJsonObject>();for(const auto& Permission:P.Permissions)Capabilities->SetBoolField(Permission,true);
-    ACE_PLUGIN_MARK("Public:state");
+    
     if(P.Permissions.Contains(TEXT("state")) && P.Permissions.Contains(TEXT("profiles")))Capabilities->SetBoolField(TEXT("global_variables"),true);
-    ACE_PLUGIN_MARK("Public:data");
+    
     if(P.Permissions.Contains(TEXT("data")))Capabilities->SetBoolField(TEXT("pet_owner_id"),true);
-    ACE_PLUGIN_MARK("Public:chat");
+    
     if(P.Permissions.Contains(TEXT("chat")) && P.Permissions.Contains(TEXT("state")))
         Capabilities->SetBoolField(TEXT("chat_file_log"),true);
-    ACE_PLUGIN_MARK("Public:ucm_meta_views");
+    
     if(P.WantsSnapshotField(TEXT("ucm_meta_views")) && P.Permissions.Contains(TEXT("ui")))
     {
         TArray<TSharedPtr<FJsonValue>> Views;
@@ -411,7 +410,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
                 if(V && V->Type==EJson::Object)Views.Add(MakeShared<FJsonValueObject>(MetaPresentation(V->AsObject(),true)));
         Result->SetArrayField(TEXT("ucm_meta_views"),Views);
     }
-    ACE_PLUGIN_MARK("Public:ucm_route_preview");
+    
     if(P.WantsSnapshotField(TEXT("ucm_route_preview")) && P.Permissions.Contains(TEXT("markers")))
     {
         const auto Policy=PolicyPlugin();
@@ -422,12 +421,12 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
             Result->SetBoolField(TEXT("ucm_route_preview"),Visible);
         }
     }
-    ACE_PLUGIN_MARK("Public:ui");
+    
     if(P.Permissions.Contains(TEXT("ui")) && P.Permissions.Contains(TEXT("markers")))
         Capabilities->SetBoolField(TEXT("nametag_layout"),true);
-    ACE_PLUGIN_MARK("Public:inventory");
+    
     if(P.Companion && P.Permissions.Contains(TEXT("inventory")) && P.Permissions.Contains(TEXT("profiles")))Capabilities->SetBoolField(TEXT("trade_accept"),true);
-    ACE_PLUGIN_MARK("Public:cast");
+    
     if(P.Companion && P.Permissions.Contains(TEXT("cast")))
     {
         Capabilities->SetBoolField(TEXT("companion_cast"),true);
@@ -442,26 +441,26 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
                 PC->IsWorldTransitionActive() || PC->IsPluginJumpPending() || FPlatformTime::Seconds()<P.NextAction);
         }
     }
-    ACE_PLUGIN_MARK("Public:ui");
+    
     if(P.Companion && P.Permissions.Contains(TEXT("ui")))
     {
         auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
         auto* Binder=PC ? PC->GetActionDeckBinder() : nullptr;
         if(Binder && Binder->GetChatDraftWindow()!=INDEX_NONE)Capabilities->SetBoolField(TEXT("chatbox_paste"),true);
     }
-    ACE_PLUGIN_MARK("Public:mini_window");
+    
     if(P.Companion && P.Provides.Contains(TEXT("mini_window")) && P.Permissions.Contains(TEXT("ui")))Capabilities->SetBoolField(TEXT("mini_remote"),true);
-    ACE_PLUGIN_MARK("Public:markers");
+    
     if(P.Companion && P.Permissions.Contains(TEXT("markers")))Capabilities->SetBoolField(TEXT("route_style"),true);
-    ACE_PLUGIN_MARK("Public:inventory");
+    
     if(P.Companion && P.Permissions.Contains(TEXT("inventory")) && P.Permissions.Contains(TEXT("commands")))Capabilities->SetBoolField(TEXT("equipment_profile_load"),true);
-    ACE_PLUGIN_MARK("Public:chat_aliases");
+    
     if(ACEPluginChatAliases::Allowed(P))Capabilities->SetBoolField(TEXT("chat_aliases"),true);
     Result->SetObjectField(TEXT("capabilities"),Capabilities);
-    ACE_PLUGIN_MARK("Public:client_messaging");
+    
     if(P.Permissions.Contains(TEXT("client_messaging"))&&P.WantsSnapshotField(TEXT("client_bus")))
         Result->SetObjectField(TEXT("client_bus"),ClientMessagingSnapshot(P));
-    ACE_PLUGIN_MARK("Public:ucm_running");
+    
     if(P.WantsSnapshotField(TEXT("ucm_running")) || P.WantsSnapshotField(TEXT("ucm_meta")) || P.WantsSnapshotField(TEXT("ucm_meta_state")))
     {
         const auto UCM=Find(TEXT("ucm"));
@@ -473,7 +472,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
         Result->SetStringField(TEXT("ucm_meta_state"),UCM && !UCM->MetaState.IsEmpty()?UCM->MetaState:TEXT("Default"));
     }
     auto Owner=PolicyPlugin();Result->SetStringField(TEXT("automation_owner"),Owner&&Owner->Running?Owner->Id:FString());
-    ACE_PLUGIN_MARK("Public:L423");
+    
     if(P.IsPolicy()&&P.Running&&Owner.Get()==&P)
     {
         if(P.Permissions.Contains(TEXT("inventory")))ExtendUCMCraftSnapshot(Result);
@@ -481,7 +480,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
         if(P.Permissions.Contains(TEXT("fellowship"))&&P.Permissions.Contains(TEXT("say"))&&P.Permissions.Contains(TEXT("chat")))
             Result->SetArrayField(TEXT("fellowship_tells"),FellowshipTells);
     }
-    ACE_PLUGIN_MARK("Public:L430");
+    
     if(P.SelectiveSnapshot)
     {
         static const TSet<FString> Required={TEXT("api"),TEXT("time"),TEXT("unix_time"),TEXT("player"),TEXT("server"),TEXT("state"),TEXT("error"),TEXT("events"),TEXT("capabilities")};
@@ -496,7 +495,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::PublicSnapshot(FACEClientPlugin& P)
 
 bool UACEPluginSubsystem::ApplyPublicOutput(FACEClientPlugin& P,const TSharedPtr<FJsonObject>& O,FString& Error)
 {
-    ACE_PLUGIN_SCOPE("Apply");
+    
     if(O && O->HasField(TEXT("retail_motion")))
     {
         double Mask=0;
@@ -506,7 +505,7 @@ bool UACEPluginSubsystem::ApplyPublicOutput(FACEClientPlugin& P,const TSharedPtr
     }
     using namespace ACEPluginPublicAPIPrivate; using ACEPluginPublicAPIPrivate::S; using ACEPluginPublicAPIPrivate::N;
     const TArray<TSharedPtr<FJsonValue>>* Views=nullptr;
-    ACE_PLUGIN_MARK("Apply:meta_views");
+    
     if(O->HasField(TEXT("meta_views")))
     {
         const bool Mini=P.Companion&&P.Provides.Contains(TEXT("mini_window"))&&P.Permissions.Contains(TEXT("ui"));
@@ -535,26 +534,26 @@ bool UACEPluginSubsystem::ApplyPublicOutput(FACEClientPlugin& P,const TSharedPtr
             Names.Add(Name);
         }
     }
-    ACE_PLUGIN_MARK("Apply:runtime_route");
+    
     if(O->HasField(TEXT("runtime_route"))&&!P.Permissions.Contains(TEXT("navigation")))
     {Error=TEXT("runtime_route requires navigation permission");return false;}
-    ACE_PLUGIN_MARK("Apply:helper_updates");
+    
     if(B(O,TEXT("helper_updates"),false)&&!P.Permissions.Contains(TEXT("fellowship")))
     {Error=TEXT("helper_updates requires fellowship permission");return false;}
     const FString Action=S(O,TEXT("action"));
     const FString Permission=Action==TEXT("profile_load")?TEXT("profiles"):
         Action==TEXT("buff_request_start")||Action==TEXT("buff_request_done")?TEXT("say"):
         Action==TEXT("force_buff_done")?TEXT("cast"):Action==TEXT("pause_navigation")?TEXT("navigation"):FString();
-    ACE_PLUGIN_MARK("Apply:L489");
+    
     if(!Permission.IsEmpty()&&!P.Permissions.Contains(Permission)){Error=TEXT("Missing permission: ")+Permission;return false;}
-    ACE_PLUGIN_MARK("Apply:L490");
+    
     if(!ApplyCompanionOutput(P,O,Error))return false;
-    ACE_PLUGIN_MARK("Apply:L491");
+    
     if(!P.Running)return true;
-    ACE_PLUGIN_MARK("Apply:L492");
+    
     if(!ApplyClientMessaging(P,O,Error))return false;
     const TSharedPtr<FJsonObject>* Patch=nullptr;
-    ACE_PLUGIN_MARK("Apply:profile_patch");
+    
     if(O->HasField(TEXT("profile_patch")))
     {
         if(!P.Permissions.Contains(TEXT("profiles"))||!O->TryGetObjectField(TEXT("profile_patch"),Patch)){Error=TEXT("profile_patch requires profiles permission and an object");return false;}
@@ -566,9 +565,9 @@ bool UACEPluginSubsystem::ApplyPublicOutput(FACEClientPlugin& P,const TSharedPtr
         // One patch updates runtime configuration. Persistence is an explicit save request.
         if(Changed){if(P.IsPolicy())Updated->SetNumberField(TEXT("loot_revision"),N(P.Profile,TEXT("loot_revision"))+1);P.Profile=Updated;P.ResumeMetaPending=true;if(P.IsPolicy())RouteRebuiltAt=0;}
     }
-    ACE_PLUGIN_MARK("Apply:L505");
+    
     if(!ApplyPluginServices(P,O,Error))return false;
-    ACE_PLUGIN_MARK("Apply:quest_tracker");
+    
     if(O->HasField(TEXT("quest_tracker")))
     {
         const TSharedPtr<FJsonObject>* QuestPatch=nullptr;
@@ -588,7 +587,7 @@ bool UACEPluginSubsystem::ApplyPublicOutput(FACEClientPlugin& P,const TSharedPtr
             }
         }
     }
-    ACE_PLUGIN_MARK("Apply:L525");
+    
     if(Views && P.Running)
     {
         P.MetaViews=*Views;

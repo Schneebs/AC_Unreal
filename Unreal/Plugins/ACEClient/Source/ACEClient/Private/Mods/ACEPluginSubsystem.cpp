@@ -1,5 +1,4 @@
 #include "Mods/ACEPluginSubsystem.h"
-#include "Mods/ACEPluginHitchLog.h"
 #include "ACEClientChatCommands.h"
 #include "ACEClassicLootSelection.h"
 #include "Misc/SecureHash.h"
@@ -1560,16 +1559,13 @@ void UACEPluginSubsystem::AddBuff(const FString& Id, int32 SpellId)
 }
 TSharedPtr<FJsonObject> UACEPluginSubsystem::Snapshot(bool bEquipmentManaOnly)
 {
-    ACE_PLUGIN_SCOPE("Snapshot");
     ACE_PROFILE_SCOPE(PluginSnapshot);
     TRACE_CPUPROFILER_EVENT_SCOPE(ACEPluginSnapshotCommon);
-    ACE_PLUGIN_MARK("Snapshot:L1563");
     if(!bEquipmentManaOnly && CompanionReadBatch && CompanionReadBatch->Data)
         return MakeShared<FJsonObject>(*CompanionReadBatch->Data);
     auto O = MakeShared<FJsonObject>(); auto* C = GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
     auto* D = GetGameInstance()->GetSubsystem<UACEDatSubsystem>(); const auto& V = C->GetPlayerVitalsView();
     O->SetNumberField(TEXT("time"), FPlatformTime::Seconds());
-    ACE_PLUGIN_MARK("Snapshot:ucm");
     RetailMotion.Snapshot(TEXT("ucm"),O);
     O->SetNumberField(TEXT("inventory_busy_state"),C->GetSession()?C->GetSession()->GetRetailInventoryBusyState():0);
     O->SetBoolField(TEXT("is_casting"),C->GetSession() && C->GetSession()->IsPlayerCasting());
@@ -1580,18 +1576,14 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::Snapshot(bool bEquipmentManaOnly)
     O->SetNumberField(TEXT("stamina"), V.Stamina); O->SetNumberField(TEXT("max_stamina"), V.MaxStamina);
     O->SetBoolField(TEXT("busy"), C->IsUseBusy() || PendingSpell!=0);
     bool Ready = true;
-    ACE_PLUGIN_MARK("Snapshot:L1578");
     for(const auto& P:Plugins)if(P->Running && !P->LocalService && !P->Companion && FPlatformTime::Seconds()<P->NextAction)Ready=false;
     O->SetBoolField(TEXT("ready"), Ready);
-    ACE_PLUGIN_MARK("Snapshot:loot_approaching");
     if(auto P=PolicyPlugin())O->SetBoolField(TEXT("loot_approaching"),CanPauseLootApproach(*P));
     FACEPosition Pos = C->GetPlayerPosition();
     auto* PC = Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
-    ACE_PLUGIN_MARK("Snapshot:ready");
     if (PC) {PC->TryGetLocallyPredictedPosition(Pos);if(PC->IsWorldTransitionActive())O->SetBoolField(TEXT("ready"),false);
         if(PC->IsUseApproachActive())O->SetBoolField(TEXT("busy"),true);}
     O->SetObjectField(TEXT("position"), Position(Pos));
-    ACE_PLUGIN_MARK("Snapshot:L1586");
     if(RouteMovementTeleport==C->GetTeleportSeq())
     {
         TArray<TSharedPtr<FJsonValue>> Samples;
@@ -1600,7 +1592,6 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::Snapshot(bool bEquipmentManaOnly)
         O->SetBoolField(TEXT("route_motion_overflow"),bRouteMovementOverflow);
     }
     O->SetObjectField(TEXT("server_position"),Position(C->GetPlayerPosition()));
-    ACE_PLUGIN_MARK("Snapshot:L1594");
     if(FollowMovementTeleport==C->GetTeleportSeq())
     {
         TArray<TSharedPtr<FJsonValue>> Samples;
@@ -1612,7 +1603,6 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::Snapshot(bool bEquipmentManaOnly)
     O->SetBoolField(TEXT("moving"), !MovementOwner.IsEmpty() || (!FastCastOwner.IsEmpty() && FastCastStarted) || (!OptionalCastOwner.IsEmpty() && OptionalCastStarted));
     O->SetNumberField(TEXT("heading"),PC&&PC->GetPawn()?PC->GetPawn()->GetActorRotation().Yaw:0);
     TArray<TSharedPtr<FJsonValue>> Enchantments,Harmful;auto Cooldowns=MakeShared<FJsonObject>();
-    ACE_PLUGIN_MARK("Snapshot:L1605");
     for (const auto& E : C->GetActiveEnchantments(true))
     {
         if(E.bCooldown)Cooldowns->SetNumberField(FString::FromInt(uint32(E.SpellId)&0x7fff),E.Duration<0?1.e9:FMath::Max(0.,E.Duration+E.StartTime-(FPlatformTime::Seconds()-E.ReceivedAt)));
@@ -1637,7 +1627,6 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::Snapshot(bool bEquipmentManaOnly)
     O->SetArrayField(TEXT("enchantments"), Enchantments);
     O->SetArrayField(TEXT("harmful_enchantments"),Harmful);
     O->SetObjectField(TEXT("cooldowns"),Cooldowns);
-    ACE_PLUGIN_MARK("Snapshot:L1629");
     if(bEquipmentManaOnly)
     {
         O->SetNumberField(TEXT("player"),uint32(C->GetPlayerGuid()));
@@ -1661,12 +1650,10 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::Snapshot(bool bEquipmentManaOnly)
     }
     SpellIds.Sort();
     const int32 SkillIds[] = {0,34,33,32,31,43}; TArray<int32> SchoolSkills; SchoolSkills.Init(0,UE_ARRAY_COUNT(SkillIds));
-    ACE_PLUGIN_MARK("Snapshot:L1652");
     for(const auto& Entry:V.Skills)if(Entry.AdvancementClass>=2)
         for(int32 School=1;School<SchoolSkills.Num();++School)if(Entry.SkillId==SkillIds[School])SchoolSkills[School]=Entry.Current;
     const uint64 Revision=C->GetSession()?C->GetSession()->GetSpellDataRevision():0;
     const uint32 FocusMask=D->GetPlayerSpellFocusMask();
-    ACE_PLUGIN_MARK("Snapshot:L1656");
     if(!CachedSpellArray || CachedSpellIds!=SpellIds || CachedSchoolSkills!=SchoolSkills || Revision!=CachedSpellRevision || FocusMask!=CachedSpellFocusMask)
     {
     TArray<TSharedPtr<FJsonValue>> Spells; Spells.Reserve(SpellIds.Num());
@@ -1674,7 +1661,6 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::Snapshot(bool bEquipmentManaOnly)
     CachedKnownSpellValues.Reset(Known.Num());for(int32 Id:Known)CachedKnownSpellValues.Add(MakeShared<FJsonValueNumber>(Id));
     // One array object while the spellbook is unchanged, so the plugin VM keeps its Lua table (1,800+ ids).
     CachedKnownSpellArray=MakeShared<FJsonValueArray>(CachedKnownSpellValues);
-    ACE_PLUGIN_MARK("Snapshot:L1661");
     for (int32 Id : SpellIds)
     {
         uint32 School = 0, Power = 0, Category = 0, Flags = 0; double Duration = 0;
@@ -1711,11 +1697,8 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::Snapshot(bool bEquipmentManaOnly)
     const int32 Dead=Selection.bShowHealth && Selection.HealthFraction<=0 ? Selection.Guid:0;
     const int32 Target = PC ? PC->FindNearbyTarget(true,0,Dead) : 0; FACEWorldObject Obj;
     O->SetNumberField(TEXT("nearest"), uint32(Target));
-    ACE_PLUGIN_MARK("Snapshot:distance");
     if (Target && C->GetWorldObject(Target, Obj)) O->SetNumberField(TEXT("distance"), FVector::Distance(Pos.ToUnrealLocation(), Obj.Position.ToUnrealLocation()) / 100.);
-    ACE_PLUGIN_MARK("Snapshot:L1697");
     ExtendSnapshot(O);
-    ACE_PLUGIN_MARK("Snapshot:L1698");
     if(CompanionReadBatch)
     {
         CompanionReadBatch->Data=O;
@@ -1933,7 +1916,6 @@ void UACEPluginSubsystem::TickIdleEquipmentMana()
 }
 bool UACEPluginSubsystem::Tick(float DeltaSeconds)
 {
-    ACEPluginHitch::FrameBegin(DeltaSeconds);
     ACE_PROFILE_SCOPE(Plugins);
     if(LegacyRestore)LegacyRestore->Tick(*this);
     TickLocalServices();

@@ -46,12 +46,15 @@ TArray<FString> ACEFrameDiagnostics::Describe(UWorld* World,double FrameMs)
  }
  const auto* Updates=World->GetSubsystem<UACEParticleUpdateSubsystem>();
  const auto* FX=World->GetSubsystem<UACEEffectLightSubsystem>();
- bool UCM=false;
+ bool UCM=false;FString CompanionStep;
  if(auto* Plugins=World->GetGameInstance()->GetSubsystem<UACEPluginSubsystem>())
+ {
   for(const auto& P:Plugins->Plugins)if(P.IsValid() && P->Id==TEXT("ucm"))UCM=P->Running;
- Lines.Add(FString::Printf(TEXT("creatures=%d dying=%d corpses=%d projectiles=%d; emitters=%d degraded=%d particles=%d effectLights=%d; batches=%d vertices=%lld UCM=%d"),
+  CompanionStep=Plugins->DescribeRecentCompanionStep();
+ }
+ Lines.Add(FString::Printf(TEXT("creatures=%d dying=%d corpses=%d projectiles=%d; emitters=%d degraded=%d particles=%d effectLights=%d; batches=%d vertices=%lld UCM=%d%s"),
   Creatures,Dying,Corpses,Projectiles,Emitters,Degraded,Particles,FX?FX->GetVisibleLightCount():0,
-  Updates?Updates->GetLastBatchCount():0,Updates?Updates->GetLastVertexCount():0,UCM));
+  Updates?Updates->GetLastBatchCount():0,Updates?Updates->GetLastVertexCount():0,UCM,*CompanionStep));
  if(Client)if(auto Session=Client->GetSession())Lines.Add(Session->DescribeNetworkPump());
  const FString Costs=ACEProfiling::DescribeLastFrame();
  if(!Costs.IsEmpty())Lines.Add(Costs);

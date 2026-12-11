@@ -475,6 +475,8 @@ public:
     /** Called before the normal prediction/network pipeline; never teleports the pawn. */
     void ApplyMovement(AACEPlayerController* Controller, float& Forward, float& Right, float& Turn,
         bool Manual, bool Blocked, bool VR, const FVector& Facing, float MaxFrameTravel = 0.f);
+    // Slow-frame report: the companion step that ran in the previous or current frame, if any.
+    FString DescribeRecentCompanionStep() const;
 private:
     bool SelectValidatedUCMSection(const FString& Section,const FString& Name,const FString& ValidatedFilename);
     bool SaveProfileData(const FString& Id, const FString& Name, TSharedPtr<FJsonObject> Profile, bool bStopRunning);
@@ -515,6 +517,9 @@ private:
     bool StartCompanion(FACEClientPlugin& Plugin, bool bReload = false);
     void TickCompanions();
     int32 NextCompanionIndex = 0;
+    FString LastCompanionStepId;
+    double LastCompanionStepMs = 0;
+    uint64 LastCompanionStepFrame = MAX_uint64;
     void UpdateCompanionChatContext();
     TWeakPtr<class FACESession> PluginChatSession;
     int32 PluginChatPlayer=0;
