@@ -904,6 +904,31 @@ to 2 MiB compressed and 1,024 pixels per side; each panel caches at most 32 imag
 and 16 MiB decoded pixels. Images are UI artwork, not world material overrides.
 Arbitrary C++/Slate, browser scripting and native injection are not exposed.
 
+### Extra windows
+
+A companion with the `ui` permission can open up to four more desktop windows.
+Each one is a `ui` list of its own:
+
+```lua
+windows = {
+  {id="tools", title="Server tools", ui={
+    {id="tools_refresh", type="button", text="Refresh"},
+  }},
+}
+```
+
+`id` is 1 to 32 characters from `a-z`, `0-9` and `_`, and is unique within the list.
+`title` is optional, one line and up to 64 characters; without it the window uses
+the plugin's title. Control ids must be unique across `ui` and every window.
+Click and change events from a window carry `view` with its id.
+
+Open one with the window service and its `view`, for example
+`{service="window",operation="toggle",view="tools"}`. The player can move,
+resize, pin and close it like the main window, and its position and visibility
+are saved as `<plugin id>#<view id>`. Omitting `windows` keeps the last list. An
+empty list closes them all, as does stopping the plugin. Extra windows are
+desktop only; mobile and VR show the main window.
+
 ## Services and profiles
 
 Return `requests={{id="my_request",service="profiles",operation="list",group="Routes"}}`.
@@ -946,7 +971,8 @@ keys. Plugin chat/messages and this inbox are separate bounded streams.
   enable UCM or edit its configuration. Execution retains each action's permissions.
 - **waypoint**: set with coordinate text or clear. Works independently of the Waypoint atlas. With Waypoint enabled, the atlas and arrow share its saved destination. Otherwise the HUD displays a session destination and respects the player’s arrow visibility preference.
 - **resources**: read a packaged UTF-8 JSON, XML or text file from the plugin's own `data/` folder. Use `{service="resources",operation="read",id="atlas",name="towns.xml",offset=0}`. Append each result's `text` and pass its `next_offset` on the next request until `eof` is true. Reads return up to 16 KiB at a UTF-8 boundary. Each file can contain up to 8 MiB, subject to the 16 MiB package limit.
-- **window**: show/hide/toggle your own desktop window. Does not stop your plugin.
+- **window**: show/hide/toggle your own desktop window, or one of your extra
+  windows with `view` (see Extra windows). Does not stop your plugin.
 - **chat**: send text, optional recipient for tell or channel=2048 for fellowship;
   otherwise local/server-command text. Requires say; one send per second, at most
   500 characters, one line. For `/myquests`, the commands bridge still works.

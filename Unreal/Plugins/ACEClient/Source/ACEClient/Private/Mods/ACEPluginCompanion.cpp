@@ -204,7 +204,7 @@ void UACEPluginSubsystem::StopCompanion(FACEClientPlugin& P,const FString& Reaso
     if(SuspendedWorldViewport.IsValid())UpdateWorldRendering();
     P.ChatInbox.Empty();P.ChatInboxBytes=0;P.ChatInboxDropped=0;
     P.HudText.Reset();
-    P.Terrain={};P.Markers.Reset();P.WorldPlates.Reset();++P.WorldPlateRevision;P.PanelRows.Reset();P.PluginEvents.Reset();P.ChatAliases.Reset();P.ChatFilters.Reset();++P.PanelRevision;P.Status=Reason+(P.StateDirty?TEXT("; ")+P.CompanionError:FString());
+    P.Terrain={};P.Markers.Reset();P.WorldPlates.Reset();++P.WorldPlateRevision;P.PanelRows.Reset();P.Views.Reset();P.PluginEvents.Reset();P.ChatAliases.Reset();P.ChatFilters.Reset();++P.PanelRevision;P.Status=Reason+(P.StateDirty?TEXT("; ")+P.CompanionError:FString());
     // Observational plugin lifecycle never cancels UCM movement, casts or attacks.
 }
 
@@ -912,6 +912,26 @@ bool UACEPluginSubsystem::ApplyCompanionOutput(FACEClientPlugin& P,const TShared
         if(!P.Permissions.Contains(TEXT("ui"))||!List(O,TEXT("ui"),128,Rows)){Error=TEXT("UI requires ui permission and at most 128 rows");return false;}
         if(!ValidatePluginUI(*Rows,Error))return false;
     }
+    // Extra desktop windows: [{id, title, ui}], rendered like ui and opened with the window service's view.
+    TArray<FACEClientPlugin::FView> ParsedViews;bool HasViews=false;
+    if(O->HasField(TEXT("windows")))
+    {
+        const TArray<TSharedPtr<FJsonValue>>* Views=nullptr;
+        if(!P.Permissions.Contains(TEXT("ui"))||!List(O,TEXT("windows"),4,Views)){Error=TEXT("windows requires ui permission and at most 4 windows");return false;}
+        HasViews=true;
+        for(const auto& V:*Views)
+        {
+            const TSharedPtr<FJsonObject>* W=nullptr;const TArray<TSharedPtr<FJsonValue>>* ViewRows=nullptr;FACEClientPlugin::FView View;
+            const auto ValidId=[](const FString& Id){if(Id.IsEmpty()||Id.Len()>32)return false;for(const TCHAR C:Id)if(!((C>='a'&&C<='z')||(C>='0'&&C<='9')||C=='_'))return false;return true;};
+            if(!V->TryGetObject(W)||!(*W)->TryGetStringField(TEXT("id"),View.Id)||!ValidId(View.Id)
+                ||ParsedViews.ContainsByPredicate([&View](const auto& Other){return Other.Id==View.Id;})
+                ||((*W)->HasField(TEXT("title"))&&(!(*W)->TryGetStringField(TEXT("title"),View.Title)||View.Title.Len()>64||View.Title.Contains(TEXT("\n"))||View.Title.Contains(TEXT("\r"))))
+                ||!List(*W,TEXT("ui"),128,ViewRows))
+            {Error=TEXT("Each window needs a unique id (1-32 of a-z, 0-9, _), an optional one-line title of up to 64 characters and ui with at most 128 rows");return false;}
+            if(!ValidatePluginUI(*ViewRows,Error))return false;
+            View.Rows=*ViewRows;ParsedViews.Add(MoveTemp(View));
+        }
+    }
     const TArray<TSharedPtr<FJsonValue>>* Aliases=nullptr;
     TArray<FACEPluginChatAlias> ParsedAliases;
     if(O->HasField(TEXT("chat_aliases")))
@@ -1058,6 +1078,16 @@ bool UACEPluginSubsystem::ApplyCompanionOutput(FACEClientPlugin& P,const TShared
         if(!Same){P.ChatInbox.Empty();P.ChatInboxBytes=0;P.ChatInboxDropped=0;P.ChatCursor=PluginChatSerial;}
     }
     if(State&&(!P.SavedState||!FJsonValue::CompareEqual(FJsonValueObject(P.SavedState),FJsonValueObject(*State)))){P.SavedState=*State;P.StateDirty=true;}
+    if(HasViews)
+    {
+        for(auto& View:ParsedViews)
+        {
+            const auto* Old=P.FindView(View.Id);
+            const bool Same=Old&&Old->Title==View.Title&&FJsonValue::CompareEqual(FJsonValueArray(Old->Rows),FJsonValueArray(View.Rows));
+            View.Revision=Same?Old->Revision:++P.ViewSerial;
+        }
+        P.Views=MoveTemp(ParsedViews);
+    }
     if(Rows&&!FJsonValue::CompareEqual(FJsonValueArray(P.PanelRows),FJsonValueArray(*Rows))){P.PanelRows=*Rows;++P.PanelRevision;}
     if(Markers)P.Markers=MoveTemp(Parsed);
     if(Plates){P.WorldPlates=MoveTemp(ParsedPlates);++P.WorldPlateRevision;}

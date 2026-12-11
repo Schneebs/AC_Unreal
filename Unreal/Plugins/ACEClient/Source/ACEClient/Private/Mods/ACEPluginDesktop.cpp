@@ -555,7 +555,13 @@ bool SACEPluginDesktop::Open(const FString& RequestedId)
     const FString Id=ResolveWindowId(RequestedId);
     const bool Manager=Id==TEXT("__manager");
     TSharedPtr<FACEClientPlugin> Plugin;
-    for(auto P:Host->Plugins)if((P->Id==Id || (Id.StartsWith(TEXT("waypoint."))&&P->Id==TEXT("waypoint")) || (Id==TEXT("ucm.log")&&(P->Id==TEXT("ucm")||P->UsesCompactControls())))&&(P->Enabled||Id==TEXT("ucm.log")))Plugin=P;
+    FString ViewPlugin,View;
+    if(UACEPluginSubsystem::SplitViewWindowId(Id,ViewPlugin,View))
+    {
+        for(auto P:Host->Plugins)if(P->Id==ViewPlugin&&P->Enabled&&P->Running&&P->FindView(View))Plugin=P;
+        if(!Plugin)return false;
+    }
+    else for(auto P:Host->Plugins)if((P->Id==Id || (Id.StartsWith(TEXT("waypoint."))&&P->Id==TEXT("waypoint")) || (Id==TEXT("ucm.log")&&(P->Id==TEXT("ucm")||P->UsesCompactControls())))&&(P->Enabled||Id==TEXT("ucm.log")))Plugin=P;
     if(!Plugin&&!Manager&&!(Id==TEXT("waypoint.arrow")&&Host->ShouldShowWaypointArrow()))return false;
     if(Id==TEXT("waypoint.route")&&Host->WaypointItinerary.IsEmpty())return false;
     FACEPluginStyle::Use(Host.Get());
@@ -584,14 +590,16 @@ bool SACEPluginDesktop::Open(const FString& RequestedId)
     if(Manager)W.Size=Host->GetPluginWindowPosition(Id+TEXT(".size"),FVector2D(740,600));
     if(Arrow)W.Size=WaypointArrowFrameSize;
     if(Dungeon)W.Size=Host->GetPluginWindowPosition(Id+TEXT(".size"),FVector2D(420,420));
-    W.Widget=SNew(SPluginFrame).Host(Host.Get()).WindowId(Id).Title_Lambda([Id,Manager,Arrow,Plugin](){return Manager?TEXT("Plugin Manager"):Id==TEXT("ucm.log")?TEXT("UCM Log"):Arrow?TEXT("Waypoint · drag when unlocked"):Id==TEXT("waypoint.map")?TEXT("Waypoint Map"):Id==TEXT("waypoint.route")?TEXT("Waypoint Route"):Plugin->DisplayTitle();})
+    W.Widget=SNew(SPluginFrame).Host(Host.Get()).WindowId(Id).Title_Lambda([Id,Manager,Arrow,Plugin,View](){
+        if(!View.IsEmpty()){const auto* V=Plugin->FindView(View);return V&&!V->Title.IsEmpty()?V->Title:Plugin->DisplayTitle();}
+        return Manager?TEXT("Plugin Manager"):Id==TEXT("ucm.log")?TEXT("UCM Log"):Arrow?TEXT("Waypoint · drag when unlocked"):Id==TEXT("waypoint.map")?TEXT("Waypoint Map"):Id==TEXT("waypoint.route")?TEXT("Waypoint Route"):Plugin->DisplayTitle();})
         .Frameless(Arrow||Dungeon)
         .CompactWhenLocked(Ledger)
         .Locked_Lambda([H=Host,Id]{return H.IsValid()&&H->IsPluginWindowChromeHidden(Id);})
         .CanManipulate([H=Host,Id]{return H.IsValid()&&H->CanManipulatePluginWindow(Id);})
         .Move([this,Id](FVector2D D,bool Save){Move(Id,D,Save);})
         .Resize([this,Id](FVector2D D,bool Save){Resize(Id,D,Save);})
-        .Raise([this,Id](){Raise(Id);}).Close([this,Id,Manager](){if(Manager&&ManagerOnly){Host->CloseDesktopPluginManager();return;}Hide(Id);})[Manager?Host->MakePanel():Dungeon?Host->MakeWaypointDungeonOverlay():Arrow?Host->MakeWaypointPanel(false,true):Host->MakePanel(Id)];
+        .Raise([this,Id](){Raise(Id);}).Close([this,Id,Manager](){if(Manager&&ManagerOnly){Host->CloseDesktopPluginManager();return;}Hide(Id);})[!View.IsEmpty()?Host->MakeCompanionPanel(ViewPlugin,View):Manager?Host->MakePanel():Dungeon?Host->MakeWaypointDungeonOverlay():Arrow?Host->MakeWaypointPanel(false,true):Host->MakePanel(Id)];
     if(Dungeon)W.Widget->SetVisibility(EVisibility::Collapsed); // Tick validates the current cell before showing it.
     if(Arrow)W.Widget->SetVisibility(OpenVisibility);
     Canvas->AddSlot().Expose(W.Slot).Alignment(FVector2D::ZeroVector).ZOrder(++TopOrder)[W.Widget.ToSharedRef()];Layout(W);Windows.Add(Id,W);
@@ -608,6 +616,12 @@ void SACEPluginDesktop::Refresh()
     const bool Horizontal=Host->IsPluginBarHorizontal();
     FString Next=(Horizontal?FString(TEXT("horizontal|")):FString(TEXT("vertical|")))+FString::FromInt(Host->GetPluginOrderRevision())+TEXT("|");TSet<FString> Enabled;
     for(auto P:Host->Plugins)if(P->Enabled){Next+=P->Id+TEXT("|");Enabled.Add(P->Id);}
+    // Extra windows from a running plugin's "windows" output; they close when the plugin stops listing them.
+    for(const auto& P:Host->Plugins)if(P->Enabled&&P->Running)for(const auto& V:P->Views)
+    {
+        const FString Id=P->Id+TEXT("#")+V.Id;Next+=Id+TEXT("|");Enabled.Add(Id);
+        if(Host->WasPluginWindowOpen(Id)&&!Windows.Contains(Id))Open(Id);
+    }
     if(Host->Plugins.ContainsByPredicate([](const auto& P){return P->Id==TEXT("ucm")||P->UsesCompactControls();}))Enabled.Add(TEXT("ucm.log"));
     for(const TCHAR* Id:{TEXT("ucm.log"),TEXT("waypoint.map")})
         if((Enabled.Contains(Id)||(FString(Id)==TEXT("waypoint.map")&&Enabled.Contains(TEXT("waypoint"))))
@@ -702,6 +716,7 @@ bool UACEPluginSubsystem::OpenPluginWindow(const FString& Id)
 {
     if(auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());PC&&PC->IsMobileActive()&&PC->MobileWidget)
     {
+        if(Id.Contains(TEXT("#")))return false; // extra plugin windows are desktop only
         const FName Page(*(TEXT("Plugin:")+Id));
         if(PC->MobileWidget->Panel!=Page&&!PC->MobileWidget->IsHUDPluginVisible(Id))PC->MobileWidget->OpenPanel(Page);
         return IsPluginWindowOpen(Id);
@@ -717,6 +732,7 @@ void UACEPluginSubsystem::TogglePluginWindow(const FString& Id)
             if(PC->MobileWidget->IsHUDPluginVisible(Id))SetWaypointOption(TEXT("arrow"),false);
             return;
         }
+        if(Id.Contains(TEXT("#")))return; // extra plugin windows are desktop only
         const FName Page(*(TEXT("Plugin:")+Id));
         if(PC->MobileWidget->Panel==Page)PC->MobileWidget->ClosePanel();
         else if(PC->MobileWidget->IsHUDPluginVisible(Id))PC->MobileWidget->ToggleHUDPlugin(Id);

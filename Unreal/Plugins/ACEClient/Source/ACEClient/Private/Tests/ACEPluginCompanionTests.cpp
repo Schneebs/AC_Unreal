@@ -511,8 +511,24 @@ bool FACEPluginCompanionTest::RunTest(const FString&)
         UB->Permissions.Add(TEXT("ui"));
         TestTrue(TEXT("Unfocused world rendering request applies"),H->ApplyCompanionOutput(*UB,J(TEXT(R"({"suspend_world_rendering":"unfocused"})")),Error)&&UB->SuspendWorldRendering==2);
         TestFalse(TEXT("Unknown world rendering mode is rejected"),H->ApplyCompanionOutput(*UB,J(TEXT(R"({"suspend_world_rendering":"sometimes"})")),Error));
+        TestFalse(TEXT("Window ids are validated"),H->ApplyCompanionOutput(*UB,J(TEXT(R"({"windows":[{"id":"Bad Id","ui":[]}]})")),Error));
+        TestFalse(TEXT("Window ids are unique"),H->ApplyCompanionOutput(*UB,J(TEXT(R"({"windows":[{"id":"a","ui":[]},{"id":"a","ui":[]}]})")),Error));
+        const TCHAR* WindowJson=TEXT(R"({"windows":[{"id":"leaftide","title":"Leaftide","ui":[{"type":"button","id":"ilt_go","text":"Go"},{"type":"checkbox","id":"ilt_box","text":"Box","value":false}]}]})");
+        if(!TestTrue(TEXT("Extra window applies"),H->ApplyCompanionOutput(*UB,J(WindowJson),Error)&&UB->Views.Num()==1&&UB->FindView(TEXT("leaftide"))&&UB->FindView(TEXT("leaftide"))->Title==TEXT("Leaftide")))
+            AddError(Error);
+        else
+        {
+            const uint32 ViewRevision=UB->FindView(TEXT("leaftide"))->Revision;
+            TestTrue(TEXT("Unchanged window keeps its revision"),H->ApplyCompanionOutput(*UB,J(WindowJson),Error)&&UB->FindView(TEXT("leaftide"))->Revision==ViewRevision);
+            UB->PluginEvents.Reset();
+            TestTrue(TEXT("Window click reaches the plugin with its view"),H->ClickPluginRow(UB->Id,TEXT("ilt_go"))&&UB->PluginEvents.Num()&&UB->PluginEvents.Last()->AsObject()->GetStringField(TEXT("view"))==TEXT("leaftide"));
+            TestTrue(TEXT("Window control change updates that window"),H->ChangePluginControl(UB->Id,TEXT("ilt_box"),MakeShared<FJsonValueBoolean>(true))&&UB->FindView(TEXT("leaftide"))->Revision!=ViewRevision);
+            TestTrue(TEXT("Omitted windows stay; an empty list removes them"),H->ApplyCompanionOutput(*UB,J(TEXT("{}")),Error)&&UB->Views.Num()==1
+                &&H->ApplyCompanionOutput(*UB,J(TEXT(R"({"windows":[]})")),Error)&&UB->Views.IsEmpty());
+            H->ApplyCompanionOutput(*UB,J(WindowJson),Error);
+        }
         H->StopCompanion(*UB,TEXT("Restart persistence fixture"));
-        TestTrue(TEXT("Stop clears published hooks"),!UB->PublishedGlobals&&!UB->SuspendWorldRendering&&!UB->UCMExpressionEngine);
+        TestTrue(TEXT("Stop clears published hooks"),!UB->PublishedGlobals&&!UB->SuspendWorldRendering&&!UB->UCMExpressionEngine&&UB->Views.IsEmpty());
         UB->Permissions.Remove(TEXT("ui"));
         if(!TestTrue(TEXT("Restart isolated UB character store"),H->StartCompanion(*UB)))return false;
         OriginalVM=UB->VM;

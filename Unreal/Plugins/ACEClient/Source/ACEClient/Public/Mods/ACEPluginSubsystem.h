@@ -133,6 +133,11 @@ struct FACEClientPlugin
     FString StatePath, CompanionError;
     TSharedPtr<FJsonObject> SavedState;
     TArray<TSharedPtr<FJsonValue>> PanelRows, PluginEvents;
+    // Extra desktop windows from the companion "windows" output. Each opens as "<plugin id>#<view id>".
+    struct FView { FString Id, Title; TArray<TSharedPtr<FJsonValue>> Rows; uint32 Revision=0; };
+    TArray<FView> Views;
+    uint32 ViewSerial=0;
+    const FView* FindView(const FString& ViewId) const { return Views.FindByPredicate([&ViewId](const FView& V){return V.Id==ViewId;}); }
     TArray<FACEPluginMarker> Markers;
     TArray<FACEPluginWorldPlate> WorldPlates;
     FACEPluginTerrain Terrain;
@@ -263,7 +268,10 @@ public:
     static bool MatchesPluginChat(const FACEPluginChatFilter& Filter,const FString& Text,const FString& Sender,int32 Type,const FString& SenderType);
     static void DeliverPluginChat(FACEClientPlugin& Plugin,const FACEPluginChatEvent& Event);
     FACEPluginChatPresentation PresentPluginChat(const FString& Text,const FString& Sender,int32 Type) const;
-    TSharedRef<SWidget> MakeCompanionPanel(const FString& Id);
+    TSharedRef<SWidget> MakeCompanionPanel(const FString& Id, const FString& View=FString());
+    // "<plugin id>#<view id>" names a window from a plugin's "windows" output.
+    static bool SplitViewWindowId(const FString& WindowId, FString& Plugin, FString& View)
+    { return WindowId.Split(TEXT("#"),&Plugin,&View) && !Plugin.IsEmpty() && !View.IsEmpty(); }
     TArray<FACEPluginMarker> GetPluginMarkers() const;
     void ToggleUCM();
     void StopAll(const FString& Reason, bool PreserveMeta = false);

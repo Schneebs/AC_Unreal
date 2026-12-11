@@ -95,13 +95,13 @@ namespace ACEPluginCompanionPanelPrivate
     class SACECompanionRows : public SCompoundWidget
     {
     public:
-        SLATE_BEGIN_ARGS(SACECompanionRows){} SLATE_ARGUMENT(UACEPluginSubsystem*,Host) SLATE_ARGUMENT(FString,Id) SLATE_END_ARGS()
+        SLATE_BEGIN_ARGS(SACECompanionRows){} SLATE_ARGUMENT(UACEPluginSubsystem*,Host) SLATE_ARGUMENT(FString,Id) SLATE_ARGUMENT(FString,View) SLATE_END_ARGS()
         void Construct(const FArguments& Args)
-        {Host=Args._Host;Id=Args._Id;FACEPluginStyle::Use(Args._Host,Id);ChildSlot[SAssignNew(Rows,SVerticalBox)];Refresh();}
+        {Host=Args._Host;Id=Args._Id;View=Args._View;WindowId=View.IsEmpty()?Id:Id+TEXT("#")+View;FACEPluginStyle::Use(Args._Host,Id);ChildSlot[SAssignNew(Rows,SVerticalBox)];Refresh();}
         void Tick(const FGeometry& G,double Time,float Delta) override
         {
             SCompoundWidget::Tick(G,Time,Delta);Refresh();
-            if(auto P=Last.Pin();P&&!P->ScrollPanel())
+            if(auto P=Last.Pin();P&&View.IsEmpty()&&!P->ScrollPanel())
             {
                 const FVector2D Size=G.GetLocalSize();
                 if(Size.X>0&&Size.Y>0&&!P->PanelSize.Equals(Size,1))
@@ -128,7 +128,7 @@ namespace ACEPluginCompanionPanelPrivate
             // never block other rows because the game viewport has mouse capture.
             TFunction<bool()> Sync;
         };
-        TWeakObjectPtr<UACEPluginSubsystem> Host;FString Id;uint32 Revision=MAX_uint32;
+        TWeakObjectPtr<UACEPluginSubsystem> Host;FString Id,View,WindowId;uint32 Revision=MAX_uint32;
         TWeakPtr<FACEClientPlugin> Last;TSharedPtr<SVerticalBox> Rows;
         TStrongObjectPtr<UACEUIResourceResolver> Resolver;
         TMap<FString,TSharedPtr<FRow>> Controls;
@@ -409,7 +409,7 @@ namespace ACEPluginCompanionPanelPrivate
             Content->SetEnabled(TAttribute<bool>::CreateLambda([R](){return B(R,TEXT("enabled"));}));
             Content->SetToolTip(FACEPluginStyle::Tooltip(TAttribute<FText>::CreateLambda([R](){return FText::FromString(S(R,TEXT("tooltip")));})));
             Node->Widget=SAssignNew(Node->Frame,SBox)
-                .Visibility_Lambda([H=Host,Plugin=Id,R](){return B(R,TEXT("hide_when_pinned"),false)&&H.IsValid()&&H->IsPluginWindowChromeHidden(Plugin)?EVisibility::Collapsed:EVisibility::SelfHitTestInvisible;})
+                .Visibility_Lambda([H=Host,Window=WindowId,R](){return B(R,TEXT("hide_when_pinned"),false)&&H.IsValid()&&H->IsPluginWindowChromeHidden(Window)?EVisibility::Collapsed:EVisibility::SelfHitTestInvisible;})
                 .HAlign(R->HasField(TEXT("width"))?HAlign_Left:HAlign_Fill)
                 .VAlign(R->HasField(TEXT("height"))?VAlign_Top:VAlign_Fill)
                 .Clipping(B(R,TEXT("wrap"))?EWidgetClipping::Inherit:EWidgetClipping::ClipToBounds)
@@ -417,24 +417,26 @@ namespace ACEPluginCompanionPanelPrivate
                 [SNew(SBox).Tag(FName(*(TEXT("PluginControl.")+Key)))
                     .WidthOverride_Lambda([R](){return R->HasField(TEXT("width"))?FOptionalSize(N(R,TEXT("width"))):FOptionalSize();})
                     .HeightOverride_Lambda([R](){return R->HasField(TEXT("height"))?FOptionalSize(N(R,TEXT("height"))):FOptionalSize();})
-                    [SAssignNew(Node->Visual,SACECompanionVisual).Data(R).Host(Host.Get()).Plugin(Id)[Content]]];
+                    [SAssignNew(Node->Visual,SACECompanionVisual).Data(R).Host(Host.Get()).Plugin(WindowId)[Content]]];
             if(Node->Sync&&!Node->Sync())Pending.Add(Node);
             return Node->Widget.ToSharedRef();
         }
         void Refresh()
         {
             if(!Host.IsValid())return;TSharedPtr<FACEClientPlugin> P;for(const auto& Candidate:Host->Plugins)if(Candidate->Id==Id){P=Candidate;break;}
-            if(!P)
+            const auto* ViewData=P&&!View.IsEmpty()?P->FindView(View):nullptr;
+            if(!P||(!View.IsEmpty()&&!ViewData))
             {
                 Rows->ClearChildren();RootChildren.Reset();Controls.Reset();Pending.Reset();Last.Reset();Revision=MAX_uint32;return;
             }
-            if(Last.Pin()==P&&Revision==P->PanelRevision)
+            const uint32 SourceRevision=ViewData?ViewData->Revision:P->PanelRevision;
+            if(Last.Pin()==P&&Revision==SourceRevision)
             {Pending.RemoveAll([](const auto& Node){return !Node->Sync||Node->Sync();});return;}
             FACEPluginStyle::Use(Host.Get(),Id);
             if(Last.Pin()!=P){Controls.Reset();Resolver.Reset();Expanded.Reset();Tabs.Reset();}
-            Last=P;Revision=P->PanelRevision;Visited.Reset();Pending.Reset();
+            Last=P;Revision=SourceRevision;Visited.Reset();Pending.Reset();
             TArray<TSharedPtr<SWidget>> Next;
-            for(const auto& V:P->PanelRows)Next.Add(Build(V->AsObject()));
+            for(const auto& V:ViewData?ViewData->Rows:P->PanelRows)Next.Add(Build(V->AsObject()));
             if(RootChildren!=Next){Rows->ClearChildren();for(const auto& Widget:Next)Rows->AddSlot().AutoHeight().Padding(2)[Widget.ToSharedRef()];RootChildren=MoveTemp(Next);}
             for(auto It=Controls.CreateIterator();It;++It)if(!Visited.Contains(It.Key())){Expanded.Remove(It.Key());Tabs.Remove(It.Key());It.RemoveCurrent();}
             // Tick runs after the normal prepass. Measure changed/new content now
@@ -444,6 +446,6 @@ namespace ACEPluginCompanionPanelPrivate
     };
 }
 } // anonymous namespace
-TSharedRef<SWidget> UACEPluginSubsystem::MakeCompanionPanel(const FString& Id)
+TSharedRef<SWidget> UACEPluginSubsystem::MakeCompanionPanel(const FString& Id,const FString& View)
 {
-    using namespace ACEPluginCompanionPanelPrivate;return SNew(SACECompanionRows).Host(this).Id(Id);}
+    using namespace ACEPluginCompanionPanelPrivate;return SNew(SACECompanionRows).Host(this).Id(Id).View(View);}

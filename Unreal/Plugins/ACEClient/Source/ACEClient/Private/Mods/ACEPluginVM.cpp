@@ -526,8 +526,6 @@ namespace
         if(!ACEPluginQuests::Query(Op,Key,luaL_checknumber(L,3),Result))return luaL_error(L,"Quest tracker unavailable");
         lua_pushnumber(L,Result);return 1;
     }
-    // Milliseconds from an arbitrary start, for a plugin timing its own phases (UtilityBelt reports them in the
-    // plugin hitch log). Only differences are meaningful.
     int UCMGlobal(lua_State* L);
     int Open(lua_State* L)
     {
@@ -983,9 +981,10 @@ bool FACEPluginVM::Step(const TSharedPtr<FJsonObject>& Snapshot, const TSharedPt
             if(Value->Type!=EJson::Object){Error=TEXT("Invalid services profile");return false;}
             Intent->SetField(Key,Value);
         }
-        else if((Key==TEXT("gear_observations")||Key==TEXT("meta_echoes")||Key==TEXT("ucm_pvar_rows")||Key==TEXT("global_variables")||Key==TEXT("ucm_options")||Key==TEXT("quest_tracker")||Key==TEXT("meta_views")||Key==TEXT("route_style")||Key==TEXT("presentation")||Key==TEXT("state")||Key==TEXT("ui")||Key==TEXT("chat_aliases")||Key==TEXT("chat_filters")||Key==TEXT("chat_subscriptions")||Key==TEXT("markers")||Key==TEXT("world_plates")||Key==TEXT("terrain_overlay")||Key==TEXT("messages")||Key==TEXT("client_channels")||Key==TEXT("client_messages")||Key==TEXT("requests")||Key==TEXT("profile_patch"))&&lua_istable(State,-1))
+        else if((Key==TEXT("gear_observations")||Key==TEXT("meta_echoes")||Key==TEXT("ucm_pvar_rows")||Key==TEXT("global_variables")||Key==TEXT("ucm_options")||Key==TEXT("windows")||Key==TEXT("quest_tracker")||Key==TEXT("meta_views")||Key==TEXT("route_style")||Key==TEXT("presentation")||Key==TEXT("state")||Key==TEXT("ui")||Key==TEXT("chat_aliases")||Key==TEXT("chat_filters")||Key==TEXT("chat_subscriptions")||Key==TEXT("markers")||Key==TEXT("world_plates")||Key==TEXT("terrain_overlay")||Key==TEXT("messages")||Key==TEXT("client_channels")||Key==TEXT("client_messages")||Key==TEXT("requests")||Key==TEXT("profile_patch"))&&lua_istable(State,-1))
         {
-            int Nodes=0,OutputBytes=0;auto Value=ReadOutput(State,-1,0,Nodes,OutputBytes,Error,Key==TEXT("quest_tracker")||Key==TEXT("profile_patch")||Key==TEXT("requests")||Key==TEXT("meta_views")||Key==TEXT("global_variables"),Key==TEXT("client_messages"));
+            // windows nests each ui two levels deeper ([i].ui), so it starts two levels up to give a window ui's depth.
+            int Nodes=0,OutputBytes=0;auto Value=ReadOutput(State,-1,Key==TEXT("windows")?-2:0,Nodes,OutputBytes,Error,Key==TEXT("quest_tracker")||Key==TEXT("profile_patch")||Key==TEXT("requests")||Key==TEXT("meta_views")||Key==TEXT("global_variables")||Key==TEXT("windows"),Key==TEXT("client_messages"));
             if(!Value){lua_settop(State,0);return false;}
             // Lua's empty table has no array/object distinction.
             if(Key!=TEXT("route_style")&&Key!=TEXT("terrain_overlay")&&Key!=TEXT("global_variables")&&Key!=TEXT("ucm_options")&&Key!=TEXT("presentation")&&Key!=TEXT("state")&&Key!=TEXT("profile_patch")&&Value->Type==EJson::Object&&Value->AsObject()->Values.IsEmpty())Value=MakeShared<FJsonValueArray>(TArray<TSharedPtr<FJsonValue>>{});

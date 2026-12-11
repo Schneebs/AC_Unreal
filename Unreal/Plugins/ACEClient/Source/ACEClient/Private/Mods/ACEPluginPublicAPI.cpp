@@ -88,6 +88,13 @@ namespace ACEPluginPublicAPIPrivate
         {auto R=V->AsObject();if(!B(R,TEXT("enabled")))continue;if(S(R,TEXT("id"))==Id)return R;const TArray<TSharedPtr<FJsonValue>>* Children=nullptr;if(R->TryGetArrayField(TEXT("children"),Children))if(auto Found=Control(*Children,Id))return Found;}
         return nullptr;
     }
+    // A control in the main ui or in one of the plugin's extra windows (View is set for the latter).
+    TSharedPtr<FJsonObject> PluginControl(FACEClientPlugin& P,const FString& Id,FACEClientPlugin::FView*& View)
+    {
+        View=nullptr;if(auto R=Control(P.PanelRows,Id))return R;
+        for(auto& V:P.Views)if(auto R=Control(V.Rows,Id)){View=&V;return R;}
+        return nullptr;
+    }
 }
 } // anonymous namespace
 
@@ -676,10 +683,11 @@ bool UACEPluginSubsystem::ClickPluginRow(const FString& Plugin,const FString& Id
 {
     using namespace ACEPluginPublicAPIPrivate; using ACEPluginPublicAPIPrivate::S; using ACEPluginPublicAPIPrivate::N;
     auto P=Find(Plugin);if(!P||!P->Running||!P->Enabled||!P->HasPresentation()||!P->Permissions.Contains(TEXT("ui")))return false;
-    auto R=Control(P->PanelRows,Id);if(!R||!B(R,TEXT("enabled")))return false;
+    FACEClientPlugin::FView* View=nullptr;auto R=PluginControl(*P,Id,View);if(!R||!B(R,TEXT("enabled")))return false;
+    const FString ViewId=View?View->Id:FString();
     const FString Type=S(R,TEXT("type"),S(R,TEXT("action")).IsEmpty()?TEXT("text"):TEXT("button"));
     if(Type!=TEXT("button")&&!B(R,TEXT("clickable"),false)&&!R->HasField(TEXT("action")))return false;
-    if(B(R,TEXT("hide_when_pinned"),false)&&IsPluginWindowChromeHidden(Plugin))return false;
+    if(B(R,TEXT("hide_when_pinned"),false)&&IsPluginWindowChromeHidden(ViewId.IsEmpty()?Plugin:Plugin+TEXT("#")+ViewId))return false;
     FString Error;bool Ok=true;const FString Action=S(R,TEXT("action"),TEXT("event"));
     // The picker reports its own completion. In particular, an asynchronous
     // Linux dialog must not produce a successful click before a file is chosen.
@@ -690,7 +698,7 @@ bool UACEPluginSubsystem::ClickPluginRow(const FString& Plugin,const FString& Id
         auto A=MakeShared<FJsonObject>(*R);if(Action==TEXT("command"))A->SetStringField(TEXT("text"),S(R,TEXT("command")));
         Ok=CompanionAction(*P,A,Error);
     }
-    auto E=MakeShared<FJsonObject>();E->SetStringField(TEXT("type"),TEXT("click"));E->SetStringField(TEXT("id"),Id);E->SetBoolField(TEXT("ok"),Ok);E->SetStringField(TEXT("error"),Error);QueuePluginEvent(*P,E);
+    auto E=MakeShared<FJsonObject>();E->SetStringField(TEXT("type"),TEXT("click"));E->SetStringField(TEXT("id"),Id);if(!ViewId.IsEmpty())E->SetStringField(TEXT("view"),ViewId);E->SetBoolField(TEXT("ok"),Ok);E->SetStringField(TEXT("error"),Error);QueuePluginEvent(*P,E);
     if(!Ok)P->CompanionError=Error;return Ok;
 }
 
@@ -698,7 +706,7 @@ bool UACEPluginSubsystem::ChangePluginControl(const FString& Plugin,const FStrin
 {
     using namespace ACEPluginPublicAPIPrivate; using ACEPluginPublicAPIPrivate::S; using ACEPluginPublicAPIPrivate::N;
     auto P=Find(Plugin);if(!P||!P->Running||!P->Enabled||!P->Permissions.Contains(TEXT("ui"))||!Value)return false;
-    auto R=Control(P->PanelRows,Id);if(!R||!B(R,TEXT("enabled")))return false;
+    FACEClientPlugin::FView* View=nullptr;auto R=PluginControl(*P,Id,View);if(!R||!B(R,TEXT("enabled")))return false;
     auto Accepted=Value;const FString Type=S(R,TEXT("type"));
     if(Type==TEXT("checkbox")){if(Value->Type!=EJson::Boolean)return false;}
     else if(Type==TEXT("color"))
@@ -723,8 +731,8 @@ bool UACEPluginSubsystem::ChangePluginControl(const FString& Plugin,const FStrin
     R->SetField(TEXT("value"),Accepted);
     // All open views should see the accepted (possibly snapped/clamped) value.
     // A revision updates retained controls; it no longer replaces the panel.
-    ++P->PanelRevision;
-    auto E=MakeShared<FJsonObject>();E->SetStringField(TEXT("type"),TEXT("change"));E->SetStringField(TEXT("id"),Id);E->SetField(TEXT("value"),Accepted);QueuePluginEvent(*P,E);return true;
+    if(View)View->Revision=++P->ViewSerial;else ++P->PanelRevision;
+    auto E=MakeShared<FJsonObject>();E->SetStringField(TEXT("type"),TEXT("change"));E->SetStringField(TEXT("id"),Id);if(View)E->SetStringField(TEXT("view"),View->Id);E->SetField(TEXT("value"),Accepted);QueuePluginEvent(*P,E);return true;
 }
 
 bool UACEPluginSubsystem::ApplyPluginServices(FACEClientPlugin& P,const TSharedPtr<FJsonObject>& O,FString& Error)
@@ -1360,7 +1368,12 @@ bool UACEPluginSubsystem::ApplyPluginServices(FACEClientPlugin& P,const TSharedP
                 }
             }
             else if(Op==TEXT("show")||Op==TEXT("hide")||Op==TEXT("toggle"))
-            {const bool Open=IsPluginWindowOpen(P.Id);if(Op==TEXT("toggle")||Open!=(Op==TEXT("show")))TogglePluginWindow(P.Id);Ok=true;}
+            {
+                // Optional view names one of the plugin's "windows" (desktop only).
+                const FString View=S(R,TEXT("view"));const FString Target=View.IsEmpty()?P.Id:P.Id+TEXT("#")+View;
+                if(!View.IsEmpty()&&!P.FindView(View))Failure=TEXT("Unknown window view.");
+                else {const bool Open=IsPluginWindowOpen(Target);if(Op==TEXT("toggle")||Open!=(Op==TEXT("show")))TogglePluginWindow(Target);Ok=true;}
+            }
         }
         else if(Service==TEXT("notice")&&Op==TEXT("show"))
         {
