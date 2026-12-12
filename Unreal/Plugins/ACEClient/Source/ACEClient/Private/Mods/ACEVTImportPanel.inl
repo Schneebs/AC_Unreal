@@ -27,8 +27,19 @@ FString ImportProgressText()const
     if(!ImportCurrentFile.IsEmpty())Text+=TEXT("\nLast file: ")+ImportCurrentFile;
     return Text+TEXT("\nThe game keeps running. Keep this window open; the import pauses while it is hidden.");
 }
-void BeginImport(const FString& Extension=FString())
+// Large batches ask first. Measured on a 3,985-file folder: about 0.25 s per file.
+static constexpr int32 ImportConfirmAbove=200;
+static constexpr double ImportSecondsPerFile=0.25;
+FString ConfirmImportExtension;int32 ConfirmImportCount=0;
+FString ImportConfirmText()const
 {
+    const int32 Minutes=FMath::Max(1,FMath::CeilToInt(ConfirmImportCount*ImportSecondsPerFile/60.0));
+    return FString::Printf(TEXT("Import %s files from %s?\nThis takes about %d minutes. UCM stays stopped until it finishes. You can keep playing, but expect short pauses on large metas. Keep this window open; you can cancel at any time."),
+        *FText::AsNumber(ConfirmImportCount).ToString(),*Host->GetProfileFolder(),Minutes);
+}
+void BeginImport(const FString& Extension=FString(),bool bConfirmed=false)
+{
+    ConfirmImportCount=0;
     if(ImportQueue.Num()||!CanLeaveLootRule())return;
     if(!Host->SetProfileFolder(LegacyFolder))return;
     RefreshLibrary();
@@ -36,6 +47,8 @@ void BeginImport(const FString& Extension=FString())
         if(Extension.IsEmpty()||Extension==Ext)ImportQueue.Append(LibraryFiles.FindRef(Ext));
     ImportTotal=ImportQueue.Num();ImportSucceeded=0;
     if(!ImportTotal){LogImport(TEXT("No supported files found in the import folder."));return;}
+    if(!bConfirmed&&ImportTotal>ImportConfirmAbove)
+    {ConfirmImportExtension=Extension;ConfirmImportCount=ImportTotal;ImportQueue.Empty();ImportTotal=0;return;}
     ImportPreviousProfile=ACEUCMProfiles::Copy(P());ImportPreviousLinks=ACEUCMProfiles::Copy(Plugin->ProfileLinks);
     ImportStartSeconds=FPlatformTime::Seconds();ImportSlowestMs=0;ImportCurrentFile.Empty();ImportSlowestFile.Empty();
     Host->Stop(Plugin->Id);LogImport(FString::Printf(TEXT("Importing %d files from %s..."),ImportTotal,*Host->GetProfileFolder()));

@@ -106,6 +106,13 @@ namespace ACEUCMPanelPrivate
                             .Text_Lambda([this](){return FText::FromString(ImportProgressText());})]
                         +SVerticalBox::Slot().AutoHeight().Padding(0,4,0,0)[SNew(SBox).HeightOverride(10)
                             [SNew(SProgressBar).Percent_Lambda([this](){return TOptional<float>(ImportFraction());}).FillColorAndOpacity(Accent)]]]]
+                +SVerticalBox::Slot().AutoHeight().Padding(0,8,0,0)[SNew(SBox).Visibility_Lambda([this](){return ConfirmImportCount>0&&ImportQueue.IsEmpty()?EVisibility::Visible:EVisibility::Collapsed;})
+                    [SNew(SVerticalBox)
+                        +SVerticalBox::Slot().AutoHeight()[SNew(SACEPluginText).Font(FACEPluginStyle::NativeFont("Regular",15)).ColorAndOpacity(Accent).AutoWrapText(true)
+                            .Text_Lambda([this](){return FText::FromString(ImportConfirmText());})]
+                        +SVerticalBox::Slot().AutoHeight().Padding(0,4,0,0)[SNew(SHorizontalBox)
+                            +SHorizontalBox::Slot().AutoWidth()[Button(TEXT("Start import"),[this](){BeginImport(ConfirmImportExtension,true);})]
+                            +SHorizontalBox::Slot().AutoWidth().Padding(8,0,0,0)[Button(TEXT("Not now"),[this](){ConfirmImportCount=0;})]]]]
                 +SVerticalBox::Slot().AutoHeight().Padding(0,8)[SNew(SBox).MaxDesiredHeight(100)
                     .Visibility_Lambda([this](){return !ImportLog.IsEmpty()||(Host.IsValid()&&!Host->Notice.IsEmpty())?EVisibility::Visible:EVisibility::Collapsed;})
                     [SNew(SHorizontalBox)+SHorizontalBox::Slot().FillWidth(1)[SNew(SScrollBox)+SScrollBox::Slot()
@@ -1319,7 +1326,7 @@ bool FACEUCMImportBenchmark::RunTest(const FString&)
     Host->StorageRoot=Root;Host->Settings=MakeShared<FJsonObject>();
     if(!TestTrue(TEXT("Isolated selection initialized"),Host->InitializeUCMSelection()))return false;
     auto Panel=SNew(SUCMPanel).Host(Host).InitialPage(TEXT("Import"));Panel->LegacyFolder=Folder;
-    Panel->BeginImport();
+    Panel->BeginImport(FString(),true);
     if(Limit>0&&Panel->ImportQueue.Num()>Limit){Panel->ImportQueue.SetNum(Limit);Panel->ImportTotal=Limit;}
     const int32 Total=Panel->ImportQueue.Num();if(!TestTrue(TEXT("Files queued"),Total>0))return false;
     TArray<double> Steps;const double Start=FPlatformTime::Seconds();
@@ -1363,6 +1370,17 @@ bool FACEUCMImportUITest::RunTest(const FString&)
         TestEqual(TEXT("Bulk import preserves current route selection"),Host->UCMSectionName(TEXT("Routes")),FString(TEXT("Default")));
         TestEqual(TEXT("Repeat bulk import creates one route"),Host->UCMSectionProfiles(TEXT("Routes")).Num(),2);
         TestEqual(TEXT("Repeat bulk import adds one loot profile alongside Default and migrated loot"),Host->UCMSectionProfiles(TEXT("Loot")).Num(),3);
+    }
+    {
+        TArray<FString> Extra;for(int32 I=0;I<=Panel->ImportConfirmAbove;++I){Extra.Add(Inbox/FString::Printf(TEXT("Bulk%03d.nav"),I));FFileHelper::SaveStringToFile(TEXT("broken nav"),*Extra.Last());}
+        Panel->BeginImport();
+        TestTrue(TEXT("Large batch asks before importing"),Panel->ImportQueue.IsEmpty()&&Panel->ConfirmImportCount==Extra.Num()+3);
+        TestTrue(TEXT("Confirmation names the file count"),Panel->ImportConfirmText().Contains(FText::AsNumber(Extra.Num()+3).ToString()));
+        Panel->BeginImport(Panel->ConfirmImportExtension,true);
+        TestEqual(TEXT("Confirmed batch queues every file"),Panel->ImportQueue.Num(),Extra.Num()+3);
+        TestEqual(TEXT("Confirmation is cleared once started"),Panel->ConfirmImportCount,0);
+        Panel->ImportQueue.Empty();Panel->ImportPreviousProfile.Reset();Panel->ImportPreviousLinks.Reset();
+        for(const auto& File:Extra)IFileManager::Get().Delete(*File);
     }
     for(int I=0;I<200;++I)Panel->LogImport(FString::ChrN(200,'x'));
     TestTrue(TEXT("Import log is bounded"),Panel->ImportLog.Len()<=16000);
