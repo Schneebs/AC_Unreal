@@ -18,7 +18,7 @@ class FACEPluginVM;
 namespace ACEPluginCatalog {class FLegacyRestore;}
 namespace ACEPluginFiles {struct FLogCleanup;}
 namespace ACEWaypoint { struct FRoutePoint; }
-namespace ACEUCMPanelPrivate { class FACEUCMImportUITest; }
+namespace ACEUCMPanelPrivate { class FACEUCMImportUITest; class FACEUCMImportBenchmark; }
 class SWidget;
 class AACEPlayerController;
 class UGameViewportClient;
@@ -200,6 +200,7 @@ class ACECLIENT_API UACEPluginSubsystem : public UGameInstanceSubsystem
     friend class FACEUCMProfilePanelTest;
     friend class FACEUCMSharedMetaTest;
     friend class ACEUCMPanelPrivate::FACEUCMImportUITest;
+    friend class ACEUCMPanelPrivate::FACEUCMImportBenchmark;
     friend class FACEPluginLocalServiceTest;
     friend class FACEPluginCosmeticsIntegrationTest;
     friend class FACEPluginCosmeticsTest;
@@ -486,6 +487,18 @@ public:
     void ApplyMovement(AACEPlayerController* Controller, float& Forward, float& Right, float& Turn,
         bool Manual, bool Blocked, bool VR, const FVector& Facing, float MaxFrameTravel = 0.f);
 private:
+    // Bulk import looks up thousands of files. Parsed copies are reused while
+    // the file's timestamp and size are unchanged: "<ext>_source" of each
+    // saved section profile, and import-index.json.
+    struct FImportSourceMemo { FDateTime Stamp; int64 Size = -1; FString Source; };
+    mutable TMap<FString, FImportSourceMemo> ImportSourceMemo;
+    mutable TSharedPtr<FJsonObject> ImportIndexCache;
+    mutable FString ImportIndexCachePath;
+    mutable FDateTime ImportIndexStamp;
+    mutable int64 ImportIndexSize = -1;
+    /** Shared parsed index (never null). Mutate it only together with WriteImportIndex. */
+    TSharedPtr<FJsonObject> ReadImportIndex() const;
+    bool WriteImportIndex(const TSharedPtr<FJsonObject>& Index);
     bool SaveProfileData(const FString& Id, const FString& Name, TSharedPtr<FJsonObject> Profile, bool bStopRunning);
     void UpdateLedgers();
     bool UpdateLedgerCharacter();

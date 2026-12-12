@@ -7,6 +7,17 @@
 namespace ACEVTProfile
 {
     inline constexpr int32 MaxLootConditions=64;
+    // Files in Folder, and a case-insensitive lookup returning the on-disk name
+    // (empty when absent). Inside an FFolderListingScope each folder is listed
+    // once: a vTank folder can hold thousands of files, and bulk import looks
+    // names up several times per file. Scopes are per thread and may nest.
+    TArray<FString> ListFolder(const FString& Folder);
+    FString FindInFolder(const FString& Folder,const FString& Filename);
+    struct FFolderListingScope
+    {
+        FFolderListingScope();~FFolderListingScope();
+        FFolderListingScope(const FFolderListingScope&)=delete;FFolderListingScope& operator=(const FFolderListingScope&)=delete;
+    };
     TSharedPtr<FJsonObject> ConvertFile(const FString& Path,TArray<FString>& Issues);
     TSharedPtr<FJsonObject> CompileCommand(const FString& Text,TArray<FString>& Issues);
     // Plain text remains a prefix rule. Operators opt into bounded VT mob expressions.

@@ -6,6 +6,30 @@
 
 namespace ACEVTProfile
 {
+namespace
+{
+    // One listing per folder while a scope is open. FString map keys compare
+    // case-insensitively, so ByName answers lookups without a linear scan.
+    struct FFolderListing{TArray<FString> Files;TMap<FString,FString> ByName;};
+    thread_local int32 ListingDepth=0;
+    thread_local TMap<FString,FFolderListing> Listings;
+    const FFolderListing& Listing(const FString& Folder,FFolderListing& Storage)
+    {
+        const FString Key=FPaths::ConvertRelativePathToFull(Folder);
+        if(ListingDepth>0)if(const auto* Cached=Listings.Find(Key))return *Cached;
+        Storage=FFolderListing();IFileManager::Get().FindFiles(Storage.Files,*(Key/TEXT("*")),true,false);
+        for(const auto& Name:Storage.Files)Storage.ByName.FindOrAdd(Name,Name);
+        return ListingDepth>0?Listings.Add(Key,MoveTemp(Storage)):Storage;
+    }
+}
+FFolderListingScope::FFolderListingScope(){++ListingDepth;}
+FFolderListingScope::~FFolderListingScope(){if(--ListingDepth==0)Listings.Empty();}
+TArray<FString> ListFolder(const FString& Folder){FFolderListing Storage;return Listing(Folder,Storage).Files;}
+FString FindInFolder(const FString& Folder,const FString& Filename)
+{
+    FFolderListing Storage;const FString* Found=Listing(Folder,Storage).ByName.Find(Filename);
+    return Found?*Found:FString();
+}
 TSharedPtr<FJsonObject> ConvertFile(const FString& Path,TArray<FString>& Issues)
 {
     Issues.Reset();auto Library=MakeShared<FJsonObject>();TSet<FString> Seen;int64 TotalBytes=0;
@@ -37,7 +61,7 @@ TSharedPtr<FJsonObject> ConvertFile(const FString& Path,TArray<FString>& Issues)
         {
             TriedCraftData=true;FString Database=Folder/TEXT("gameinfodb.ugd"),Source,Error;
             if(!IFileManager::Get().FileExists(*Database))
-            {TArray<FString> Files;IFileManager::Get().FindFiles(Files,*(Folder/TEXT("*")),true,false);for(const auto& File:Files)if(File.Equals(TEXT("gameinfodb.ugd"),ESearchCase::IgnoreCase)){Database=Folder/File;break;}}
+            {const FString Found=FindInFolder(Folder,TEXT("gameinfodb.ugd"));if(!Found.IsEmpty())Database=Folder/Found;}
             const int64 Bytes=IFileManager::Get().FileSize(*Database);TotalBytes+=FMath::Max<int64>(0,Bytes);
             if(Bytes>0&&Bytes<=4*1024*1024&&TotalBytes<=8*1024*1024&&FFileHelper::LoadFileToString(Source,*Database))
                 CraftData=Read(Source,TEXT("usd"),Error); // UGD uses the same typed-table serialization.
@@ -108,8 +132,7 @@ TSharedPtr<FJsonObject> ConvertFile(const FString& Path,TArray<FString>& Issues)
         FString Full=Folder/File;
         if(!IFileManager::Get().FileExists(*Full))
         {
-            TArray<FString> Names;IFileManager::Get().FindFiles(Names,*(Folder/TEXT("*")),true,false);
-            for(const auto& Name:Names)if(Name.Equals(File,ESearchCase::IgnoreCase)){Full=Folder/Name;break;}
+            const FString Found=FindInFolder(Folder,File);if(!Found.IsEmpty())Full=Folder/Found;
         }
         const int64 Bytes=IFileManager::Get().FileSize(*Full);TotalBytes+=FMath::Max<int64>(0,Bytes);
         FString Source,Error;

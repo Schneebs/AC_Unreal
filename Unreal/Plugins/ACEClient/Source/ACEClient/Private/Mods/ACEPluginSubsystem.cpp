@@ -59,9 +59,8 @@ namespace
     FString UCMImportPath(const FString& Source)
     {
         const FString Full=FPaths::ConvertRelativePathToFull(Source),Folder=FPaths::GetPath(Full),Filename=FPaths::GetCleanFilename(Full);
-        TArray<FString> Files;IFileManager::Get().FindFiles(Files,*(Folder/TEXT("*")),true,false);
-        for(const auto& File:Files)if(File.Equals(Filename,ESearchCase::IgnoreCase))return Folder/File;
-        return Full;
+        const FString Found=ACEVTProfile::FindInFolder(Folder,Filename);
+        return Found.IsEmpty()?Full:Folder/Found;
     }
     double Number(const TSharedPtr<FJsonObject>& O, const TCHAR* Key, double Default = 0)
     { double V; return O && O->TryGetNumberField(Key, V) && FMath::IsFinite(V) ? V : Default; }
@@ -1041,10 +1040,11 @@ bool UACEPluginSubsystem::ImportUCMSection(const FString& Filename)
 
 TSharedPtr<FJsonObject> UACEPluginSubsystem::ImportedUCMProfiles(const FString& Source) const
 {
+    ACEVTProfile::FFolderListingScope Listing; // UCMImportPath runs once per candidate below.
     const FString Full=UCMImportPath(Source);
-    auto Result=MakeShared<FJsonObject>();auto Index=Read(UserDirectory()/TEXT("import-index.json"));
+    auto Result=MakeShared<FJsonObject>();const auto Index=ReadImportIndex();
     const TSharedPtr<FJsonObject>* Entry=nullptr;
-    if(Index&&Index->TryGetObjectField(Full,Entry))for(const auto& Pair:(*Entry)->Values)
+    if(Index->TryGetObjectField(Full,Entry))for(const auto& Pair:(*Entry)->Values)
         if(Pair.Value->Type==EJson::String&&!Pair.Value->AsString().Equals(TEXT("Default"),ESearchCase::IgnoreCase)
             &&ACEUCMProfiles::Sections().Contains(FString(Pair.Key))&&ACEUCMProfiles::SafeName(Pair.Value->AsString())
             &&IFileManager::Get().FileExists(*(UserDirectory()/TEXT("Profiles")/FString(Pair.Key)/(Pair.Value->AsString()+TEXT(".json")))))
@@ -1053,28 +1053,64 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::ImportedUCMProfiles(const FString& 
     // exported by a meta. Never confuse same-named files in different folders.
     const FString Ext=FPaths::GetExtension(Source).ToLower();
     const FString Section=Ext==TEXT("nav")?TEXT("Routes"):Ext==TEXT("utl")?TEXT("Loot"):Ext==TEXT("met")?TEXT("Metas"):TEXT("Character");
-    if(!Result->HasField(Section))for(const auto& Name:UCMSectionProfiles(Section))
+    if(!Result->HasField(Section))
     {
-        auto Part=Read(UserDirectory()/TEXT("Profiles")/Section/(Name+TEXT(".json")));
-        const FString Original=String(Part,*(Ext+TEXT("_source")));if(Original.IsEmpty())continue;
-        const FString Candidate=Original==FPaths::GetCleanFilename(Original)?GetProfileFolder()/Original:Original;
-        if(FPaths::IsSamePath(Full,UCMImportPath(Candidate)))
-        {Result->SetStringField(Section,Name);break;}
+        // One directory pass supplies each profile's timestamp and size, so
+        // unchanged profiles are not re-read for every imported file.
+        const FString Dir=UserDirectory()/TEXT("Profiles")/Section,Key=Ext+TEXT("_source");
+        TArray<TPair<FString,FString>> Sources;
+        IFileManager::Get().IterateDirectoryStat(*Dir,[&](const TCHAR* Path,const FFileStatData& Stat)
+        {
+            const FString File(Path),Name=FPaths::GetBaseFilename(File);
+            if(Stat.bIsDirectory||!FPaths::GetExtension(File).Equals(TEXT("json"),ESearchCase::IgnoreCase)||!ACEUCMProfiles::SafeName(Name))return true;
+            const FString MemoKey=File+TEXT("|")+Key;FImportSourceMemo* Memo=ImportSourceMemo.Find(MemoKey);
+            if(!Memo||Memo->Stamp!=Stat.ModificationTime||Memo->Size!=Stat.FileSize)
+                Memo=&ImportSourceMemo.Add(MemoKey,{Stat.ModificationTime,Stat.FileSize,String(Read(File),*Key)});
+            if(!Memo->Source.IsEmpty())Sources.Emplace(Name,Memo->Source);
+            return true;
+        });
+        Sources.Sort([](const auto& A,const auto& B){return A.Key<B.Key;});
+        for(const auto& Pair:Sources)
+        {
+            const FString& Original=Pair.Value;
+            const FString Candidate=Original==FPaths::GetCleanFilename(Original)?GetProfileFolder()/Original:Original;
+            if(FPaths::IsSamePath(Full,UCMImportPath(Candidate))){Result->SetStringField(Section,Pair.Key);break;}
+        }
     }
     // A deleted primary profile cannot be considered imported just because
     // a companion section (such as Monsters from a USD) still exists.
     if(!Result->HasField(Section))Result->Values.Empty();
     return Result;
 }
+TSharedPtr<FJsonObject> UACEPluginSubsystem::ReadImportIndex() const
+{
+    const FString Path=UserDirectory()/TEXT("import-index.json");
+    const FFileStatData Stat=IFileManager::Get().GetStatData(*Path);
+    if(!ImportIndexCache||ImportIndexCachePath!=Path||!Stat.bIsValid||Stat.ModificationTime!=ImportIndexStamp||Stat.FileSize!=ImportIndexSize)
+    {
+        ImportIndexCache=Stat.bIsValid?Read(Path):nullptr;if(!ImportIndexCache)ImportIndexCache=MakeShared<FJsonObject>();
+        ImportIndexCachePath=Path;ImportIndexStamp=Stat.ModificationTime;ImportIndexSize=Stat.bIsValid?Stat.FileSize:-1;
+    }
+    return ImportIndexCache;
+}
+bool UACEPluginSubsystem::WriteImportIndex(const TSharedPtr<FJsonObject>& Index)
+{
+    const FString Path=UserDirectory()/TEXT("import-index.json");
+    if(!Write(Path,Index)){ImportIndexCache.Reset();return false;}
+    const FFileStatData Stat=IFileManager::Get().GetStatData(*Path);
+    ImportIndexCache=Index;ImportIndexCachePath=Path;ImportIndexStamp=Stat.ModificationTime;ImportIndexSize=Stat.bIsValid?Stat.FileSize:-1;
+    return true;
+}
 bool UACEPluginSubsystem::RememberUCMImport(const FString& Source,const TSharedPtr<FJsonObject>& Links)
 {
-    const FString Path=UserDirectory()/TEXT("import-index.json"),Full=UCMImportPath(Source);
-    auto Index=Read(Path);if(!Index)Index=MakeShared<FJsonObject>();
+    ACEVTProfile::FFolderListingScope Listing;
+    const FString Full=UCMImportPath(Source);
     auto Refs=ImportedUCMProfiles(Source);for(const auto& Pair:Links->Values)Refs->Values.Add(Pair.Key,Pair.Value);
+    const auto Index=ReadImportIndex();
     const TSharedPtr<FJsonObject>* Existing=nullptr;
     if(Index->TryGetObjectField(Full,Existing)&&FJsonValue::CompareEqual(FJsonValueObject(*Existing),FJsonValueObject(Refs)))return true;
     Index->SetObjectField(Full,Refs);
-    if(!Write(Path,Index)){Notice=TEXT("Could not save the import index.");return false;}return true;
+    if(!WriteImportIndex(Index)){Notice=TEXT("Could not save the import index.");return false;}return true;
 }
 bool UACEPluginSubsystem::ReuseUCMImport(const FString& Source)
 {
@@ -1119,7 +1155,7 @@ TArray<FString> UACEPluginSubsystem::GetProfileFiles(const FString& Extension) c
 {
     TArray<FString> Files;if(Extension!=TEXT("nav")&&Extension!=TEXT("met")&&Extension!=TEXT("utl")&&Extension!=TEXT("usd"))return Files;
     // Filter ourselves so a folder copied from Windows works on case-sensitive hosts.
-    TArray<FString> All;IFileManager::Get().FindFiles(All,*(GetProfileFolder()/TEXT("*")),true,false);
+    const TArray<FString> All=ACEVTProfile::ListFolder(GetProfileFolder());
     for(const auto& File:All)if(FPaths::GetExtension(File).Equals(Extension,ESearchCase::IgnoreCase))Files.Add(File);
     Files.Sort();return Files;
 }

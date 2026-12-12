@@ -2,10 +2,30 @@ FString LegacyPath,LegacyName,LegacyFolder,ImportLog;
 TArray<FString> ImportQueue;
 TSharedPtr<FJsonObject> ImportPreviousProfile,ImportPreviousLinks;
 int32 ImportTotal=0,ImportSucceeded=0;
+// Bulk import runs on the game thread between frames. Spend at most this long
+// per frame (always at least one file) so the game keeps running.
+static constexpr double ImportFrameBudgetSeconds=0.008;
+double ImportStartSeconds=0,ImportSlowestMs=0;
+FString ImportCurrentFile,ImportSlowestFile;
 void LogImport(const FString& Message)
 {
     ImportLog+=(ImportLog.IsEmpty()?TEXT(""):TEXT("\n"))+Message.Left(2000);
     if(ImportLog.Len()>16000)ImportLog=ImportLog.Right(16000);
+}
+static FString ImportDuration(double Seconds)
+{
+    const int32 S=FMath::Max(0,FMath::RoundToInt(Seconds));
+    return S>=60?FString::Printf(TEXT("%dm %02ds"),S/60,S%60):FString::Printf(TEXT("%ds"),S);
+}
+float ImportFraction()const{return ImportTotal>0?float(ImportTotal-ImportQueue.Num())/ImportTotal:0.f;}
+FString ImportProgressText()const
+{
+    const int32 Done=ImportTotal-ImportQueue.Num();const double Elapsed=FPlatformTime::Seconds()-ImportStartSeconds;
+    FString Text=FString::Printf(TEXT("Importing %d of %d (%.0f%%): %d imported, %d failed. Elapsed %s"),
+        Done,ImportTotal,ImportFraction()*100.f,ImportSucceeded,Done-ImportSucceeded,*ImportDuration(Elapsed));
+    if(Done>0&&ImportQueue.Num())Text+=TEXT(", about ")+ImportDuration(Elapsed/Done*ImportQueue.Num())+TEXT(" left");
+    if(!ImportCurrentFile.IsEmpty())Text+=TEXT("\nLast file: ")+ImportCurrentFile;
+    return Text+TEXT("\nThe game keeps running. Keep this window open; the import pauses while it is hidden.");
 }
 void BeginImport(const FString& Extension=FString())
 {
@@ -17,24 +37,47 @@ void BeginImport(const FString& Extension=FString())
     ImportTotal=ImportQueue.Num();ImportSucceeded=0;
     if(!ImportTotal){LogImport(TEXT("No supported files found in the import folder."));return;}
     ImportPreviousProfile=ACEUCMProfiles::Copy(P());ImportPreviousLinks=ACEUCMProfiles::Copy(Plugin->ProfileLinks);
-    Host->Stop(Plugin->Id);LogImport(FString::Printf(TEXT("Importing %d files..."),ImportTotal));
+    ImportStartSeconds=FPlatformTime::Seconds();ImportSlowestMs=0;ImportCurrentFile.Empty();ImportSlowestFile.Empty();
+    Host->Stop(Plugin->Id);LogImport(FString::Printf(TEXT("Importing %d files from %s..."),ImportTotal,*Host->GetProfileFolder()));
+    UE_LOG(LogTemp,Display,TEXT("UCM import: started %d files from %s"),ImportTotal,*Host->GetProfileFolder());
 }
 void ProcessImport()
 {
-    const FString File=ImportQueue[0];ImportQueue.RemoveAt(0);
-    const bool Success=Host->SelectProfileFile(File);if(Success)++ImportSucceeded;
-    LogImport(File+TEXT(": ")+Host->Notice);RenderedProfile=P();
-    // Each file is imported between UI frames. Restore the current selection
-    // before returning, so closing the window mid-batch cannot change a hunt.
+    // List the import folder once for this frame, not once per name lookup.
+    ACEVTProfile::FFolderListingScope Listing;
+    const double FrameStart=FPlatformTime::Seconds();
+    do
+    {
+        const FString File=ImportQueue[0];ImportQueue.RemoveAt(0);ImportCurrentFile=File;
+        // Every file starts from the selection the batch began with, as if
+        // imported on its own, without reloading the profile from disk.
+        Plugin->Profile=ACEUCMProfiles::Copy(ImportPreviousProfile);Plugin->ProfileLinks=ACEUCMProfiles::Copy(ImportPreviousLinks);
+        const double FileStart=FPlatformTime::Seconds();
+        const bool Success=Host->SelectProfileFile(File);if(Success)++ImportSucceeded;
+        const double Ms=(FPlatformTime::Seconds()-FileStart)*1000.0;
+        if(Ms>ImportSlowestMs){ImportSlowestMs=Ms;ImportSlowestFile=File;}
+        const int32 Done=ImportTotal-ImportQueue.Num();
+        LogImport(FString::Printf(TEXT("%d/%d %s: "),Done,ImportTotal,*File)+Host->Notice);
+        UE_LOG(LogTemp,Display,TEXT("UCM import %d/%d %s: %s in %.0f ms"),Done,ImportTotal,*File,Success?TEXT("ok"):TEXT("failed"),Ms);
+        if(!Success)UE_LOG(LogTemp,Warning,TEXT("UCM import %s: %s"),*File,*Host->Notice.Left(500));
+    }
+    while(ImportQueue.Num()&&FPlatformTime::Seconds()-FrameStart<ImportFrameBudgetSeconds);
+    // Restore the selection on disk once per frame, so closing the window
+    // mid-batch cannot change a hunt.
+    const FString Notice=Host->Notice;
     if(ACEUCMProfiles::SaveSelection(Host->UserDirectory(),ImportPreviousProfile,ImportPreviousLinks,Host->Notice))
         Host->LoadProfile(Plugin->Id,ACEUCMProfiles::ActiveName());
     else LogImport(Host->Notice);
-    RenderedProfile=P();
+    Host->Notice=Notice;RenderedProfile=P();
     if(ImportQueue.IsEmpty())
     {
         ImportPreviousProfile.Reset();ImportPreviousLinks.Reset();ResetProfileEditors();
-        LogImport(FString::Printf(TEXT("Finished: %d imported or already available, %d failed. Choose profiles in Overview."),ImportSucceeded,ImportTotal-ImportSucceeded));
-        Rebuild();
+        const double Elapsed=FPlatformTime::Seconds()-ImportStartSeconds;
+        LogImport(FString::Printf(TEXT("Finished %d files in %s: %d imported or already available, %d failed. Choose profiles in Overview."),
+            ImportTotal,*ImportDuration(Elapsed),ImportSucceeded,ImportTotal-ImportSucceeded));
+        UE_LOG(LogTemp,Display,TEXT("UCM import: finished %d files in %.1f s, %d ok, %d failed; slowest %s %.0f ms"),
+            ImportTotal,Elapsed,ImportSucceeded,ImportTotal-ImportSucceeded,*ImportSlowestFile,ImportSlowestMs);
+        ImportCurrentFile.Empty();Rebuild();
     }
 }
 FString ImportExtension=TEXT("utl");

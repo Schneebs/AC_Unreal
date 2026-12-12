@@ -25,6 +25,9 @@
 #include "Widgets/Layout/SExpandableArea.h"
 #include "Widgets/Layout/SUniformGridPanel.h"
 #include "Widgets/Input/SButton.h"
+#include "Widgets/Notifications/SProgressBar.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SComboButton.h"
 #include "Widgets/Input/SSlider.h"
@@ -79,6 +82,7 @@ namespace ACEUCMPanelPrivate
     {
         friend class FACEUCMLootEditorTest;
         friend class FACEUCMImportUITest;
+        friend class FACEUCMImportBenchmark;
     public:
         SLATE_BEGIN_ARGS(SUCMPanel):_ShowTitle(true){} SLATE_ARGUMENT(UACEPluginSubsystem*,Host) SLATE_ARGUMENT(FString,InitialPage) SLATE_ARGUMENT(bool,ShowTitle) SLATE_END_ARGS()
         void Construct(const FArguments& A)
@@ -96,6 +100,12 @@ namespace ACEUCMPanelPrivate
                 +SVerticalBox::Slot().AutoHeight()[SNew(SBox).IsEnabled_Lambda([this](){return ImportQueue.IsEmpty();})[Header()]]
                 +SVerticalBox::Slot().AutoHeight().Padding(0,12)[SNew(SBox).IsEnabled_Lambda([this](){return ImportQueue.IsEmpty();})[Tabs()]]
                 +SVerticalBox::Slot().FillHeight(1)[SAssignNew(BodyScroll,SScrollBox).IsEnabled_Lambda([this](){return ImportQueue.IsEmpty();})+SScrollBox::Slot()[SAssignNew(Body,SVerticalBox)]]
+                +SVerticalBox::Slot().AutoHeight().Padding(0,8,0,0)[SNew(SBox).Visibility_Lambda([this](){return ImportQueue.IsEmpty()?EVisibility::Collapsed:EVisibility::Visible;})
+                    [SNew(SVerticalBox)
+                        +SVerticalBox::Slot().AutoHeight()[SNew(SACEPluginText).Font(FACEPluginStyle::NativeFont("Regular",15)).ColorAndOpacity(Accent).AutoWrapText(true)
+                            .Text_Lambda([this](){return FText::FromString(ImportProgressText());})]
+                        +SVerticalBox::Slot().AutoHeight().Padding(0,4,0,0)[SNew(SBox).HeightOverride(10)
+                            [SNew(SProgressBar).Percent_Lambda([this](){return TOptional<float>(ImportFraction());}).FillColorAndOpacity(Accent)]]]]
                 +SVerticalBox::Slot().AutoHeight().Padding(0,8)[SNew(SBox).MaxDesiredHeight(100)
                     .Visibility_Lambda([this](){return !ImportLog.IsEmpty()||(Host.IsValid()&&!Host->Notice.IsEmpty())?EVisibility::Visible:EVisibility::Collapsed;})
                     [SNew(SHorizontalBox)+SHorizontalBox::Slot().FillWidth(1)[SNew(SScrollBox)+SScrollBox::Slot()
@@ -1293,6 +1303,34 @@ bool FACEUCMLootEditorTest::RunTest(const FString&)
             FFileHelper::SaveArrayToFile(PNG,*(FPaths::ProjectSavedDir()/TEXT("Automation")/FString::Printf(TEXT("LootEditor-%s-%d.png"),*View,Width)));Target->ReleaseResource();
         }
     }
+    return true;
+}
+// Opt-in: -UCMImportBench=<vTank folder> [-UCMImportBenchLimit=N]. Imports a
+// real folder into an isolated profile store (the folder is only read) and
+// reports how long each frame's import step takes.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEUCMImportBenchmark,"ACE.Plugins.UCMImportBenchmark",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEUCMImportBenchmark::RunTest(const FString&)
+{
+    FString Folder;if(!FParse::Value(FCommandLine::Get(),TEXT("UCMImportBench="),Folder))return true;
+    int32 Limit=0;FParse::Value(FCommandLine::Get(),TEXT("UCMImportBenchLimit="),Limit);
+    auto* GI=NewObject<UGameInstance>();GI->Init();auto* Host=GI->GetSubsystem<UACEPluginSubsystem>();
+    const FString Root=FPaths::ProjectSavedDir()/TEXT("Automation/ImportBench")/FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    ON_SCOPE_EXIT{GI->Shutdown();IFileManager::Get().DeleteDirectory(*Root,false,true);};
+    Host->StorageRoot=Root;Host->Settings=MakeShared<FJsonObject>();
+    if(!TestTrue(TEXT("Isolated selection initialized"),Host->InitializeUCMSelection()))return false;
+    auto Panel=SNew(SUCMPanel).Host(Host).InitialPage(TEXT("Import"));Panel->LegacyFolder=Folder;
+    Panel->BeginImport();
+    if(Limit>0&&Panel->ImportQueue.Num()>Limit){Panel->ImportQueue.SetNum(Limit);Panel->ImportTotal=Limit;}
+    const int32 Total=Panel->ImportQueue.Num();if(!TestTrue(TEXT("Files queued"),Total>0))return false;
+    TArray<double> Steps;const double Start=FPlatformTime::Seconds();
+    while(Panel->ImportQueue.Num())
+    {
+        const double T=FPlatformTime::Seconds();Panel->ProcessImport();Steps.Add((FPlatformTime::Seconds()-T)*1000.0);
+        if(Steps.Num()%100==0)AddInfo(Panel->ImportProgressText().Replace(TEXT("\n"),TEXT(" | ")));
+    }
+    Steps.Sort();const double Elapsed=FPlatformTime::Seconds()-Start;
+    AddInfo(FString::Printf(TEXT("UCM import bench: %d files, %d ok, %.1f s, %d frames; frame ms median %.1f p95 %.1f max %.1f; slowest file %s %.0f ms"),
+        Total,Panel->ImportSucceeded,Elapsed,Steps.Num(),Steps[Steps.Num()/2],Steps[FMath::Min(Steps.Num()-1,Steps.Num()*95/100)],Steps.Last(),*Panel->ImportSlowestFile,Panel->ImportSlowestMs));
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEUCMImportUITest,"ACE.Plugins.ImportAndSettingsUI",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)

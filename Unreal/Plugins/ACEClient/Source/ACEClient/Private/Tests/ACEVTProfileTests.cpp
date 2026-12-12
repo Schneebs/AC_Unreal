@@ -17,6 +17,22 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEVTProfileTest,"ACE.Plugins.VirindiProfiles"
 bool FACEVTProfileTest::RunTest(const FString&)
 {
     FString Error;TArray<FString> Issues;
+    {
+        const FString Folder=FPaths::AutomationTransientDir()/TEXT("VTFolderListing");
+        IFileManager::Get().DeleteDirectory(*Folder,false,true);
+        FFileHelper::SaveStringToFile(TEXT("x"),*(Folder/TEXT("Loop.NAV")));
+        TestEqual(TEXT("Folder lookup ignores case"),ACEVTProfile::FindInFolder(Folder,TEXT("loop.nav")),FString(TEXT("Loop.NAV")));
+        TestTrue(TEXT("Missing file is empty"),ACEVTProfile::FindInFolder(Folder,TEXT("Other.nav")).IsEmpty());
+        {
+            ACEVTProfile::FFolderListingScope Outer;
+            TestEqual(TEXT("Scoped listing sees existing file"),ACEVTProfile::ListFolder(Folder).Num(),1);
+            FFileHelper::SaveStringToFile(TEXT("x"),*(Folder/TEXT("Other.nav")));
+            {ACEVTProfile::FFolderListingScope Inner;TestTrue(TEXT("Nested scope reuses one listing"),ACEVTProfile::FindInFolder(Folder,TEXT("Other.nav")).IsEmpty());}
+            TestTrue(TEXT("Listing kept until the outer scope ends"),ACEVTProfile::FindInFolder(Folder,TEXT("Other.nav")).IsEmpty());
+        }
+        TestEqual(TEXT("Listing refreshes after the scope"),ACEVTProfile::FindInFolder(Folder,TEXT("other.NAV")),FString(TEXT("Other.nav")));
+        IFileManager::Get().DeleteDirectory(*Folder,false,true);
+    }
     auto D=ACEVTProfile::Read(TEXT("UTL\r\n1\r\n1\r\nCopper\r\n\r\n0;1;12\r\n9\r\n6\r\n131\r\n"),TEXT("utl"),Error);
     // Length is .NET UTF-16 character count, including CRLF (8 here).
     TestFalse(TEXT("Incorrect block length rejected"),D.IsValid());
