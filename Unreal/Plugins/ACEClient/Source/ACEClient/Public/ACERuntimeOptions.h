@@ -4,6 +4,7 @@ namespace ACERuntimeOptions
 {
 // Render::SetDegradeLevelInternal at neutral detail.
 inline constexpr int32 ClassicDynamicLightLimit = 7;
+inline constexpr bool DefaultLegionsAC1DayColors = true;
 struct FOption { const TCHAR* Key; const TCHAR* Label; float Default, Min, Max; };
 inline constexpr FOption Values[] = {
  {TEXT("MasterVolume"),TEXT("Master Volume"),1,0,1},
@@ -33,10 +34,12 @@ inline constexpr FOption Values[] = {
  {TEXT("LegionsBoulders"),TEXT("AC2 boulder textures"),0,0,1},
  {TEXT("LegionsTrees"),TEXT("AC2 tree models"),0,0,1},
  {TEXT("LegionsSky"),TEXT("Use imported AC2 sky"),0,0,1},
+ {TEXT("LegionsAC1DayColors"),TEXT("Use AC1 daytime sky colors"),DefaultLegionsAC1DayColors,0,1},
  {TEXT("ConstrainUIWindows"),TEXT("Keep UI windows on screen"),1,0,1},
  {TEXT("DynamicLightingQuality"),TEXT("Dynamic lights"),2,0,2},
  {TEXT("CameraAlignToSlope"),TEXT("Align camera to slope"),1,0,1},
  {TEXT("ClassicRendering"),TEXT("Classic rendering"),0,0,1},
+ {TEXT("DesktopLumenGI"),TEXT("Lumen indirect lighting (experimental)"),0,0,1},
  {TEXT("ClassicMovement"),TEXT("Classic movement"),0,0,1},
  {TEXT("StationaryMissileAttacks"),TEXT("Stand still to shoot"),0,0,1},
  {TEXT("EffectLightLimit"),TEXT("Effect light limit"),8,0,64},
@@ -58,8 +61,11 @@ ACECLIENT_API void Apply();
 ACECLIENT_API int32 DynamicLightingQuality();
 ACECLIENT_API bool UniformDungeonLighting();
 ACECLIENT_API bool LegionsSky();
+ACECLIENT_API bool LegionsAC1DayColors();
 ACECLIENT_API bool ClassicMovement();
 ACECLIENT_API bool ClassicRendering();
+ACECLIENT_API bool SupportsDesktopLumenGI();
+void ApplyDesktopLumenGI();
 ACECLIENT_API int32 LandscapeDrawRadius();
 ACECLIENT_API void ToggleClassicRendering();
 ACECLIENT_API bool StationaryMissileAttacks();

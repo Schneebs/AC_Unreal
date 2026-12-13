@@ -1,4 +1,8 @@
 #include "Mods/ACEPluginDesktop.h"
+#include "Widgets/Layout/SScaleBox.h"
+#include "Mods/ACEDecalSurface.h"
+#include "Mods/ACEDecalSkin.h"
+#include "Widgets/SInvalidationPanel.h"
 #include "Mods/ACEPluginPresentation.h"
 #include "Mods/ACEPluginStyle.h"
 #include "Mods/ACEPluginIcon.h"
@@ -38,21 +42,27 @@ namespace
     // editor chrome. Only new user resizes should override its automatic height.
     FString SizeKey(const FString& Id){return Id+(Id==TEXT("huntledger")?TEXT(".body_size"):TEXT(".size"));}
     const FButtonStyle& DockButtonStyle(){return FACEPluginStyle::Current()->DockButton;}
-    TSharedRef<SWidget> DockIcon(const FString& Id)
-    {return SNew(SBox).WidthOverride(26).HeightOverride(26)[SNew(SACEPluginIcon).Id(Id)];}
     TSharedRef<STextBlock> Caption(const FString& Text, int32 Size = 12)
     { return SNew(SACEPluginText).Text(FText::FromString(Text)).Font(FCoreStyle::GetDefaultFontStyle("Regular",Size)); }
 
     class SPluginFrame : public SCompoundWidget
     {
     public:
-        SLATE_BEGIN_ARGS(SPluginFrame) : _Host(nullptr), _Frameless(false), _CompactWhenLocked(false), _Minimized(false) {}
+        SLATE_BEGIN_ARGS(SPluginFrame) : _Host(nullptr), _ViewService(false), _Frameless(false), _CompactWhenLocked(false), _Minimized(false) {}
+            SLATE_ARGUMENT(FString, ViewIcon)
             SLATE_ATTRIBUTE(FString, Title)
             SLATE_ARGUMENT(UACEPluginSubsystem*, Host)
             SLATE_ARGUMENT(FString, WindowId)
+            SLATE_ARGUMENT(bool, ViewService)
+#if PLATFORM_WINDOWS
+            SLATE_ARGUMENT(TSharedPtr<FACEDecalSkin>, Skin)
+            SLATE_ARGUMENT(bool, ViewResizable)
+            SLATE_ARGUMENT(TSharedPtr<SWidget>, ViewButtons)
+#endif
             SLATE_ARGUMENT(bool, Frameless)
             SLATE_ARGUMENT(TFunction<void(FVector2D,bool)>, Move)
             SLATE_ARGUMENT(TFunction<void(FVector2D,bool)>, Resize)
+            SLATE_ARGUMENT(TFunction<void()>, RestoreSize)
             SLATE_ARGUMENT(TFunction<void()>, Raise)
             SLATE_ARGUMENT(TFunction<void()>, Close)
             SLATE_ARGUMENT(bool, CompactWhenLocked)
@@ -68,7 +78,7 @@ namespace
             Retail=Host.IsValid()?FACEPluginStyle::Use(Host.Get(),Id):FACEPluginStyle::Current();
             ArtworkReady=Retail->HasDatArtwork();
             SetClipping(EWidgetClipping::ClipToBounds);
-            Move = Args._Move; Resize = Args._Resize; Raise = Args._Raise;
+            Move = Args._Move; Resize = Args._Resize; RestoreSize=Args._RestoreSize; Raise = Args._Raise;
             Locked=Args._Locked;
             Frameless=Args._Frameless;
             CanManipulate=Args._CanManipulate;
@@ -86,7 +96,7 @@ namespace
             if(IsBar)
             {
                 Title->AddSlot().FillWidth(1).HAlign(HAlign_Center).VAlign(VAlign_Center)
-                    [SNew(SBox).WidthOverride(22).HeightOverride(2)
+                    [SNew(SBox).WidthOverride(8).HeightOverride(2)
                     [SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(.6f,.65f,.7f))]];
                 Title->AddSlot().AutoWidth()[SNew(SACEPluginButton).ContentPadding(FMargin(FACEPluginStyle::ChromeButtonPadding)).Tag(TEXT("PluginBarMinimize")).ButtonStyle(&DockButtonStyle()).IsFocusable(false)
                     .ToolTip(FACEPluginStyle::Tooltip(TAttribute<FText>::CreateLambda([Mini=Args._Minimized](){return FText::FromString(Mini.Get()?TEXT("Expand plugin bar"):TEXT("Minimize plugin bar"));})))
@@ -94,35 +104,123 @@ namespace
                     [SNew(SACEPluginText).Font(FCoreStyle::GetDefaultFontStyle("Bold",12))
                         .Text_Lambda([Mini=Args._Minimized](){return FText::FromString(Mini.Get()?TEXT("+"):TEXT("-"));})]];
             }
+#if PLATFORM_WINDOWS
+            else if(Args._ViewService)
+            {
+                if(auto Icon=ACEDecalSurface::Artwork(Retail.ToSharedRef(),Args._ViewIcon))
+                {
+                    const int32 Size=Args._Skin->Number(TEXT("IconSize"),16);
+                    Title->AddSlot().AutoWidth().VAlign(VAlign_Top)
+                        .Padding(Args._Skin->Number(TEXT("IconX"),2),Args._Skin->Number(TEXT("IconY"),0),0,0)
+                        [SNew(SBox).WidthOverride(Size).HeightOverride(Size)
+                            [SNew(SScaleBox).Stretch(EStretch::ScaleToFit)[Icon.ToSharedRef()]]];
+                }
+                Title->AddSlot().FillWidth(1).HAlign(HAlign_Center).VAlign(VAlign_Center)
+                    [SNew(STextBlock).Font(ACEDecalSurface::TitleFont(*Args._Skin)).ColorAndOpacity(Args._Skin->Ink(TEXT("TitleFontColor_Selected"),FLinearColor::White)).Text_Lambda([Title=Args._Title]{return FText::FromString(Title.Get());})];
+                if(Args._ViewButtons)Title->AddSlot().AutoWidth()[Args._ViewButtons.ToSharedRef()];
+            }
+#endif
             else Title->AddSlot().FillWidth(1).VAlign(VAlign_Center)[SNew(SACEPluginText).Text_Lambda([Title=Args._Title]{return FText::FromString(Title.Get());}).Font(FCoreStyle::GetDefaultFontStyle("Regular",12))];
+#if PLATFORM_WINDOWS
+            if(!IsBar&&Host.IsValid()&&Args._Skin&&Args._Skin->HasFill(TEXT("GhostButtonUp")))
+            {
+                const int32 Size=Args._Skin->Number(TEXT("ButtonSize"),14);
+                auto Layers=SNew(SOverlay);
+                for(bool Pinned:{false,true})
+                {
+                    auto Glyph=Args._Skin->Fill(Pinned?TEXT("GhostButtonDown"):TEXT("GhostButtonUp"),Retail.ToSharedRef());
+                    Glyph->SetVisibility(TAttribute<EVisibility>::CreateLambda([H=Host,Window=Id,Pinned]{
+                        return H.IsValid()&&H->IsPluginWindowPinned(Window)==Pinned?EVisibility::HitTestInvisible:EVisibility::Collapsed;
+                    }));
+                    Layers->AddSlot()[Glyph];
+                }
+                Title->AddSlot().AutoWidth().VAlign(VAlign_Center)[SNew(SBox).WidthOverride(Size).HeightOverride(Size)[
+                    SNew(SButton).Tag(TEXT("PluginFramePin")).ButtonStyle(FCoreStyle::Get(),"NoBorder").ContentPadding(0).IsFocusable(false)
+                    .ToolTipText(FText::FromString(TEXT("Pin window. Hold Quick-show pinned windows to unpin.")))
+                    .OnClicked_Lambda([H=Host,Window=Id]{if(H.IsValid())H->SetPluginWindowPinned(Window,!H->IsPluginWindowPinned(Window));return FReply::Handled();})[Layers]]];
+            }
+            else
+#endif
             if(!IsBar&&Host.IsValid())Title->AddSlot().AutoWidth()[SNew(SACEPluginButton).ContentPadding(FMargin(FACEPluginStyle::ChromeButtonPadding)).Tag(TEXT("PluginFramePin"))
                 .IsFocusable(false).ButtonStyle(&Retail->DockButton)
                 .ToolTip(FACEPluginStyle::Tooltip(FText::FromString(TEXT("Pin and hide frame. Hold Quick-show pinned windows to move or unpin."))))
                 .OnClicked_Lambda([H=Host,Window=Id]{if(H.IsValid())H->SetPluginWindowPinned(Window,!H->IsPluginWindowPinned(Window));return FReply::Handled();})
                 [SNew(SACEPluginText).Font(FCoreStyle::GetDefaultFontStyle("Regular",12))
                     .Text_Lambda([H=Host,Window=Id]{return FText::FromString(H.IsValid()&&H->IsPluginWindowPinned(Window)?TEXT("Unpin"):TEXT("Pin"));})]];
+#if PLATFORM_WINDOWS
+            if(Args._Close&&Args._Skin&&Args._Skin->HasFill(TEXT("CloseButtonUp")))
+            {
+                const int32 Size=Args._Skin->Number(TEXT("ButtonSize"),14);
+                auto Close=SNew(SButton).ContentPadding(0).ButtonStyle(FCoreStyle::Get(),"NoBorder").IsFocusable(false)
+                    .ToolTipText(FText::FromString(TEXT("Hide window (plugin keeps running)")))
+                    .OnClicked_Lambda([Action=Args._Close]{Action();return FReply::Handled();});
+                auto Layers=SNew(SOverlay);
+                for(bool Pressed:{false,true})
+                {
+                    auto Glyph=Args._Skin->Fill(Pressed?TEXT("CloseButtonDown"):TEXT("CloseButtonUp"),Retail.ToSharedRef());
+                    Glyph->SetVisibility(TAttribute<EVisibility>::CreateLambda([Weak=TWeakPtr<SButton>(Close),Pressed]{
+                        auto Button=Weak.Pin();
+                        return Button&&Button->IsPressed()==Pressed?EVisibility::HitTestInvisible:EVisibility::Collapsed;
+                    }));
+                    Layers->AddSlot()[Glyph];
+                }
+                Close->SetContent(Layers);
+                Title->AddSlot().AutoWidth().VAlign(VAlign_Center)[SNew(SBox).WidthOverride(Size).HeightOverride(Size)[Close]];
+            }
+            else
+#endif
             if (Args._Close) Title->AddSlot().AutoWidth()[SNew(SACEPluginButton).ContentPadding(FMargin(FACEPluginStyle::ChromeButtonPadding)).IsFocusable(false).ButtonStyle(&DockButtonStyle())
                 .ToolTip(FACEPluginStyle::Tooltip(FText::FromString(TEXT("Hide window (plugin keeps running)"))))
                 .OnClicked_Lambda([Close=Args._Close](){Close();return FReply::Handled();})[Caption(TEXT("X"))]];
-            ChildSlot[SNew(SBorder).BorderImage(&Retail->Frame).Padding(IsBar?0:3)
+            TSharedRef<SWidget> TitleContent=Title;
+            int32 ViewTitleHeight=16;
+            TSharedRef<SWidget> Divider=SNullWidget::NullWidget;
+#if PLATFORM_WINDOWS
+            if(Args._Skin)
+            {
+                Divider=SNew(SBox).HeightOverride(Args._Skin->Number(TEXT("ViewTitleBottomBorder_Size"),0))
+                    [Args._Skin->Fill(TEXT("ViewTitleBottomBorder"),Retail.ToSharedRef())];
+                ViewTitleHeight=Args._Skin->Number(TEXT("ViewTitleBar_Size"),16);
+                TitleContent=SNew(SOverlay)+SOverlay::Slot()[Args._Skin->Fill(TEXT("ViewTopBackground_Selected"),Retail.ToSharedRef(),FLinearColor(0,0,0,180.f/255))]+SOverlay::Slot()[Title];
+            }
+#endif
+            const auto* White=FCoreStyle::Get().GetBrush("WhiteBrush");
+            TSharedRef<SWidget> Body=SNew(SBorder).BorderImage(Args._ViewService?FCoreStyle::Get().GetBrush("NoBrush"):&Retail->Frame).Padding(IsBar||Args._ViewService?0:3)
                 [SNew(SVerticalBox)
-                +SVerticalBox::Slot().AutoHeight()[SNew(SBox).HeightOverride(IsBar?18:ACELedger::HeaderHeight)
+                +SVerticalBox::Slot().AutoHeight()[SNew(SBox).HeightOverride(Args._ViewService?ViewTitleHeight:(IsBar?18:ACELedger::HeaderHeight))
                     .Tag(Args._CompactWhenLocked?FName(TEXT("LedgerHeader")):FName(NAME_None))
                     .Visibility_Lambda([Lock=Locked]{return Lock.Get(false)?EVisibility::Collapsed:EVisibility::Visible;})
-                    [SNew(SBorder).Tag(IsBar?TEXT("PluginBarHandle"):TEXT("PluginWindowHandle")).BorderImage(&Retail->TitleBackground)
-                    .Padding(IsBar?0:3)
-                    .ToolTip(FACEPluginStyle::Tooltip(TAttribute<FText>::CreateLambda([this](){return FText::FromString(CanManipulate&&!CanManipulate()?TEXT("Unlock the UI or hold Quick-show pinned windows to move"):TEXT("Drag to move"));})))
+                    [SNew(SBorder).Tag(IsBar?TEXT("PluginBarHandle"):TEXT("PluginWindowHandle")).BorderImage(Args._ViewService?White:&Retail->TitleBackground)
+                    .BorderBackgroundColor(Args._ViewService?FLinearColor::Transparent:FLinearColor::White)
+                    .Padding(IsBar||Args._ViewService?0:3)
+                    .ToolTip(FACEPluginStyle::Tooltip(TAttribute<FText>::CreateLambda([this](){return FText::FromString(CanManipulate&&!CanManipulate()?TEXT("Unlock the UI or hold Quick-show pinned windows to move"):(RestoreSize&&Resize?TEXT("Drag to move. Right-click to restore the retail size."):TEXT("Drag to move")));})))
                     .Cursor_Lambda([this](){return CanManipulate&&!CanManipulate()?EMouseCursor::Default:EMouseCursor::CardinalCross;})
                     .OnMouseButtonDown_Lambda([this](const FGeometry&, const FPointerEvent& E)
                     {
+                        if(E.GetEffectingButton()==EKeys::RightMouseButton && RestoreSize && Resize && (!CanManipulate||CanManipulate()))
+                        {RestoreSize();return FReply::Handled();}
                         if(E.GetEffectingButton()!=EKeys::LeftMouseButton)return FReply::Unhandled();
                         if(!Move||(CanManipulate&&!CanManipulate()))return FReply::Handled();
                         Dragging=true;return FReply::Handled().CaptureMouse(SharedThis(this));
-                    })[Title]]]
-                +SVerticalBox::Slot().FillHeight(1)[SNew(SBox).Padding(0,IsBar?0:3)
+                    })[TitleContent]]]
+                +SVerticalBox::Slot().AutoHeight()[SNew(SBox).Visibility_Lambda([Lock=Locked]{return Lock.Get(false)?EVisibility::Collapsed:EVisibility::SelfHitTestInvisible;})[Divider]]
+                +SVerticalBox::Slot().FillHeight(1)[SNew(SBox).Padding(0,IsBar||Args._ViewService?0:3)
                     .Tag(Args._CompactWhenLocked?FName(TEXT("LedgerContent")):FName(NAME_None))
                     .Visibility_Lambda([Mini=Args._Minimized](){return Mini.Get(false)?EVisibility::Collapsed:EVisibility::Visible;})[Args._Content.Widget]]
-                +SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right)[MakeResizeGrip()]]];
+                +SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right)[Args._ViewService?SNullWidget::NullWidget:MakeResizeGrip()]];
+            if(Args._ViewService&&Resize)
+                Body=SNew(SOverlay)+SOverlay::Slot()[Body]+SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Bottom)
+                    [SNew(SBox).WidthOverride(10).HeightOverride(10)[MakeResizeGrip()]];
+#if PLATFORM_WINDOWS
+            if(Args._Skin)
+            {
+                SetVisibility(EVisibility::SelfHitTestInvisible);
+                // Status HUD values change intermittently. Reuse the frame and controls'
+                // cached Slate paint between updates, including their hit-test geometry.
+                Body=SNew(SInvalidationPanel)[Args._Skin->Frame(Body,Retail.ToSharedRef(),Args._ViewResizable,Locked)];
+            }
+#endif
+            ChildSlot[Body];
         }
         virtual void Tick(const FGeometry& G,double Time,float Delta) override
         {
@@ -136,7 +234,7 @@ namespace
             LastOpacity=Opacity;LastHidden=Hide;Retail->SetWindowAppearance(Opacity,Hide);
             // Brush updates repaint the existing tree, preserving menus, focus and scroll.
             TFunction<void(SWidget&)> Repaint=[&](SWidget& W){W.Invalidate(ArtworkChanged?EInvalidateWidgetReason::Layout|EInvalidateWidgetReason::Paint:EInvalidateWidgetReason::Paint);
-                if(auto* Children=W.GetChildren())for(int32 I=0;I<Children->Num();++I)Repaint(Children->GetChildAt(I).Get());};
+                if(auto* Children=W.GetAllChildren())for(int32 I=0;I<Children->Num();++I)Repaint(Children->GetChildAt(I).Get());};
             Repaint(*this);
         }
         virtual FReply OnPreviewMouseButtonDown(const FGeometry&,const FPointerEvent& E) override
@@ -186,7 +284,7 @@ namespace
         bool ArtworkReady=false;
         bool Dragging=false,Resizing=false,Frameless=false;
         TFunction<void(FVector2D,bool)> Move,Resize;
-        TFunction<void()> Raise;
+        TFunction<void()> Raise,RestoreSize;
         TAttribute<bool> Locked;
         TFunction<bool()> CanManipulate;
     };
@@ -213,15 +311,17 @@ void SACEPluginDesktop::Construct(const FArguments& Args)
     SetClipping(EWidgetClipping::ClipToBounds);
     ChildSlot[SAssignNew(Canvas,SConstraintCanvas)];
     if(ManagerOnly){Toggle(TEXT("__manager"));return;}
+    static const FScrollBoxStyle BarScrollStyle=FScrollBoxStyle(FAppStyle::Get().GetWidgetStyle<FScrollBoxStyle>("ScrollBox"))
+        .SetVerticalScrolledContentPadding(0).SetHorizontalScrolledContentPadding(0);
     FWindow Bar;
-    Bar.Position=Host->GetPluginWindowPosition(BarId,FVector2D(8,80));Bar.Size=FVector2D(38,120);Bar.PluginBar=true;
+    Bar.Position=Host->GetPluginWindowPosition(BarId,FVector2D(8,80));Bar.Size=FVector2D(FACEPluginStyle::BarCellSize,18);Bar.PluginBar=true;
     Bar.Widget=SNew(SPluginFrame)
         .Minimized_Lambda([H=Host](){return H.IsValid()&&H->IsPluginBarMinimized();})
         .ToggleMinimized([H=Host](){if(H.IsValid())H->SetPluginBarMinimized(!H->IsPluginBarMinimized());})
         .CanManipulate([H=Host](){return H.IsValid()&&H->IsPluginBarUnlocked();})
         .Move([this](FVector2D D,bool Save){Move(BarId,D,Save);})
         .Raise([this](){Raise(BarId);})
-        [SAssignNew(BarScroll,SScrollBox).ScrollBarVisibility(EVisibility::Collapsed)
+        [SAssignNew(BarScroll,SScrollBox).Style(&BarScrollStyle).ScrollBarPadding(0)
             +SScrollBox::Slot()[SAssignNew(Buttons,SStackBox).Orientation(Orient_Vertical)]];
     Canvas->AddSlot().Expose(Bar.Slot).Alignment(FVector2D::ZeroVector).ZOrder(10000)[Bar.Widget.ToSharedRef()];
     Windows.Add(BarId,Bar);
@@ -243,7 +343,7 @@ FVector2D SACEPluginDesktop::DisplaySize(const FWindow& W) const
             }
             return Size;
         }
-        if(W.PluginBar&&Host->IsPluginBarMinimized())return FVector2D(Host->IsPluginBarHorizontal()?70:38,18);
+        if(W.PluginBar&&Host->IsPluginBarMinimized())return FVector2D(Host->IsPluginBarHorizontal()?70:FACEPluginStyle::BarCellSize,18);
         if(W.MapOverlay&&Host->WaypointOption(TEXT("map_minimized"),false))return FVector2D(70,26);
         if(W.Id==TEXT("waypoint.arrow"))return W.Size*Host->WaypointArrowScale();
     }
@@ -259,16 +359,16 @@ FVector2D SACEPluginDesktop::DisplaySize(const FWindow& W) const
             +(Deck->IsConfigOpen()?300:0)-(Hidden?ACEActionDeckLayout::ToolbarHeight:0)
             +(Deck->IsMacroRunning()?ACEActionDeckLayout::StatusHeight:0);
     }
-    if(!W.PluginBar&&!W.MapOverlay&&W.Id!=TEXT("waypoint.arrow")&&Host.IsValid()&&Host->IsPluginWindowChromeHidden(W.Id))
-        Size.Y=FMath::Max(1.,Size.Y-ACELedger::HeaderHeight);
+    if(!W.PluginBar&&!W.MapOverlay&&!W.BitmapHud&&W.Id!=TEXT("waypoint.arrow")&&Host.IsValid()&&Host->IsPluginWindowChromeHidden(W.Id))
+        Size.Y=FMath::Max(1.,Size.Y-(W.Decal?W.DecalTitleHeight:ACELedger::HeaderHeight));
     return Size;
 }
 void SACEPluginDesktop::Layout(FWindow& W)
 {
     const FVector2D Display=DisplaySize(W);
-    const bool HiddenHeader=!W.PluginBar&&!W.MapOverlay&&W.Id!=TEXT("waypoint.arrow")&&Host.IsValid()&&Host->IsPluginWindowChromeHidden(W.Id);
+    const bool HiddenHeader=!W.PluginBar&&!W.MapOverlay&&!W.BitmapHud&&W.Id!=TEXT("waypoint.arrow")&&Host.IsValid()&&Host->IsPluginWindowChromeHidden(W.Id);
     const bool LockedLedger=HiddenHeader&&!W.LedgerId.IsEmpty();
-    const double HeaderOffset=HiddenHeader?ACELedger::HeaderHeight
+    const double HeaderOffset=HiddenHeader?(W.Decal?W.DecalTitleHeight:ACELedger::HeaderHeight)
         +(W.Id==TEXT("actiondeck")?ACEActionDeckLayout::ToolbarHeight:0):0.;
     // Saved placement describes the expanded window. Remove the header above
     // the content, and clamp against that same footprint in both lock states.
@@ -285,9 +385,124 @@ void SACEPluginDesktop::Layout(FWindow& W)
         FMath::Clamp(W.Position.Y,0.,FMath::Max(0.,ViewSize.Y-Expanded.Y))+HeaderOffset);
     W.Slot->SetOffset(FMargin(At.X,At.Y,Size.X,Size.Y));
 }
+#if PLATFORM_WINDOWS
+static FVector2D DecalChrome(const FACEDecalSurface& Surface)
+{
+    const auto& Skin=*Surface.Skin;
+    const auto Edges=Skin.Borders(Surface.Resizable);
+    return {Edges.Left+Edges.Right,Edges.Top+Edges.Bottom+Skin.Number(TEXT("ViewTitleBar_Size"),16)+Skin.Number(TEXT("ViewTitleBottomBorder_Size"),0)};
+}
+static TSharedRef<SWidget> MakeDecalFrame(const FACEDecalSurface& Surface,SPluginFrame::FArguments Args)
+{
+    const bool Hud=Surface.View<0;
+    if(!Surface.Resizable)Args.Resize({});
+    Args.ViewIcon(Surface.TitleIcon).Frameless(Hud).ViewService(!Hud).Skin(Surface.Skin).ViewResizable(Surface.Resizable);
+    return SArgumentNew(Args,SPluginFrame);
+}
+#if WITH_DEV_AUTOMATION_TESTS
+TSharedRef<SWidget> ACEDecalSurface::FrameForTest(const FACEDecalSurface& Surface,TSharedRef<SWidget> Content,TAttribute<bool> HideChrome)
+{
+    return MakeDecalFrame(Surface,SPluginFrame::FArguments().Title(Surface.Title).Locked(HideChrome)[Content]);
+}
+#endif
+void SACEPluginDesktop::SyncDecalSurfaces()
+{
+    if(!Host.IsValid())return;
+    const bool Present=Host->UseDecalManagerDesktop()==ManagerOnly;
+    if(Host->DecalViewRevision==LastDecalRevision&&PresentingDecal==Present)return;
+    LastDecalRevision=Host->DecalViewRevision;PresentingDecal=Present;
+    TArray<TSharedPtr<FACEDecalSurface>> Surfaces;
+    if(Present)Host->GetDecalSurfaces(Surfaces);
+    TSet<FString> Live;
+    for(const auto& Surface:Surfaces)
+    {
+        const FString Id=TEXT("decal.")+Surface->Owner+TEXT(".")+FString::FromInt(Surface->View);
+        Live.Add(Id);
+        if(auto* Existing=Windows.Find(Id))
+        {
+            if(Surface->GhostRevision!=Existing->GhostRevision)
+            {Existing->GhostRevision=Surface->GhostRevision;Host->SetPluginWindowPinned(Id,Surface->Ghosted);}
+            if(Existing->Surface.Pin()==Surface&&Existing->SkinRevision==Surface->SkinRevision)
+            {
+                if(Existing->BitmapHud&&(Existing->Size!=Surface->Size||Existing->HudOrigin!=Surface->Position))
+                {
+                    Existing->Position+=Surface->Position-Existing->HudOrigin;
+                    Existing->HudOrigin=Surface->Position;
+                    Existing->Size=Surface->Size;
+                    Layout(*Existing);
+                }
+                if(Existing->PendingResize.IsSet()&&Existing->PendingResize.GetValue()==Surface->ResizeInput)
+                    Existing->PendingResize.Reset();
+                if(!Existing->BitmapHud&&!Existing->DraggingDecalSize&&!Existing->PendingResize.IsSet()&&
+                    (Existing->AuthoredSize!=Surface->Size||Existing->Size!=Surface->Size+DecalChrome(*Surface)))
+                {
+                    Existing->AuthoredSize=Surface->Size;
+                    Existing->Size=Surface->Size+DecalChrome(*Surface);
+                    Layout(*Existing);
+                }
+                if(Existing->Activation!=Surface->Activation){Existing->Activation=Surface->Activation;Raise(Id);}
+                continue;
+            }
+            Canvas->RemoveSlot(Existing->Widget.ToSharedRef());Windows.Remove(Id);
+        }
+        FWindow W;W.Id=Id;W.Decal=true;W.Surface=Surface;W.Activation=Surface->Activation;W.SkinRevision=Surface->SkinRevision;
+        W.GhostRevision=Surface->GhostRevision;
+        if(Surface->Ghosted)Host->SetPluginWindowPinned(Id,true);
+        W.Position=Host->GetPluginWindowPosition(Id,Surface->View<0?Surface->Position:FVector2D(100+20*Live.Num(),100+20*Live.Num()));
+        W.BitmapHud=Surface->View<0;
+        W.HudOrigin=Surface->Position;
+        W.AuthoredSize=Surface->Size;
+        W.Size=Surface->Size;
+        if(!W.BitmapHud)
+        {
+            W.DecalTitleHeight=Surface->Skin->Number(TEXT("ViewTitleBar_Size"),16)+Surface->Skin->Number(TEXT("ViewTitleBottomBorder_Size"),0);
+            const auto Chrome=DecalChrome(*Surface);
+            W.Size+=Chrome;
+            if(Surface->Resizable)
+            {
+                const FVector2D Saved=Host->GetPluginWindowPosition(SizeKey(Id),W.Size);
+                if(Saved!=W.Size && Saved.X>Chrome.X && Saved.Y>Chrome.Y)
+                {
+                    W.Size=Saved;
+                    W.PendingResize=(Saved-Chrome).IntPoint();
+                    Host->DecalInput(Surface,0,FString::Printf(TEXT("resize\t%d\t%d"),W.PendingResize->X,W.PendingResize->Y));
+                }
+            }
+        }
+        auto Send=[H=Host,Surface](int32 Control,const FString& Event){if(H.IsValid())H->DecalInput(Surface,Control,Event);};
+        W.Widget=MakeDecalFrame(*Surface,SPluginFrame::FArguments().Host(Host.Get()).WindowId(Id).Title_Lambda([Surface]{return Surface->Title;})
+            .ViewButtons(ACEDecalSurface::WindowButtons(*Surface,Send,FACEPluginStyle::Use(Host.Get(),Id)))
+            .Locked_Lambda([H=Host,Id]{return H.IsValid()&&H->IsPluginWindowChromeHidden(Id);})
+            .CanManipulate([H=Host,Id]{return H.IsValid()&&H->CanManipulatePluginWindow(Id);})
+            .Move([this,Id](FVector2D Delta,bool Save){Move(Id,Delta,Save);})
+            .RestoreSize([this,Id,Surface]{
+                if(!Host.IsValid())return;
+                if(auto* Window=Windows.Find(Id))
+                {
+                    Window->Size=Surface->InitialSize+DecalChrome(*Surface);
+                    Window->PendingResize=Surface->InitialSize.IntPoint();
+                    Layout(*Window);
+                    Host->SavePluginWindowPosition(SizeKey(Id),FVector2D::ZeroVector);
+                    Host->DecalInput(Surface,0,FString::Printf(TEXT("resize\t%d\t%d"),FMath::RoundToInt(Surface->InitialSize.X),FMath::RoundToInt(Surface->InitialSize.Y)));
+                }
+            })
+            .Resize([this,Id](FVector2D Delta,bool Save){Resize(Id,Delta,Save);})
+            .Raise([this,Id]{Raise(Id);}).Close([Send]{Send(0,TEXT("close"));})
+            [ACEDecalSurface::MakeWidget(Surface.ToSharedRef(),Send,FACEPluginStyle::Use(Host.Get(),Id))]);
+        W.Widget->SetVisibility(TAttribute<EVisibility>::CreateLambda([H=Host,Id,Surface]{return Surface->ClickThrough&&H.IsValid()&&H->IsPluginWindowChromeHidden(Id)?EVisibility::HitTestInvisible:EVisibility::Visible;}));
+        Canvas->AddSlot().Expose(W.Slot).Alignment(FVector2D::ZeroVector).ZOrder(++TopOrder)[W.Widget.ToSharedRef()];
+        Layout(W);Windows.Add(Id,W);
+    }
+    for(auto It=Windows.CreateIterator();It;++It)
+        if(It.Value().Decal&&!Live.Contains(It.Key())){Canvas->RemoveSlot(It.Value().Widget.ToSharedRef());It.RemoveCurrent();}
+}
+#endif
 void SACEPluginDesktop::Tick(const FGeometry& G,double Time,float Delta)
 {
     SCompoundWidget::Tick(G,Time,Delta);
+#if PLATFORM_WINDOWS
+    SyncDecalSurfaces();
+#endif
     const bool Constrain=ACERuntimeOptions::Get(TEXT("ConstrainUIWindows"))>.5f;
     const bool BoundsChanged=Constrain!=ConstrainWindows||!G.GetLocalSize().Equals(ViewSize);
     ConstrainWindows=Constrain;ViewSize=G.GetLocalSize();
@@ -326,7 +541,9 @@ void SACEPluginDesktop::SaveOverlayLayout()
     for(const auto& Pair:Windows)
     {
         Host->SavePluginWindowPosition(Pair.Key,Pair.Value.Position);
-        if(!Pair.Value.PluginBar&&Pair.Key!=TEXT("waypoint.arrow"))Host->SavePluginWindowPosition(SizeKey(Pair.Key),Pair.Value.Size);
+        // VVS supplies a client size at open. Only a player resize should override it on the next login.
+        if(!Pair.Value.PluginBar&&!Pair.Value.Decal&&Pair.Key!=TEXT("waypoint.arrow"))
+            Host->SavePluginWindowPosition(SizeKey(Pair.Key),Pair.Value.Size);
     }
 }
 void SACEPluginDesktop::Resize(const FString& Id,FVector2D Delta,bool Save)
@@ -339,6 +556,30 @@ void SACEPluginDesktop::Resize(const FString& Id,FVector2D Delta,bool Save)
          if(Host.IsValid()){ResizeWaypointArrow(*Host.Get(),Delta,Save);Layout(*W);}
          return;
      }
+#if PLATFORM_WINDOWS
+     if(W->Decal&&!W->BitmapHud)
+     {
+         if(auto Surface=W->Surface.Pin();Surface&&Surface->Resizable)
+         {
+             const auto Chrome=DecalChrome(*Surface);
+             const auto Minimum=Chrome+FVector2D(FMath::Max(1,Surface->MinimumSize.X),FMath::Max(1,Surface->MinimumSize.Y));
+             W->Size.X=FMath::Clamp(W->Size.X+Delta.X,Minimum.X,FMath::Max(Minimum.X,ViewSize.X));
+             W->Size.Y=FMath::Clamp(W->Size.Y+Delta.Y,Minimum.Y,FMath::Max(Minimum.Y,ViewSize.Y));
+             W->DraggingDecalSize=!Save;
+             Layout(*W);
+             const double Now=FPlatformTime::Seconds();
+             if(Host.IsValid()&&(Save||Now>=W->NextResizePreview))
+             {
+                 W->NextResizePreview=Now+.1;
+                 const FIntPoint Requested=(W->Size-Chrome).IntPoint();
+                 W->PendingResize=Requested;
+                 Host->DecalInput(Surface,0,FString::Printf(TEXT("resize\t%d\t%d"),Requested.X,Requested.Y));
+                 if(Save)Host->SavePluginWindowPosition(SizeKey(Id),W->Size);
+             }
+         }
+         return;
+     }
+#endif
      if(UACEPluginSubsystem::IsLedger(Id))
      {
          // Persist the list area; pinning only hides the editor chrome.
@@ -469,13 +710,18 @@ void SACEPluginDesktop::Refresh()
         if(!IsOpen(TEXT("waypoint.arrow")))Open(TEXT("waypoint.arrow"));
     }
     else if(IsOpen(TEXT("waypoint.arrow")))Hide(TEXT("waypoint.arrow"),false);
+#if PLATFORM_WINDOWS
+    Next+=FString::Printf(TEXT("|decal:%u"),Host->DecalBarRevision);
+#endif
     if(Next==Signature&&Buttons->NumSlots())return;
     Signature=Next;
-    for(auto It=Windows.CreateIterator();It;++It)if(It.Key()!=BarId&&!Enabled.Contains(It.Key()))
+    for(auto It=Windows.CreateIterator();It;++It)if(!It.Value().Decal&&It.Key()!=BarId&&!Enabled.Contains(It.Key()))
     {Hide(It.Key(),false);Canvas->RemoveSlot(It.Value().Widget.ToSharedRef());It.RemoveCurrent();}
     Buttons->ClearChildren();
     Buttons->SetOrientation(Horizontal?Orient_Horizontal:Orient_Vertical);
     BarScroll->SetOrientation(Horizontal?Orient_Horizontal:Orient_Vertical);
+    // Changing orientation recreates the internal scrollbar with default visibility.
+    BarScroll->SetScrollBarVisibility(EVisibility::Collapsed);
     BarScroll->ScrollToStart();
     for(const FString& Id:Host->PluginDisplayOrder())
     {
@@ -484,10 +730,11 @@ void SACEPluginDesktop::Refresh()
         const bool Manager=Id==TEXT("__manager");
         if(!Manager&&!(P&&P->Enabled)&&!(Id==TEXT("ucm.log")&&Enabled.Contains(TEXT("ucm")))
             &&!(Id==TEXT("waypoint.map")&&Enabled.Contains(TEXT("waypoint"))))continue;
-        auto Icon=P?StaticCastSharedRef<SWidget>(SNew(SACEPluginBadge).Plugin(P)):DockIcon(Manager?TEXT("plugin.options"):Id);
-        Buttons->AddSlot().AutoSize().Padding(1)[SNew(SACEPluginOrderTarget).Host(Host.Get()).Id(Id).LockId(BarId).Horizontal(Horizontal)
+        TSharedRef<SWidget> Icon=P?StaticCastSharedRef<SWidget>(SNew(SACEPluginBadge).Plugin(P)):
+            StaticCastSharedRef<SWidget>(SNew(SACEPluginIcon).Id(Manager?TEXT("plugin.options"):Id));
+        Buttons->AddSlot().AutoSize().Padding(FACEPluginStyle::BarGutter)[SNew(SACEPluginOrderTarget).Host(Host.Get()).Id(Id).LockId(BarId).Horizontal(Horizontal)
             .Tag(FName(*(TEXT("PluginBarOrder.")+Id)))
-            [SNew(SBox).WidthOverride(32).HeightOverride(32)
+            [SNew(SBox).WidthOverride(FACEPluginStyle::BarButtonSize).HeightOverride(FACEPluginStyle::BarButtonSize)
             [SNew(SACEPluginButton).ContentPadding(FMargin(FACEPluginStyle::IconButtonPadding)).Tag(Manager?FName(TEXT("PluginOptions")):FName(*(TEXT("PluginBarButton.")+Id)))
                 .ButtonStyle(&DockButtonStyle()).IsFocusable(false).AllowDragDrop(true)
                 .OnSlateButtonDragDetected_Lambda([H=Host,Id](const FGeometry&,const FPointerEvent&){return ACEPluginOrder::BeginDrag(H.Get(),Id,BarId);})
@@ -502,10 +749,14 @@ void SACEPluginDesktop::Refresh()
                     else if(P)Tip+=TEXT("\nClick to show/hide\n")+P->Status;
                     return FText::FromString(Tip+TEXT("\nDrag to reorder while unlocked. Hold Quick-show if pinned."));
                 })))
-                .OnClicked_Lambda([this,Id,Manager](){if(Manager)Host->TogglePanel();else Toggle(Id);return FReply::Handled();})[Icon]]]];
+                .OnClicked_Lambda([this,Id,Manager](){if(Manager)Host->TogglePanel();else Toggle(Id);return FReply::Handled();})[FACEPluginStyle::BarArtwork(Icon)]]]];
     }
+#if PLATFORM_WINDOWS
+    Host->AppendDecalButtons(*Buttons);
+#endif
     auto& Bar=Windows.FindChecked(BarId);
-    Bar.Size=Horizontal?FVector2D(4+34*Buttons->NumSlots(),52):FVector2D(38,18+34*Buttons->NumSlots());
+    const float Cell=FACEPluginStyle::BarCellSize;
+    Bar.Size=Horizontal?FVector2D(Cell*Buttons->NumSlots(),18+Cell):FVector2D(Cell,18+Cell*Buttons->NumSlots());
     Layout(Bar);
 }
 

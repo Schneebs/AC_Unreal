@@ -27,7 +27,16 @@ struct FACEWaypointLandmark
     TOptional<FVector2D> TravelExit;
 };
 struct FACEPluginRouteSegment { FVector Start,End; FLinearColor Color; float Thickness; };
-struct FACEPluginMarker { int32 Id=0; FString Shape; FLinearColor Color; bool World=true, Map=true; };
+struct FACEPluginMarker
+{
+    int32 Id=0; FString Shape; FLinearColor Color; bool World=true, Map=true;
+    float Scale=1.f, BounceHeight=0.f, BouncePeriod=0.f;
+    bool AutoScale=false;
+    FString Icon,Overlay,InstanceKey;
+    FVector IconScale=FVector::OneVector,AnchorOffset=FVector::ZeroVector;
+    float OrbitRadius=0,OrbitPeriod=0,Phase=0;
+    bool FaceCamera=true;
+};
 namespace ACEPluginChatLimits
 {
     constexpr int32 RetainedEvents=32768, RetainedTextBytes=8*1024*1024;
@@ -143,6 +152,7 @@ class ACECLIENT_API UACEPluginSubsystem : public UGameInstanceSubsystem
     friend class FACEFoundryTest;
     friend class FACEPluginClientMessagingTest;
     friend class FACEPluginHostTest;
+    friend class FACEDecalCompatibilityTest;
     friend class FACEPluginCatalogTest;
     TSharedPtr<ACEPluginCatalog::FLegacyRestore> LegacyRestore;
 #if WITH_DEV_AUTOMATION_TESTS
@@ -254,6 +264,34 @@ public:
     bool ImportLegacyProfile(const FString& Path,const FString& Name);
     bool SaveImportedProfile(const FString& Name,const TSharedPtr<FJsonObject>& Profile,const FString& Source);
     bool RunUCMCommand(const FString& Arguments);
+    bool LegacyCommandsEnabled(bool Tank) const;
+    void SetLegacyCommandsEnabled(bool Tank, bool Enabled);
+    bool DispatchLegacyCommand(const FString& Command, const FString& Arguments);
+    TSharedRef<SWidget> MakeDecalPanel();
+    TSharedRef<SWidget> MakeDecalCatalogPanel();
+    TSharedRef<SWidget> MakeLegacyCommandControl(bool Tank);
+#if PLATFORM_WINDOWS
+    void ToggleDecalHost(const FString& Id,const FString& DllPath,bool Browse=false,const FString& EntryType=FString(),const FString& SavedHash=FString());
+    bool ApplyDecalMovement(bool Manual,bool Blocked,float& Forward,float& Strafe,float& Turn,bool& Running,TOptional<float>& TurnBearing);
+    bool HasDecalHost(const FString& Id) const { return DecalHosts.Contains(Id); }
+    bool HasDecalHost() const { return !DecalHosts.IsEmpty(); }
+    void OpenDecalView(const FString& Id,int32 View);
+    void AppendDecalButtons(class SStackBox& Buttons);
+    void AppendDecalMarkers(TArray<FACEPluginMarker>& Out,const class UACEClientSubsystem& Client) const;
+    const FACEPluginTerrain* GetDecalTerrain(const class UACEClientSubsystem& Client) const;
+    uint32 DecalBarRevision=0, DecalViewRevision=0;
+    bool UseDecalManagerDesktop() const {return DesktopPanel.IsValid();}
+    void GetDecalSurfaces(TArray<TSharedPtr<struct FACEDecalSurface>>& Out) const;
+    void DecalInput(const TSharedPtr<struct FACEDecalSurface>& Surface,int32 Control,const FString& Event);
+    bool SendDecalCommand(const FString& Command,const FString& Arguments);
+    void InvalidateDecalObject(int32 Guid);
+    bool bRestoreDecalStarts=false,bRestoreDecalFilters=false;
+    void RestoreDecalStarts(bool Filters);
+    int32 GetMagFrameCap(bool InWorld,bool Focused) const;
+    void NotifyMagViewportClick(int32 X,int32 Y);
+    bool TryMagFilterFastQuit();
+    void ForwardDecalChat(const FString& Line, int32 Color);
+#endif
     FString GetProfileFolder() const;
     bool SetProfileFolder(const FString& Folder);
     TArray<FString> GetProfileFiles(const FString& Extension) const;
@@ -395,6 +433,9 @@ public:
     int32 LootMatchSelection=0, LootMatchPlayer=0;
     uint32 LootMatchSerial=0;
     double LootMatchRevision=-1;
+#if PLATFORM_WINDOWS
+    bool CheckDecalGeometry(int32 Kind,int32 Target,int32 Height,float Radius,float Step) const;
+#endif
     bool HasClearCombatSight(const FACEWorldObject& Target) const;
     /** Plugin inspection/buffing includes both carried and equipped gear. */
     bool IsOwnedPluginItem(const FACEWorldObject& Item) const;
@@ -451,6 +492,12 @@ private:
     bool ApplyPublicOutput(FACEClientPlugin& Plugin, const TSharedPtr<FJsonObject>& Output, FString& Error);
     bool ApplyClientMessaging(FACEClientPlugin& Plugin,const TSharedPtr<FJsonObject>& Output,FString& Error);
     bool TickClientMessaging(float Delta);
+#if PLATFORM_WINDOWS
+    TMap<FString,TSharedPtr<struct FACEDecalHost>> DecalHosts;
+    friend class FACEMagCompatibilityTest;
+    bool TickDecalHost(float Delta);
+    FTSTicker::FDelegateHandle DecalTicker;
+#endif
     void ResetClientMessaging(FACEClientPlugin& Plugin);
     TSharedPtr<FJsonObject> ClientMessagingSnapshot(const FACEClientPlugin& Plugin) const;
     TSharedPtr<class FACEPluginClientBus> ClientBus;

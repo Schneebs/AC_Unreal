@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "UObject/Object.h"
 #include "Dat/ACEDatFontRenderer.h"
+#include "ACECharacterCreation.h"
 #include "ACEUIResourceResolver.generated.h"
 
 class UTexture2D;
@@ -35,6 +36,8 @@ public:
 	FString ResolveEnumString(uint32 EnumId, uint32 Value);
 	/** Complete inherited enum table; child entries override base entries. */
 	TMap<uint32,FString> ResolveEnumStrings(uint32 EnumId);
+	/** CharacterTitleTable::GetCharacterTitleFromID: enum key -> localized DAT string. */
+	FString ResolveCharacterTitleName(uint32 TitleId);
 	/** gmPaperDollUI's authored pixel selection mask, in DAT coordinates. */
 	uint32 ResolvePaperDollSelectionMask(FIntPoint Point);
 	uint32 ResolvePaperDollAnimation(int32 Heritage);
@@ -87,6 +90,8 @@ private:
 	TMap<uint32, TMap<uint32, uint32>> DidMaps;
 	TMap<uint32, TMap<uint32, FString>> EnumStrings;
 	TMap<uint32, uint32> BaseEnumMaps;
+	FACECharacterCreation CharacterTitleStrings;
+	bool bLoadedCharacterTitleStrings = false;
 	struct FHitMask
 	{
 		FIntPoint Size = FIntPoint::ZeroValue;

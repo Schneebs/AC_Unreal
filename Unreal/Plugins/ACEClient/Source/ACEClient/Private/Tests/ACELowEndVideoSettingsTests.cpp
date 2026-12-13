@@ -117,11 +117,11 @@ bool FACELowEndVideoSettingsTest::RunTest(const FString&)
     FACEDatSkyTimeOfDay Key; Key.DirBright=.8f; Key.DirPitch=55; Key.DirHeading=90;
     Key.DirColor=Key.AmbColor=0xFFFFFFFF; Key.AmbBright=.35f;
     Dat->SetIndoorEnvironment(true); Dat->SetBuildingInteriorFill(false);
-    Sky->UpdateWorldLighting(Key,Key,0,.5f);
+    Sky->UpdateWorldLighting({Key, Key, 0.f}, .5f, false);
     auto* SkyComponent=Sky->AmbientSkyLightActor ? Sky->AmbientSkyLightActor->GetLightComponent() : nullptr;
     if (!TestNotNull(TEXT("Scene skylight initialized"),SkyComponent)) return false;
     TestEqual(TEXT("Sealed dungeon receives no outdoor skylight"),SkyComponent->Intensity,0.f);
-    Dat->SetIndoorEnvironment(false); Sky->UpdateWorldLighting(Key,Key,0,.5f);
+    Dat->SetIndoorEnvironment(false); Sky->UpdateWorldLighting({Key, Key, 0.f}, .5f, false);
     TestTrue(TEXT("Leaving the dungeon restores outdoor skylight"),SkyComponent->Intensity>0.f);
     auto* Options=CreateWidget<UACEVideoSettingsWidget>(GI); Options->TakeWidget();
     auto* Shadow=Cast<UComboBoxString>(Options->WidgetTree->FindWidget(TEXT("ShadowQuality")));
@@ -137,7 +137,7 @@ bool FACELowEndVideoSettingsTest::RunTest(const FString&)
         // reloads the global GameUserSettings path for window positions. Save
         // rendering state directly into this isolated fixture instead.
         Scalability::SaveState(GGameUserSettingsIni); Options->ApplyRuntimeOptions();
-        Sky->UpdateWorldLighting(Key,Key,0,.5f); Submit();
+        Sky->UpdateWorldLighting({Key, Key, 0.f}, .5f, false); Submit();
         Options->ResetVideo();
     };
     auto* Detail=Cast<UComboBoxString>(Options->WidgetTree->FindWidget(TEXT("TextureQuality")));

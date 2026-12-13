@@ -11,7 +11,6 @@
 #include "ACEDatSubsystem.h"
 #include "ACEClientSubsystem.h"
 #include "ACESession.h"
-#include "Protocol/ACECharacterTitleNames.inl"
 #include "ACEInventoryRules.h"
 #include "ACERetailChat.h"
 #include "ACEInputBindings.h"
@@ -3607,7 +3606,7 @@ bool FACERetailScreenTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("Title list leaves room for current title and footer"), TitleList && SetTitleButton
             && TitleList->Y==90 && SetTitleButton->Y>=TitleList->Y+TitleList->Height);
         TestTrue(TEXT("Title list is sorted by retail title names"),Gameplay->SortedTitleIds.Num()==60
-            && FCString::Strcmp(GetCharacterTitleName(Gameplay->SortedTitleIds[0]),GetCharacterTitleName(Gameplay->SortedTitleIds[1]))<=0);
+            && Resources->ResolveCharacterTitleName(Gameplay->SortedTitleIds[0]) <= Resources->ResolveCharacterTitleName(Gameplay->SortedTitleIds[1]));
         for (int32 I=0; I<3; ++I)
         {
             auto* TitleRowWidget=Gameplay->TitleRows[I].Get();
@@ -3626,7 +3625,7 @@ bool FACERetailScreenTest::RunTest(const FString& Parameters)
         FACEBinaryWriter TitleUpdate; TitleUpdate.WriteUInt32(Gameplay->SelectedTitleId); TitleUpdate.WriteUInt32(1);
         FACEBinaryReader TitleUpdateReader(TitleUpdate.GetData()); Session.HandleUpdateTitle(TitleUpdateReader);
         Gameplay->RefreshTitleOverlays();
-        TestEqual(TEXT("Server display-title response refreshes the panel"),Gameplay->TitleCurrentValue->GetText().ToString(),FString(GetCharacterTitleName(Gameplay->SelectedTitleId)));
+        TestEqual(TEXT("Server display-title response refreshes the panel"),Gameplay->TitleCurrentValue->GetText().ToString(),Resources->ResolveCharacterTitleName(Gameplay->SelectedTitleId));
         TestTrue(TEXT("Current display title cannot be set again"),SetTitleButton->bGhosted);
         Gameplay->ScrollStatList(-1);
         TestTrue(TEXT("Title scrolling advances visible rows"),Gameplay->TitleListScrollOffset>0);

@@ -1,4 +1,5 @@
 #include "Dat/ACEDatTextureResolver.h"
+#include "Algo/Compare.h"
 #include "Dat/ACEDatCursor.h"
 #include "Dat/ACEDxtUtil.h"
 #include "Dat/ACEWorldTextureMipProvider.h"
@@ -561,7 +562,7 @@ bool FACEDatTextureResolver::BuildWorkingPalette(const FACEObjDesc& Appearance, 
 	{
 		return false;
 	}
-	OutColors = Pal.Colors;
+	OutColors = MoveTemp(Pal.Colors);
 
 	// When skipping biology, drop only the creature's first skin/hair/eyes SubPalette DIDs.
 	// Clothing dyes often reuse the same offsets with different DIDs — those must still apply.
@@ -620,6 +621,18 @@ bool FACEDatTextureResolver::BuildWorkingPalette(const FACEObjDesc& Appearance, 
 		}
 	}
 	return OutColors.Num() > 0;
+}
+
+const TArray<uint32>* FACEDatTextureResolver::GetAppearancePalette(const FACEObjDesc& Appearance, uint32 Base)
+{
+	if (!LastPaletteColors.IsEmpty() && Base == LastPaletteBase &&
+		Algo::Compare(LastPaletteRanges, Appearance.SubPalettes, [](const auto& A, const auto& B)
+		{ return A.SubPaletteId == B.SubPaletteId && A.Offset == B.Offset && A.NumColors == B.NumColors; }))
+		return &LastPaletteColors;
+	if (!BuildWorkingPalette(Appearance, Base, LastPaletteColors, true)) return nullptr;
+	LastPaletteBase = Base;
+	LastPaletteRanges = Appearance.SubPalettes;
+	return &LastPaletteColors;
 }
 
 bool FACEDatTextureResolver::DecodeTexture(const FACEDatTexture& Tex, const TArray<uint32>* PaletteOverride, FACEDatDecodedSurface& Out, bool bClipMap)
@@ -713,41 +726,36 @@ bool FACEDatTextureResolver::DecodeTexture(const FACEDatTexture& Tex, const TArr
 			Colors = &LocalColors;
 		}
 
-		const int32 PixCount = Tex.Width * Tex.Height;
+		const int64 Area = int64(Tex.Width) * Tex.Height;
+		if (Area > MAX_int32) return false;
+		const int32 PixCount = static_cast<int32>(Area);
 		Out.Pixels.SetNumUninitialized(PixCount);
-		FACEDatCursor Cur(Tex.SourceData);
-		bool bOk = true;
-		for (int32 i = 0; i < PixCount; ++i)
+		const bool Wide = Tex.Format == EACESurfacePixelFormat::INDEX16;
+		const FColor Missing = bClipMap ? FColor::Transparent : FColor::Magenta;
+		// Expand the palette once. Retail reserves slots 0..7 for clip-map holes.
+		TArray<FColor,TInlineAllocator<256>> Lookup;
+		Lookup.Init(Missing, Wide ? FMath::Min(Colors->Num(),32768) : 256);
+		for (int32 I=0; I<FMath::Min(Lookup.Num(),Colors->Num()); ++I)
 		{
-			int32 Index = 0;
-			if (Tex.Format == EACESurfacePixelFormat::INDEX16)
-			{
-				Index = Cur.ReadI16(bOk);
-			}
-			else
-			{
-				Index = Cur.ReadU8(bOk);
-			}
-			if (!bOk)
-			{
-				Out.Pixels[i] = FColor(0, 0, 0, 0);
-				continue;
-			}
-			// ACViewer TextureCache.IndexToColor: ClipMap palette indices 0..7 are holes
-			// (door/window openings). Those slots are often authored as bright magenta.
-			if (bClipMap && Index >= 0 && Index < 8)
-			{
-				Out.Pixels[i] = FColor(0, 0, 0, 0);
-				continue;
-			}
-			if (!Colors->IsValidIndex(Index))
-			{
-				Out.Pixels[i] = bClipMap ? FColor(0, 0, 0, 0) : FColor::Magenta;
-				continue;
-			}
-			const uint32 Argb = (*Colors)[Index];
-			Out.Pixels[i] = FColor((Argb >> 16) & 0xFF, (Argb >> 8) & 0xFF, Argb & 0xFF, (Argb >> 24) & 0xFF);
+			const uint32 Argb=(*Colors)[I];
+			Lookup[I] = bClipMap && I<8 ? FColor::Transparent : FColor(Argb);
 		}
+		const int32 Available = FMath::Min(PixCount, Tex.SourceData.Num() / (Wide ? 2 : 1));
+		const uint8* Source = Tex.SourceData.GetData();
+		FColor* Dest = Out.Pixels.GetData();
+		if (Wide)
+		{
+			for (int32 I=0; I<Available; ++I)
+			{
+				const uint16 Index = Source[2*I] | (uint16(Source[2*I+1]) << 8);
+				Dest[I] = Lookup.IsValidIndex(Index) ? Lookup[Index] : Missing;
+			}
+		}
+		else
+		{
+			for (int32 I=0; I<Available; ++I) Dest[I] = Lookup[Source[I]];
+		}
+		for (int32 I=Available; I<PixCount; ++I) Dest[I] = FColor::Transparent;
 		Out.bHasPixels = true;
 		return true;
 	}
@@ -1053,9 +1061,9 @@ bool FACEDatTextureResolver::ResolveSurfaceWithAppearance(uint32 SurfaceId, int3
 	}
 
 	Out.bHasClassicAlternative = HasTwoSources && (bClassicSource || ClassicId != BestId);
-	TArray<uint32> WorkingPalette;
 	const TArray<uint32>* PalettePtr = nullptr;
-	if (Appearance && Appearance->HasVisualOverrides())
+	if (Appearance && Appearance->HasVisualOverrides()
+		&& (Tex.Format == EACESurfacePixelFormat::P8 || Tex.Format == EACESurfacePixelFormat::INDEX16))
 	{
         // CPartArray::SetPalette / CPhysicsPart::UsePalette select by original
         // palette DID. Clothing count is unrelated: remote naked heads can have
@@ -1064,7 +1072,7 @@ bool FACEDatTextureResolver::ResolveSurfaceWithAppearance(uint32 SurfaceId, int3
         // CPhysicsPart chooses its palette before ObjDesc changes the texture.
         // The Focusing Stone replaces a BF8 texture with a BEF texture but
         // still applies its BF8 -> BF1 yellow palette to those new indices.
-        if (!OriginalPalette && SurfaceTexId != Surf.OrigTextureId)
+        if (!PartPaletteId && !OriginalPalette && SurfaceTexId != Surf.OrigTextureId)
         {
             TArray<uint8> OriginalBlob;
             if (ReadBlob(Surf.OrigTextureId, OriginalBlob))
@@ -1084,9 +1092,8 @@ bool FACEDatTextureResolver::ResolveSurfaceWithAppearance(uint32 SurfaceId, int3
         // the whole part. SetPalette then applies it to ALL indexed surfaces
         // on that part, including headgear with a different default palette.
         if (PartPaletteId) OriginalPalette = PartPaletteId;
-        if (OriginalPalette == static_cast<uint32>(Appearance->PaletteBaseId)
-            && BuildWorkingPalette(*Appearance, OriginalPalette, WorkingPalette, true))
-            PalettePtr = &WorkingPalette;
+        if (OriginalPalette == static_cast<uint32>(Appearance->PaletteBaseId))
+            PalettePtr = GetAppearancePalette(*Appearance, OriginalPalette);
 	}
 
 	if (!DecodeTexture(Tex, PalettePtr, Out, bClipMap))

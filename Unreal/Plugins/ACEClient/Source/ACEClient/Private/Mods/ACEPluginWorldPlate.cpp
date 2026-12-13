@@ -19,6 +19,8 @@
 #include "Rendering/SlateRenderer.h"
 #include "Fonts/FontMeasure.h"
 #include "Styling/CoreStyle.h"
+#include "Mods/ACEDecalSurface.h"
+#include "Widgets/SOverlay.h"
 
 namespace
 {
@@ -203,7 +205,22 @@ UACEPluginWorldPlateComponent::UACEPluginWorldPlateComponent()
 
 void UACEPluginWorldPlateComponent::SetPlate(const FACEPluginWorldPlate& Value,UACEPluginSubsystem* InHost)
 {
+    const bool ChangedArt=Plate.DecalIcon!=Value.DecalIcon||Plate.DecalOverlay!=Value.DecalOverlay;
     Plate=Value;Host=InHost;
+#if PLATFORM_WINDOWS
+    if(!Plate.DecalIcon.IsEmpty())
+    {
+        if(ChangedArt)
+        {
+            auto Layers=SNew(SOverlay).Visibility(EVisibility::HitTestInvisible);
+            auto Style=FACEPluginStyle::Use(InHost);
+            if(auto Icon=ACEDecalSurface::Artwork(Style,Plate.DecalIcon))Layers->AddSlot()[Icon.ToSharedRef()];
+            if(auto Overlay=ACEDecalSurface::Artwork(Style,Plate.DecalOverlay))Layers->AddSlot()[Overlay.ToSharedRef()];
+            SetDrawSize({64,64});SetSlateWidget(Layers);RequestRedraw();
+        }
+        return;
+    }
+#endif
     if(!Surface){Surface=SNew(SACEPluginWorldPlate);SetSlateWidget(Surface);}
     Surface->SetData(Plate,FACEPluginStyle::Use(InHost));
     auto* PC=InHost?Cast<AACEPlayerController>(InHost->GetGameInstance()->GetFirstLocalPlayerController()):nullptr;
@@ -230,6 +247,21 @@ void UACEPluginWorldPlateComponent::TickComponent(float DeltaTime,ELevelTick Tic
     const auto P=H?H->Find(PluginId):nullptr;
     const auto S=C?C->GetSession():nullptr;
     const auto* Object=S?S->GetWorldObjects().Find(Plate.Id):nullptr;
+    if(!Plate.DecalIcon.IsEmpty())
+    {
+        auto* GM=GetWorld()->GetAuthGameMode();auto* Presenter=GM?GM->FindComponentByClass<UACEWorldPresenterComponent>():nullptr;
+        auto* Actor=Presenter?Presenter->FindEntityActor(Plate.Id):nullptr;
+        if(C&&PC&&C->GetSessionState()==EACESessionState::InWorld&&Object&&!Object->bDying&&Actor&&!Actor->IsHidden()&&Actor->IsCellVisible()&&!PC->IsWorldTransitionActive()&&!PC->IsDesktopInterfaceHidden())
+        {
+            FVector View;FRotator Rotation;PC->GetPlayerViewPoint(View,Rotation);
+            const double Angle=Plate.OrbitPeriod>0?(FPlatformTime::Seconds()+Plate.Phase)*2*PI/Plate.OrbitPeriod:0;
+            const FVector Center=Actor->GetActorLocation()+Plate.AnchorOffset+Plate.OrbitRadius*100*FVector(FMath::Cos(Angle),FMath::Sin(Angle),0);
+            if(FVector::DistSquared(View,Center)<FMath::Square(24000.))
+            {SetWorldLocationAndRotation(Center,Plate.FaceCamera?(View-Center).Rotation():Actor->GetActorRotation());SetWorldScale3D(Plate.IconScale*100.f/64.f);Visible=true;}
+        }
+        if(IsVisible()!=Visible)SetVisibility(Visible);
+        Super::TickComponent(DeltaTime,TickType,TickFunction);return;
+    }
     if(P && P->Enabled && P->Running && P->VMSession.Pin()==S && P->Player==C->GetPlayerGuid() && P->Server==C->GetServerName()
         && P->Permissions.Contains(TEXT("ui")) && P->Permissions.Contains(TEXT("markers"))
         && C->GetSessionState()==EACESessionState::InWorld && Object && !Object->bDying && !Object->IsCorpse() && !H->DefeatedTargets.Contains(Plate.Id)

@@ -4,6 +4,7 @@
 #include "SceneView.h"
 #include "ACEOrbitCameraBoom.h"
 #include "ACECameraSettings.h"
+#include "Personal/PersonalCamera.h"
 #include "ACETerrainPresenterComponent.h"
 #include "ACELandblockActor.h"
 #include "ACERuntimeOptions.h"
@@ -729,6 +730,20 @@ bool FACECameraEdgeTest::RunTest(const FString& Parameters)
     Controller->UpdateMouseButtons(false,false,false,false);
     TestFalse(TEXT("Second right-button press releases toggle mouse look"),Controller->bMouseLookActive);
     ACECameraSettings::SetToggleMouseLook(false);
+    // Exercise actual zoom input followed immediately by leaving the world.
+    // The save delay must not lose the last wheel/pinch step.
+    Controller->ResetCameraToRetailDefaults(Boom);
+    ACERuntimeOptions::Set(PersonalCamera::SaveKey,0.f);
+    PersonalCamera::Restore(Boom,Controller->UserCameraArmLength,Controller->GetCameraScaleCm());
+    Controller->StepCameraZoom(Boom,true,1.f/60);
+    const float LogoutZoom=Controller->UserCameraArmLength;
+    Controller->HandleSessionStateChanged(EACESessionState::AwaitCharacterList);
+    TestFalse(TEXT("The next login initializes its camera from saved preferences"),Controller->bCameraDefaultsCaptured);
+    FConfigFile ReloadedZoom;
+    ReloadedZoom.Read(GGameUserSettingsIni);
+    float ZoomAc=0.f;
+    TestTrue(TEXT("Saved zoom exists with optional position saving disabled"),ReloadedZoom.GetFloat(TEXT("personal.Camera"),TEXT("Distance"),ZoomAc));
+    TestEqual(TEXT("Logout saves requested zoom without waiting for camera smoothing"),ZoomAc*Controller->GetCameraScaleCm(),LogoutZoom,.01f);
     Controller->Client=nullptr;
     World->DestroyWorld(false);
     for (float Yaw : {0.f, 45.f, 180.f, 270.f, 450.f})

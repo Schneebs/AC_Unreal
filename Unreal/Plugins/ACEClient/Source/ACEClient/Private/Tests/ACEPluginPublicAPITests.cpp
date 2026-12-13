@@ -73,6 +73,37 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
     H->SetEnabled(P->Id,true);
     TestTrue(TEXT("Independent UCM policy library loads with built-in UCM disabled"),H->Start(P->Id));
     TestTrue(TEXT("Custom ID owns native policy data"),H->PolicyPlugin()==P);H->RefreshAutomationData();
+#if PLATFORM_WINDOWS
+    if(FParse::Param(FCommandLine::Get(),TEXT("TestDecalTransport")))
+    {
+        const FString Dll=FPaths::ConvertRelativePathToFull(FPaths::ProjectDir()/TEXT("../TestOutput/Decal/ChatFixture.dll"));
+        if(!TestTrue(TEXT("Decal SDK fixture is installed"),FPaths::FileExists(Dll)))return false;
+        const FString Fixture=TEXT("chatfixture");
+        H->ToggleDecalHost(Fixture,Dll);
+        ON_SCOPE_EXIT{if(H->HasDecalHost(Fixture))H->ToggleDecalHost(Fixture,Dll);};
+        const double Deadline=FPlatformTime::Seconds()+10.;
+        while(H->HasDecalHost(Fixture)&&H->Notice==TEXT("Starting Decal plugin.")&&FPlatformTime::Seconds()<Deadline)
+        {
+            H->TickDecalHost(0);
+            FPlatformProcess::Sleep(.01f);
+        }
+        if(!TestEqual(TEXT("Decal SDK plugin completes startup alongside Lua"),H->Notice,FString(TEXT("Managed Decal plugin running."))))return false;
+        auto CheckLuaTick=[&](const TCHAR* Label)
+        {
+            P->Status.Reset();
+            P->NextDecision=0;
+            H->Tick(0);
+            return TestTrue(Label,P->Enabled&&P->Running&&P->Status==TEXT("custom"));
+        };
+        CheckLuaTick(TEXT("Starting a DLL keeps the installed Lua plugin executing"));
+        H->Stop(P->Id);
+        TestTrue(TEXT("Lua can load main.lua while Decal is active"),H->Start(P->Id)&&H->HasDecalHost(Fixture));
+        CheckLuaTick(TEXT("Restarted Lua plugin produces output alongside Decal"));
+        H->ToggleDecalHost(Fixture,Dll);
+        TestFalse(TEXT("Decal fixture stopped"),H->HasDecalHost(Fixture));
+        CheckLuaTick(TEXT("Stopping Decal keeps the Lua plugin executing"));
+    }
+#endif
     C->OnChatMessage.Broadcast(TEXT("Quest message"),TEXT(""),ACEChatMessageType::System);
     auto Snapshot=H->PublicSnapshot(*P);
     {

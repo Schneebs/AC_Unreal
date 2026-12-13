@@ -137,7 +137,7 @@ public:
 	/** Drop world/UI runtime UTextures (not sky) so DXT transients are rebuilt as RGBA. */
 	void DiscardNonSkyRuntimeTextures();
 	/** Drop cached Surface decode results (e.g. after FullyTransparent rules change). */
-	void InvalidateSurfaceCache() { SurfaceCache.Reset(); OriginalPaletteCache.Reset(); }
+	void InvalidateSurfaceCache() { SurfaceCache.Reset(); OriginalPaletteCache.Reset(); LastPaletteColors.Reset(); }
 	/**
 	 * LRU-evict world/UI UTextures and decoded SurfaceCache entries. Recently used
 	 * entries stay. SkyTextureObjects are never evicted (always on camera).
@@ -180,6 +180,11 @@ public:
 	}
 
 private:
+	// Sequential parts of the same outfit use one composed palette.
+	uint32 LastPaletteBase = 0;
+	TArray<FACEObjDescSubPalette> LastPaletteRanges;
+	TArray<uint32> LastPaletteColors;
+	const TArray<uint32>* GetAppearancePalette(const FACEObjDesc& Appearance, uint32 Base);
 	uint64 SurfaceResolveCount = 0;
 	bool ReadBlob(uint32 Id, TArray<uint8>& Out) const;
 	/**

@@ -3,7 +3,6 @@
 #include "GameFramework/Actor.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "ProceduralMeshComponent.h"
-#include "TextureResource.h"
 
 namespace
 {
@@ -12,21 +11,25 @@ constexpr uint32 MoonSetup = 0x040000b6;
 constexpr uint32 AsteroidBeltSetup = 0x04000729;
 constexpr uint32 IcefireAsteroidBeltSetup = 0x04000417; // Same sky mesh in the 2017 catalog.
 constexpr uint32 CloudSheetSetup = 0x04000089;
+constexpr uint32 DayTintSetup = 0x040000b4;
+constexpr uint32 HorizonTintSetup = 0x040001ca;
 }
 
 void FACELegionsSkyRenderer::Clear()
 {
-	for (auto& Weak : Meshes)
-		if (auto* Mesh = Weak.Get())
+	for (const auto& Layer : Layers)
+		if (auto* Mesh = Layer.Mesh.Get())
 		{
 			Mesh->GetOwner()->RemoveInstanceComponent(Mesh);
 			Mesh->DestroyComponent();
 		}
-	Meshes.Reset();
-	CloudBases.Reset();
+	Layers.Reset();
+	AnimatedPositions.Empty();
 	CloudMask.Reset();
 	CloudShadowOpacity = 0.f;
 	MoonShape = {};
+	MoonTextures.Reset();
+	ActiveMoonTexture = 0;
 	Sky = {};
 }
 
@@ -46,11 +49,16 @@ bool FACELegionsSkyRenderer::Build(AActor& Owner, ACELegionsSky::FBackdrop&& Imp
 		Textures.Add(Pair.Key, Tex);
 	}
 	Imported.Images.Empty();
+	for (const auto& Day : Imported.Days)
+		if (Day.MoonTexture) MoonTextures.FindOrAdd(Day.MoonTexture).Reset(Textures.FindChecked(Day.MoonTexture));
 	CloudMask.Reset(Textures.FindRef(Imported.CloudMask));
 	CloudMotion = Imported.CloudMotion;
 	Sky = MoveTemp(Imported);
 	for (auto& L : Sky.Layers)
 	{
+		if (L.Setup == MoonSetup && Sky.bHasMoonVariants)
+			for (const auto& Section : L.Sections)
+				if (!Section.Additive) MoonTextures.FindOrAdd(Section.Texture).Reset(Textures.FindChecked(Section.Texture));
 		if (L.Setup == MoonSetup)
 			for (const auto& Section : L.Sections)
 				if (!Section.Additive)
@@ -58,9 +66,15 @@ bool FACELegionsSkyRenderer::Build(AActor& Owner, ACELegionsSky::FBackdrop&& Imp
 					MoonShape = ACESkyMotion::FBodyShape::Measure(L.Vertices,Section.Indices);
 					break;
 				}
-		auto& Basis = CloudBases.AddDefaulted_GetRef();
+		auto& State = Layers.AddDefaulted_GetRef();
 		if (L.Setup == CloudSheetSetup)
-			for (const auto& S : L.Sections) Basis.Consider(L.Vertices,L.UVs,S.Indices);
+			for (const auto& S : L.Sections)
+			{
+				State.CloudBasis.Consider(L.Vertices,L.UVs,S.Indices);
+				// The two-stage material can double its alpha before saturation.
+				const float Opacity = FMath::Clamp(S.Tint.A * (S.StageOps.A > .5f ? 2.f : 1.f),0.f,1.f);
+				State.CloudMaterialOpacity = FMath::Max(State.CloudMaterialOpacity,Opacity);
+			}
 		auto* Mesh = NewObject<UProceduralMeshComponent>(&Owner);
 		Owner.AddInstanceComponent(Mesh);
 		Mesh->SetupAttachment(Owner.GetRootComponent());
@@ -72,7 +86,7 @@ bool FACELegionsSkyRenderer::Build(AActor& Owner, ACELegionsSky::FBackdrop&& Imp
 		Mesh->bUseAsOccluder = false;
 		Mesh->bNeverDistanceCull = true;
 		// Leave room between the imported orbs and clouds for AC1's second moon.
-		Mesh->SetTranslucentSortPriority(-2500 + 2 * Meshes.Num());
+		Mesh->SetTranslucentSortPriority(BackdropSortPriority + 2 * (Layers.Num() - 1));
 		for (int32 I = 0; I < L.Sections.Num(); ++I)
 		{
 			auto& S = L.Sections[I];
@@ -95,23 +109,23 @@ bool FACELegionsSkyRenderer::Build(AActor& Owner, ACELegionsSky::FBackdrop&& Imp
 		L.Vertices.Empty();
 		L.UVs.Empty();
 		Mesh->RegisterComponent();
-		Meshes.Add(Mesh);
+		State.Mesh = Mesh;
 	}
 	Update(.5f,{});
-	Noon = Current;
-	return !Meshes.IsEmpty();
+	return !Layers.IsEmpty();
 }
 
 void FACELegionsSkyRenderer::SetVisible(bool Visible)
 {
-	for (auto& Weak : Meshes)
-		if (auto* Mesh = Weak.Get())
+	for (const auto& Layer : Layers)
+		if (auto* Mesh = Layer.Mesh.Get())
 			Mesh->SetHiddenInGame(!Visible);
 }
 
 FLinearColor FACELegionsSkyRenderer::Update(float Time, const FACELegionsSkyFrame& Frame)
 {
 	CloudShadowOpacity = 0.f;
+	CloudLayerOpacity = 0.f;
 	CloudMotion = Sky.CloudMotion;
 	if (!Frame.CloudDirection.IsNearlyZero())
 	{
@@ -149,7 +163,10 @@ FLinearColor FACELegionsSkyRenderer::Update(float Time, const FACELegionsSkyFram
 					Following.Consider(Day,Key,Key.Time-Time);
 				}
 	const auto* RainDay = Previous.Distance < Following.Distance ? Previous.Day : Following.Day;
-	const auto& Keys = RainDay ? RainDay->Keys : Sky.Keys;
+	const int32 CalendarIndex = Sky.CalendarIndex(Frame.CalendarDay);
+	const auto& DryKeys = Sky.Days.IsValidIndex(CalendarIndex) && !Sky.Days[CalendarIndex].Keys.IsEmpty()
+		? Sky.Days[CalendarIndex].Keys : Sky.Keys;
+	const auto& Keys = RainDay ? RainDay->Keys : DryKeys;
 	auto Bracket = [Time](const TArray<ACELegionsSky::FKey>& Schedule)
 	{
 		int32 Next = 1;
@@ -174,9 +191,9 @@ FLinearColor FACELegionsSkyRenderer::Update(float Time, const FACELegionsSkyFram
 		// Scale the native approach-to-rain and peak fog by the AC1 cloud
 		// and precipitation envelopes. A rainless gap in AC1 stays clear
 		// even if the AC2 day would have scheduled a shower at this time.
-		const int32 DryNext = Bracket(Sky.Keys);
-		const auto& DryA = Sky.Keys[DryNext - 1];
-		const auto& DryB = Sky.Keys[DryNext];
+		const int32 DryNext = Bracket(DryKeys);
+		const auto& DryA = DryKeys[DryNext - 1];
+		const auto& DryB = DryKeys[DryNext];
 		const float DryT = (Time - DryA.Time) / (DryB.Time - DryA.Time);
 		const float WetFraction = Frame.Rain / Cover;
 		const float Span = Previous.Distance + Following.Distance;
@@ -232,29 +249,53 @@ FLinearColor FACELegionsSkyRenderer::Update(float Time, const FACELegionsSkyFram
 		? FMath::SmoothStep(.04f, .45f, SkyBrightness) * (1.f - Cover) : 0.f;
 	Current.Direction = Frame.LightDirection;
 	const ACELegionsSky::FKey::FOverride Default{0, 0, FLinearColor::White};
-	for (int32 I = 0; I < Meshes.Num(); ++I)
+	for (int32 I = 0; I < Layers.Num(); ++I)
 	{
-		auto* Mesh = Meshes[I].Get();
+		auto& State = Layers[I];
+		auto* Mesh = State.Mesh.Get();
 		if (!Mesh)
 			continue;
 		const auto& L = Sky.Layers[I];
+		if (L.CalendarIndex != INDEX_NONE && L.CalendarIndex != CalendarIndex)
+		{
+			Mesh->SetVisibility(false);
+			continue;
+		}
 		const bool Up = L.Begin == L.End ||
 		                (L.Begin < L.End ? Time >= L.Begin && Time < L.End : Time >= L.Begin || Time < L.End);
-		const auto* First = A.Objects.Find(L.Name);
-		const auto* Second = B.Objects.Find(L.Name);
+		const bool SeparateEffectKeys = L.Animation && RainDay;
+		const int32 EffectNext = SeparateEffectKeys ? Bracket(DryKeys) : Next;
+		const auto& SourceA = SeparateEffectKeys ? DryKeys[EffectNext-1] : A;
+		const auto& SourceB = SeparateEffectKeys ? DryKeys[EffectNext] : B;
+		const auto* First = SourceA.Objects.Find(L.Name);
+		const auto* Second = SourceB.Objects.Find(L.Name);
 		const auto& Before = First ? *First : Default;
-		FLinearColor Color = FLinearColor::LerpUsingHSV(Before.Tint, Second ? Second->Tint : Before.Tint, T);
+		const float LayerT = SeparateEffectKeys ? (Time-SourceA.Time)/(SourceB.Time-SourceA.Time) : T;
+		FLinearColor Color = FLinearColor::LerpUsingHSV(Before.Tint, Second ? Second->Tint : Before.Tint, LayerT);
+		if (L.Setup == DayTintSetup || L.Setup == HorizonTintSetup)
+			Color.A *= 1.f - Frame.AC1BackdropOpacity;
 		const auto* Body = L.Setup == SunSetup ? &Frame.Sun : L.Setup == MoonSetup ? &Frame.Moon : nullptr;
 		if (Body)
 			Color.A = Body->Opacity;
-		// A fully present AC1 clear-weather card represents scattered clouds.
-		// Allow light through the opaque regions of the imported cloud sheet.
+		if (L.Setup == MoonSetup && Sky.bHasMoonVariants)
+		{
+			const uint32 Variant = Sky.MoonTextureForDay(Frame.CalendarDay);
+			if (Variant != ActiveMoonTexture)
+			{
+				for (int32 J = 0; J < L.Sections.Num(); ++J)
+					if (!L.Sections[J].Additive)
+						CastChecked<UMaterialInstanceDynamic>(Mesh->GetMaterial(J))->SetTextureParameterValue(TEXT("ACETexture"),
+							MoonTextures.FindChecked(Variant ? Variant : L.Sections[J].Texture).Get());
+				ActiveMoonTexture = Variant;
+			}
+		}
 		if (L.Setup == CloudSheetSetup)
 		{
+			CloudLayerOpacity = Up ? FMath::Clamp(Color.A,0.f,1.f) : 0.f;
 			// The haze obscures the celestial layers. A storm cloud is in front
 			// of that haze, even at hours when the clear-day cloud sheet sleeps.
 			const bool StormSheet = HasRainDays() && Cover > 0.f;
-			const int32 Order = StormSheet ? -2399 : -2500 + 2 * I;
+			const int32 Order = StormSheet ? -2399 : BackdropSortPriority + 2 * I;
 			if (Mesh->TranslucencySortPriority != Order) Mesh->SetTranslucentSortPriority(Order);
 			if (StormSheet)
 			{
@@ -266,21 +307,21 @@ FLinearColor FACELegionsSkyRenderer::Update(float Time, const FACELegionsSkyFram
 				StormTint.A = 1.f;
 				Color = FMath::Lerp(Color,StormTint,Cover);
 			}
-			Color.A *= Frame.CloudOpacity * FMath::Lerp(1.f, .60f, ClearDaylight);
+			Color.A *= Frame.CloudOpacity;
 		}
 		const bool Visible = (Body || Up || (L.Setup == CloudSheetSetup && HasRainDays() && Cover > 0.f)) && Color.A > KINDA_SMALL_NUMBER;
 		Mesh->SetVisibility(Visible);
 		if (!Visible)
 			continue;
+		if (L.Animation)
+		{
+			L.Animation->Sample(Frame.Seconds,AnimatedPositions);
+			for (int32 J = 0; J < L.Sections.Num(); ++J)
+				Mesh->UpdateMeshSection(J,AnimatedPositions,{},{},{},{});
+		}
 		if (L.Setup == CloudSheetSetup)
 		{
-			// The two-stage cloud material can double its texture alpha before
-			// saturation. Its constant material alpha still bounds coverage; a
-			// completely transparent material must never leave a ground shadow.
-			float MaterialOpacity = 0.f;
-			for (const auto& Section : L.Sections)
-				MaterialOpacity = FMath::Max(MaterialOpacity,FMath::Clamp(Section.Tint.A * (Section.StageOps.A > .5f ? 2.f : 1.f),0.f,1.f));
-			CloudShadowOpacity = FMath::Max(CloudShadowOpacity,FMath::Clamp(Color.A,0.f,1.f)*MaterialOpacity);
+			CloudShadowOpacity = FMath::Max(CloudShadowOpacity,FMath::Clamp(Color.A,0.f,1.f)*State.CloudMaterialOpacity);
 		}
 		const float Span = L.End - L.Begin + (L.End < L.Begin ? 1.f : 0.f);
 		// Celestial lifetime comes from AC1 too. Using palette time here would
@@ -322,31 +363,37 @@ FLinearColor FACELegionsSkyRenderer::Update(float Time, const FACELegionsSkyFram
 		// The source sun is an additive LDR flare. Give its emissive pixels
 		// the directional light's intensity so it reads through the daytime clouds.
 		if (L.Setup == SunSetup)
-			Tint *= FMath::Max(1.f, Current.SunIntensity());
+			Tint *= FMath::Max(1.f, FLighting::SunIntensity(Current.Direct));
 		Tint.A = Color.A;
+		const bool TintChanged = !State.AppliedTint.IsSet() || State.AppliedTint.GetValue() != Tint;
+		State.AppliedTint = Tint;
 		for (int32 J = 0; J < L.Sections.Num(); ++J)
 		{
 			auto* Mid = CastChecked<UMaterialInstanceDynamic>(Mesh->GetMaterial(J));
 			const auto& Section = L.Sections[J];
-			FVector2D Offset[2];
-			for (int32 Stage = 0; Stage < 2; ++Stage)
+			if (!Section.Velocity[0].IsZero() || !Section.Velocity[1].IsZero())
 			{
-				auto Velocity = Section.Velocity[Stage];
-				if (L.Setup == CloudSheetSetup && !Frame.CloudDirection.IsNearlyZero())
-					Velocity = CloudBases[I].Along(Rotation.UnrotateVector(Frame.CloudDirection),Velocity.Size());
-				Offset[Stage] = FVector2D(ACESkyMotion::Offset(Frame.Seconds,Velocity.X,Section.Offset[Stage].X),
-					ACESkyMotion::Offset(Frame.Seconds,Velocity.Y,Section.Offset[Stage].Y));
+				FVector2D Offset[2];
+				for (int32 Stage = 0; Stage < 2; ++Stage)
+				{
+					auto Velocity = Section.Velocity[Stage];
+					if (L.Setup == CloudSheetSetup && !Frame.CloudDirection.IsNearlyZero())
+						Velocity = State.CloudBasis.Along(Rotation.UnrotateVector(Frame.CloudDirection),Velocity.Size());
+					Offset[Stage] = FVector2D(ACESkyMotion::Offset(Frame.Seconds,Velocity.X,Section.Offset[Stage].X),
+						ACESkyMotion::Offset(Frame.Seconds,Velocity.Y,Section.Offset[Stage].Y));
+				}
+				Mid->SetVectorParameterValue(TEXT("UVOffset"),FLinearColor(Offset[0].X,Offset[0].Y,Offset[1].X,Offset[1].Y));
 			}
-			Mid->SetVectorParameterValue(TEXT("UVOffset"),FLinearColor(Offset[0].X,Offset[0].Y,Offset[1].X,Offset[1].Y));
-			FLinearColor SectionTint = Tint;
-			if (L.Setup == MoonSetup && Section.Additive)
+			if (TintChanged)
 			{
-				// Match the soft, cool rim in the AC2 night frame. The display
-				// response of the authored light color weights the linear emission.
-				SectionTint *= Section.Tint.ToFColorSRGB().ReinterpretAsLinear();
-				SectionTint.A = Tint.A; // source alpha already lives in MaterialFactor
+				FLinearColor SectionTint = Tint;
+				if (L.Setup == MoonSetup && Section.Additive)
+				{
+					SectionTint *= Section.Tint.ToFColorSRGB().ReinterpretAsLinear();
+					SectionTint.A = Tint.A; // source alpha already lives in MaterialFactor
+				}
+				Mid->SetVectorParameterValue(TEXT("SkyTint"), SectionTint);
 			}
-			Mid->SetVectorParameterValue(TEXT("SkyTint"), SectionTint);
 			if (L.Setup == SunSetup && L.Sections[J].Additive)
 				Mid->SetScalarParameterValue(TEXT("SunHorizonGlow"),
 					ClearDaylight * (1.f - FMath::SmoothStep(0.f,.65f,float(Frame.Sun.Direction.Z))));

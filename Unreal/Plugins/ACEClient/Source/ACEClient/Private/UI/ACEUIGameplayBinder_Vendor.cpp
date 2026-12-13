@@ -104,3 +104,18 @@ void UACEUIGameplayBinder::UpdateVendorSellSplit()
 	AddInventoryGuidToVendorSellCart(NewGuid, Amount);
 	if (bSellWhenReady) SellVendorCart(true);
 }
+
+bool UACEUIGameplayBinder::SubmitDecalVendorCart(int32 Vendor,const TArray<TPair<int32,int32>>& Cart,bool Buy)
+{
+    if(!Client || !OpenVendorGuid || Vendor!=OpenVendorGuid || Client->GetOpenVendorGuid()!=Vendor || Cart.IsEmpty())return false;
+    if(Buy)return SubmitVendorPurchase(Cart);
+    for(const auto& Row:Cart)
+    {
+        const auto* Item=Client->FindWorldObject(Row.Value);
+        if(!Item || Row.Value==Client->GetPlayerGuid() || Item->WielderId || Item->ItemsCapacity ||
+            (Item->ItemType&ACEItemType::Container) || !CanStageVendorSellItem(Row.Value) ||
+            Row.Key<1 || Row.Key>FMath::Max(1,Item->StackSize))return false;
+    }
+    Client->SendSellItems(Vendor,Cart);
+    return true;
+}

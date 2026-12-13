@@ -149,10 +149,6 @@ void AACUnrealGameMode::StartPlay()
 	{
 		EyeAdapt->Set(0, ECVF_SetByCode);
 	}
-	if (IConsoleVariable* Gi = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DynamicGlobalIlluminationMethod")))
-	{
-		Gi->Set(0, ECVF_SetByCode);
-	}
 	if (IConsoleVariable* Refl = IConsoleManager::Get().FindConsoleVariable(TEXT("r.ReflectionMethod")))
 	{
 		Refl->Set(0, ECVF_SetByCode);
@@ -418,8 +414,8 @@ void AACUnrealGameMode::HideConflictingTemplateActors()
 			PPV->bEnabled = false;
 			PPV->bUnbound = false;
 			PPV->BlendWeight = 0.f;
-			PPV->Settings.bOverride_DynamicGlobalIlluminationMethod = true;
-			PPV->Settings.DynamicGlobalIlluminationMethod = EDynamicGlobalIlluminationMethod::None;
+			// Inherit the applied desktop/classic GI preference in each game view.
+			PPV->Settings.bOverride_DynamicGlobalIlluminationMethod = false;
 			PPV->Settings.bOverride_ReflectionMethod = true;
 			PPV->Settings.ReflectionMethod = EReflectionMethod::None;
 			PPV->Settings.bOverride_bMegaLights = true;

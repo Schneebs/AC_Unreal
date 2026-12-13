@@ -62,6 +62,7 @@ class ACECLIENT_API UACEUIGameplayBinder : public UObject
 {
 	GENERATED_BODY()
 	friend class FACERetailScreenTest;
+	friend class FACECharacterTitlesTest;
 	friend struct FACERetailVendorUIFixture;
 	friend struct FACEContractUIFixture;
 	friend class FACEPortalInterfaceTest;
@@ -109,6 +110,7 @@ class ACECLIENT_API UACEUIGameplayBinder : public UObject
     friend class FACERetailCursorTest;
 
 public:
+	bool SubmitDecalVendorCart(int32 Vendor,const TArray<TPair<int32,int32>>& Cart,bool Buy);
     /** Shared attack mark used by desktop controls, VR and plugin commands. */
     void SetRequestedAttackPower(float Power) { RequestedAttackPower=FMath::Clamp(Power,0.f,1.f); }
     void ShowPluginAttack(int32 Target, uint32 Height, float Power);
@@ -162,6 +164,10 @@ public:
 
 	void FocusChatEntry();
 	void ToggleChatEntryFocus();
+	void SetDecalChatExpanded(bool Expanded);
+	bool AnswerDecalDialog(int32 Choice);
+	FIntRect GetDecalRegion(const TCHAR* ElementName, bool IncludeHidden=false) const;
+	void SetDecalRegion(const TCHAR* Tag, const FIntRect& Pixels);
 	bool IsChatTextEntryFocused() const;
 	void ClearChatEntryFocus();
 	double InventoryDoubleClickSeconds() const;
@@ -259,6 +265,7 @@ public:
     /** Manual deck actions use the same equip/target/charge paths as native UI. */
     void UseActionDeckItem(int32 Guid) { CancelPendingUseWith(); UseInventoryItem(Guid); }
     void TargetActionDeckSelf();
+    float GetCombatPowerOrAccuracy() const { return CombatPowerOrAccuracy; }
     void RequestActionDeckAttack(uint32 Height) { BeginCombatPowerCharge(Height, false); }
 
 	/**
@@ -1711,8 +1718,6 @@ private:
 	bool HitTestSpellbookRow(FVector2D Absolute, int32& OutSpellId) const;
 	void UseInventoryItem(int32 Guid);
 	bool ShouldPreserveShortcutSelection(int32 Guid) const;
-	/** Prefer empty dual jewelry slots; armor uses full ValidLocations. */
-	int64 ResolveWieldLocation(const FACEWorldObject& Obj, int64 PreferredSlotMask = 0) const;
 	/** Retail client unequips conflicts, then GetAndWield (server does not auto-swap). */
 	void UnequipConflictsAndWield(int32 Guid, const FACEWorldObject& Obj, int64 Loc);
 	/** Resize combat floaty chrome + internal backgrounds to ContentW (600 melee / 800 magic). */

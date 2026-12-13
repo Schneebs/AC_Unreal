@@ -2,6 +2,7 @@
 #include "Mods/ACEPluginSubsystem.h"
 #include "ACEVTProfile.h"
 #include "Mods/ACEUCMProfiles.h"
+#include "Mods/ACEDecalInstallation.h"
 #include "Mods/ACEAutoCraft.h"
 #include "ACEUCMLootPresentation.h"
 #include "ACEPetDevice.h"

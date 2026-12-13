@@ -4,6 +4,9 @@ AC:Unreal runs Lua plugins on Windows, Linux, PC VR, Quest and Android. Start wi
 the [public Lua API](PublicAPI.md), [companion guide](Companions.md) or
 [machine-readable catalog](../../ClientMods/api.json) if you're writing a plugin.
 
+For original Virindi Tank and GoArrow DLLs on Windows, chat plugins or profile imports,
+see [optional Decal compatibility](Decal.md). All compatibility options start off.
+
 ## Manage plugins
 
 On the login screen, select **Plugin Manager** on the main bar to install official and community plugins.

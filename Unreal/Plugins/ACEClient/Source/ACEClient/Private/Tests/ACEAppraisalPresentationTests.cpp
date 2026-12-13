@@ -23,7 +23,7 @@ bool FACEAppraisalPresentationTest::RunTest(const FString&)
         && !Rows.ContainsByPredicate([](const auto& Row){return Row.Color!=FLinearColor::Yellow;}));
     Info.StringProperties.Add(5,TEXT("War Mage"));Info.IntProperties.Add(261,1);Info.IntProperties.Add(134,ACEPlayerKillerStatus::PK);
     auto Headings=ACEAppraisalFormatting::CreatureHeadings(Info,nullptr);
-    TestEqual(TEXT("Title replaces the profession in both interfaces"),Headings.Profession,FString(TEXT("Adventurer")));
+    TestEqual(TEXT("Missing DAT resources retain the replicated profession instead of guessing a title"),Headings.Profession,FString(TEXT("War Mage")));
     TestEqual(TEXT("Appraisal PK fallback is shared"),Headings.PlayerKiller,FString(TEXT("Player Killer")));
     FACEWorldObject Object;Object.ObjectDescriptionFlags=ACEObjectDescFlag::PkLiteStatus;
     Headings=ACEAppraisalFormatting::CreatureHeadings(Info,nullptr,&Object);

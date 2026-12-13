@@ -5,6 +5,7 @@
 /** Top-level GameMessage opcodes used by this plugin (ACE / retail client 1802). */
 namespace ACEOpcode
 {
+	constexpr uint32 AdminEnvirons                  = 0xEA60;
 	constexpr uint32 CharacterLogOff                = 0xF653;
 	constexpr uint32 CharacterEnterWorld            = 0xF657;
 	constexpr uint32 CharacterList                  = 0xF658;
@@ -24,6 +25,12 @@ namespace ACEOpcode
 	constexpr uint32 PublicRemovePropertyFloat      = 0x01D6;
 	constexpr uint32 PrivateRemovePropertyString    = 0x01D7;
 	constexpr uint32 PublicRemovePropertyString     = 0x01D8;
+	constexpr uint32 PrivateRemovePropertyDataID    = 0x01D9;
+	constexpr uint32 PublicRemovePropertyDataID     = 0x01DA;
+	constexpr uint32 PrivateRemoveInstanceId        = 0x01DB;
+	constexpr uint32 PublicRemoveInstanceId         = 0x01DC;
+	constexpr uint32 PrivateRemovePosition          = 0x01DD;
+	constexpr uint32 PublicRemovePosition           = 0x01DE;
 	constexpr uint32 PrivateRemovePropertyInt64     = 0x02B8;
 	constexpr uint32 PublicRemovePropertyInt64      = 0x02B9;
 	constexpr uint32 PrivateUpdatePropertyInt       = 0x02CD;

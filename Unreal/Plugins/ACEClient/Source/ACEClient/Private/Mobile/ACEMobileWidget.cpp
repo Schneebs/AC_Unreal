@@ -88,7 +88,7 @@ private:TWeakObjectPtr<UACEMobileWidget> Owner;FVector2D LastExtent=FVector2D::Z
 void UACEMobileWidget::InitializeMobile(AACEPlayerController* Controller)
 {
     PC=Controller;Client=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
-    Client->OnChatMessage.AddUniqueDynamic(this,&UACEMobileWidget::ChatReceived);
+    Client->OnRoutedChatMessage.AddUniqueDynamic(this,&UACEMobileWidget::ChatReceived);
     Client->OnBookChanged.AddUniqueDynamic(this,&UACEMobileWidget::BookChanged);
     Settings=GetMutableDefault<UACEMobileSettings>();Settings->Sanitize();FitControls();
     UACEMobileSettings::ApplyTextureBudget();
@@ -105,7 +105,7 @@ void UACEMobileWidget::NativeDestruct()
 {
     CancelTouches();
     ReleaseCharacterPreview();
-    if(Client)Client->OnChatMessage.RemoveDynamic(this,&UACEMobileWidget::ChatReceived);
+    if(Client)Client->OnRoutedChatMessage.RemoveDynamic(this,&UACEMobileWidget::ChatReceived);
     if(Client)Client->OnBookChanged.RemoveDynamic(this,&UACEMobileWidget::BookChanged);
     if(Client && Client->GetSession())Client->GetSession()->OnCharacterCreated.Remove(CharacterCreatedHandle);
     if(Menu){Menu->NativeDestruct();Menu=nullptr;}
@@ -123,7 +123,7 @@ TSharedRef<SWidget> UACEMobileWidget::RebuildWidget()
 }
 void UACEMobileWidget::ReleaseSlateResources(bool Children)
 {Super::ReleaseSlateResources(Children);PanelDock.Reset();RailDock.Reset();PanelItems.Reset();RailItems.Reset();PanelHost.Reset();PluginRailHost.Reset();HUDHost.Reset();HUDSignature.Reset();HUDPluginIds.Reset();PinnedChatLines.Reset();PinnedChatScroll.Reset();PinnedChatEntry.Reset();RailPluginIds.Reset();RailSize=FVector2D::ZeroVector;ChatEntry.Reset();ChatLines.Reset();ChatScroll.Reset();}
-void UACEMobileWidget::ChatReceived(const FString&,const FString&,int32){bChatDirty=true;}
+void UACEMobileWidget::ChatReceived(const FString&,const FString&,int32,int32){bChatDirty=true;}
 void UACEMobileWidget::BookChanged(){bBookDirty=true;}
 void UACEMobileWidget::ResolveConfirmation(bool Accept)
 {
@@ -138,13 +138,15 @@ void UACEMobileWidget::ResolveConfirmation(bool Accept)
 void UACEMobileWidget::RefreshChat()
 {
     if(!bChatDirty || !Client)return;
+    const auto& History=Client->GetChatHistory();
+    ChatPreviewText=History.IsEmpty()?FString():ACERetailChat::DisplayText(History.Last().Text).Replace(TEXT("\n"),TEXT(" "));
     auto Refresh=[&](TSharedPtr<SVerticalBox> Lines,TSharedPtr<SScrollBox> Scroll,int32 Font)
     {
         if(!Lines)return;
         const bool AtEnd=!Scroll || Scroll->GetScrollOffsetOfEnd()-Scroll->GetScrollOffset()<32;
-        Lines->ClearChildren();const auto& History=Client->GetChatHistory();
+        Lines->ClearChildren();
         for(int32 I=FMath::Max(0,History.Num()-100);I<History.Num();++I)
-            Lines->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).Text(FText::FromString(History[I].Text)).Font(FCoreStyle::GetDefaultFontStyle("Regular",Font)).AutoWrapText(true).ColorAndOpacity(ACERetailChat::Color(History[I].Type))];
+            Lines->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).Text(FText::FromString(ACERetailChat::DisplayText(History[I].Text))).Font(FCoreStyle::GetDefaultFontStyle("Regular",Font)).AutoWrapText(true).ColorAndOpacity(ACERetailChat::Color(History[I].Type))];
         if(AtEnd && Scroll)Scroll->ScrollToEnd();
     };
     Refresh(ChatLines,ChatScroll,22);Refresh(PinnedChatLines,PinnedChatScroll,15);bChatDirty=false;
@@ -436,7 +438,7 @@ void UACEMobileWidget::UpdateMobile()
     const auto State=Client->GetSessionState();
     if(LastSession!=int32(State))
     {
-        LastSession=int32(State);CancelTouches();bWheel=bEditing=bPlaceSelected=false;ClosePanel();
+        LastSession=int32(State);bChatDirty=true;CancelTouches();bWheel=bEditing=bPlaceSelected=false;ClosePanel();
         Creation.Reset();ReleaseCharacterPreview();ConfirmationText.Reset();ConfirmationPopupId=0;bBookDirty=false;
         if(State!=EACESessionState::InWorld && Menu){Menu->NativeDestruct();Menu=nullptr;SelectedSpell=0;}
         if(State==EACESessionState::CharacterSelect)OpenPanel("Characters");
@@ -513,6 +515,8 @@ void UACEMobileWidget::BuildPanel()
     }
     else if(Page=="Plugins")
     {
+        Body->AddSlot().AutoHeight().Padding(4)[Button(TEXT("Decal plugins"),[this](){OpenPanel("Decal plugins");})];
+        Body->AddSlot().AutoHeight().Padding(4)[Button(TEXT("Decal catalog"),[this](){OpenPanel("Decal catalog");})];
         Body->AddSlot().AutoHeight().Padding(8)[Text(TEXT("Installed plugins — enable a plugin, then open its controls here."),20)];
         if(auto* Host=GetGameInstance()->GetSubsystem<UACEPluginSubsystem>())for(const auto& Plugin:Host->Plugins)
         {
@@ -525,6 +529,12 @@ void UACEMobileWidget::BuildPanel()
                 +SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(4)[Button(Plugin->Enabled?TEXT("Disable"):TEXT("Enable"),[this,Host,Id,Enable=!Plugin->Enabled](){Host->SetEnabled(Id,Enable);BuildPanel();},true,18)]
                 +SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(4)[Button(TEXT("Open"),[this,Id](){OpenPanel(FName(*(TEXT("Plugin:")+Id)));},Plugin->Enabled,18)]];
         }
+    }
+    else if(Page=="Decal plugins"||Page=="Decal catalog")
+    {
+        Body->AddSlot().AutoHeight().Padding(4)[Button(TEXT("Back to plugins"),[this](){OpenPanel("Plugins");})];
+        if(auto* Host=GetGameInstance()->GetSubsystem<UACEPluginSubsystem>())
+            Body->AddSlot().AutoHeight().Padding(4)[Page=="Decal catalog"?Host->MakeDecalCatalogPanel():Host->MakeDecalPanel()];
     }
     else if(Page.ToString().StartsWith(TEXT("Plugin:")))
     {

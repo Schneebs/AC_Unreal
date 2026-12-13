@@ -117,6 +117,7 @@ private:
     TSharedPtr<SScrollBox> PinnedChatScroll;
     TSharedPtr<SEditableTextBox> PinnedChatEntry;
     FString PinnedChatDraft;
+    FString ChatPreviewText;
     void SendPinnedChat();
     bool bChatDirty=true;
     bool bBookDirty=false;
@@ -124,7 +125,7 @@ private:
     uint64 ConfirmationPopupId=0;
     UFUNCTION() void BookChanged();
     void ResolveConfirmation(bool Accept);
-    UFUNCTION() void ChatReceived(const FString& Text,const FString& Sender,int32 Type);
+    UFUNCTION() void ChatReceived(const FString& Text,const FString& Sender,int32 Type,int32 FilterType);
     void RefreshChat();
     TArray<int32> WheelSpells;
     int32 LastVendor=0,LastContainer=0,LastTrade=0;

@@ -90,6 +90,8 @@ namespace ACEPluginPanelPrivate
         TSharedPtr<SMultiLineEditableTextBox> Json;
         FString Id, Search, ManagerNotice, UninstallId;
         bool PluginOnly = false;
+        enum class EDecalPage { None, Plugins, Catalog };
+        EDecalPage DecalPage = EDecalPage::None;
         bool Scrollable=true;
         TSharedPtr<SScrollBox> Scroll;
         SVerticalBox::FSlot* CompanionSlot=nullptr;
@@ -147,7 +149,15 @@ namespace ACEPluginPanelPrivate
             Retail=FACEPluginStyle::Use(Host.Get(),Id.IsEmpty()?TEXT("__manager"):Id);ArtworkReady=Retail->HasDatArtwork();
             if (!PluginOnly && Id.IsEmpty())
             {
+                if(DecalPage!=EDecalPage::None)
+                {
+                    Add(Button(TEXT("Back to plugins"),[this]{DecalPage=EDecalPage::None;Rebuild();}));
+                    Add(DecalPage==EDecalPage::Catalog?Host->MakeDecalCatalogPanel():Host->MakeDecalPanel());
+                    return;
+                }
                 auto Header=SNew(SHorizontalBox);
+                Header->AddSlot().AutoWidth()[Button(TEXT("Decal plugins"),[this]{DecalPage=EDecalPage::Plugins;Rebuild();})];
+                Header->AddSlot().AutoWidth()[Button(TEXT("Decal catalog"),[this]{DecalPage=EDecalPage::Catalog;Rebuild();})];
                 Header->AddSlot().FillWidth(1).HAlign(HAlign_Right)[SNew(SACEPluginButton).ContentPadding(FMargin(FACEPluginStyle::ButtonPadding)).ButtonStyle(&PluginButtonStyle()).IsFocusable(false)
                     .ToolTip(FACEPluginStyle::Tooltip(FText::FromString(TEXT("Reload installed plugins. Running plugins will stop."))))
                     .OnClicked_Lambda([this](){Host->Discover();ManagerNotice=Host->Notice;Rebuild();return FReply::Handled();})[Label(TEXT("Refresh"),16)]];
@@ -167,7 +177,7 @@ namespace ACEPluginPanelPrivate
                     .Visibility_Lambda([this](){return ManagerNotice.IsEmpty()?EVisibility::Collapsed:EVisibility::Visible;})
                     .Text_Lambda([this](){return FText::FromString(ManagerNotice);}));
                 auto BarControls=SNew(SHorizontalBox);
-                BarControls->AddSlot().FillWidth(1).VAlign(VAlign_Center)[SNew(SCheckBox).Style(&FACEPluginStyle::Current()->Check).Padding(FMargin(4,8))
+                BarControls->AddSlot().FillWidth(1).VAlign(VAlign_Center)[SNew(SCheckBox).Tag(TEXT("PluginBarVisible")).Style(&FACEPluginStyle::Current()->Check).Padding(FMargin(4,8))
                     .IsChecked_Lambda([this](){return Host->IsPluginBarVisible()?ECheckBoxState::Checked:ECheckBoxState::Unchecked;})
                     .OnCheckStateChanged_Lambda([this](ECheckBoxState S){Host->SetPluginBarVisible(S==ECheckBoxState::Checked);})[Label(TEXT("Show plugin bar"),16)]];
                 BarControls->AddSlot().AutoWidth()[SNew(SACEPluginButton).ContentPadding(FMargin(FACEPluginStyle::ButtonPadding)).ButtonStyle(&PluginButtonStyle()).IsFocusable(false)

@@ -1,4 +1,5 @@
 #include "Mods/ACEPluginStyle.h"
+#include "Mods/ACEPluginFiles.h"
 #include "Mods/ACEWaypoint.h"
 #include "Mods/ACEWaypointAtlas.h"
 #include "Mods/ACEWaypointFilePicker.h"
@@ -6,6 +7,7 @@
 #include "ACEDungeonMapContours.h"
 #include "Mods/ACEWaypointTiles.h"
 #include "Mods/ACEPluginSubsystem.h"
+#include "Mods/ACEDecalInstallation.h"
 #include "ACEClientSubsystem.h"
 #include "ACESession.h"
 #include "ACEPlayerController.h"
@@ -24,9 +26,6 @@
 #include "Interfaces/IPluginManager.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
-#if PLATFORM_WINDOWS
-#include "Windows/WindowsHWrapper.h"
-#endif
 #include "Widgets/SLeafWidget.h"
 #include "Widgets/SCompoundWidget.h"
 #include "Widgets/Layout/SBorder.h"
@@ -240,28 +239,8 @@ bool UACEPluginSubsystem::ImportWaypointLocations(const FString& FilePath)
     auto Data=MakeShared<FJsonObject>();Data->SetBoolField(TEXT("includesRouting"),true);Data->SetArrayField(TEXT("locations"),Records);
     FString Json;FJsonSerializer::Serialize(Data,TJsonWriterFactory<TCHAR,TCondensedJsonPrintPolicy<TCHAR>>::Create(&Json));
     if(FTCHARToUTF8(*Json).Length()>16*1024*1024){Notice=TEXT("The imported atlas exceeds the 16 MB storage limit.");return false;}
-    const FString Directory=UserDirectory()/TEXT("Waypoint");IFileManager::Get().MakeDirectory(*Directory,true);
-    FString File=FPaths::ConvertRelativePathToFull(Directory/TEXT("locations.json"));
-    FPaths::MakePlatformFilename(File);
-    const FString Temp=File+TEXT(".")+FGuid::NewGuid().ToString(EGuidFormats::Digits)+TEXT(".tmp");
-    ON_SCOPE_EXIT{IFileManager::Get().Delete(*Temp,false,true);};
-    if(!FFileHelper::SaveStringToFile(Json,*Temp,FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+    if(!ACEPluginFiles::SaveUtf8(UserDirectory()/TEXT("Waypoint/locations.json"),Json,/*bWriteThrough=*/true))
     {Notice=TEXT("Could not save the imported atlas. Existing locations were preserved.");return false;}
-    // IFileManager::Move deletes an existing destination before renaming. Use
-    // a same-directory replacement so a failed rename keeps the previous atlas.
-#if PLATFORM_WINDOWS
-    // Match the physical writer's extended-length handling for long UserDir
-    // paths, including when only the temporary filename exceeds MAX_PATH.
-    auto WindowsPath=[](const FString& Path)
-    {
-        if(Path.Len()<MAX_PATH||Path.StartsWith(TEXT("\\\\?\\")))return Path;
-        return Path.StartsWith(TEXT("\\\\"))?TEXT("\\\\?\\UNC\\")+Path.RightChop(2):TEXT("\\\\?\\")+Path;
-    };
-    const bool Saved=!!::MoveFileExW(*WindowsPath(Temp),*WindowsPath(File),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
-#else
-    const bool Saved=FPlatformFileManager::Get().GetPlatformPhysical().MoveFile(*File,*Temp);
-#endif
-    if(!Saved){Notice=TEXT("Could not replace the saved atlas. Existing locations were preserved.");return false;}
     SetWaypointItinerary({});bWaypointLocationsLoaded=false;++WaypointLocationsRevision;GetWaypointLocations();
     Notice=FString::Printf(TEXT("Imported %d locations."),Records.Num());
     if(Parsed.RetiredLocations)Notice+=FString::Printf(TEXT(" Skipped %d retired locations."),Parsed.RetiredLocations);
@@ -1051,7 +1030,9 @@ public:
         else
         {
             Body->AddSlot().AutoHeight()[WaypointLabel(TEXT("GoArrow / CoD atlas"),18)];
-            Body->AddSlot().AutoHeight()[SAssignNew(AtlasPath,SACEPluginEditableTextBox).Tag(TEXT("Waypoint.AtlasPath")).Style(&PanelStyle->Edit).Font(FACEPluginStyle::NativeFont("Regular",16)).HintText(FText::FromString(TEXT("Full path to GoArrow or CoD XML")))];
+            Body->AddSlot().AutoHeight()[Host->MakeLegacyCommandControl(false)];
+            Body->AddSlot().AutoHeight()[SAssignNew(AtlasPath,SACEPluginEditableTextBox).Tag(TEXT("Waypoint.AtlasPath")).Style(&PanelStyle->Edit).Font(FACEPluginStyle::NativeFont("Regular",16))
+                .Text(FText::FromString(ACEDecalInstallation::Detect().ArrowAtlas)).HintText(FText::FromString(TEXT("Full path to GoArrow or CoD XML")))];
             Body->AddSlot().AutoHeight().Padding(0,3)[WaypointLabel(TEXT("An atlas is included. Import XML to replace it."),13)];
             auto Browse=WaypointButton(TEXT("Browse XML file"),[this]{BrowseLocations();});
             Browse->SetTag(TEXT("Waypoint.BrowseLocations"));

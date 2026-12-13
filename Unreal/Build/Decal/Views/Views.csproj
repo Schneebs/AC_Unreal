@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <AssemblyName>VirindiViewService</AssemblyName>
+    <Product>AC:Unreal view compatibility</Product>
+    <!-- Both plugins query the loaded contract by simple name and minimum version. -->
+    <AssemblyVersion>1.0.0.47</AssemblyVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+  </ItemGroup>
+</Project>

@@ -1,8 +1,13 @@
 #pragma once
 #include "ACETypes.h"
 
+class UACEClientSubsystem;
+
 namespace ACEEquipmentRules
 {
+    // Prefer empty dual jewelry slots. Armor uses its full ValidLocations mask.
+    int64 ResolveWieldLocation(const UACEClientSubsystem& Client, const FACEWorldObject& Item, int64 PreferredSlotMask = 0);
+
     inline uint32 ClothingCoverage(const FACEWorldObject& Item, int64 Slot)
     {
         // Reduced armor can retain its original multi-slot EquipMask. Coverage

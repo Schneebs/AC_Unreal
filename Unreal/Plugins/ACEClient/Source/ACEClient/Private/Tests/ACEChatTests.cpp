@@ -4,6 +4,7 @@
 #include "Misc/Parse.h"
 #include "ACEClientSubsystem.h"
 #include "ACEClientChatCommands.h"
+#include "ACERetailChat.h"
 #include "ACEInputBindings.h"
 #include "Misc/ConfigCacheIni.h"
 #include "ACESession.h"
@@ -47,6 +48,24 @@ FString ACEChatTestsDatDirectory()
     FParse::Value(FCommandLine::Get(),TEXT("RetailDatDir="),Directory);
     return Directory;
 }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACETellLinkDisplayTest, "ACE.RetailParity.ChatTellLinkDisplay",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FACETellLinkDisplayTest::RunTest(const FString&)
+{
+    auto Check = [this](const TCHAR* Case, const FString& Raw, const FString& Visible)
+    {
+        TestEqual(Case, ACERetailChat::DisplayText(Raw), Visible);
+    };
+    Check(TEXT("Original Mag-Tools item result"), TEXT("<Tell:IIDString:221112:1342177294>-<\\\\Tell> Thwargle, [V 4]"), TEXT("- Thwargle, [V 4]"));
+    Check(TEXT("Named loot rule with literal angle brackets"), TEXT("<Tell:IIDString:221112:1342177294>+(level < 5)<\\\\Tell> item"), TEXT("+(level < 5) item"));
+    Check(TEXT("Player tell"), ACERetailChat::Speech(TEXT("bore"), TEXT("Abeona I"), 0x5000000eu, false, true), TEXT("Abeona I tells you, \"bore\""));
+    Check(TEXT("Adjacent labels and opaque plugin payloads"), TEXT("A<Tell:IIDString:0:VI2:openurl:http://example.invalid>FAQ<\\Tell><Tell:IIDString:0xFFFFFFFF:cmd>!<\\Tell>B"), TEXT("AFAQ!B"));
+    const FString Literal = TEXT("x < y > z <Tell:IIDString:4294967296:x>overflow<\\Tell> <Tell:IIDString:1:>empty<\\Tell> <Tell:IIDString:1:x>unfinished");
+    Check(TEXT("Ordinary text and malformed links survive"), Literal, Literal);
+    Check(TEXT("An incomplete header cannot consume the following link"), TEXT("<Tell:IIDString:bad <Tell:IIDString:5:x>ok<\\Tell>"), TEXT("<Tell:IIDString:bad ok"));
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEChatParityTest, "ACE.RetailParity.ChatInputAndCommands",

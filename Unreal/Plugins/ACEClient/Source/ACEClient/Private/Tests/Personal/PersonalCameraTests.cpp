@@ -49,29 +49,52 @@ bool FPersonalCameraTest::RunTest(const FString& Parameters)
 	}
 	ACERuntimeOptions::Set(PersonalCamera::FreeKey, 0.f);
 
-	// Save off: a saved position is not applied and nothing is written.
+	// Zoom is automatic even when optional angle saving is off, including
+	// existing installations with an explicitly disabled preference.
 	GConfig->SetFloat(Section, TEXT("Distance"), 20.f, GGameUserSettingsIni);
 	GConfig->SetFloat(Section, TEXT("Pitch"), -40.f, GGameUserSettingsIni);
 	auto* OffBoom = NewObject<USpringArmComponent>();
 	float OffArm = 261.f;
 	OffBoom->SetRelativeRotation(FRotator(-17.f, 90.f, 0.f));
 	PersonalCamera::Restore(OffBoom, OffArm, Scale);
-	TestEqual(TEXT("Save off: login keeps the retail distance"), OffArm, 261.f);
+	TestEqual(TEXT("Save off: login restores zoom"), OffArm, 2000.f);
 	TestEqual(TEXT("Save off: login keeps the retail pitch"), float(OffBoom->GetRelativeRotation().Pitch), -17.f, .001f);
 	for (int32 Frame = 0; Frame < 4; ++Frame) PersonalCamera::Update(OffBoom, 3000.f, Scale, false, .6f);
 	GConfig->GetFloat(Section, TEXT("Distance"), Stored, GGameUserSettingsIni);
-	TestEqual(TEXT("Save off: nothing written after the delay"), Stored, 20.f);
+	TestEqual(TEXT("Save off: zoom is saved after the delay"), Stored, 30.f);
+	GConfig->GetFloat(Section, TEXT("Pitch"), Stored, GGameUserSettingsIni);
+	TestEqual(TEXT("Save off: optional saved pitch is left alone"), Stored, -40.f);
+
+	// Exiting immediately after an input still commits the chosen target, not
+	// the shorter spring arm produced by smoothing or a nearby wall.
+	OffArm = 3500.f;
+	OffBoom->TargetArmLength = 100.f;
+	PersonalCamera::Update(OffBoom, OffArm, Scale, false, 0.f);
+	PersonalCamera::Flush();
+	FConfigFile Reloaded;
+	Reloaded.Read(GGameUserSettingsIni);
+	TestTrue(TEXT("Zoom settings survive a disk reload"), Reloaded.GetFloat(Section, TEXT("Distance"), Stored));
+	TestEqual(TEXT("Immediate exit keeps the latest zoom on disk"), Stored, 35.f);
+	Reloaded.NoSave = false; Reloaded.bCanSaveAllSections = true;
+	GConfig->SetFile(GGameUserSettingsIni, &Reloaded);
+	auto* RestartBoom = NewObject<USpringArmComponent>();
+	RestartBoom->SetRelativeRotation(FRotator(-17.f,90.f,0.f));
+	float RestartArm = 261.f;
+	PersonalCamera::Restore(RestartBoom, RestartArm, 75.f);
+	TestEqual(TEXT("Restart restores requested zoom at another character scale"), RestartArm, 35.f * 75.f);
+	TestEqual(TEXT("Angle stays at its default without the optional preference"), float(RestartBoom->GetRelativeRotation().Pitch), -17.f, .001f);
 
 	// Turning Save on writes the current position, even if the camera has not moved.
 	ACERuntimeOptions::Set(PersonalCamera::SaveKey, 1.f);
 	PersonalCamera::Update(OffBoom, OffArm, Scale, false, .5f);
 	PersonalCamera::Update(OffBoom, OffArm, Scale, false, .6f);
 	GConfig->GetFloat(Section, TEXT("Distance"), Stored, GGameUserSettingsIni);
-	TestEqual(TEXT("Turning Save on writes the current distance"), Stored, 2.61f);
+	TestEqual(TEXT("Turning Save on keeps the current distance"), Stored, 35.f);
 	GConfig->GetFloat(Section, TEXT("Pitch"), Stored, GGameUserSettingsIni);
 	TestEqual(TEXT("Turning Save on writes the current pitch"), Stored, -17.f, .001f);
 
-	// Save on, Free off: a restored distance stays within the limit at the restored pitch.
+	// Rotation can leave a selected distance beyond the angle-dependent limit
+	// for new zoom-out input. Logging in must not shorten that existing zoom.
 	GConfig->SetFloat(Section, TEXT("Distance"), 450.f, GGameUserSettingsIni);
 	GConfig->SetFloat(Section, TEXT("Pitch"), -17.f, GGameUserSettingsIni);
 	auto* LimitBoom = NewObject<USpringArmComponent>();
@@ -79,9 +102,7 @@ bool FPersonalCameraTest::RunTest(const FString& Parameters)
 	LimitBoom->SetRelativeRotation(FRotator(-40.f, 90.f, 0.f));
 	PersonalCamera::Restore(LimitBoom, LimitArm, Scale);
 	TestEqual(TEXT("Free off: restored pitch"), float(LimitBoom->GetRelativeRotation().Pitch), -17.f, .001f);
-	TestEqual(TEXT("Free off: restored distance limited at the restored pitch"), LimitArm,
-		ACECameraRetail::MaximumArmLength(LimitBoom->GetRelativeRotation(), Scale), .01f);
-	TestTrue(TEXT("Free off: limit at a shallow angle is below 450"), LimitArm < 45000.f);
+	TestEqual(TEXT("Restoring another pitch preserves the chosen zoom"), LimitArm, 45000.f);
 
 	// Save on and Free on: the saved position as before.
 	ACERuntimeOptions::Set(PersonalCamera::FreeKey, 1.f);

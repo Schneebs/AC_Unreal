@@ -166,6 +166,7 @@ FString GroupFor(const FString& Name,int32 Context,const TCHAR* Page)
 
 namespace ACEInputBindings
 {
+FString RetailActionName(FKey Key){return NameFor(Key);}
 FImportResult ImportRetailKeymap(const FString& Text)
 {
  FImportResult Result;

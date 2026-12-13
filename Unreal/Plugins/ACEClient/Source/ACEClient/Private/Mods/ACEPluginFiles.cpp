@@ -11,6 +11,7 @@
 #include "Serialization/Archive.h"
 
 #if PLATFORM_WINDOWS
+#include <filesystem>
 #include "Windows/WindowsHWrapper.h"
 
 static FString WindowsFilePath(const FString& Path)
@@ -39,7 +40,20 @@ bool ACEPluginFiles::LoadMainLua(const FString& Directory, FString& Source, FStr
 bool ACEPluginFiles::SaveUtf8(const FString& Path, const FString& Text, bool bWriteThrough)
 {
     IFileManager& Files = IFileManager::Get();
-    if (Files.IsReadOnly(*Path) || !Files.MakeDirectory(*FPaths::GetPath(Path), true)) return false;
+    if (Files.IsReadOnly(*Path)) return false;
+    const FString Directory = FPaths::GetPath(Path);
+    if (!Files.MakeDirectory(*Directory, true))
+    {
+#if PLATFORM_WINDOWS
+        // CreateDirectoryW can require the extended prefix for a parent at 248–259
+        // characters, before Unreal starts prefixing paths at MAX_PATH.
+        std::error_code Error;
+        std::filesystem::create_directories(*WindowsFilePath(Directory), Error);
+        if (Error) return false;
+#else
+        return false;
+#endif
+    }
 
     const FString Temp = Path + TEXT(".") + FGuid::NewGuid().ToString(EGuidFormats::Digits) + TEXT(".tmp");
     if (FFileHelper::SaveStringToFile(Text, *Temp, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))

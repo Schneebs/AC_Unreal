@@ -1,4 +1,9 @@
 #include "ACERuntimeOptions.h"
+#include "RenderUtils.h"
+#include "SceneManagement.h"
+#include "Mobile/ACEMobileSettings.h"
+#include "VR/ACEVRSettings.h"
+#include "HeadMountedDisplayFunctionLibrary.h"
 #include "Sky/ACELegionsEnvironment.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/App.h"
@@ -22,6 +27,7 @@ namespace
  int32 AppliedDynamicLightingQuality=2;
  bool bUniformDungeonLighting=false;
  bool bLegionsSky=false;
+ bool bLegionsAC1DayColors=DefaultLegionsAC1DayColors;
  bool bClassicRendering=false;
  bool bClassicMovement=false;
  bool bStationaryMissileAttacks=false;
@@ -29,7 +35,25 @@ namespace
 int32 DynamicLightingQuality() { return AppliedDynamicLightingQuality; }
 bool UniformDungeonLighting() { return bUniformDungeonLighting; }
 bool LegionsSky() { return bLegionsSky; }
+bool LegionsAC1DayColors() { return bLegionsAC1DayColors; }
 bool ClassicRendering() { return bClassicRendering; }
+bool SupportsDesktopLumenGI()
+{
+#if PLATFORM_WINDOWS || PLATFORM_LINUX
+ return GMaxRHIFeatureLevel>=ERHIFeatureLevel::SM6 && DoesPlatformSupportLumenGI(GMaxRHIShaderPlatform)
+  && DoesProjectSupportDistanceFields() && !UACEMobileSettings::IsEnabled()
+  && !(GetDefault<UACEVRSettings>()->bEnabled && UHeadMountedDisplayFunctionLibrary::IsHeadMountedDisplayEnabled());
+#else
+ return false;
+#endif
+}
+void ApplyDesktopLumenGI()
+{
+ const bool Enabled=!bClassicRendering && Get(TEXT("DesktopLumenGI"))>.5f && SupportsDesktopLumenGI();
+ for (const TCHAR* Name : {TEXT("r.Lumen.DiffuseIndirect.Allow"),TEXT("r.DynamicGlobalIlluminationMethod")})
+  if (auto* C=IConsoleManager::Get().FindConsoleVariable(Name); C && C->GetInt()!=int32(Enabled))
+   C->Set(int32(Enabled),ECVF_SetByCode);
+}
 // Render::Init starts retail at preset 3, with an eight-landblock landscape radius.
 int32 LandscapeDrawRadius() { return bClassicRendering ? 8 : FMath::RoundToInt(Get(TEXT("LandscapeRadius"))); }
 void ToggleClassicRendering()
@@ -80,8 +104,10 @@ void Apply()
 {
  const bool WasClassic=bClassicRendering;
  bClassicRendering=Get(TEXT("ClassicRendering"))>.5f;
+ ApplyDesktopLumenGI();
  ACELegionsSky::RefreshEnvironment();
  bLegionsSky=!bClassicRendering && Get(TEXT("LegionsSky"))>.5f;
+ bLegionsAC1DayColors=!bClassicRendering && Get(TEXT("LegionsAC1DayColors"))>.5f;
  bClassicMovement=Get(TEXT("ClassicMovement"))>.5f;
  bStationaryMissileAttacks=Get(TEXT("StationaryMissileAttacks"))>.5f;
  // Windows/Linux apply this gain to the entire audio device after focus loss.

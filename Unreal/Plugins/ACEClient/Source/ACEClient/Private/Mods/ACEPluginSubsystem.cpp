@@ -312,11 +312,20 @@ void UACEPluginSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     Settings->TryGetBoolField(TEXT("ucm.reduce_logging"), bReduceUCMLogging);
     UCMLog.Load(UserDirectory()/TEXT("ucm-log.json"));
     Discover();
+#if PLATFORM_WINDOWS
+    bRestoreDecalStarts=!GIsAutomationTesting&&!IsRunningCommandlet()&&!IsRunningDedicatedServer();
+    bRestoreDecalFilters=bRestoreDecalStarts;
+#endif
     Ticker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &UACEPluginSubsystem::Tick), .5f);
     ClientBusTicker=FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this,&UACEPluginSubsystem::TickClientMessaging),.05f);
 }
 void UACEPluginSubsystem::Deinitialize()
 {
+#if PLATFORM_WINDOWS
+    FTSTicker::GetCoreTicker().RemoveTicker(DecalTicker);
+    DecalTicker.Reset();
+    DecalHosts.Empty();
+#endif
     LegacyRestore.Reset();
     FTSTicker::GetCoreTicker().RemoveTicker(ClientBusTicker);ClientBus.Reset();
     SaveItemBuffTimers();
@@ -1687,6 +1696,14 @@ void UACEPluginSubsystem::TickIdleEquipmentMana()
 bool UACEPluginSubsystem::Tick(float)
 {
     ACE_PROFILE_SCOPE(Plugins);
+#if PLATFORM_WINDOWS
+    if(bRestoreDecalFilters){bRestoreDecalFilters=false;RestoreDecalStarts(true);}
+    if(bRestoreDecalStarts&&GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->GetSessionState()==EACESessionState::InWorld)
+    {
+        bRestoreDecalStarts=false;
+        RestoreDecalStarts(false);
+    }
+#endif
     if(LegacyRestore)LegacyRestore->Tick(*this);
     TickLocalServices();
     if(UCMLog.Dirty && !bReduceUCMLogging && FPlatformTime::Seconds() >= NextUCMLogSave) FlushUCMLog();

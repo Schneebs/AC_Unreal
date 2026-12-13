@@ -1,0 +1,679 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Windows.Forms;
+using Decal.Adapter;
+
+internal static class DecalHost
+{
+    internal static readonly TextWriter Output = TextWriter.Synchronized(
+        new StreamWriter(Console.OpenStandardOutput(), Encoding.ASCII) { AutoFlush = true });
+    private static string lastText;
+    private static long lastTime;
+    private static bool lastView;
+    private static string chatText;
+    private static bool routeChatOutput;
+    private static int chatColor;
+    private static long chatTime;
+    private static readonly System.Collections.Generic.HashSet<int> chatTargets=new System.Collections.Generic.HashSet<int>();
+
+    internal static void DisplayChat(string text,int color,int target)
+    {
+        if(routeChatOutput)
+        {
+            if(String.IsNullOrEmpty(text) || target<0 || target>5)return;
+            var line=text.Length<=8192?text:text.Substring(0,8192);
+            Output.WriteLine("CHATOUT\t"+color+"\t"+target+"\t"+Convert.ToBase64String(Encoding.UTF8.GetBytes(line)));
+            return;
+        }
+        lock(Output)
+        {
+            long now=Stopwatch.GetTimestamp();
+            // Retail has several chat windows. Collapse one broadcast into our
+            // single stream, but preserve repetitions sent to the same window.
+            if(chatText==text && chatColor==color && now-chatTime<Stopwatch.Frequency/10 && chatTargets.Add(target))return;
+            chatText=text;chatColor=color;chatTime=now;
+            chatTargets.Clear();chatTargets.Add(target);
+            Display(text);
+        }
+    }
+
+    internal static void Display(string text) { Display(text,false); }
+    internal static void Display(string text,bool fromView)
+    {
+        if (String.IsNullOrEmpty(text)) return;
+        // vTank sends a copy to both its HUD chat and the Decal chat hook.
+        // AC:Unreal uses one destination. Keep repetitions on the same channel.
+        lock(Output)
+        {
+            long now=Stopwatch.GetTimestamp();
+            if(lastText==text && fromView!=lastView && now-lastTime<Stopwatch.Frequency/10)
+            { lastText=null;return; }
+            lastText=text;lastTime=now;lastView=fromView;
+        }
+        if (text.Length > 2048) text = text.Substring(0, 2048);
+        Output.WriteLine("TEXT\t" + Convert.ToBase64String(Encoding.UTF8.GetBytes(text)));
+    }
+
+    internal static string Decode(string field)
+    {
+        return Encoding.UTF8.GetString(Convert.FromBase64String(field));
+    }
+
+    // Check dependency names from metadata before loading any executable code.
+    // This is a compatibility check, never a security boundary.
+    internal static byte[] BindAdapter(byte[] image)
+    {
+        return BindModule(image,false);
+    }
+
+    // Window Tool discovers the SDK by assembly name, then reflects on these
+    // two types when capturing and restoring a profile.
+    static void InstallWindowToolAdapter()
+    {
+        using(var facade=Mono.Cecil.AssemblyDefinition.CreateAssembly(
+            new Mono.Cecil.AssemblyNameDefinition("Decal.Adapter",new Version(2,9,8,3)),
+            "Decal.Adapter",Mono.Cecil.ModuleKind.Dll))
+        using(var stream=new MemoryStream())
+        {
+            foreach(var type in new[]{typeof(Decal.Adapter.Wrappers.HooksWrapper),typeof(Decal.Adapter.Wrappers.UIElementType)})
+            {
+                var target=facade.MainModule.ImportReference(type);
+                facade.MainModule.ExportedTypes.Add(new Mono.Cecil.ExportedType(type.Namespace,type.Name,facade.MainModule,target.Scope)
+                    {IsForwarder=true,IsPublic=true});
+            }
+            facade.Write(stream);
+            Assembly.Load(stream.ToArray());
+        }
+    }
+    internal static byte[] BindModule(byte[] image,bool lootLibrary)
+    {
+        using (var input = new MemoryStream(image, false))
+        using (var module = Mono.Cecil.ModuleDefinition.ReadModule(input))
+        using (var host = Mono.Cecil.ModuleDefinition.ReadModule(typeof(PluginBase).Assembly.Location))
+        using (var output = new MemoryStream())
+        {
+            if (module.Assembly == null || module.Assembly.Name.HasPublicKey ||
+                (module.Attributes & Mono.Cecil.ModuleAttributes.ILOnly) == 0 ||
+                module.Architecture != Mono.Cecil.TargetArchitecture.I386)
+                throw new NotSupportedException("Only unsigned managed x86 or AnyCPU plugins are supported.");
+            var adapter = module.AssemblyReferences.SingleOrDefault(r => r.Name == "Decal.Adapter");
+            if (adapter == null) throw new NotSupportedException("Choose a managed Decal.Adapter plugin.");
+            string[] supported = { "Decal.Adapter", "mscorlib", "System", "System.Core", "System.Xml",
+                "System.Xml.Linq", "System.Drawing", "System.Windows.Forms", "Microsoft.VisualBasic", "System.Data", "System.Data.SQLite" };
+            string name = module.Assembly.Name.Name;
+            bool extended = (name=="uTank2" || name=="GoArrow") && module.GetType(name+".PluginCore")!=null;
+            string[] services = { "Decal.FileService","Decal.Interop.Filters","Decal.Interop.Core","Decal.Interop.Input","Decal.Interop.Render",
+                "VirindiViewService","VirindiHotkeySystem","VirindiHUDs","VCS5","ICSharpCode.SharpZipLib","Interop.RenderHookLib" };
+            var runtimes=module.AssemblyReferences.Where(r=>r.Name=="Microsoft.DirectX.DirectInput" || r.Name=="Microsoft.DirectX").ToArray();
+            foreach(var runtime in runtimes)
+            {
+                if(BitConverter.ToString(runtime.PublicKeyToken ?? new byte[0])!="31-BF-38-56-AD-36-4E-35")
+                    throw new NotSupportedException("Unrecognized Managed DirectX runtime identity: "+runtime.Name);
+                try
+                {
+                    if(!Assembly.ReflectionOnlyLoad(runtime.FullName).GlobalAssemblyCache)
+                        throw new FileNotFoundException();
+                }
+                catch(FileNotFoundException)
+                {
+                    throw new NotSupportedException("The plugin requires the installed Microsoft Managed DirectX runtime: "+runtime.FullName);
+                }
+            }
+            bool itemTool=name=="VirindiItemTool" && module.GetType("VirindiItemTool.PluginCore")!=null;
+            bool huds=name=="VirindiHUDs" && module.GetType("VirindiHUDs.PluginCore")!=null;
+            bool mag=name=="MagTools" && module.GetType("MagTools.PluginCore")!=null;
+            bool magFilter=name=="MagFilter" && module.GetType("MagFilter.FilterCore")?.BaseType?.FullName=="Decal.Adapter.FilterBase";
+            bool thwarg=name=="ThwargFilter" && module.GetType("ThwargFilter.FilterCore")?.BaseType?.FullName=="Decal.Adapter.FilterBase";
+            if(thwarg && module.AssemblyReferences.Any(r=>r.FullName=="Newtonsoft.Json, Version=7.0.0.0, Culture=neutral, PublicKeyToken=30ad4fe6b2a6aeed"))
+                supported=supported.Concat(new[]{"Newtonsoft.Json"}).ToArray();
+            if(huds)services=services.Concat(new[]{"uTank2","VirindiItemTool"}).ToArray();
+            if(mag)services=services.Concat(new[]{"uTank2","VirindiItemTool","VTClassic"}).ToArray();
+            var libraries=itemTool?new[]{"VTClassic","uTank2"}:lootLibrary&&name=="VTClassic"?new[]{"uTank2"}:new string[0];
+            if(itemTool)services=services.Concat(new[]{"Decal.Interop.Inject"}).ToArray();
+            var missing = module.AssemblyReferences.Select(r => r.Name).Except(supported.Concat(services).Concat(libraries).Concat(runtimes.Select(r=>r.Name))).ToArray();
+            if (missing.Length > 0)
+            {
+                var peers=module.GetMemberReferences().ToArray();
+                if(missing.Contains("uTank2")&&missing.Contains("VirindiItemTool")&&
+                    peers.Any(m=>m.FullName=="uTank2.PluginCore uTank2.PluginCore::PC")&&
+                    peers.Any(m=>m.DeclaringType.FullName=="VirindiItemTool.PluginCore"&&m.Name.StartsWith("add_",StringComparison.Ordinal)))
+                    throw new NotSupportedException(name+" requires the running Virindi Tank instance and Virindi Item Tool events. "+
+                        "AC:Unreal currently runs each DLL in a separate host and cannot deliver those calls.");
+                throw new NotSupportedException("Unsupported dependencies include " + String.Join(", ", missing.Take(6)) + ".");
+            }
+            foreach(var method in module.GetMemberReferences().OfType<Mono.Cecil.MethodReference>())
+            {
+                if((mag || thwarg) && method.FullName=="System.Diagnostics.FileVersionInfo System.Diagnostics.FileVersionInfo::GetVersionInfo(System.String)")
+                {method.DeclaringType=new Mono.Cecil.TypeReference("Legacy","Folders",module,adapter);method.Name="Version";}
+                if(method.FullName=="System.String System.Environment::GetFolderPath(System.Environment/SpecialFolder)")
+                    method.DeclaringType=new Mono.Cecil.TypeReference("Legacy","Folders",module,adapter);
+                if(method.FullName=="System.Int32 System.Runtime.InteropServices.Marshal::ReleaseComObject(System.Object)")
+                    method.DeclaringType=new Mono.Cecil.TypeReference("Legacy","Interop",module,adapter);
+                if(method.Name==".ctor" && method.DeclaringType.Namespace.StartsWith("Decal.Interop.") &&
+                    method.Parameters.Count==2 && method.Parameters[1].ParameterType.MetadataType==Mono.Cecil.MetadataType.UIntPtr)
+                    method.Parameters[1].ParameterType=module.TypeSystem.IntPtr;
+            }
+            if(!extended)
+            {
+                using(var view=Mono.Cecil.ModuleDefinition.ReadModule(typeof(VirindiViewService.Service).Assembly.Location))
+                using(var keys=Mono.Cecil.ModuleDefinition.ReadModule(typeof(VirindiHotkeySystem.VHotkeySystem).Assembly.Location))
+                {
+                    foreach(var reference in module.AssemblyReferences.Where(r=>r==adapter || services.Contains(r.Name)))
+                    {
+                        var target=reference.Name=="VirindiViewService"?view:reference.Name=="VirindiHotkeySystem"?keys:host;
+                        var contract=new ApiContract(target);
+                        var absent=module.GetTypeReferences().Where(t=>t.Scope==reference && !contract.HasType(t)).Select(t=>t.FullName)
+                            .Concat(module.GetMemberReferences().Where(m=>m.DeclaringType.Scope==reference && !contract.HasMember(m)).Select(m=>m.FullName)).Take(4).ToArray();
+                        if(absent.Length>0)throw new NotSupportedException("Unsupported "+reference.Name+" APIs\n"+String.Join("\n",absent));
+                    }
+                }
+            }
+
+            var registryTypes=module.GetTypeReferences().Where(t=>t.FullName=="Microsoft.Win32.Registry" || t.FullName=="Microsoft.Win32.RegistryKey").ToArray();
+            if(!extended && registryTypes.Length>0)
+            {
+                var available=host.GetTypes().Where(t=>t.Namespace=="Legacy" && (t.Name=="Registry" || t.Name=="RegistryKey"))
+                    .SelectMany(t=>t.Methods.Where(m=>m.IsPublic && m.Name!="SetValue").Select(m=>m.FullName)
+                        .Concat(t.Fields.Where(f=>f.IsPublic).Select(f=>f.FullName)));
+                var requested=module.GetMemberReferences().Where(m=>registryTypes.Contains(m.DeclaringType))
+                    .Select(m=>m.FullName.Replace("Microsoft.Win32.RegistryKey","Legacy.RegistryKey").Replace("Microsoft.Win32.Registry::","Legacy.Registry::"));
+                var unavailable=requested.Except(available).FirstOrDefault();
+                if(unavailable!=null)throw new NotSupportedException("Unsupported registry API: "+unavailable);
+            }
+            foreach(var type in registryTypes)
+            {
+                type.Scope=adapter;
+                type.Namespace="Legacy";
+            }
+            foreach(var reference in module.AssemblyReferences.Where(r=>services.Contains(r.Name)))
+            {
+                var replacement = reference.Name=="VirindiViewService" ? typeof(VirindiViewService.Service).Assembly.GetName() :
+                    reference.Name=="VirindiHotkeySystem" ? typeof(VirindiHotkeySystem.VHotkeySystem).Assembly.GetName() : typeof(PluginBase).Assembly.GetName();
+                reference.Name=replacement.Name;
+                reference.Version=replacement.Version;
+                reference.Attributes=0;
+                reference.PublicKeyToken=new byte[0];
+            }
+
+            // The SDK is strong-named. Bind only this in-memory copy to our
+            // own assembly identity. Never spoof the SDK or edit files on disk.
+            adapter.Name = host.Assembly.Name.Name;
+            adapter.Version = host.Assembly.Name.Version;
+            adapter.Attributes = 0;
+            adapter.PublicKeyToken = new byte[0];
+            if(magFilter || mag || thwarg)Legacy.MagClient.Bind(module,magFilter,thwarg);
+            if(name=="uTank2")
+            {
+                // The user has enabled this plugin. Expose its original relay to
+                // the client's bounded shared-service dispatcher. No retail file is changed.
+                var core=module.GetType("uTank2.PluginCore");
+                var relay=core.NestedTypes.Single(t=>t.Name=="cExternalInterfaceTrustedRelay");
+                var factory=new Mono.Cecil.MethodDefinition("ACUnrealSharedInterface",
+                    Mono.Cecil.MethodAttributes.Public|Mono.Cecil.MethodAttributes.Static,relay);
+                core.Methods.Add(factory);
+                var factoryIl=factory.Body.GetILProcessor();
+                factoryIl.Emit(Mono.Cecil.Cil.OpCodes.Ldc_I4,7);
+                factoryIl.Emit(Mono.Cecil.Cil.OpCodes.Newobj,relay.Methods.Single(m=>m.IsConstructor&&m.Parameters.Count==1));
+                factoryIl.Emit(Mono.Cecil.Cil.OpCodes.Ret);
+                foreach(var method in module.GetTypes().SelectMany(t=>t.Methods).Where(m=>m.HasBody &&
+                    m.Body.Instructions.Any(i=>Equals(i.Operand,Legacy.TankLooter.Root))))
+                    foreach(var i in method.Body.Instructions.Where(i=>(i.Operand as Mono.Cecil.MethodReference)?.FullName==
+                        "System.Reflection.Assembly System.Reflection.Assembly::Load(System.Reflection.AssemblyName)"))
+                        i.Operand=module.ImportReference(typeof(Legacy.TankLooter).GetMethod("Load"));
+                BindTankGeometry(module);
+                var keyLookup=module.GetType("bu")?.Methods.FirstOrDefault(m=>m.FullName=="System.Int32 bu::a(System.String)" && m.HasBody &&
+                    m.Body.Instructions.Any(i=>(i.Operand as Mono.Cecil.MethodReference)?.Name=="GetKeyboardMapping"));
+                if(keyLookup!=null)
+                {
+                    // This version caches the mapping forever. Unreal can rebind keys while the macro runs.
+                    keyLookup.Body=new Mono.Cecil.Cil.MethodBody(keyLookup);
+                    var il=keyLookup.Body.GetILProcessor();
+                    il.Emit(Mono.Cecil.Cil.OpCodes.Ldarg_0);
+                    il.Emit(Mono.Cecil.Cil.OpCodes.Call,module.ImportReference(typeof(Legacy.TankSteering).GetMethod("MappedKey")));
+                    il.Emit(Mono.Cecil.Cil.OpCodes.Ret);
+                }
+                BindTankSteering(module,"fd","System.Void fd::a()");
+                BindTankSteering(module,"w","System.Void w::a(System.Object,System.EventArgs)");
+                // The retail route dispatcher first asks native Decal whether it handled the command.
+                // Let the original caller fall through to HooksWrapper.InvokeChatParser in this host.
+                var dispatch=module.GetType("f9")?.Methods.FirstOrDefault(m=>m.IsStatic&&m.HasBody&&
+                    m.FullName=="System.Boolean f9::k(System.String)"&&m.Body.Instructions.Any(i=>
+                        (i.Operand as Mono.Cecil.MethodReference)?.FullName=="System.Int32 f9::DispatchOnChatCommand(System.IntPtr&,System.Int32)"));
+                if(dispatch!=null)
+                {
+                    dispatch.Body=new Mono.Cecil.Cil.MethodBody(dispatch);
+                    var il=dispatch.Body.GetILProcessor();
+                    il.Emit(Mono.Cecil.Cil.OpCodes.Ldc_I4_0);
+                    il.Emit(Mono.Cecil.Cil.OpCodes.Ret);
+                }
+                BindTankCombat(module,"System.Void f9::l(System.Int32)","RequestHealth");
+                BindTankCombat(module,"System.Void f9::b(System.Int32,System.Int32)","Cast");
+                BindTankCombat(module,"System.Void f9::a(System.Int32,System.Boolean,System.Int32)","WieldMelee");
+                BindTankCombat(module,"System.Boolean f9::a(System.Single)","AttackPower");
+                BindTankCombat(module,"System.Boolean f9::k(System.Int32)","AttackHeight");
+                BindTankCombat(module,"System.Boolean f9::a(System.Int32,System.Single)","Attack");
+                BindTankCombat(module,"System.Boolean f9::d()","Cancel");
+                BindTankPosition(module,"fu","d fu::b(Decal.Adapter.Wrappers.HooksWrapper)");
+                BindTankPosition(module,"f9","uTank2.sCoord f9::a(System.Int32,Decal.Adapter.Wrappers.HooksWrapper)");
+                // This retail helper obtains base/buffed skill through acclient's native
+                // character object. Supply the same value from our character snapshot.
+                var reader=module.GetType("f9")?.Methods.FirstOrDefault(m=>m.FullName=="System.Int32 f9::b(System.Int32,System.Boolean)");
+                if(reader!=null && reader.IsStatic && reader.HasBody && reader.Body.Instructions.Any(i=>
+                    (i.Operand as Mono.Cecil.MethodReference)?.FullName=="System.IntPtr Decal.Adapter.Wrappers.HooksWrapper::WeenieObject(System.Int32)") &&
+                    reader.Body.Instructions.Any(i=>(i.Operand as Mono.Cecil.MethodReference)?.Name=="GetDelegateForFunctionPointer"))
+                {
+                    reader.Body=new Mono.Cecil.Cil.MethodBody(reader);
+                    var il=reader.Body.GetILProcessor();
+                    il.Emit(Mono.Cecil.Cil.OpCodes.Ldarg_0);
+                    il.Emit(Mono.Cecil.Cil.OpCodes.Ldarg_1);
+                    il.Emit(Mono.Cecil.Cil.OpCodes.Call,module.ImportReference(typeof(Legacy.PlayerStats).GetMethod("SkillValue")));
+                    il.Emit(Mono.Cecil.Cil.OpCodes.Ret);
+                }
+            }
+            Legacy.PluginDownloads.Bind(module);
+            module.Write(output);
+            return output.ToArray();
+        }
+    }
+
+    static void BindTankGeometry(Mono.Cecil.ModuleDefinition module)
+    {
+        // Both original checks use pointer-backed acclient physics. Preserve
+        // the projectile-awareness setting and the no-projectile shortcut.
+        var pet=module.GetType("bm")?.Methods.FirstOrDefault(m=>m.FullName=="System.Boolean bm::a()"&&m.IsStatic&&m.HasBody);
+        if(pet!=null&&pet.Body.Instructions.Any(i=>i.Operand as string=="Warning: geometry system encountered an error."))
+        {
+            pet.Body=new Mono.Cecil.Cil.MethodBody(pet);
+            var il=pet.Body.GetILProcessor();
+            il.Emit(Mono.Cecil.Cil.OpCodes.Call,module.ImportReference(typeof(Legacy.TankGeometry).GetMethod("Pet")));
+            il.Emit(Mono.Cecil.Cil.OpCodes.Ret);
+        }
+        var shot=module.GetType("cz")?.Methods.FirstOrDefault(m=>m.FullName=="System.Boolean cz::a(l,System.Int32,ha)"&&m.IsStatic&&m.HasBody);
+        if(shot==null)return;
+        var operands=shot.Body.Instructions.Select(i=>i.Operand).ToArray();
+        var enabled=operands.OfType<Mono.Cecil.MethodReference>().FirstOrDefault(m=>m.FullName=="System.Boolean f3::k(System.String)");
+        var setting=operands.OfType<Mono.Cecil.MethodReference>().FirstOrDefault(m=>m.FullName=="System.Double f3::i(System.String)");
+        if(enabled==null||setting==null||!operands.Contains("UseProjectileAwareness")||!operands.Contains("CollisionProjectileRadius"))return;
+        shot.Body=new Mono.Cecil.Cil.MethodBody(shot);
+        var code=shot.Body.GetILProcessor();
+        var allow=code.Create(Mono.Cecil.Cil.OpCodes.Ldc_I4_1);
+        code.Emit(Mono.Cecil.Cil.OpCodes.Ldstr,"UseProjectileAwareness");
+        code.Emit(Mono.Cecil.Cil.OpCodes.Call,enabled);
+        code.Emit(Mono.Cecil.Cil.OpCodes.Brfalse,allow);
+        code.Emit(Mono.Cecil.Cil.OpCodes.Ldarg_0);
+        code.Emit(Mono.Cecil.Cil.OpCodes.Brfalse,allow);
+        foreach(var parameter in shot.Parameters)code.Emit(Mono.Cecil.Cil.OpCodes.Ldarg,parameter);
+        foreach(string name in new[]{"CollisionProjectileRadius","CollisionStepDistance"})
+        {
+            code.Emit(Mono.Cecil.Cil.OpCodes.Ldstr,name);
+            code.Emit(Mono.Cecil.Cil.OpCodes.Call,setting);
+        }
+        code.Emit(Mono.Cecil.Cil.OpCodes.Call,module.ImportReference(typeof(Legacy.TankGeometry).GetMethod("Projectile")));
+        code.Emit(Mono.Cecil.Cil.OpCodes.Ret);
+        code.Append(allow);
+        code.Emit(Mono.Cecil.Cil.OpCodes.Ret);
+    }
+
+    static void BindTankCombat(Mono.Cecil.ModuleDefinition module,string signature,string action)
+    {
+        var method=module.GetType("f9")?.Methods.FirstOrDefault(m=>m.FullName==signature&&m.IsStatic&&m.HasBody);
+        if(method==null||!method.Body.Instructions.Any(i=>i.Operand is Mono.Cecil.MethodReference r&&
+            (r.Name=="GetDelegateForFunctionPointer"||r.FullName=="System.Int32 f9::h(System.String)")))return;
+        method.Body=new Mono.Cecil.Cil.MethodBody(method);
+        var il=method.Body.GetILProcessor();
+        foreach(var parameter in method.Parameters)il.Emit(Mono.Cecil.Cil.OpCodes.Ldarg,parameter);
+        il.Emit(Mono.Cecil.Cil.OpCodes.Call,module.ImportReference(typeof(Legacy.TankCombat).GetMethod(action)));
+        il.Emit(Mono.Cecil.Cil.OpCodes.Ret);
+    }
+
+    // The route and face controllers compare their desired compass bearing
+    // with retail's live physics heading before posting a left/right key.
+    static void BindTankSteering(Mono.Cecil.ModuleDefinition module,string owner,string signature)
+    {
+        var method=module.GetType(owner)?.Methods.FirstOrDefault(m=>m.FullName==signature&&m.HasBody);
+        var compare=method?.Body.Instructions.FirstOrDefault(i=>
+            (i.Operand as Mono.Cecil.MethodReference)?.FullName=="System.Boolean f9::c(System.Double,System.Double)");
+        if(compare==null)return;
+        var il=method.Body.GetILProcessor();
+        il.InsertBefore(compare,il.Create(Mono.Cecil.Cil.OpCodes.Call,
+            module.ImportReference(typeof(Legacy.TankSteering).GetMethod("TrackBearing"))));
+    }
+
+    // Keep the original coordinate conversion and missing-position result.
+    // The helper has no retail physics object. Read its replicated AC cell and XYZ instead.
+    static void BindTankPosition(Mono.Cecil.ModuleDefinition module,string owner,string signature)
+    {
+        var method=module.GetType(owner)?.Methods.FirstOrDefault(m=>m.FullName==signature&&m.HasBody);
+        if(method==null)return;
+        var members=method.Body.Instructions.Select(i=>i.Operand).OfType<Mono.Cecil.MethodReference>().ToArray();
+        var convert=members.FirstOrDefault(m=>m.ReturnType.FullName==method.ReturnType.FullName&&m.Parameters.Count==4);
+        var absent=members.FirstOrDefault(m=>m.Parameters.Count==0&&(m.Name=="get_NoWhere"||
+            (m.Name==".ctor"&&m.DeclaringType.FullName==method.ReturnType.FullName)));
+        var id=method.Body.Instructions.Select(i=>i.Operand).OfType<Mono.Cecil.FieldReference>()
+            .FirstOrDefault(f=>f.DeclaringType==method.DeclaringType&&f.FieldType.MetadataType==Mono.Cecil.MetadataType.Int32);
+        if(convert==null||absent==null||(!method.IsStatic&&id==null)||!members.Any(m=>m.Name=="PhysicsObject"))return;
+        method.Body=new Mono.Cecil.Cil.MethodBody(method){InitLocals=true};
+        var il=method.Body.GetILProcessor();
+        il.Emit(Mono.Cecil.Cil.OpCodes.Ldarg_0);
+        if(!method.IsStatic)il.Emit(Mono.Cecil.Cil.OpCodes.Ldfld,id);
+        for(int i=0;i<4;i++)
+        {
+            var v=new Mono.Cecil.Cil.VariableDefinition(i==3?module.TypeSystem.Int32:module.TypeSystem.Single);
+            method.Body.Variables.Add(v);il.Emit(Mono.Cecil.Cil.OpCodes.Ldloca,v);
+        }
+        il.Emit(Mono.Cecil.Cil.OpCodes.Call,module.ImportReference(typeof(Legacy.PlayerStats).GetMethod("Position")));
+        var success=il.Create(Mono.Cecil.Cil.OpCodes.Nop);
+        il.Emit(Mono.Cecil.Cil.OpCodes.Brtrue,success);
+        il.Emit(absent.Name==".ctor"?Mono.Cecil.Cil.OpCodes.Newobj:Mono.Cecil.Cil.OpCodes.Call,absent);
+        il.Emit(Mono.Cecil.Cil.OpCodes.Ret);
+        il.Append(success);
+        for(int i=0;i<4;i++)
+        {
+            il.Emit(Mono.Cecil.Cil.OpCodes.Ldloc,method.Body.Variables[i]);
+            if(convert.Parameters[i].ParameterType.MetadataType==Mono.Cecil.MetadataType.Double)il.Emit(Mono.Cecil.Cil.OpCodes.Conv_R8);
+        }
+        il.Emit(Mono.Cecil.Cil.OpCodes.Call,convert);
+        il.Emit(Mono.Cecil.Cil.OpCodes.Ret);
+    }
+
+    internal static void Run(byte[] boundImage, string path, TextReader input, string registeredType)
+    {
+        RunWithSkins(boundImage,path,input,registeredType,new SavedVvsSkins(path));
+    }
+
+    internal static void RunWithSkins(byte[] boundImage,string path,TextReader input,string registeredType,SavedVvsSkins settings)
+    {
+        var contract = typeof(PluginBase).Assembly;
+        var views=typeof(VirindiViewService.Service).Assembly;
+        var hotkeys=typeof(VirindiHotkeySystem.VHotkeySystem).Assembly;
+        AppDomain.CurrentDomain.AssemblyResolve += (sender, args) =>
+            args.Name==contract.FullName ? contract : args.Name==views.FullName ? views : args.Name==hotkeys.FullName ? hotkeys : null;
+        using(var metadata=Mono.Cecil.ModuleDefinition.ReadModule(new MemoryStream(boundImage,false)))
+            if(metadata.Assembly.Name.Name=="VirindiItemTool")
+                (itemToolLibraries??ItemToolLibraries.Read(path)).Install();
+        var assembly = Assembly.Load(boundImage);
+        if(assembly.GetName().Name=="VirindiWindowTool" || assembly.GetName().Name=="ThwargFilter")InstallWindowToolAdapter();
+        if(assembly.GetName().Name==SharedPlugins.Huds||assembly.GetName().Name==SharedPlugins.Mag)SharedPlugins.InstallDiscovery();
+        foreach(var dependency in assembly.GetReferencedAssemblies().Where(r=>r.Name=="System.Data.SQLite" ||
+            (assembly.GetName().Name=="ThwargFilter" && r.Name=="Newtonsoft.Json")))
+        {
+            string file=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path)),dependency.Name+".dll");
+            if(!File.Exists(file) || !String.Equals(AssemblyName.GetAssemblyName(file).FullName,dependency.FullName,StringComparison.OrdinalIgnoreCase))
+                throw new NotSupportedException("The plugin needs its matching "+dependency.Name+".dll in the plugin folder.");
+            AppDomain.CurrentDomain.AssemblyResolve+=(sender,args)=>
+                args.RequestingAssembly==assembly && args.Name==dependency.FullName?Assembly.LoadFrom(file):null;
+        }
+        var name=assembly.GetName().Name;
+        if(name=="uTank2")
+        {
+            if(!preparedTankLooter)Legacy.TankLooter.Prepare(path);
+            Legacy.TankLooter.Install(assembly);
+        }
+        var entry=(name=="uTank2" || name=="GoArrow")?assembly.GetType(name+".PluginCore",true):null;
+        bool needsTables,hasServices,readsChat,readsTrade;
+        using(var bytes=new MemoryStream(boundImage,false))
+        using(var meta=Mono.Cecil.ModuleDefinition.ReadModule(bytes))
+        {
+            var refs=meta.GetTypeReferences().ToArray();
+            needsTables=name=="uTank2" || refs.Any(t=>t.Namespace=="Decal.Filters" &&
+                (t.Name=="SpellTable" || t.Name=="ComponentTable" || t.Name=="MaterialTable" || t.Name=="SpeciesTable" || t.Name=="SkillTable" || t.Name=="Spell"));
+            var members=meta.GetMemberReferences().ToArray();
+            var events=meta.GetTypes().SelectMany(t=>t.Methods).SelectMany(m=>m.CustomAttributes)
+                .Where(a=>a.AttributeType.FullName=="Decal.Adapter.BaseEventAttribute" && a.ConstructorArguments.Count>0)
+                .Select(a=>new {Event=a.ConstructorArguments[0].Value as string,
+                    Filter=a.ConstructorArguments.Count>1?a.ConstructorArguments[1].Value as string:null}).ToArray();
+            bool echoEvents=events.Any(e=>e.Filter=="EchoFilter" || (String.IsNullOrEmpty(e.Filter) &&
+                (e.Event=="ServerDispatch" || e.Event=="ClientDispatch")));
+            Snapshot.TracksWorld=name=="uTank2" || name=="VirindiItemTool" || echoEvents || events.Any(e=>e.Event=="MessageProcessed") || members.Any(m=>
+                (m.Name=="get_EchoFilter" && m.DeclaringType.FullName=="Decal.Adapter.CoreManager") ||
+                m.Name=="add_ServerDispatch" || m.Name=="add_ClientDispatch" || m.Name=="add_MessageProcessed");
+            Snapshot.TracksFellows=Snapshot.TracksWorld || events.Any(e=>e.Event=="ChangeFellowship") ||
+                members.Any(m=>m.Name=="add_ChangeFellowship");
+            string[] tradeEvents={"EnterTrade","AcceptTrade","EndTrade","AddTradeItem","DeclineTrade","ResetTrade","FailToAddTradeItem"};
+            readsTrade=events.Any(e=>tradeEvents.Contains(e.Event)) || members.Any(m=>
+                m.DeclaringType.FullName=="Decal.Adapter.Wrappers.WorldFilter" && tradeEvents.Any(n=>m.Name=="add_"+n));
+            readsChat=events.Any(e=>e.Event=="ChatBoxMessage") || members.Any(m=>
+                m.Name=="add_ChatBoxMessage" || m.Name=="add_StatusTextIntercept");
+            bool readsCharacter=events.Any(e=>e.Filter=="CharacterFilter" && e.Event!="Login" && e.Event!="LoginComplete" && e.Event!="Logoff") ||
+                members.Any(m=>m.DeclaringType.FullName=="Decal.Adapter.Wrappers.CharacterFilter" &&
+                m.Name!="get_Id" && m.Name!="get_Name" && m.Name!="get_Server" &&
+                !m.Name.StartsWith("add_Login",StringComparison.Ordinal) && !m.Name.StartsWith("remove_Login",StringComparison.Ordinal) &&
+                m.Name!="add_Logoff" && m.Name!="remove_Logoff");
+            bool usesGameActions=members.Any(m=>m.DeclaringType.FullName=="Decal.Adapter.Wrappers.HooksWrapper" &&
+                m.Name!="AddChatText" && m.Name!="AddChatTextRaw");
+            hasServices=Snapshot.TracksFellows || readsTrade || readsCharacter || usesGameActions || entry!=null || refs.Any(t=>t.Namespace.StartsWith("VirindiViewService",StringComparison.Ordinal) ||
+                t.Namespace.StartsWith("Decal.Interop",StringComparison.Ordinal) || t.Namespace=="Decal.Filters" ||
+                (t.Namespace=="Decal.Adapter.Wrappers" && (t.Name.StartsWith("World",StringComparison.Ordinal) || t.Name=="ViewWrapper")));
+        }
+        var panels=new GameViews(settings);
+        if(hasServices)
+        {
+            if(name=="." || name==".." || name.IndexOfAny(Path.GetInvalidFileNameChars())>=0)
+                throw new NotSupportedException("Invalid plugin assembly name.");
+            VirindiViewService.Service.Plugin=assembly;
+            VirindiViewService.Service.PluginFile=Path.GetFullPath(path);
+            Companion.Prepare(name,Path.GetDirectoryName(Path.GetFullPath(path)));
+            Legacy.PluginDownloads.Prepare(name,Companion.DirectoryPath);
+            if(needsTables) Companion.LoadTables(input);
+        }
+        bool selectorFilter=(name=="MagFilter" || name=="ThwargFilter") && assembly.GetType(name+".FilterCore")?.BaseType==typeof(FilterBase);
+        if(selectorFilter)entry=assembly.GetType(name+".FilterCore");
+        var types = !String.IsNullOrEmpty(registeredType) ? new[]{assembly.GetType(registeredType,true)} :
+            entry!=null ? new[]{entry} : assembly.GetTypes().Where(t => !t.IsAbstract && typeof(PluginBase).IsAssignableFrom(t)).ToArray();
+        if (types.Length != 1 || types[0].IsAbstract || (!selectorFilter && !typeof(PluginBase).IsAssignableFrom(types[0])) || (entry!=null && types[0]!=entry))
+            throw new NotSupportedException("This DLL must have one supported Decal PluginBase entry point.");
+        var plugin = (Extension)Activator.CreateInstance(types[0]);
+        var core = CoreManager.Current;
+        if(name=="ThwargFilter")
+            assembly.GetType("MyClasses.VCS_Connector",true).GetMethod("Initialize")
+                .Invoke(null,new object[]{new Decal.Adapter.Wrappers.PluginHost(),"ThwargFilter"});
+        if(selectorFilter)Companion.Frame=core.Render;
+        var player = core.CharacterFilter;
+        bool hudStopped=false;
+        using(var shared=new SharedPlugins(assembly))
+        try
+        {
+            plugin.Start(Companion.DirectoryPath ?? Path.GetDirectoryName(path) + Path.DirectorySeparatorChar);
+            core.Initialized();
+            if(entry!=null && !selectorFilter && VirindiViewService.Service.Views.Count==0)
+                throw new InvalidOperationException("The plugin could not initialize its main view. Check the compatibility profile log.");
+            bool keyEditor=types[0].FullName=="VirindiHotkeySystem.PluginCore" && name=="VirindiHotkeySystem";
+            if(!selectorFilter && (Snapshot.TracksWorld || Snapshot.TracksFellows || readsTrade))Output.WriteLine("WIREWANT");
+            if(!selectorFilter && (readsChat || core.HasChatListeners))Output.WriteLine("CHATWANT");
+            Output.WriteLine(entry!=null?"READY\t"+name:types[0].FullName=="SSSort.PluginCore"?"READY\tSSSort":
+                name=="VirindiItemTool"&&types[0].FullName=="VirindiItemTool.PluginCore"?"READY\tVIT":name=="VirindiWindowTool"?"READY\tVWT":name==SharedPlugins.Huds?"READY\tHUDS":name==SharedPlugins.Mag?"READY\tMAG":keyEditor?"READY\tKEYS":hasServices?"READY\tWORLD":"READY");
+            using(var bindings=new PluginKeyBindings(assembly,keyEditor))
+            using(var toolbar=new PluginToolbar())
+            {
+                Companion.Pump(input,line => {
+                    var fields = line.Split('\t');
+                    if(DesktopContext.Apply(fields,plugin.Resized))return;
+                    if(name=="MagTools"&&fields.Length==3&&fields[0]=="MAGCLICK")
+                    {if(player.InWorld)core.Mouse(0x201,1,int.Parse(fields[1]),int.Parse(fields[2]));return;}
+                    if(name=="MagTools"&&fields.Length==2&&fields[0]=="MAGACCOUNT"){player.AccountName=Decode(fields[1]);return;}
+                    if(name=="uTank2" && fields.Length==2 && fields[0]=="MAGTOOLS"){Legacy.MagClient.ToolsOnline=fields[1]=="1";return;}
+                    if(selectorFilter && fields[0]=="MAGRESET")
+                    {
+                        Legacy.MagClient.Receive(new[]{"MAGCLEAR"});
+                        Legacy.MagClient.ResetFilter(plugin);
+                        plugin=(Extension)Activator.CreateInstance(types[0]);plugin.Start(Companion.DirectoryPath);
+                        return;
+                    }
+                    if(selectorFilter && Legacy.MagClient.Receive(fields))return;
+                    if(fields[0]=="CHATMODE"){routeChatOutput=true;return;}
+                    if(!selectorFilter && fields.Length==6 && fields[0]=="CHATQUERY")
+                    {
+                        var text=Decode(fields[5]);
+                        int color=Int32.Parse(fields[2]);
+                        // 0x30 is AC:Unreal's status-only notice. Retail log type 26 can reach both surfaces.
+                        bool chatEaten=player.InWorld && color!=0x30 && core.Chat(text,color,Int32.Parse(fields[4]));
+                        bool statusEaten=player.InWorld && fields[3]=="1" && ((PluginBase)plugin).Status(text);
+                        Output.WriteLine("CHATRESULT\t"+fields[1]+"\t"+(chatEaten?"1":"0")+"\t"+(statusEaten?"1":"0"));return;
+                    }
+                    if(fields[0].StartsWith("SHARED",StringComparison.Ordinal))shared.Receive(fields);
+                    else if(fields[0]=="HUDART")Decal.Adapter.Wrappers.HudRenderTarget.ReceiveArt(fields);
+                    else if(fields[0]=="VIEWS")panels.Publish();
+                    else if(fields[0]=="INPUT")panels.Input(fields);
+                    else if(fields[0]=="BIND" || fields[0]=="UNBIND" || fields[0]=="CHORD")bindings.Receive(fields);
+                    else if(fields[0]=="OPEN" && fields.Length==2)toolbar.Activate(fields[1]);
+                    else if (fields[0] == "LOGIN" && fields.Length == 4)
+                        player.Enter(Int32.Parse(fields[1]), Decode(fields[2]), Decode(fields[3]));
+                    else if (fields[0]=="BEGIN" && fields.Length==4)
+                        {
+                            if(hudStopped){plugin.Start(Companion.DirectoryPath);core.Initialized();hudStopped=false;}
+                            var character=Decode(fields[2]);var server=Decode(fields[3]);
+                            if(name=="uTank2")Companion.RestoreTankMacro(Path.GetDirectoryName(path),Companion.DirectoryPath,character,server);
+                            Companion.ResetMovement();Snapshot.Begin();player.Begin(Int32.Parse(fields[1]),character,server);
+                        }
+                    else if (fields[0]=="ENTER" && player.Id!=0)
+                    {
+                        Snapshot.Enter();
+                        player.Complete();
+                        player.Portal(false);
+                    }
+                    else if (fields[0] == "LOGOFF")
+                    {
+                        Companion.ResetMovement();player.Leave();
+                        // Retail unloads HUDs between characters. Its Login handler
+                        // otherwise appends a second set of HUDs and subscriptions.
+                        if(name==SharedPlugins.Huds&&!hudStopped){plugin.Stop();hudStopped=true;}
+                    }
+                    else if (fields[0] == "CHAT" && fields.Length == 3 && player.Id != 0)
+                        core.Chat(Decode(fields[2]), Int32.Parse(fields[1]));
+                    else if(fields[0]=="COMMAND" && fields.Length==2 && player.Id!=0)
+                    {
+                        string command=Decode(fields[1]);
+                        bool handled=core.Command(command);
+                        if(!handled) Display("The plugin did not handle this command.");
+                    }
+                    else if(hasServices && player.Id!=0) Snapshot.Apply(fields);
+                    shared.Tick();toolbar.Flush();
+                });
+            }
+        }
+        finally
+        {
+            try { player.Leave(); }
+            finally { if(!hudStopped)plugin.Stop(); }
+        }
+    }
+
+    internal static bool IsLocalDll(string path)
+    {
+        return !String.IsNullOrWhiteSpace(path) && path.Length>=3 && Char.IsLetter(path[0]) && path[1]==':' &&
+            (path[2]=='\\'||path[2]=='/') && path.IndexOfAny(Path.GetInvalidPathChars())<0 &&
+            path.EndsWith(".dll",StringComparison.OrdinalIgnoreCase);
+    }
+
+    static bool preparedTankLooter;
+    static ItemToolLibraries itemToolLibraries;
+    internal static byte[] PreparePlugin(string path,string expected,out string fingerprint)
+    {
+        if(!IsLocalDll(path))throw new NotSupportedException("Choose the full path to a local plugin DLL.");
+        string file=Path.GetFullPath(path);
+        if(!File.Exists(file))throw new FileNotFoundException("This plugin DLL was not found. Use Browse for DLL to locate it.",file);
+        byte[] image;
+        using(var reader=new BinaryReader(new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read)))
+        {
+            long length=reader.BaseStream.Length;
+            if(length==0 || length>16*1024*1024)throw new NotSupportedException("Choose a nonempty local plugin DLL up to 16 MB.");
+            image=reader.ReadBytes((int)length);
+            if(image.Length!=length)throw new EndOfStreamException("The DLL could not be read completely.");
+        }
+        var bound=BindAdapter(image);
+        itemToolLibraries=null;preparedTankLooter=false;
+        using(var meta=Mono.Cecil.ModuleDefinition.ReadModule(new MemoryStream(image,false)))
+        {
+            if(meta.Assembly.Name.Name=="VirindiItemTool")itemToolLibraries=ItemToolLibraries.Read(file);
+            if(meta.Assembly.Name.Name=="uTank2"){Legacy.TankLooter.Prepare(file);preparedTankLooter=true;}
+        }
+        using(var sha=SHA256.Create())
+        {
+            fingerprint=BitConverter.ToString(sha.ComputeHash(image)).Replace("-","");
+            string libraries=itemToolLibraries?.Description??(preparedTankLooter?Legacy.TankLooter.Fingerprint:null);
+            if(libraries!=null)
+                fingerprint=BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(fingerprint+"\n"+libraries))).Replace("-","");
+        }
+        if(expected!=null&&!string.Equals(fingerprint,expected,StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The saved plugin files have changed. Click Start to use the installed version.");
+        return bound;
+    }
+
+    internal static string ChooseFile(string[] args,Func<string,string> browse)
+    {
+        if(args.Length==2)return browse("");
+        string hint=Decode(args[3]);
+        return args[2]=="--plugin"?hint:browse(hint);
+    }
+
+    private static string Browse(string hint)
+    {
+        using(var dialog=new OpenFileDialog { Title="Choose a Decal plugin DLL",Filter="Managed Decal plugin (*.dll)|*.dll",RestoreDirectory=true })
+        {
+            if(IsLocalDll(hint))
+            {
+                string folder=Path.GetDirectoryName(hint);
+                if(Directory.Exists(folder))dialog.InitialDirectory=folder;
+                dialog.FileName=Path.GetFileName(hint);
+            }
+            else if(Path.GetFileName(hint)==hint && hint.EndsWith(".dll",StringComparison.OrdinalIgnoreCase))dialog.FileName=hint;
+            return dialog.ShowDialog()==DialogResult.OK?dialog.FileName:null;
+        }
+    }
+
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        int id;
+        string expected=null;
+        if(args.Length>=6 && args[args.Length-2]=="--saved")
+        {
+            expected=args[args.Length-1];
+            if(expected.Length!=64||!expected.All(Uri.IsHexDigit))return 2;
+            Array.Resize(ref args,args.Length-2);
+        }
+        if((args.Length!=2 && !((args.Length==4 && (args[2]=="--plugin" || args[2]=="--browse")) ||
+            (args.Length==6 && (args[2]=="--plugin" || args[2]=="--browse") && args[4]=="--type"))) ||
+            args[0]!="--parent" || !Int32.TryParse(args[1],out id))return 2;
+        string file=null;
+        try
+        {
+            using(var parent=Process.GetProcessById(id))
+            {
+                Legacy.MagClient.ParentPid=id;
+                parent.Exited+=delegate {Environment.Exit(0);};
+                parent.EnableRaisingEvents=true;
+                Application.EnableVisualStyles();
+                file=ChooseFile(args,Browse);
+                if(file==null)return 0;
+                using(var input=new StreamReader(Console.OpenStandardInput(),Encoding.ASCII))
+                {
+                    Legacy.Registry.ReadCatalog(input);
+                    var image=PreparePlugin(file,expected,out var fingerprint);
+                    Output.WriteLine("PLUGIN\t"+Convert.ToBase64String(Encoding.UTF8.GetBytes(Path.GetFullPath(file)))+"\t"+fingerprint);
+                    Run(image,file,input,args.Length==6?Decode(args[5]):null);
+                }
+            }
+            return 0;
+        }
+        catch(Exception e)
+        {
+            var load=e as ReflectionTypeLoadException;
+            var error=load==null?e.GetBaseException():load.LoaderExceptions.FirstOrDefault()??e;
+            string detail=(file==null?"":Path.GetFileName(file)+": ")+error.Message;
+            if(detail.Length>1024)detail=detail.Substring(0,1024);
+            Output.WriteLine("ERROR\t"+Convert.ToBase64String(Encoding.UTF8.GetBytes(detail)));
+            string hint=String.Equals(Path.GetFileName(file),"Decal.dll",StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(Path.GetFileName(file),"Decal.Adapter.dll",StringComparison.OrdinalIgnoreCase)?
+                "\n\nChoose your plugin DLL. Virindi Tank uses utank2-i.dll and GoArrow uses GoArrow.dll.":"";
+            if(expected==null)MessageBox.Show((file==null?"":file+"\n\n")+error.Message+hint,
+                "AC:Unreal - Decal plugin unavailable",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            return 1;
+        }
+    }
+}

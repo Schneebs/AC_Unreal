@@ -818,6 +818,7 @@ bool UACECharacterAppearanceComponent::ApplyWorldObject(const FACEWorldObject& O
 		return false;
 	}
 	const FACEBuiltSetupMesh& Built = *SharedBuilt;
+	const double SetupReady = FPlatformTime::Seconds();
 
 	// A dissolve's saved materials belong to the previous ObjDesc. Retire them
 	// before replacing the parts, otherwise UnHide restores the old character's
@@ -878,9 +879,11 @@ bool UACECharacterAppearanceComponent::ApplyWorldObject(const FACEWorldObject& O
 		UpdateCellLighting(Object.Position.CellId);
 	}
 	const double ApplyEnd = FPlatformTime::Seconds();
-	if (ApplyEnd-BuildStart > .008)
-		UE_LOG(LogTemp, Log, TEXT("ACEAppearance cost: '%s' setup=%08X decode/components=%.2fms mesh/materials=%.2fms parts=%d"),
-			*Object.Name,SetupId,(MeshStart-BuildStart)*1000,(ApplyEnd-MeshStart)*1000,Built.Parts.Num());
+	static const bool bLogAllAppearanceCosts=FParse::Param(FCommandLine::Get(),TEXT("ACEPerfColdAppearances"));
+	if (ApplyEnd-BuildStart > .008 || bLogAllAppearanceCosts)
+		UE_LOG(LogTemp, Log, TEXT("ACEAppearance cost: '%s' setup=%08X decode/components=%.2fms mesh/materials=%.2fms parts=%d setup_ms=%.2f components_ms=%.2f frame=%llu preview=%d"),
+			*Object.Name,SetupId,(MeshStart-BuildStart)*1000,(ApplyEnd-MeshStart)*1000,Built.Parts.Num(),
+			(SetupReady-BuildStart)*1000,(MeshStart-SetupReady)*1000,GFrameCounter,bPreviewCapture);
 
 	{
 		float StepUp = 0.5f, Height = 2.f, Radius = 0.5f;

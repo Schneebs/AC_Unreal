@@ -1,0 +1,280 @@
+using System;
+using System.Drawing;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using VirindiViewService;
+
+namespace Decal.Adapter.Wrappers
+{
+    public enum FontWeight {Regular=400,Bold=700}
+    public enum WriteTextFormats {Center=1,Right=2,VerticalCenter=4,Bottom=8,SingleLine=32}
+    public class RenderServiceWrapper
+    {
+        public Hud CreateHud(Rectangle rect){return new Hud {Region=rect};}
+        public void RemoveHud(Hud hud){hud?.Dispose();}
+    }
+    public class HudRenderTarget : IDisposable
+    {
+        internal Bitmap Surface;
+        internal bool Dirty=true;
+        private Graphics graphics;
+        private Font font;
+        private Rectangle region;
+        public bool Lost {get;private set;}
+        public Rectangle Region
+        {
+            get{return region;}
+            set
+            {
+                if(value.Width>4096||value.Height>4096)throw new ArgumentOutOfRangeException("Region");
+                if(Surface==null||region.Size!=value.Size)
+                {
+                    graphics?.Dispose();Surface?.Dispose();
+                    Surface=new Bitmap(Math.Max(1,value.Width),Math.Max(1,value.Height));
+                    graphics=Graphics.FromImage(Surface);
+                }
+                region=value;
+                Dirty=true;
+            }
+        }
+        public void BeginRender(){if(Surface==null)Region=region;}
+        internal static int PaintCount;
+        public void EndRender(){++PaintCount;Dirty=true;}
+        public void Clear(){graphics.Clear(Color.Transparent);}
+        public void Clear(Rectangle rect)
+        {
+            var old=graphics.CompositingMode;graphics.CompositingMode=System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+            graphics.FillRectangle(Brushes.Transparent,rect);graphics.CompositingMode=old;
+        }
+        public void Fill(Color color){graphics.Clear(color);}
+        public void Fill(Rectangle rect,Color color){using(var brush=new SolidBrush(color))graphics.FillRectangle(brush,rect);}
+        public void BeginText(string face,int size){BeginText(face,size,FontWeight.Regular,false);}
+        public void BeginText(string face,int size,FontWeight weight,bool italic)
+        {
+            EndText();
+            font=new Font(face,Math.Max(1,Math.Min(96,size)),((int)weight>=700?FontStyle.Bold:0)|(italic?FontStyle.Italic:0),GraphicsUnit.Pixel);
+        }
+        public void EndText(){font?.Dispose();font=null;}
+        public void WriteText(string text,Color color,WriteTextFormats flags,Rectangle rect)
+        {
+            using(var brush=new SolidBrush(color))
+            using(var style=new StringFormat())
+            {
+                if((flags&WriteTextFormats.Center)!=0)style.Alignment=StringAlignment.Center;
+                if((flags&WriteTextFormats.Right)!=0)style.Alignment=StringAlignment.Far;
+                if((flags&WriteTextFormats.VerticalCenter)!=0)style.LineAlignment=StringAlignment.Center;
+                if((flags&WriteTextFormats.Bottom)!=0)style.LineAlignment=StringAlignment.Far;
+                graphics.DrawString(text,font??SystemFonts.DefaultFont,brush,rect,style);
+            }
+        }
+        public void DrawImage(Image image,Rectangle rect){if(image!=null)graphics.DrawImage(image,rect);}
+        static readonly Dictionary<int,Bitmap> icons=new Dictionary<int,Bitmap>();
+        static readonly HashSet<int> requested=new HashSet<int>();
+        internal static Bitmap PortalBitmap(int id)
+        {
+            if(id>0&&id<=65535)id|=0x06000000;
+            if((id>>24)!=6)return null;
+            if(icons.TryGetValue(id,out var icon))return icon;
+            if(requested.Count<512&&requested.Add(id))DecalHost.Output.WriteLine("GETHUDART\t"+id);
+            return null;
+        }
+        public void DrawPortalImage(int id,Rectangle rect)
+        {
+            if(id>0&&id<=65535)id|=0x06000000;
+            if((id>>24)!=6)return;
+            if(icons.TryGetValue(id,out var icon)){DrawImage(icon,rect);return;}
+            if(requested.Count<512&&requested.Add(id))DecalHost.Output.WriteLine("GETHUDART\t"+id);
+        }
+        internal static void ReceiveArt(string[] fields)
+        {
+            if(fields.Length!=5||!int.TryParse(fields[1],out var id)||!requested.Contains(id)||icons.ContainsKey(id)||
+                !int.TryParse(fields[2],out var w)||w<1||w>256||!int.TryParse(fields[3],out var h)||h<1||h>256)return;
+            byte[] pixels=Convert.FromBase64String(fields[4]);
+            if(pixels.Length!=w*h*4)return;
+            var image=new Bitmap(w,h,System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            var data=image.LockBits(new Rectangle(0,0,w,h),System.Drawing.Imaging.ImageLockMode.WriteOnly,image.PixelFormat);
+            try{Marshal.Copy(pixels,0,data.Scan0,pixels.Length);}
+            finally{image.UnlockBits(data);}
+            icons.Add(id,image);
+            ++Service.PortalRevision;
+            global::Decal.Interop.Render.RenderService.Instance.TileReady(id);
+        }
+        public void Dispose()
+        {
+            if(Lost)return;
+            Lost=true;EndText();graphics?.Dispose();Surface?.Dispose();if(this is Hud hud)hud.Enabled=false;
+        }
+    }
+    public class Hud : HudRenderTarget
+    {
+        private int alpha=255;
+        byte[] lastPixels;
+        byte[] sourcePixels;
+        Size sourceSize;
+        string encodedPixels;
+        Rectangle lastRegion;
+        int lastAlpha;
+        // Compare the normalized, tightly packed GDI bitmap before allocating or compressing a frame.
+        [DllImport("msvcrt.dll", CallingConvention=CallingConvention.Cdecl, ExactSpelling=true)]
+        internal static extern int memcmp(IntPtr current,byte[] previous,UIntPtr count);
+        static int nextId;
+        internal readonly int SurfaceId=--nextId;
+        internal static readonly System.Collections.Generic.Dictionary<int,Hud> Active=new System.Collections.Generic.Dictionary<int,Hud>();
+        public int Alpha {set{int next=Math.Max(0,Math.Min(255,value));if(alpha!=next){alpha=next;Dirty=true;}}}
+        public bool Enabled
+        {
+            set
+            {
+                if(value&&!Lost)Active[SurfaceId]=this;
+                else {Active.Remove(SurfaceId);lastPixels=null;sourcePixels=null;encodedPixels=null;}
+            }
+        }
+        internal object Frame(bool force)
+        {
+            BeginRender();
+            double scale=Math.Min(1,512.0/Math.Max(Surface.Width,Surface.Height));
+            int w=Math.Max(1,(int)(Surface.Width*scale)),h=Math.Max(1,(int)(Surface.Height*scale));
+            // GoArrow paints its whole HUD again even when the arrow and text did not change.
+            // Compare at source resolution only when the snapshot fits the existing wire limit.
+            if(scale==1)
+            {
+                var size=Surface.Size;
+                var bits=Surface.LockBits(new Rectangle(Point.Empty,size),System.Drawing.Imaging.ImageLockMode.ReadOnly,Surface.PixelFormat);
+                try
+                {
+                    int length=w*h*4;
+                    if(bits.Stride==w*4)
+                    {
+                        if(sourceSize==size && encodedPixels!=null && memcmp(bits.Scan0,sourcePixels,(UIntPtr)(uint)length)==0)
+                            return Present(w,h,force);
+                        sourceSize=Size.Empty;
+                        if(sourcePixels==null || sourcePixels.Length!=length)sourcePixels=new byte[length];
+                        Marshal.Copy(bits.Scan0,sourcePixels,0,length);
+                    }
+                    else sourcePixels=null;
+                }
+                finally{Surface.UnlockBits(bits);}
+            }
+            else sourcePixels=null;
+            sourceSize=Size.Empty;
+            using(var copy=new Bitmap(w,h,System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                using(var g=Graphics.FromImage(copy))g.DrawImage(Surface,0,0,w,h);
+                var data=copy.LockBits(new Rectangle(0,0,w,h),System.Drawing.Imaging.ImageLockMode.ReadOnly,copy.PixelFormat);
+                int length=w*h*4;
+                bool changed;
+                try
+                {
+                    changed=lastPixels==null || lastPixels.Length!=length ||
+                        memcmp(data.Scan0,lastPixels,(UIntPtr)(uint)length)!=0;
+                    if(changed)
+                    {
+                        if(lastPixels==null || lastPixels.Length!=length)lastPixels=new byte[length];
+                        Marshal.Copy(data.Scan0,lastPixels,0,length);
+                    }
+                }
+                finally{copy.UnlockBits(data);}
+                if(changed || encodedPixels==null)
+                    using(var stream=new System.IO.MemoryStream())
+                    {
+                        using(var gzip=new System.IO.Compression.GZipStream(stream,System.IO.Compression.CompressionMode.Compress,true))
+                            gzip.Write(lastPixels,0,length);
+                        encodedPixels=Convert.ToBase64String(stream.ToArray());
+                    }
+                if(sourcePixels!=null)sourceSize=Surface.Size;
+                return Present(w,h,force||changed);
+            }
+        }
+        object Present(int w,int h,bool force)
+        {
+            if(!force && lastRegion==Region && lastAlpha==alpha)return null;
+            lastRegion=Region;
+            lastAlpha=alpha;
+            return new {title="Plugin HUD",w=Surface.Width,h=Surface.Height,x=Region.X,y=Region.Y,bw=w,bh=h,alpha,
+                pixels=encodedPixels};
+        }
+        internal void Input(string[] f)
+        {
+            if(f[3]=="close"){Enabled=false;return;}
+            if(f.Length!=7||!int.TryParse(f[4],out var x)||!int.TryParse(f[5],out var y)||!int.TryParse(f[6],out var flags))return;
+            bool absolute=f[3].StartsWith("absolute-",StringComparison.Ordinal);
+            string action=absolute?f[3].Substring(9):f[3];
+            short msg;
+            switch(action){
+                case "down":msg=(short)(flags==2?516:513);break;
+                case "up":msg=(short)(flags==2?517:514);break;
+                case "move":msg=512;break;
+                case "wheel":msg=522;break;
+                default:return;
+            }
+            CoreManager.Current.Mouse(msg,flags,absolute?x:Region.X+x,absolute?y:Region.Y+y);
+        }
+    }
+    public enum D3DShape { HorizontalArrow,VerticalArrow,Ring,Cylinder,Sphere,Cube,TiltedCube }
+    public class D3DObj : DisposableByRefObject
+    {
+        static int serial;
+        readonly int handle=++serial;
+        readonly int player,color;
+        int target,icon,overlay;
+        string iconFile,encodedArt;
+        float scaleX=1,scaleY=1,scaleZ=1,anchorX,anchorY,anchorZ,orbitRadius,orbitPeriod,phase;
+        bool billboard;
+        bool visible,disposed,auto;
+        float height,period;
+        internal D3DObj(int target=0,int color=0)
+        {this.target=target;this.color=color;player=CoreManager.Current.CharacterFilter.Id;}
+        public float Size {get;private set;}=1;
+        public float ScaleX {set{scaleX=value;Publish();}}
+        public float ScaleY {set{scaleY=value;Publish();}}
+        public float ScaleZ {set{scaleZ=value;Publish();}}
+        public float ROrbit {set{orbitRadius=value;Publish();}}
+        public float POrbit {set{orbitPeriod=value;Publish();}}
+        public float AnimationPhaseOffset {set{phase=value;Publish();}}
+        public void OrientToCamera(bool value){billboard=value;Publish();}
+        public void Anchor(int id,float heading,float x,float y,float z){target=id;anchorX=x;anchorY=y;anchorZ=z;Publish();}
+        public void SetIcon(int value){icon=value;overlay=0;iconFile=null;Publish();}
+        public void SetIcon(int value,int above){icon=value;overlay=above;iconFile=null;Publish();}
+        public void SetIcon(string value){iconFile=value;encodedArt=null;icon=overlay=0;Publish();}
+        public void Scale(float value){Size=scaleX=scaleY=scaleZ=value;Publish();}
+        public bool Autoscale {set{auto=value;Publish();}}
+        public float HBounce {set{height=value;Publish();}}
+        public float PBounce {set{period=value;Publish();}}
+        public bool Visible {set{if(value==visible)return;visible=value;if(value)Publish();else Remove();}}
+        void Publish()
+        {
+            if(disposed||!visible||target==0||player==0)return;
+            if(icon!=0||!String.IsNullOrEmpty(iconFile))
+            {
+                string art=icon.ToString();
+                if(iconFile!=null&&System.IO.File.Exists(iconFile))
+                {if(encodedArt==null)using(var bitmap=new Bitmap(iconFile))encodedArt=PluginToolbar.ViewArt(new VirindiViewService.ACImage(bitmap));art=encodedArt;}
+                DecalHost.Output.WriteLine(String.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "ICONMARK\t{0}\t{1}\t{2}\t{3}\t{4}\t{5}\t{6}\t{7}\t{8}\t{9}\t{10}\t{11}\t{12}\t{13}\t{14}",player,handle,target,art,overlay,scaleX,scaleY,scaleZ,anchorX,anchorY,anchorZ,orbitRadius,orbitPeriod,phase,billboard?1:0));
+                return;
+            }
+            DecalHost.Output.WriteLine(String.Format(System.Globalization.CultureInfo.InvariantCulture,
+                "MARK\t{0}\t{1}\t{2}\t{3}\t{4}\t{5}\t{6}\t{7}",player,handle,target,color,Size,height,period,auto?1:0));
+        }
+        void Remove(){if(!disposed&&target!=0&&player!=0)DecalHost.Output.WriteLine("UNMARK\t"+player+"\t"+handle);}
+        public override void Dispose(){if(visible)Remove();disposed=true;}
+    }
+    public class D3DService
+    {
+        public D3DObj NewD3DObj(){return new D3DObj();}
+        public D3DObj MarkObjectWithShape(int target,D3DShape shape,int color)
+        {
+            if(shape==D3DShape.VerticalArrow)return new D3DObj(target,color);
+            Companion.Unsupported("3D shape "+shape);
+            return new D3DObj();
+        }
+        public D3DObj PointToObject(int target,int color)
+        {
+            var marker=new D3DObj(target,color){Visible=true};
+            return marker;
+        }
+        public D3DObj MarkCoordsWithShape(float x,float y,float z,D3DShape shape,int color)
+        {Companion.Unsupported("3D markers");return new D3DObj();}
+    }
+}

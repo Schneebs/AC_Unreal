@@ -82,7 +82,6 @@
 #include "HAL/FileManager.h"
 #include "Templates/TypeHash.h"
 
-#include "Protocol/ACECharacterTitleNames.inl"
 
 namespace
 {
@@ -476,6 +475,7 @@ void UACEUIGameplayBinder::Initialize(UACEClientSubsystem* InClient, UACEUIEleme
 	if (Client)
 	{
 		Client->OnRoutedChatMessage.AddDynamic(this, &UACEUIGameplayBinder::HandleChatMessage);
+		Client->OnStatusText.AddUObject(this, &UACEUIGameplayBinder::ShowTransientInfo);
 		Client->OnAppraisal.AddDynamic(this, &UACEUIGameplayBinder::HandleAppraisal);
 		Client->OnSelectionChanged.AddDynamic(this, &UACEUIGameplayBinder::HandleSelectionChanged);
 		Client->OnVitalsUpdated.AddDynamic(this, &UACEUIGameplayBinder::HandleVitalsUpdated);
@@ -599,6 +599,7 @@ void UACEUIGameplayBinder::Shutdown()
 	if (Client && bBound)
 	{
 		Client->OnRoutedChatMessage.RemoveDynamic(this, &UACEUIGameplayBinder::HandleChatMessage);
+		Client->OnStatusText.RemoveAll(this);
 		Client->OnAppraisal.RemoveDynamic(this, &UACEUIGameplayBinder::HandleAppraisal);
 		Client->OnSelectionChanged.RemoveDynamic(this, &UACEUIGameplayBinder::HandleSelectionChanged);
 		Client->OnVitalsUpdated.RemoveDynamic(this, &UACEUIGameplayBinder::HandleVitalsUpdated);
@@ -1888,7 +1889,7 @@ bool UACEUIGameplayBinder::HandleNamedClick(const FString& Name)
 		if (Slot >= 1 && Slot <= 9)
 		{
 			const int32 Index = Slot - 1 + (bSecondRow ? 9 : 0);
-			const int32 Guid = Client ? Client->GetShortcutObject(Index) : 0;
+			const int32 Guid = Client ? Client->GetCarriedShortcutObject(Index) : 0;
 			// Retail executes the target cursor before normal shortcut selection.
 			if (TryCompletePendingUseWithTarget(Guid)) return true;
 			const double Now = FPlatformTime::Seconds();
@@ -3835,7 +3836,7 @@ void UACEUIGameplayBinder::UseShortcutSlot(int32 SlotIndex1Based)
 	{
 		return;
 	}
-	const int32 Guid = Client->GetShortcutObject(SlotIndex1Based - 1);
+	const int32 Guid = Client->GetCarriedShortcutObject(SlotIndex1Based - 1);
 	if (Guid != 0)
 	{
 		// Same as inventory double-click: wield weapons/armor, Use gems/food/etc.
@@ -3900,7 +3901,8 @@ void UACEUIGameplayBinder::SelectInventoryGuid(int32 Guid)
 void UACEUIGameplayBinder::PostInventorySystemMessage(const FString& Text)
 {
 	// Retail shows these ("You're too busy!" etc.) as the transient center-top banner.
-	HandleChatMessage(Text, FString(), ACEChatMessageType::TransientInfo);
+	if (Client) Client->ReceiveChatMessage(Text, FString(), ACEChatMessageType::TransientInfo);
+	else ShowTransientInfo(Text);
 }
 
 void UACEUIGameplayBinder::ShowTransientInfo(const FString& Message)
@@ -4080,138 +4082,6 @@ void UACEUIGameplayBinder::ExpandEnvFloatyForWideContent()
 		UACEUIElementManager::ApplyFloatyResizeLayout(Root);
 	}
 }
-int64 UACEUIGameplayBinder::ResolveWieldLocation(const FACEWorldObject& Obj, int64 PreferredSlotMask) const
-{
-	if (PreferredSlotMask == ACEEquipMask::Shield && ACEEquipmentRules::CanWieldInSlot(Obj, PreferredSlotMask))
-		return ACEEquipMask::Shield;
-	if (Obj.ValidLocations == 0)
-	{
-		return 0;
-	}
-	// Armor / clothing: ACE expects the full ValidLocations mask.
-	if ((Obj.ItemType & (ACEItemType::Armor | ACEItemType::Clothing)) != 0)
-	{
-		return Obj.ValidLocations;
-	}
-
-	auto SlotOccupied = [this](int64 Bit) -> bool
-	{
-		if (!Client || Bit == 0)
-		{
-			return false;
-		}
-		for (const FACEWorldObject& Eq : Client->GetEquippedItems())
-		{
-			if ((Eq.CurrentWieldedLocation & Bit) != 0)
-			{
-				return true;
-			}
-		}
-		return false;
-	};
-
-	auto PickDual = [&](int64 Left, int64 Right) -> int64
-	{
-		const int64 Both = Left | Right;
-		if ((Obj.ValidLocations & Both) == 0)
-		{
-			return 0;
-		}
-		if (PreferredSlotMask != 0 && (Obj.ValidLocations & PreferredSlotMask) != 0
-			&& (PreferredSlotMask & Both) != 0 && !SlotOccupied(PreferredSlotMask))
-		{
-			return PreferredSlotMask;
-		}
-		const bool bCanLeft = (Obj.ValidLocations & Left) != 0;
-		const bool bCanRight = (Obj.ValidLocations & Right) != 0;
-		if (bCanLeft && !SlotOccupied(Left))
-		{
-			return Left;
-		}
-		if (bCanRight && !SlotOccupied(Right))
-		{
-			return Right;
-		}
-		// Both occupied (or only one valid and occupied) — return preferred/left for swap.
-		if (PreferredSlotMask != 0 && (Obj.ValidLocations & PreferredSlotMask) != 0
-			&& (PreferredSlotMask & Both) != 0)
-		{
-			return PreferredSlotMask;
-		}
-		if (bCanLeft)
-		{
-			return Left;
-		}
-		if (bCanRight)
-		{
-			return Right;
-		}
-		return 0;
-	};
-
-	if (const int64 Finger = PickDual(ACEEquipMask::FingerWearLeft, ACEEquipMask::FingerWearRight))
-	{
-		return Finger;
-	}
-	if (const int64 Wrist = PickDual(ACEEquipMask::WristWearLeft, ACEEquipMask::WristWearRight))
-	{
-		return Wrist;
-	}
-
-	// Never return a multi-bit doll mask (e.g. full ShirtWear) as the wield location —
-	// ACE clothing/armor already returned ValidLocations above; other wearables need a bit.
-	auto IsSingleBit = [](int64 M) { return M != 0 && (M & (M - 1)) == 0; };
-	if (PreferredSlotMask != 0 && (Obj.ValidLocations & PreferredSlotMask) != 0
-		&& IsSingleBit(PreferredSlotMask))
-	{
-		return PreferredSlotMask;
-	}
-	if (PreferredSlotMask != 0)
-	{
-		const int64 Overlap = Obj.ValidLocations & PreferredSlotMask;
-		if (IsSingleBit(Overlap))
-		{
-			return Overlap;
-		}
-		// Multi-bit overlap (shirt core): use the object's authored ValidLocations.
-		if (Overlap != 0)
-		{
-			return Obj.ValidLocations;
-		}
-	}
-	static const int64 Priority[] = {
-		ACEEquipMask::Held,
-		ACEEquipMask::MeleeWeapon,
-		ACEEquipMask::TwoHanded,
-		ACEEquipMask::MissileWeapon,
-		ACEEquipMask::Shield,
-		ACEEquipMask::MissileAmmo,
-		ACEEquipMask::HeadWear,
-		ACEEquipMask::ChestArmor,
-		ACEEquipMask::ChestWear,
-		ACEEquipMask::AbdomenArmor,
-		ACEEquipMask::UpperArmArmor,
-		ACEEquipMask::LowerArmArmor,
-		ACEEquipMask::HandWear,
-		ACEEquipMask::UpperLegArmor,
-		ACEEquipMask::LowerLegArmor,
-		ACEEquipMask::FootWear,
-		ACEEquipMask::NeckWear,
-		ACEEquipMask::WristWearLeft,
-		ACEEquipMask::WristWearRight,
-		ACEEquipMask::FingerWearLeft,
-		ACEEquipMask::FingerWearRight,
-	};
-	for (const int64 Bit : Priority)
-	{
-		if ((Obj.ValidLocations & Bit) != 0)
-		{
-			return Bit;
-		}
-	}
-	return Obj.ValidLocations;
-}
-
 void UACEUIGameplayBinder::UnequipConflictsAndWield(int32 Guid, const FACEWorldObject& Obj, int64 Loc)
 {
 	// The session sequences the swap on server containment acknowledgements.
@@ -4303,7 +4173,7 @@ void UACEUIGameplayBinder::UseInventoryItem(int32 Guid)
 			|| Result == EACEOwnedItemUse::AutoWear)
 		{
 			const int64 Preferred = Result == EACEOwnedItemUse::WieldLeft ? ACEEquipMask::Shield : 0;
-			const int64 Location = ResolveWieldLocation(Obj, Preferred);
+			const int64 Location = ACEEquipmentRules::ResolveWieldLocation(*Client, Obj, Preferred);
 			if (Location) UnequipConflictsAndWield(Guid, Obj, Location);
 			return;
 		}
@@ -4812,7 +4682,7 @@ bool UACEUIGameplayBinder::TryBeginInventoryDrag(FVector2D CanvasLocalPos)
 	const int32 Index = HitTestShortcutSlot(CanvasLocalPos);
 	if (Client && Index != INDEX_NONE)
 	{
-		const int32 Guid = Client->GetShortcutObject(Index);
+		const int32 Guid = Client->GetCarriedShortcutObject(Index);
 		FACEWorldObject Obj;
 		if (!Guid || !Client->GetWorldObject(Guid, Obj)) return false;
 		InvDragGuid = Guid;
@@ -5163,30 +5033,46 @@ void UACEUIGameplayBinder::UpdateInventoryDrag(FVector2D CanvasLocalPos)
 
 void UACEUIGameplayBinder::AssignInventoryShortcut(int32 Guid, int32 SlotIndex, int32 SourceShortcut)
 {
-	if (!Client || !Guid || SlotIndex < 0 || SlotIndex >= 18) return;
-	// gmToolbarUI::OnUIElementMessage / CreateShortcutToItem: remove the
-	// destination, move this item's binding, then rehome the displaced item.
-	const int32 Displaced = Client->GetShortcutObject(SlotIndex);
-	if (Displaced) Client->SendRemoveShortcut(SlotIndex);
-	for (int32 Index = 0; Index < 18; ++Index)
-		if (Client->GetShortcutObject(Index) == Guid) Client->SendRemoveShortcut(Index);
-	Client->SendAddShortcut(SlotIndex, Guid);
-	if (Displaced && Displaced != Guid && SourceShortcut != INDEX_NONE)
+	const auto Session = Client ? Client->GetSession() : nullptr;
+	if (!Session || !Guid || SlotIndex < INDEX_NONE || SlotIndex >= FACESession::NumItemShortcuts) return;
+	const auto* Item = Session->GetWorldObjects().Find(Guid);
+	if (!Item) return;
+	const auto Access = Session->GetShortcutAccess(Guid);
+	if (Access == FACESession::EShortcutAccess::Unavailable)
 	{
-		Client->SendAddShortcut(SourceShortcut, Displaced);
+		PostInventorySystemMessage(FString::Printf(TEXT("You cannot make a shortcut to the %s"), *Item->Name));
+		return;
 	}
-	else if (Displaced && Displaced != Guid)
+	if (SlotIndex == INDEX_NONE)
 	{
-		for (int32 Offset = 1; Offset < 18; ++Offset)
+		for (int32 Index = 0; Index < FACESession::NumItemShortcuts; ++Index)
 		{
-			const int32 Index = (SlotIndex + Offset) % 18;
-			if (!Client->GetShortcutObject(Index))
+			const int32 Existing = Session->GetShortcutObject(Index);
+			if (Existing == Guid)
 			{
-				Client->SendAddShortcut(Index, Displaced);
-				break;
+				PostInventorySystemMessage(FString::Printf(TEXT("There is already a shortcut to the %s"), *Item->Name));
+				return;
 			}
+			if (!Existing && SlotIndex == INDEX_NONE) SlotIndex = Index;
+		}
+		if (SlotIndex == INDEX_NONE)
+		{
+			PostInventorySystemMessage(TEXT("There are no free shortcut slots"));
+			return;
 		}
 	}
+	FACEInventoryPickup Pickup;
+	if (Access == FACESession::EShortcutAccess::Pickup)
+	{
+		Pickup = Client->PlanInventoryPickup(Guid, SelectedPackGuid);
+		if (!Pickup.Container || !CanMoveInventoryAmountToContainer(Guid, Pickup.Container,
+			FMath::Max(1, Item->StackSize), Pickup.MergeTarget, false))
+		{
+			PostInventorySystemMessage(TEXT("No pack can accept that item."));
+			return;
+		}
+	}
+	Session->PlaceItemShortcut(SlotIndex, Guid, SourceShortcut, Pickup.Container, Pickup.MergeTarget);
 	RefreshShortcutOverlays();
 	RefreshInventoryOverlays();
 }
@@ -5454,7 +5340,7 @@ bool UACEUIGameplayBinder::TryFinishInventoryDrag(FVector2D CanvasLocalPos)
 			PostInventorySystemMessage(TEXT("That item cannot be equipped there."));
 			return true;
 		}
-		const int64 Loc = ResolveWieldLocation(Obj, DollMask);
+		const int64 Loc = ACEEquipmentRules::ResolveWieldLocation(*Client, Obj, DollMask);
 		if (Loc != 0)
 		{
 			const int32 Stack = Obj.StackSize > 0 ? Obj.StackSize : 1;
@@ -5756,7 +5642,7 @@ bool UACEUIGameplayBinder::TryHandleOverlayClick(FVector2D CanvasLocalPos, bool 
 	if (bRightClick && Client)
 		if (const int32 Index = HitTestShortcutSlot(CanvasLocalPos); Index != INDEX_NONE)
 		{
-			const int32 Guid = Client->GetShortcutObject(Index);
+			const int32 Guid = Client->GetCarriedShortcutObject(Index);
 			if (Guid) { SelectInventoryGuid(Guid); Client->SendIdentifyObject(Guid); }
 			return true;
 		}
@@ -6476,14 +6362,6 @@ bool UACEUIGameplayBinder::TryHandleOverlayClick(FVector2D CanvasLocalPos, bool 
 void UACEUIGameplayBinder::HandleChatMessage(const FString& Text, const FString& Sender, int32 ChatType, int32 FilterType)
 {
 	if (FilterType == INDEX_NONE) FilterType = ChatType;
-	// gmSpewBoxUI::RecvNotice_DisplayFinalStringInfo consumes LogTextType 26,
-	// including WeenieError/UseDone failures. Chat receives it independently only
-	// if explicitly enabled in that window's filter (retail defaults exclude it).
-	if (ACEChatMessageType::IsTransientNotice(ChatType))
-	{
-		ShowTransientInfo(Text);
-		if (ChatType == ACEChatMessageType::TransientInfo) return;
-	}
 
 	if (!ChatLog)
 	{
@@ -6590,6 +6468,7 @@ void UACEUIGameplayBinder::HandleChatMessage(const FString& Text, const FString&
 			Now.GetHour(), Now.GetMinute(), Now.GetSecond(), *Line);
 	}
 	// ClientSystem::AddTextToScroll excludes LogTextType 26 from @log too.
+	Line = ACERetailChat::DisplayText(MoveTemp(Line));
 	if (ChatType != ACEChatMessageType::ChatError && bChatMirrorToFile && !ChatMirrorFilePath.IsEmpty())
 	{
 		FFileHelper::SaveStringToFile(Line + LINE_TERMINATOR, *ChatMirrorFilePath,
@@ -7185,7 +7064,7 @@ bool UACEUIGameplayBinder::TrySendChatFromEntry(const FString* OverrideText, int
 				: INDEX_NONE;
 			if (Opt != INDEX_NONE && !Client->IsCharacterOptionSet(Opt))
 			{
-				HandleChatMessage(FString::Printf(TEXT("You are not listening to the %s channel!"),
+				Client->ReceiveChatMessage(FString::Printf(TEXT("You are not listening to the %s channel!"),
 					ChatType == ACETurbineChat::Trade ? TEXT("Trade")
 					: ChatType == ACETurbineChat::LFG ? TEXT("LFG")
 					: ChatType == ACETurbineChat::Roleplay ? TEXT("Roleplay")
@@ -7219,7 +7098,7 @@ bool UACEUIGameplayBinder::TrySendChatFromEntry(const FString* OverrideText, int
 		else
 		{
 			Client->SendChatMessage(Message);
-			HandleChatMessage(Message, TEXT("You"), ACEChatMessageType::Speech);
+			Client->ReceiveChatMessage(Message, TEXT("You"), ACEChatMessageType::Speech);
 		}
 	}
 	Entry->SetText(FText::GetEmpty());
@@ -8099,7 +7978,8 @@ bool UACEUIGameplayBinder::IsPointerOverStatList(FVector2D CanvasLocalPos) const
 	{
 		ListEl = Manager->FindElementUnder(Page, TEXT("CharacterTitle_ListBox"));
 	}
-	TSharedPtr<FACEUIElement> BarEl = Manager->FindElementUnder(Page, TEXT("StatManagement_List_Scrollbar"));
+	TSharedPtr<FACEUIElement> BarEl = Manager->FindElementUnder(Page, Page == TEXT("CharacterTitlePage")
+		? TEXT("CharacterTitle_ListBox_Scrollbar") : TEXT("StatManagement_List_Scrollbar"));
 	auto Contains = [&](const TSharedPtr<FACEUIElement>& El) -> bool
 	{
 		if (!El.IsValid() || !El->bVisible || El->Width <= 0 || El->Height <= 0)
@@ -9406,7 +9286,17 @@ void UACEUIGameplayBinder::RefreshTitleOverlays()
 	}
 	SortedTitleIds = Client ? Client->GetCharacterTitleIds() : TArray<int32>();
 	SortedTitleIds.Remove(0);
-	SortedTitleIds.Sort([](int32 A, int32 B) { return FCString::Strcmp(GetCharacterTitleName(A), GetCharacterTitleName(B)) < 0; });
+	TMap<int32, FString> TitleNames;
+	auto TitleName = [&](int32 Id) -> FString
+	{
+		if (const auto* Cached = TitleNames.Find(Id)) return *Cached;
+		FString Name = Canvas->GetResourceResolver() ? Canvas->GetResourceResolver()->ResolveCharacterTitleName(Id) : FString();
+		if (Name.IsEmpty()) Name = FString::Printf(TEXT("Unknown title (%u)"), uint32(Id));
+		TitleNames.Add(Id, Name);
+		return Name;
+	};
+	for (int32 Id : SortedTitleIds) TitleName(Id);
+	SortedTitleIds.Sort([&](int32 A, int32 B) { return TitleNames[A] < TitleNames[B]; });
 	const TArray<int32>& Titles = SortedTitleIds;
 	const int32 DisplayId = Client ? Client->GetDisplayTitleId() : 0;
 	if (SelectedTitleId != 0 && !Titles.Contains(SelectedTitleId))
@@ -9427,18 +9317,23 @@ void UACEUIGameplayBinder::RefreshTitleOverlays()
 		}
 	};
 	EnsureTitleLabel(TitleCurrentLabel, ETextJustify::Left);
-	EnsureTitleLabel(TitleCurrentValue, ETextJustify::Left);
+	EnsureTitleLabel(TitleCurrentValue, ETextJustify::Center);
 	EnsureTitleLabel(TitleSetButtonLabel, ETextJustify::Center);
-	PlaceTextUnder(TitleCurrentLabel, TEXT("CharacterTitlePage"),
-		TEXT("CharacterTitle_CurrentDisplayLabel"), TEXT("Current Title"), 9, TextWhite, 570);
+	auto PlaceTitleLabel = [&](UTextBlock* Label, const TCHAR* Name, const FString& Text)
+	{
+		PlaceTextOnElement(Label, Manager->FindElementUnder(TEXT("CharacterTitlePage"), Name), Text, 9, TextWhite, 575);
+		if (auto* Retail = Cast<UACERetailTextBlock>(Label)) Retail->SetModifierSuffix(-1, TextWhite);
+	};
+	PlaceTitleLabel(TitleCurrentLabel, TEXT("CharacterTitle_CurrentDisplayLabel"), TEXT("Current Display Title:"));
 	const FString DisplayName = DisplayId != 0
-		? GetCharacterTitleName(static_cast<uint32>(DisplayId)) : TEXT("(none)");
-	PlaceTextUnder(TitleCurrentValue, TEXT("CharacterTitlePage"),
-		TEXT("CharacterTitle_CurrentDisplayText"), DisplayName, 10, TextGold, 570);
-	PlaceTextUnder(AttrFooterTitle, TEXT("CharacterTitlePage"), TEXT("CharacterTitle_ListLabel"),
-		TEXT("Character Titles"), 10, TextGold, 570);
-	PlaceTextUnder(TitleSetButtonLabel, TEXT("CharacterTitlePage"),
-		TEXT("CharacterTitle_SetAsDisplayButton"), TEXT("Set as Display Title"), 9, TextWhite, 575);
+		? TitleName(DisplayId) : TEXT("Unknown");
+	PlaceTitleLabel(TitleCurrentValue, TEXT("CharacterTitle_CurrentDisplayText"), DisplayName);
+	PlaceTitleLabel(AttrFooterTitle, TEXT("CharacterTitle_ListLabel"), TEXT("All Available Titles:"));
+	PlaceTitleLabel(TitleSetButtonLabel, TEXT("CharacterTitle_SetAsDisplayButton"), TEXT("Set as Display Title"));
+	// The exported upper spacer is bottom-anchored even though it belongs to
+	// the heading. It crosses earned titles as the panel grows; retain only the footer divider.
+	if (auto Spacer = Manager->FindElementUnder(TEXT("CharacterTitlePage"), TEXT("CharacterTitle_Spacer1")))
+		Spacer->bVisible = false;
 
 	const bool bCanSet = Titles.Contains(SelectedTitleId) && SelectedTitleId != DisplayId;
 	if (auto Button = Manager->FindElementUnder(TEXT("CharacterTitlePage"), TEXT("CharacterTitle_SetAsDisplayButton")))
@@ -9471,7 +9366,7 @@ void UACEUIGameplayBinder::RefreshTitleOverlays()
 		TitleListScrollOffset = 0;
 		for (auto Row : TitleRows) { if (Row) Row->SetVisibility(ESlateVisibility::Collapsed); }
 		if (auto Bar = Manager->FindElementUnder(TEXT("CharacterTitlePage"), TEXT("CharacterTitle_ListBox_Scrollbar")))
-			SyncDatScrollbar(Bar, 0.f);
+			Bar->bVisible = false;
 		if (TitleRows.Num() > 0 && TitleRows[0])
 		{
 			UTextBlock* Row = TitleRows[0];
@@ -9487,7 +9382,11 @@ void UACEUIGameplayBinder::RefreshTitleOverlays()
 	const int32 MaxOff = FMath::Max(0, Titles.Num() - VisibleRows);
 	TitleListScrollOffset = FMath::Clamp(TitleListScrollOffset, 0, MaxOff);
 	if (auto Bar = Manager->FindElementUnder(TEXT("CharacterTitlePage"), TEXT("CharacterTitle_ListBox_Scrollbar")))
-		SyncDatScrollbar(Bar, MaxOff > 0 ? static_cast<float>(TitleListScrollOffset) / MaxOff : 0.f);
+	{
+		Bar->bVisible = MaxOff > 0;
+		SyncDatScrollbar(Bar, MaxOff > 0 ? static_cast<float>(TitleListScrollOffset) / MaxOff : 0.f,
+			FMath::Min(1.f, static_cast<float>(VisibleRows) / Titles.Num()));
+	}
 
 	for (int32 i = 0; i < TitleRows.Num(); ++i)
 	{
@@ -9503,7 +9402,7 @@ void UACEUIGameplayBinder::RefreshTitleOverlays()
 			continue;
 		}
 		const uint32 Tid = static_cast<uint32>(Titles[TitleIndex]);
-		const FString Name = GetCharacterTitleName(Tid);
+		const FString Name = TitleName(Tid);
 		const bool bSel = (static_cast<int32>(Tid) == SelectedTitleId);
 		auto Entry = TitleRowElements[i];
 		Entry->bVisible = true; Entry->X = 0; Entry->Y = i * RowH;
@@ -14279,11 +14178,11 @@ void UACEUIGameplayBinder::HideExternalContainer(bool bNotifyServer)
 	SyncEnvPanelMode();
 	if (Guid != 0 && Client)
 	{
-		Client->ClearContainerContents(Guid);
 		if (bNotifyServer)
 		{
 			Client->SendNoLongerViewingContents(Guid);
 		}
+		else Client->ClearContainerContents(Guid);
 	}
 }
 

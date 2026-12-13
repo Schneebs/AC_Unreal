@@ -19,6 +19,7 @@ void UACEUIResourceResolver::Initialize(UACEDatSubsystem* InDat)
 	FontAtlasTint.Reset();
 	DidMaps.Reset();
 	EnumStrings.Reset(); BaseEnumMaps.Reset();
+	CharacterTitleStrings = {}; bLoadedCharacterTitleStrings = false;
 	ItemCompositeCache.Reset();
 	if (Dat && Dat->GetTextureResolver())
 	{
@@ -33,6 +34,7 @@ void UACEUIResourceResolver::Shutdown()
 	PaperDollClickSize = FIntPoint::ZeroValue;
 	DidMaps.Reset();
 	EnumStrings.Reset(); BaseEnumMaps.Reset();
+	CharacterTitleStrings = {}; bLoadedCharacterTitleStrings = false;
 	ItemCompositeCache.Reset();
 	FontAtlasCache.Reset();
 	FontAtlasTint.Reset();
@@ -353,6 +355,23 @@ bool UACEUIResourceResolver::EnsureEnumStringsLoaded(uint32 Did)
 	EnumStrings.Add(Did, MoveTemp(Strings));
 	BaseEnumMaps.Add(Did, Base);
 	return true;
+}
+
+FString UACEUIResourceResolver::ResolveCharacterTitleName(uint32 TitleId)
+{
+	if (!TitleId || !Dat) return {};
+	// Retail uses enum 0x10000006 and string-table enum 0x10000007 (group 4).
+	// Never index a compacted array of ACE enum names: reserved IDs are real gaps.
+	const FString Key = ResolveEnumString(0x10000006, TitleId);
+	if (Key.IsEmpty()) return {};
+	if (!bLoadedCharacterTitleStrings)
+	{
+		const uint32 Tables = ResolveMappedDid(0x25000000, 4, 4);
+		const uint32 Table = ResolveMappedDid(Tables, 0x10000007, 0x10000007);
+		if ((Table >> 24) != 0x23) return {};
+		bLoadedCharacterTitleStrings = CharacterTitleStrings.LoadStrings(Dat->GetDatDirectory(), Table);
+	}
+	return CharacterTitleStrings.Text(Key);
 }
 
 FString UACEUIResourceResolver::ResolveEnumString(uint32 EnumId, uint32 Value)

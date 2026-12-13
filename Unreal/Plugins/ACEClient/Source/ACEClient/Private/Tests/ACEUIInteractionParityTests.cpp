@@ -80,13 +80,20 @@ bool FACEUIInteractionParityTest::RunTest(const FString&)
     FACEBinaryReader WelcomeReader(Welcome.GetData());Session.HandleServerMessage(WelcomeReader);
     FACEBinaryWriter Joined;Joined.WriteUInt32(0x051B);Joined.WriteString16L(TEXT("General"));
     FACEBinaryReader JoinedReader(Joined.GetData());Session.HandleWeenieErrorWithString(JoinedReader);
+    const FString MagItem = TEXT("<Tell:IIDString:221112:1342177294>-<\\\\Tell> Thwargle, [V 4]");
+    Client->ReceiveChatMessage(MagItem, {}, ACEChatMessageType::Channel, ACEChatMessageType::Plugin);
     auto* Binder=NewObject<UACEUIGameplayBinder>(); Binder->Initialize(Client,Manager,Canvas,nullptr);
     Canvas->SetGameplayBinder(Binder);
     TestTrue(TEXT("Login messages received before HUD creation are replayed"),Binder->ChatDisplayLines[0].ContainsByPredicate([](const auto& Line){return Line.Text.Contains(TEXT("Welcome to Asheron's Call"));}));
     TestTrue(TEXT("Early channel notices survive HUD creation"),Binder->ChatDisplayLines[0].ContainsByPredicate([](const auto& Line){return Line.Text.Contains(TEXT("entered the General"));}));
     const int32 LoginLines=Binder->ChatDisplayLines[0].Num();
+    const auto IsMagItem = [](const auto& Line) { return Line.Text.EndsWith(TEXT("- Thwargle, [V 4]")) && !Line.Text.Contains(TEXT("<Tell:")); };
+    TestTrue(TEXT("HUD replay renders the Mag-Tools label"), Binder->ChatDisplayLines[0].ContainsByPredicate(IsMagItem));
+    Client->ReceiveChatMessage(MagItem, {}, ACEChatMessageType::Channel, ACEChatMessageType::Plugin);
+    TestTrue(TEXT("Live plugin output renders the same label"), IsMagItem(Binder->ChatDisplayLines[0].Last()));
+    TestEqual(TEXT("Raw plugin text survives for replayed filters"), Client->GetChatHistory().Last().Text, MagItem);
     Client->ReceiveChatMessage(TEXT("Live message"),FString(),ACEChatMessageType::System);
-    TestEqual(TEXT("Live messages are delivered once"),Binder->ChatDisplayLines[0].Num(),LoginLines+1);
+    TestEqual(TEXT("Live messages are delivered once"),Binder->ChatDisplayLines[0].Num(),LoginLines+2);
     for (auto Preferred:{EWindowMode::Fullscreen,EWindowMode::WindowedFullscreen})
     {
         auto Mode=Preferred;
@@ -508,6 +515,16 @@ bool FACEUIInteractionParityTest::RunTest(const FString&)
     FACEBinaryReader BannerReader(Banner.GetData()); Session.HandleTransientString(BannerReader);
     TestTrue(TEXT("Explicit transient strings still display after prior notices expire"), Binder->TransientInfoText->IsVisible());
     TestEqual(TEXT("Transient string wording is intact"), Binder->TransientInfoText->GetText().ToString(), FString(TEXT("Still a banner")));
+    {
+        TGuardValue<uint64> Main(Binder->MainChatTypeFilter, MAX_uint64);
+        const int32 Count=Binder->ChatDisplayLines[0].Num();
+        Client->PresentChatMessage(TEXT("Visible in chat"),{},ACEChatMessageType::ChatError,ACEChatMessageType::ChatError,0,{},false,true);
+        TestEqual(TEXT("Status-only veto keeps an enabled chat window"),Binder->ChatDisplayLines[0].Num(),Count+1);
+        TestEqual(TEXT("Status veto preserves previous banner"),Binder->TransientInfoText->GetText().ToString(),FString(TEXT("Still a banner")));
+        Client->PresentChatMessage(TEXT("Visible as a notice"),{},ACEChatMessageType::ChatError,ACEChatMessageType::ChatError,0,{},true,false);
+        TestEqual(TEXT("Chat-only veto suppresses the chat copy"),Binder->ChatDisplayLines[0].Num(),Count+1);
+        TestEqual(TEXT("Chat-only veto keeps the banner"),Binder->TransientInfoText->GetText().ToString(),FString(TEXT("Visible as a notice")));
+    }
 
     // Real tab input, hotkey navigation, and the VR selection entry point share state.
     Session.SpellBars.SetNum(8);
@@ -687,6 +704,9 @@ bool FACEUIInteractionParityTest::RunTest(const FString&)
     TestTrue(TEXT("Rejected cast sends no action"),Session.CachedC2SPackets.IsEmpty()); Draw(TEXT("HealOtherSelfDisabled"));
     Client->SelectObject(Other.Guid); Binder->RefreshSpellHotbarOverlays();
     TestTrue(TEXT("Heal Other Cast button enables for another player"),CastButton->bActivatable); Draw(TEXT("HealOtherPlayerEnabled"));
+    FString SpellName; uint32 SpellIcon=0; Dat->TryGetSpellInfo(5,SpellName,SpellIcon);
+    TestTrue(TEXT("Selected-target spell request succeeds"), Client->SendCastSpell(5));
+    TestEqual(TEXT("Accepted targeted cast publishes retail status"), Binder->TransientInfoText->GetText().ToString(), TEXT("Casting ")+SpellName);
     Session.SpellBars[1].Reset();
 
     // Learn a spell beyond the first page using the actual sorted DAT book.

@@ -98,7 +98,7 @@ const FACEDatGfxObj* FACESetupMeshBuilder::FindOrLoadGfxObj(uint32 GfxObjId)
 }
 
 void FACESetupMeshBuilder::AppendDistanceLevels(const FACEDatGfxObj& Close, int32 PartIndex,
-    const FACEObjDesc* Appearance, float WorldScale, FACEBuiltSetupPart& OutPart)
+    const FACEObjDesc* Appearance, float WorldScale, FACEBuiltSetupPart& OutPart, ACEPolygonMeshBuilder::FPartSurfaces& Pixels)
 {
     for (int32 I = 0; I < Close.DistanceLevels.Num(); ++I)
     {
@@ -117,13 +117,13 @@ void FACESetupMeshBuilder::AppendDistanceLevels(const FACEDatGfxObj& Close, int3
         // levels. Distant impostors must keep the same dyes and texture remaps.
         Gfx.Surfaces = Close.Surfaces;
         FACEBuiltSetupPart Draw;
-        AppendGfxObjLocal(Gfx, PartIndex, Appearance, WorldScale, Draw);
+        AppendGfxObjLocal(Gfx, PartIndex, Appearance, WorldScale, Draw, Pixels);
         Level.Sections = MoveTemp(Draw.Sections);
     }
 }
 
 void FACESetupMeshBuilder::AppendGfxObjLocal(const FACEDatGfxObj& Gfx, int32 PartIndex,
-    const FACEObjDesc* Appearance, float WorldScale, FACEBuiltSetupPart& OutPart)
+    const FACEObjDesc* Appearance, float WorldScale, FACEBuiltSetupPart& OutPart, ACEPolygonMeshBuilder::FPartSurfaces& Pixels)
 {
     OutPart.DrawMode = Gfx.DrawMode;
     if (Textures) for (uint32 Surface : Gfx.Surfaces)
@@ -134,8 +134,10 @@ void FACESetupMeshBuilder::AppendGfxObjLocal(const FACEDatGfxObj& Gfx, int32 Par
     OutPart.MaxDegradeDistance = Gfx.MaxDegradeDistance;
     // BSP PORT stores (CBldPortal index, polygon id). The exterior polygon can
     // differ from the reverse EnvCell aperture, especially for open courtyards.
+    TSet<uint16> AperturePolygons;
     for (const auto& Entry : Gfx.DrawingPortalIndices)
     {
+        AperturePolygons.Add(Entry.Value);
         const auto* Poly = Gfx.Polygons.Find(Entry.Value);
         if (!Poly) continue;
         FACEBuiltSetupPortal Aperture; Aperture.PortalIndex = Entry.Key;
@@ -155,10 +157,9 @@ void FACESetupMeshBuilder::AppendGfxObjLocal(const FACEDatGfxObj& Gfx, int32 Par
     // some have opaque diagnostic colors (Yaraq tower 010014C3, poly 1).
     // Unreal draws the admitted cells directly, so keep PORT geometry solely
     // in OutPart.Portals for admission/depth masking, never as a colored face.
-    TMap<uint16, FACEDatPolygon> DrawPolygons = Gfx.Polygons;
-    for (const auto& Aperture : Gfx.DrawingPortalIndices) DrawPolygons.Remove(Aperture.Value);
-    ACEPolygonMeshBuilder::Append(DrawPolygons, Gfx.Vertices, Gfx.Surfaces,
-        Textures, PartIndex, Appearance, WorldScale, OutPart.Sections);
+    ACEPolygonMeshBuilder::Append(Gfx.Polygons, Gfx.Vertices, Gfx.Surfaces,
+        Textures, PartIndex, Appearance, WorldScale, OutPart.Sections, &Pixels,
+        AperturePolygons.IsEmpty() ? nullptr : &AperturePolygons);
 }
 
 void FACESetupMeshBuilder::AppendGfxObjPhysicsLocal(const FACEDatGfxObj& Gfx, float WorldScale, FACEBuiltSetupPart& OutPart)
@@ -299,9 +300,10 @@ bool FACESetupMeshBuilder::BuildGfxObjOnly(uint32 GfxObjId, const FACEObjDesc& A
 	Part.BindTransform = FTransform::Identity;
 
 	const FACEObjDesc* AppearancePtr = Appearance.HasVisualOverrides() ? &Appearance : nullptr;
-	AppendGfxObjLocal(*Gfx, 0, AppearancePtr, WorldScale, Part);
+	ACEPolygonMeshBuilder::FPartSurfaces Pixels;
+	AppendGfxObjLocal(*Gfx, 0, AppearancePtr, WorldScale, Part, Pixels);
 	AppendGfxObjPhysicsLocal(*Gfx, WorldScale, Part);
-	if (bDistanceLevels) AppendDistanceLevels(*Gfx, 0, AppearancePtr, WorldScale, Part);
+	if (bDistanceLevels) AppendDistanceLevels(*Gfx, 0, AppearancePtr, WorldScale, Part, Pixels);
 	OutMesh.Parts.Add(MoveTemp(Part));
 
 	const bool bOk = OutMesh.Parts.Num() > 0;
@@ -417,6 +419,7 @@ bool FACESetupMeshBuilder::BuildSetupWithAppearance(uint32 SetupId, const FACEOb
 		{
 			if (const FACEDatGfxObj* Gfx = FindOrLoadGfxObj(Parts[PartIndex]))
 			{
+				ACEPolygonMeshBuilder::FPartSurfaces Pixels;
 				if (Gfx->Polygons.Num() == 0)
 				{
 					UE_LOG(LogTemp, Verbose, TEXT("ACEDat: GfxObj 0x%08X (Setup 0x%08X part %d) has no drawing polygons (physics-only?)"),
@@ -429,11 +432,11 @@ bool FACESetupMeshBuilder::BuildSetupWithAppearance(uint32 SetupId, const FACEOb
 				}
 				else
 				{
-					AppendGfxObjLocal(*Gfx, PartIndex, AppearancePtr, WorldScale, Part);
+					AppendGfxObjLocal(*Gfx, PartIndex, AppearancePtr, WorldScale, Part, Pixels);
 				}
 				// Retail collision comes from PhysicsPolygons, not alpha-filtered draw meshes.
 				AppendGfxObjPhysicsLocal(*Gfx, WorldScale, Part);
-				if (bDistanceLevels) AppendDistanceLevels(*Gfx, PartIndex, AppearancePtr, WorldScale, Part);
+				if (bDistanceLevels) AppendDistanceLevels(*Gfx, PartIndex, AppearancePtr, WorldScale, Part, Pixels);
 			}
 		}
 

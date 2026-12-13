@@ -243,6 +243,7 @@ TSharedRef<SWidget> UACEVRWidget::RebuildWidget()
 		SkyToggle->SetEnabled(TAttribute<bool>::CreateLambda([](){ return QuestSky.HasCache && !QuestSky.Importing; }));
 		Scroll->AddSlot().Padding(0,6)[SkyToggle];
 		const struct { const TCHAR* Key; const TCHAR* Caption; } ArtworkChoices[] = {
+			{TEXT("LegionsAC1DayColors"), TEXT("Use AC1 daytime sky colors")},
 			{TEXT("LegionsGround"), TEXT("AC2 ground textures")},
 			{TEXT("LegionsGrass"), TEXT("AC2 grass textures")},
 			{TEXT("LegionsGroundCover"), TEXT("AC2 interactive grass")},
@@ -265,6 +266,7 @@ TSharedRef<SWidget> UACEVRWidget::RebuildWidget()
 			Toggle->SetEnabled(TAttribute<bool>::CreateLambda([Key]()
 			{
 				if (QuestSky.Importing) return false;
+				if (FCString::Strcmp(Key,TEXT("LegionsAC1DayColors"))==0) return QuestSky.HasCache && ACERuntimeOptions::Get(TEXT("LegionsSky"))>.5f;
 				if (FCString::Strcmp(Key,TEXT("LegionsGroundCover"))==0) return QuestSky.HasGrassCards;
 				if (FCString::Strcmp(Key,TEXT("LegionsBoulders"))==0) return QuestSky.HasBoulders;
 				return QuestSky.HasEnvironment;

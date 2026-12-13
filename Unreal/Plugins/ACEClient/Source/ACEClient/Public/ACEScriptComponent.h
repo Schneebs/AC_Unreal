@@ -75,7 +75,8 @@ public:
 	/** Sky / weather PES parents — camera-rooted, no weenie Setup metadata. */
 	void InitializeForEnvironment(float InWorldScale);
 	/** Sky particle children inherit their celestial object's before/after draw order. */
-	void SetEnvironmentScriptDrawOrder(uint32 ScriptId, int32 SortPriority);
+	void StartSkyScript(int32 ObjectIndex, uint32 ScriptId, int32 SortPriority);
+	void StopSkyScript(int32 ObjectIndex);
 	void SetEnvironmentSkyTime(double Seconds) { EnvironmentSkyTime = Seconds; }
 	void SetEnvironmentLighting(const FLinearColor& Ambient, const FLinearColor& SunColor, const FLinearColor& Direction);
 
@@ -281,6 +282,7 @@ private:
 	uint32 ResolveEffect(uint32 ScriptType, float Intensity) const;
 	uint32 SelectCandidate(const FACEDatPhysicsScriptTable* Table, uint32 ScriptType, float Intensity) const;
 	void PlayScriptInternal(uint32 ScriptId, float Intensity, int32 Depth, float Delay, uint32 SourcePlayScript = 0);
+	void EnqueueScript(FActiveScript&& Script);
 	/** Drop prior PeTable results for this PlayScript so intensity tiers cannot stack. */
 	void StopPlayScriptEffects(uint32 SourcePlayScript);
 	void ExecuteHook(const FACEDatAnimationHook& Hook, float Intensity, int32 Depth, uint32 SourcePlayScript = 0, uint32 CurrentScriptId = 0);

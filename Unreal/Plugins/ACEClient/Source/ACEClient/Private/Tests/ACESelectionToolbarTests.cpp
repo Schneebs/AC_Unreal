@@ -446,6 +446,91 @@ bool FACESelectionToolbarTest::RunTest(const FString&)
         Session.WorldObjects[Item.Guid].ContainerId=Self.Guid;
     }
     {
+        const auto SavedSlots = Session.ShortcutObjects;
+        Session.ShortcutObjects.Init(0, FACESession::NumItemShortcuts);
+        Session.SendAddShortcut(2, Item.Guid);
+        FACEWorldObject Carenzi = NPC; Carenzi.Name = TEXT("Feral Carenzi"); Carenzi.bHasPosition = true;
+        Session.WorldObjects.Add(Carenzi.Guid, Carenzi);
+        FACEWorldObject Fixed = Item; Fixed.Guid = 451; Fixed.ObjectDescriptionFlags = ACEObjectDescFlag::Stuck;
+        Session.WorldObjects.Add(Fixed.Guid, Fixed);
+        FACEWorldObject OtherPlayer = Carenzi; OtherPlayer.Guid = 452; OtherPlayer.bIsPlayer = true;
+        Session.WorldObjects.Add(OtherPlayer.Guid, OtherPlayer);
+        FACEWorldObject Chest; Chest.Guid = 456; Chest.ItemType = ACEItemType::Container;
+        Chest.bHasPosition = true; Chest.ContainersCapacity = 7;
+        Session.WorldObjects.Add(Chest.Guid, Chest);
+        Session.OpenVendorGuid = Corpse.Guid;
+        Session.CachedC2SPackets.Reset();
+        for (const int32 Bad : {Carenzi.Guid, Fixed.Guid, OtherPlayer.Guid, Loot.Guid, Chest.Guid, 999999})
+        {
+            Binder->AssignInventoryShortcut(Bad, 2);
+            Binder->AssignInventoryShortcut(Bad, INDEX_NONE);
+            Client->SendAddShortcut(2, Bad);
+        }
+        Binder->AssignInventoryShortcut(Item.Guid, INDEX_NONE);
+        Session.SendRemoveShortcut(-1); Session.SendAddShortcut(18, Item.Guid);
+        TestEqual(TEXT("Rejected drops preserve an occupied shortcut"), Session.GetShortcutObject(2), Item.Guid);
+        TestEqual(TEXT("Auto assignment rejects a creature and keeps a duplicate in its slot"), Session.GetShortcutObject(0), 0);
+        TestTrue(TEXT("Rejecting shortcuts sends no pickup, remove or add"), Session.CachedC2SPackets.IsEmpty());
+        Session.OpenVendorGuid = 0;
+        auto& MainPack = Session.WorldObjects[Self.Guid];
+        MainPack.ItemType = ACEItemType::Creature; MainPack.ObjectDescriptionFlags = ACEObjectDescFlag::Stuck;
+        MainPack.bIsPlayer = true;
+        Binder->AssignInventoryShortcut(Self.Guid, 17);
+        TestEqual(TEXT("Main backpack remains eligible despite player creature and stuck flags"), Session.GetShortcutObject(17), Self.Guid);
+        Session.WorldObjects.Add(Ammo.Guid, Ammo);
+        Binder->AssignInventoryShortcut(Ammo.Guid, INDEX_NONE);
+        TestEqual(TEXT("Equipped ammunition binds to the first free slot"), Session.GetShortcutObject(0), Ammo.Guid);
+
+        Session.ShortcutObjects[3] = Carenzi.Guid;
+        Session.ShortcutObjects[4] = 453; // A saved item whose description has not arrived.
+        Session.CheckRestoredShortcuts();
+        TestTrue(TEXT("The client sends removal for the saved creature slot"), HasAction(ACEGameAction::RemoveShortCut, 3));
+        TestEqual(TEXT("Unresolved shortcut survives login"), Session.GetShortcutObject(4), 453);
+        Session.CachedC2SPackets.Reset();
+        Binder->UseShortcutSlot(5);
+        TestTrue(TEXT("Unresolved shortcut cannot send Use"), Session.CachedC2SPackets.IsEmpty());
+        FACEWorldObject Late = Item; Late.Guid = 453;
+        Session.UpsertWorldObject(Late);
+        TestEqual(TEXT("A later owned item description enables its saved shortcut"), Client->GetCarriedShortcutObject(4), Late.Guid);
+        FACEWorldObject LateCreature = Carenzi; LateCreature.Guid = 457;
+        Session.ShortcutObjects[8] = LateCreature.Guid;
+        Session.UpsertWorldObject(LateCreature);
+        TestEqual(TEXT("Later creature description clears its saved shortcut"), Session.GetShortcutObject(8), 0);
+
+        FACEWorldObject Loose = Item; Loose.Guid = 454; Loose.ContainerId = 0;
+        Loose.bHasPosition = true; Loose.ObjectDescriptionFlags = 0;
+        Session.WorldObjects.Add(Loose.Guid, Loose);
+        Binder->AssignInventoryShortcut(Loose.Guid, 5);
+        TestTrue(TEXT("Ground shortcut requests an ordinary pickup"), HasAction(ACEGameAction::PutItemInContainer, Loose.Guid));
+        TestEqual(TEXT("Ground shortcut reserves the requested slot"), Session.GetShortcutObject(5), Loose.Guid);
+        TestEqual(TEXT("Pending pickup cannot be used until carried"), Client->GetCarriedShortcutObject(5), 0);
+        FACEBinaryWriter Failed; Failed.WriteInt32(Loose.Guid);
+        FACEBinaryReader Failure(Failed.GetData()); Session.HandleInventoryServerSaveFailed(Failure);
+        TestEqual(TEXT("Rejected ground pickup releases its shortcut"), Session.GetShortcutObject(5), 0);
+        Binder->AssignInventoryShortcut(Loose.Guid, 5);
+        Session.ApplyInventoryContainment(Loose.Guid, Self.Guid, 0, 0);
+        TestEqual(TEXT("Successful pickup activates its shortcut"), Client->GetCarriedShortcutObject(5), Loose.Guid);
+        Session.ApplyInventoryContainment(Loose.Guid, Corpse.Guid, 0, 0);
+        TestEqual(TEXT("Moving an item out of the player's possession clears its shortcut"), Session.GetShortcutObject(5), 0);
+        Session.OpenExternalContainerGuid = Corpse.Guid;
+        Binder->AssignInventoryShortcut(Loose.Guid, 5);
+        TestEqual(TEXT("Loot in the open container can be picked up for a shortcut"), Session.GetShortcutObject(5), Loose.Guid);
+        Session.OpenExternalContainerGuid = 0;
+        Session.ApplyInventoryContainment(Loose.Guid, Self.Guid, 0, 0);
+        FACEWorldObject Recipient = Loose; Recipient.Guid = 455; Recipient.ContainerId = Self.Guid;
+        Recipient.WeenieClassId = 64000; Recipient.StackSize = 3; Recipient.MaxStackSize = 100;
+        Session.WorldObjects.Add(Recipient.Guid, Recipient);
+        auto& Source = Session.WorldObjects[Loose.Guid]; Source.WeenieClassId = Recipient.WeenieClassId;
+        Source.MaxStackSize = 100; Source.StackSize = 2;
+        Session.SendStackableMerge(Loose.Guid, Recipient.Guid, 1);
+        Session.ConfirmStackCount(Recipient.Guid, 4);
+        TestEqual(TEXT("Partial stack merge keeps the source shortcut"), Session.GetShortcutObject(5), Loose.Guid);
+        Session.SendStackableMerge(Loose.Guid, Recipient.Guid, 2);
+        Session.RemoveInventoryObject(Loose.Guid);
+        TestEqual(TEXT("Consumed stack's shortcut follows the surviving owned stack"), Session.GetShortcutObject(5), Recipient.Guid);
+        Session.ShortcutObjects = SavedSlots;
+    }
+    {
         // Cooldown qualities arrive in PublicWeenieDesc, without an appraisal.
         FACEBinaryWriter Description;
         Description.WriteUInt32(0x4010); // Usable, Container

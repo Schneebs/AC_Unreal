@@ -41,7 +41,7 @@ TAtomic<int32> ImportRevision{0};
 FCriticalSection CacheMutex;
 FCriticalSection ImportMutex;
 // Increment when a fresh import selects different records from the same DATs.
-constexpr int32 ArtworkRecipe = 3;
+constexpr int32 ArtworkRecipe = 5;
 #if PLATFORM_WINDOWS || PLATFORM_LINUX
 FString ImportLockName(const FString& Destination)
 {
@@ -1030,7 +1030,68 @@ bool ReadMaterial(FSource& Src, uint32 Id, FSection& Section, FBackdrop& Sky)
 	       ReadTexture(Src, Section.Texture, Sky.Images);
 }
 
-bool ReadGeometry(FSource& Src, uint32 Setup, FLayer& Layer, FBackdrop& Sky)
+FQuat ReadSkyQuat(FReader& R)
+{
+	const float W = R.Float(), X = R.Float(), Y = R.Float(), Z = R.Float();
+	const FQuat Q(X,Y,Z,W);
+	R.Ok &= Q.IsNormalized();
+	return Q;
+}
+
+bool ReadSkyAnimation(FReader& Setup, FReader Clip, FSkyAnimation& Anim)
+{
+	const int32 Bones = Setup.Count(32);
+	Anim.Bones.SetNum(Bones);
+	for (int32 I = 0; I < Bones; ++I)
+	{
+		auto& Bone = Anim.Bones[I];
+		Bone.Parent = int32(Setup.Word());
+		if (Bone.Parent < INDEX_NONE || Bone.Parent >= I) return false;
+		Setup.Word(); // bone name
+	}
+	const int32 Placements = Setup.Count(32);
+	TArray<FTransform,TInlineAllocator<32>> Bind;
+	for (int32 I = 0; I < Placements; ++I)
+	{
+		const uint32 Kind = Setup.Word();
+		const int32 Count = Setup.Count(32);
+		if (Kind != 1) { Setup.Take(Count * 40); continue; }
+		if (Count != Bones || !Bind.IsEmpty()) return false;
+		for (auto& Bone : Anim.Bones)
+		{
+			const FVector Position = Setup.Vector(), Scale = Setup.Vector();
+			const FTransform Local(ReadSkyQuat(Setup),Position,Scale);
+			const FTransform World = Bone.Parent == INDEX_NONE ? Local : Local * Bind[Bone.Parent];
+			Bind.Add(World);
+			Bone.InverseBind = World.Inverse();
+		}
+	}
+	if (!Setup.Ok || !Bones || Bind.Num() != Bones || Clip.Word() != 0x40000001) return false;
+	Anim.Period = Clip.Float();
+	if (Anim.Period <= 0 || Clip.Count(32) != Bones) return false;
+	for (auto& Bone : Anim.Bones)
+	{
+		// Both winged sky visuals use fixed scale and offset, with keyed rotations.
+		if (Clip.Count(1) != 1) return false;
+		Bone.Scale = Clip.Vector();
+		if (Clip.Float() != 0.f || Clip.Count(1) != 1) return false;
+		Bone.Offset = Clip.Vector();
+		if (Clip.Float() != 0.f) return false;
+		const int32 Count = Clip.Count(1024);
+		if (!Count) return false;
+		for (int32 I = 0; I < Count; ++I)
+		{
+			const FQuat Q = ReadSkyQuat(Clip);
+			const float Time = Clip.Float();
+			if (Time < 0.f || (I && Time <= Bone.Rotations.Last().Key)) return false;
+			Bone.Rotations.Emplace(Time,Q);
+		}
+		if (Clip.Count(1) != 1 || Clip.Float() != 1.f || Clip.Float() != 0.f) return false;
+	}
+	return Clip.Ok;
+}
+
+bool ReadGeometry(FSource& Src, uint32 Setup, FLayer& Layer, FBackdrop& Sky, FReader Clip = {})
 {
 	FReader S = Src.Get(Setup);
 	if ((Setup >> 24) != 4 || S.Word() != Setup)
@@ -1039,20 +1100,23 @@ bool ReadGeometry(FSource& Src, uint32 Setup, FLayer& Layer, FBackdrop& Sky)
 	if (S.Word() != 1)
 		return false;
 	const uint32 Mesh = S.Word();
-	// All native clear-day setups are single rigid meshes, with one placement frame.
-	if (S.Word() != 1 || S.Word() != MAX_uint32)
-		return false;
-	S.Word();
-	if (S.Count(32) < 1)
-		return false;
-	S.Word();
-	if (S.Word() != 1)
-		return false;
-	const FVector Origin = S.Vector(), Scale = S.Vector();
-	const float W = S.Float(), X = S.Float(), Y = S.Float(), Z = S.Float();
-	const FQuat Rotation(X, Y, Z, W);
-	if (!S.Ok || !Rotation.IsNormalized())
-		return false;
+	FTransform Placement = FTransform::Identity;
+	if (!Clip.Data.IsEmpty())
+	{
+		Layer.Animation = MakeShared<FSkyAnimation>();
+		if (!ReadSkyAnimation(S,Clip,*Layer.Animation)) return false;
+	}
+	else
+	{
+		if (S.Word() != 1 || S.Word() != MAX_uint32) return false;
+		S.Word();
+		if (S.Count(32) < 1) return false;
+		S.Word();
+		if (S.Word() != 1) return false;
+		const FVector Origin = S.Vector(), Scale = S.Vector();
+		Placement = FTransform(ReadSkyQuat(S),Origin,Scale);
+		if (!S.Ok) return false;
+	}
 	FReader R = Src.Get(Mesh);
 	if ((Mesh >> 24) != 6 || R.Word() != Mesh)
 		return false;
@@ -1063,29 +1127,45 @@ bool ReadGeometry(FSource& Src, uint32 Setup, FLayer& Layer, FBackdrop& Sky)
 		MaterialIds.Add(R.Word());
 	const uint32 FVF = R.Word();
 	// Position, normal, diffuse, specular (two-UV variants include tangents).
-	if (FVF != 0x1d2 && FVF != 0x300002d2)
+	if (Layer.Animation ? FVF != 0x300202d2 : (FVF != 0x1d2 && FVF != 0x300002d2))
 		return false;
-	const int32 NV = R.Count(4096), Stride = FVF == 0x1d2 ? 40 : 72;
+	const int32 NV = R.Count(4096), Stride = Layer.Animation ? 82 : FVF == 0x1d2 ? 40 : 72;
 	const int32 UVOffset = FVF == 0x1d2 ? 32 : 56;
 	double Nearest = DBL_MAX;
 	for (int32 I = 0; I < NV; ++I)
 	{
 		FReader V{R.Take(Stride)};
-		const FVector P = Rotation.RotateVector(Scale * V.Vector()) + Origin;
+		const FVector P = Placement.TransformPosition(V.Vector());
 		V.Pos = UVOffset;
 		const float U = V.Float(), TexV = V.Float();
 		if (!V.Ok || P.ContainsNaN() || P.GetAbsMax() > 1.e6)
 			return false;
 		Layer.Vertices.Add(P);
 		Layer.UVs.Emplace(U, TexV);
+		if (Layer.Animation)
+		{
+			V.Pos = 72;
+			auto& Vertex = Layer.Animation->Vertices.AddDefaulted_GetRef();
+			Vertex.BindPosition = P;
+			for (auto& Bone : Vertex.Bones)
+			{
+				Bone = V.Scalar<uint8>();
+				if (!Layer.Animation->Bones.IsValidIndex(Bone)) return false;
+			}
+			for (float& Weight : Vertex.Weights) Weight = V.Float();
+			if (!V.Ok || Vertex.Weights[0] < 0 || Vertex.Weights[1] < 0 ||
+				!FMath::IsNearlyEqual(Vertex.Weights[0]+Vertex.Weights[1],1.f,.005f)) return false;
+		}
 		if (P.Size() > 0.01)
 			Nearest = FMath::Min(Nearest, P.Size());
 	}
 	if (Nearest == DBL_MAX)
 		return false;
+	if (Layer.Animation) Layer.Animation->ProjectionScale = 1.e7 / Nearest;
 	for (auto& P : Layer.Vertices)
 		P *= 1.e7 / Nearest;
 	Layer.Center = FBox(Layer.Vertices).GetCenter();
+	R.Take((-R.Pos) & 3);
 	R.Take(40);
 	const int32 Draws = R.Count(32);
 	bool Preferred = false;
@@ -1166,7 +1246,102 @@ bool ReadDayKeys(FReader& R, uint32 DayId, TArray<FKey>& Keys)
 	return R.Ok && NK >= 2 && Keys[0].Time == 0 && Keys.Last().Time == 1;
 }
 
-bool ReadRegionDays(FSource& Src, FBackdrop& Sky, FReader& Objects)
+// A sky object normally names a rigid setup. The older catalog's special
+// moon names a VisualDesc with the same setup and one applied appearance key.
+// Accept a single diffuse material override on that setup's disk.
+uint32 ReadMoonAppearance(FSource& Src, uint32 VisualId, FBackdrop& Sky)
+{
+	FReader Visual = Src.Get(VisualId);
+	if (Visual.Data.Num() != 56 || Visual.Word() != 0x301 || Visual.Word() != VisualId || Visual.Word() != 0x21)
+		return 0;
+	Visual.Word(); // global part group key
+	if ((Visual.Word() & 0xffff) != 1) return 0;
+	const uint32 AppearanceId = Visual.Word();
+	if (AppearanceId >> 24 != 0x20 || (Visual.Word() & 0xffff) != 1) return 0;
+	const uint32 Key = Visual.Word();
+	const float Intensity = Visual.Float();
+	if ((Visual.Word() & 0xffff) != 1) return 0;
+	const uint32 Part = Visual.Word();
+	if (Visual.Word() != 9 || Visual.Word() != Part || Visual.Word() != 0x040000b6 || !Visual.Ok) return 0;
+	FReader Appearance = Src.Get(AppearanceId);
+	if (Appearance.Data.Num() != 80 || Appearance.Word() != AppearanceId || Appearance.Word() != 0 ||
+		(Appearance.Word() & 0xffff) != 1 || Appearance.Word() != Key || Appearance.Word() != 1 ||
+		Appearance.Float() > Intensity || Appearance.Word() != 1) return 0;
+	Appearance.Float(); // atom priority
+	if (Appearance.Word() != 0) return 0; // no replacement material template
+	const uint32 ModifierId = Appearance.Word();
+	if (ModifierId >> 24 != 0x30 || Appearance.Word() != 1 || Appearance.Word() != 2 || !Appearance.Ok) return 0;
+	FReader Mod = Src.Get(ModifierId);
+	if (Mod.Word() != ModifierId) return 0;
+	const int32 Count = Mod.Count(64);
+	uint32 Texture = 0;
+	for (int32 I = 0; I < Count; ++I)
+	{
+		const uint32 Name = Mod.Word(), Type = Mod.Word();
+		FReader Value{Mod.Take(Mod.Count(4096))};
+		if (Name == 3000 && Type == 3000 && Value.Data.Num() == 4) Texture = Value.Word();
+		Mod.Take(Mod.Count(64) * 16);
+	}
+	return Mod.Ok && Mod.Pos == Mod.Data.Num() && Texture >> 24 == 0x40 && ReadTexture(Src, Texture, Sky.Images) ? Texture : 0;
+}
+
+// Match by the slot name in this catalog. Its index differs across versions.
+uint32 FindSkySlotBySetup(FReader Objects, uint32 Setup)
+{
+	const int32 Count = Objects.Count(16);
+	for (int32 I = 0; I < Count; ++I)
+	{
+		const uint32 Name = Objects.Word(), Gfx = Objects.Word();
+		Objects.Take(56);
+		Objects.Take(Objects.Count(64) * 12); // lens flares
+		if (!Objects.Ok) return 0;
+		if (Gfx == Setup) return Name;
+	}
+	return 0;
+}
+
+void ReadLayerPlacement(FReader& R, FLayer& L)
+{
+	L.Name = R.Word(); L.Setup = R.Word();
+	L.Begin = R.Float(); L.End = R.Float();
+	L.BeginPitch = R.Float(); L.EndPitch = R.Float();
+	L.BeginHeading = R.Float(); L.EndHeading = R.Float();
+	R.Take(24);
+	L.West = R.Word() != 0;
+	R.Float();
+	R.Take(R.Count(64) * 12);
+}
+
+// Icefire and 7148 use VisualDesc -> one skinned setup and a motion table.
+// All six idle actions in these sky visuals resolve to the same looping clip.
+bool ReadAnimatedVisual(FSource& Src, FReader Visual, FLayer& Layer, FBackdrop& Sky)
+{
+	if (Visual.Word() != 0x22d || Visual.Word() != Layer.Setup || Visual.Word() != 0x32000002 ||
+		Visual.Word() != 0x44000000) return false;
+	const FVector Scale = Visual.Vector();
+	if (Scale.X <= 0 || !Scale.AllComponentsEqual() || Visual.Word() != 0x01000001) return false;
+	const uint32 Group = Visual.Word();
+	if (Visual.Word() != 0x19 || Visual.Word() != Group) return false;
+	const uint32 Setup = Visual.Word(), TableId = Visual.Word();
+	if (!Visual.Ok || Visual.Pos != Visual.Data.Num() || TableId >> 24 != 3) return false;
+	FReader Table = Src.Get(TableId);
+	if (Table.Word() != TableId) return false;
+	const uint32 Actions = Table.Word();
+	if (Actions != 0x02000006) return false;
+	uint32 ClipId = 0;
+	for (int32 I = 0; I < 6; ++I)
+	{
+		Table.Word();
+		const uint32 Id = Table.Word();
+		if (Id >> 24 != 5 || (I && Id != ClipId)) return false;
+		ClipId = Id;
+	}
+	FReader Clip = Src.Get(ClipId);
+	// Projection onto the distant sky cancels uniform scale about the viewer.
+	return Table.Ok && Clip.Word() == ClipId && ReadGeometry(Src,Setup,Layer,Sky,Clip);
+}
+
+bool ReadRegionDays(FSource& Src, FBackdrop& Sky, FReader& Objects, TArray<FLayer>& DayEffects)
 {
 	FReader Desc = Src.Get(0x15000000);
 	Desc.Word();
@@ -1221,6 +1396,40 @@ bool ReadRegionDays(FSource& Src, FBackdrop& Sky, FReader& Objects)
 		}
 	}
 	if (!Clear) return false;
+	const uint32 MoonSlot = FindSkySlotBySetup(FReader{Clear->Objects}, 0x040000b6);
+	float Weight = 0.f;
+	for (const auto& Schedule : Schedules)
+	{
+		const int32 Index = Sky.Days.Num();
+		auto& Day = Sky.Days.AddDefaulted_GetRef();
+		Weight += Schedule.Weight;
+		Day.EndWeight = Weight;
+		FReader List{Schedule.Objects};
+		const int32 Layers = List.Count(16);
+		for (int32 I = 0; I < Layers; ++I)
+		{
+			FLayer Layer;
+			ReadLayerPlacement(List,Layer);
+			if (!List.Ok) return false;
+			if (Layer.Setup >> 24 != 0x1f) continue;
+			if (Layer.Name == MoonSlot)
+			{
+				Day.MoonTexture = ReadMoonAppearance(Src,Layer.Setup,Sky);
+				Sky.bHasMoonVariants |= Day.MoonTexture != 0;
+				Sky.bUse7148Calendar |= Layer.Setup == 0x1f001dd9;
+				continue;
+			}
+			FReader Visual = Src.Get(Layer.Setup);
+			// Older .sky caches lack the optional visual's geometry. They can
+			// still draw their base sky until the source DATs are available.
+			if (ReadAnimatedVisual(Src,Visual,Layer,Sky))
+			{
+				Layer.CalendarIndex = Index;
+				DayEffects.Add(MoveTemp(Layer));
+				if (Day.Keys.IsEmpty()) Day.Keys = Schedule.Day.Keys;
+			}
+		}
+	}
 	for (auto& Schedule : Schedules)
 		if (Schedule.HasRain() && Schedule.SharesObjects(*Clear))
 			Sky.RainDays.Add(MoveTemp(Schedule.Day));
@@ -1245,9 +1454,10 @@ bool Decode(FSource& Src, FBackdrop& Sky, bool WithCloudMask, bool WithWeather)
 			return false;
 	}
 	FReader R{};
+	TArray<FLayer> DayEffects;
 	if (WithWeather)
 	{
-		if (!ReadRegionDays(Src, Sky, R)) return false;
+		if (!ReadRegionDays(Src, Sky, R, DayEffects)) return false;
 	}
 	else
 	{
@@ -1258,26 +1468,68 @@ bool Decode(FSource& Src, FBackdrop& Sky, bool WithCloudMask, bool WithWeather)
 	for (int32 I = 0; I < NO; ++I)
 	{
 		FLayer& L = Sky.Layers.AddDefaulted_GetRef();
-		L.Name = R.Word();
-		L.Setup = R.Word();
-		L.Begin = R.Float();
-		L.End = R.Float();
-		L.BeginPitch = R.Float();
-		L.EndPitch = R.Float();
-		L.BeginHeading = R.Float();
-		L.EndHeading = R.Float();
-		R.Take(24);
-		L.West = R.Word() != 0;
-		R.Float();
-		R.Take(R.Count(64) * 12);
+		ReadLayerPlacement(R,L);
 		if (!R.Ok || !ReadGeometry(Src, L.Setup, L, Sky))
 		{
 			UE_LOG(LogTemp, Warning, TEXT("Unsupported AC2 sky layer setup %08X"), L.Setup);
 			return false;
 		}
 	}
+	if (!DayEffects.IsEmpty())
+	{
+		const int32 Clouds = Sky.Layers.IndexOfByPredicate([](const auto& L){ return L.Setup == 0x04000089; });
+		Sky.Layers.Insert(MoveTemp(DayEffects),Clouds == INDEX_NONE ? Sky.Layers.Num() : Clouds);
+	}
 	return R.Ok && R.Pos == R.Data.Num() && NO > 0;
 }
+}
+
+int32 FBackdrop::CalendarIndex(uint32 CalendarDay) const
+{
+	if (Days.IsEmpty()) return INDEX_NONE;
+	// CSkyDesc::GetCurrentDay in 7148 normalizes the full unsigned hash.
+	// The Legions and 0930 builds truncate to the upper 16 bits first.
+	const uint32 Hash = (CalendarDay * 0x3fbb657fu - 0x6b3c5f11u) * CalendarDay + 0x0719baf0u;
+	const float Fraction = bUse7148Calendar ? float(Hash) / 4294967296.f : float(Hash >> 16) / 65536.f;
+	const float Draw = Fraction * Days.Last().EndWeight;
+	for (int32 I = 0; I < Days.Num(); ++I)
+		if (Draw < Days[I].EndWeight) return I;
+	return Days.Num()-1;
+}
+
+uint32 FBackdrop::MoonTextureForDay(uint32 CalendarDay) const
+{
+	const int32 Index = CalendarIndex(CalendarDay);
+	return Days.IsValidIndex(Index) ? Days[Index].MoonTexture : 0;
+}
+
+void FSkyAnimation::Sample(double Seconds, TArray<FVector>& Positions) const
+{
+	const float Time = float(FMath::Fmod(FMath::Max(0.,Seconds),double(Period)));
+	TArray<FTransform,TInlineAllocator<32>> World, Skin;
+	for (const auto& Bone : Bones)
+	{
+		const auto& Keys = Bone.Rotations;
+		FQuat Rotation = Keys.Last().Value;
+		for (int32 I = 0; I < Keys.Num(); ++I)
+			if (Time <= Keys[I].Key)
+			{
+				Rotation = I ? FQuat::Slerp(Keys[I-1].Value,Keys[I].Value,
+					(Time-Keys[I-1].Key)/(Keys[I].Key-Keys[I-1].Key)) : Keys[0].Value;
+				break;
+			}
+		const FTransform Local(Rotation,Bone.Offset,Bone.Scale);
+		const FTransform Pose = Bone.Parent == INDEX_NONE ? Local : Local * World[Bone.Parent];
+		World.Add(Pose);
+		Skin.Add(Bone.InverseBind * Pose);
+	}
+	Positions.Reset(Vertices.Num());
+	for (const auto& V : Vertices)
+	{
+		const FVector P = Skin[V.Bones[0]].TransformPosition(V.BindPosition) * V.Weights[0]
+			+ Skin[V.Bones[1]].TransformPosition(V.BindPosition) * V.Weights[1];
+		Positions.Add(P * ProjectionScale);
+	}
 }
 
 const FACEDatDecodedSurface* FEnvironment::Terrain(uint32 Type, int32 MaxSize) const

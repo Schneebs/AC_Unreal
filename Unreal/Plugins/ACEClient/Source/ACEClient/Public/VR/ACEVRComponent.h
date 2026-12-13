@@ -289,7 +289,8 @@ private:
 	void UpdateInteractionFeedback(bool Available);
 	UFUNCTION() void RevealRetailDialog(int32 Guid);
 	UFUNCTION() void TradeChanged(int32 EventType);
-	UFUNCTION() void CombatMessage(const FString& Text, const FString& Sender, int32 ChatType);
+	UFUNCTION() void CombatMessage(const FString& Text, const FString& Sender, int32 ChatType, int32 FilterType = INDEX_NONE);
+	void StatusMessage(const FString& Text);
 	void SetCastFeedback(const FString& Text);
 	void UpdateArms(float Dt = 1.f / 90.f);
 	FTransform GetAvatarGrip(bool Left) const;

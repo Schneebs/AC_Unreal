@@ -1056,11 +1056,11 @@ bool FACEVRRigTest::RunTest(const FString& Parameters)
 				}
 			}
 			VR->bInventoryOpen=false;
-			VR->CombatMessage(TEXT("You are too busy!"),TEXT(""),ACEChatMessageType::TransientInfo);
+			VR->Client->ReceiveChatMessage(TEXT("You are too busy!"),TEXT(""),ACEChatMessageType::TransientInfo);
 			auto* Alert=VR->WorldNotices.FindByPredicate([](const auto& N){return N.Kind==3;});
 			TestTrue(TEXT("Yellow server warning appears outside the closed retail UI"),Alert && Alert->Panel->IsVisible() && Alert->Text==TEXT("You are too busy!"));
 			if(Alert) TestTrue(TEXT("Warning remains below personal menus and cannot intercept clicks"),Alert->Panel->TranslucencySortPriority<VR->SettingsPanel->TranslucencySortPriority && Alert->Panel->GetCollisionEnabled()==ECollisionEnabled::NoCollision);
-			VR->CombatMessage(TEXT("Your skill is too low."), TEXT(""), ACEChatMessageType::ChatError);
+			VR->Client->ReceiveChatMessage(TEXT("Your skill is too low."), TEXT(""), ACEChatMessageType::ChatError);
 			TestTrue(TEXT("Retail wield failure also reaches the headset notice area"), VR->WorldNotices.ContainsByPredicate([](const auto& N)
 				{return N.Kind == 3 && N.Panel->IsVisible() && N.Text.Contains(TEXT("Your skill is too low."));}));
 			VR->bInventoryOpen=true;
@@ -1892,7 +1892,7 @@ bool FACEVRRigTest::RunTest(const FString& Parameters)
 			VR->SelectedSpell=SavedSpell;
 			VR->LastCast=World->GetTimeSeconds();
 		}
-		VR->Client->OnChatMessage.Broadcast(TEXT("Not enough mana."), TEXT(""), ACEChatMessageType::TransientInfo);
+		VR->Client->ReceiveChatMessage(TEXT("Not enough mana."), TEXT(""), ACEChatMessageType::TransientInfo);
 		TestEqual(TEXT("Server cast errors remain visible on the wrist"), VR->GetCastFeedback(), FString(TEXT("Not enough mana.")));
 		if (TestTrue(TEXT("Avatar fixture loads retail DAT"), Dat->LoadDatDirectory(RetailDatDirectory)))
 		{

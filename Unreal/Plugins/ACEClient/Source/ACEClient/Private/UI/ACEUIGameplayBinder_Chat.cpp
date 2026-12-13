@@ -23,6 +23,7 @@
 #include "Components/ScrollBox.h"
 #include "Components/TextBlock.h"
 #include "Blueprint/WidgetTree.h"
+#include "Blueprint/SlateBlueprintLibrary.h"
 #include "Styling/CoreStyle.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/FileHelper.h"
@@ -258,7 +259,8 @@ bool UACEUIGameplayBinder::PassesChatFilter(int32 ChatType) const
 
 void UACEUIGameplayBinder::AppendLocalChatLine(const FString& Line, int32 ChatType)
 {
-	HandleChatMessage(Line, FString(), ChatType);
+	if (Client) Client->ReceiveChatMessage(Line, FString(), ChatType);
+	else HandleChatMessage(Line, FString(), ChatType);
 }
 
 UEditableTextBox* UACEUIGameplayBinder::GetChatEntryWidget(int32 Window) const
@@ -609,6 +611,59 @@ FString UACEUIGameplayBinder::ChatTypeNames()
 	return Out;
 }
 
+FIntRect UACEUIGameplayBinder::GetDecalRegion(const TCHAR* Name,bool IncludeHidden) const
+{
+	if(!Canvas||!Manager)return {};
+	// The Decal window tool polls all retail regions in succession. Reuse the
+	// layout's name index, which tracks tree changes and resolves visibility live.
+	Manager->BeginNameLookupPass();
+	const auto E=Manager->FindElementByName(Name);
+	Manager->EndNameLookupPass();
+	if(!E)return {};
+	if(!IncludeHidden)for(auto N=E;N;N=N->Parent.Pin())if(!N->IsPaintVisible())return {};
+	auto Pixel=[&](FIntPoint P)
+	{
+		FVector2D PixelPosition,ViewportPosition;
+		USlateBlueprintLibrary::LocalToViewport(Canvas,Canvas->GetCachedGeometry(),Canvas->LayoutToViewport(FVector2D(P)),PixelPosition,ViewportPosition);
+		return PixelPosition.IntPoint();
+	};
+	const auto Origin=E->GetScreenOrigin();
+	return FIntRect(Pixel(Origin),Pixel(Origin+FIntPoint(E->Width,E->Height)));
+}
+void UACEUIGameplayBinder::SetDecalRegion(const TCHAR* Tag,const FIntRect& Pixels)
+{
+	if(!Canvas || !Manager)return;
+	auto ToPixels=[&](FVector2D Layout)
+	{
+		FVector2D Result,Viewport;
+		USlateBlueprintLibrary::LocalToViewport(Canvas,Canvas->GetCachedGeometry(),Canvas->LayoutToViewport(Layout),Result,Viewport);
+		return Result;
+	};
+	const FVector2D Origin=ToPixels(FVector2D::ZeroVector);
+	const FVector2D Scale=(ToPixels(FVector2D(1000,1000))-Origin)/1000;
+	if(Scale.X<=UE_SMALL_NUMBER || Scale.Y<=UE_SMALL_NUMBER)return;
+	const FIntPoint Pos=((FVector2D(Pixels.Min)-Origin)/Scale).IntPoint();
+	const FIntPoint Size=(FVector2D(Pixels.Size())/Scale).IntPoint();
+	FString Error;
+	if(Manager->ImportScreenLayout(FString::Printf(TEXT("<%s> X:%d Y: %d W: %d H: %d"),Tag,Pos.X,Pos.Y,Size.X,Size.Y),Error))
+	{
+		RefreshChatChromeOverlays();
+		RefreshInventoryOverlays();
+	}
+}
+void UACEUIGameplayBinder::SetDecalChatExpanded(bool Expanded)
+{
+	const auto E=Manager?Manager->FindElementByName(TEXT("RootGameplay_FloatyMainChat_Field")):nullptr;
+	if(E&&E->ChatPeekRestore.IsSet()!=Expanded)ToggleMainChatExpanded();
+}
+bool UACEUIGameplayBinder::AnswerDecalDialog(int32 Choice)
+{
+	if(Choice==0&&ServerPopupRoot&&ServerPopupRoot->bVisible){FinishServerPopup(ServerPopupId);return true;}
+	if(Choice!=1&&Choice!=2)return false;
+	if(ServerConfirmRoot&&ServerConfirmRoot->bVisible){FinishServerConfirmation(Choice==1);return true;}
+	if(ManaStoneConfirmSource){FinishManaStoneConfirmation(Choice==1);return true;}
+	return false;
+}
 void UACEUIGameplayBinder::ToggleMainChatExpanded()
 {
 	if (!Manager) return;
@@ -1199,6 +1254,16 @@ bool UACEUIGameplayBinder::TryDispatchChatCommand(const FString& Message, UEdita
 		return false;
 	}
 	Cmd=ACEClientChatCommands::CanonicalName(Cmd);
+    if (Cmd == TEXT("vt") || Cmd == TEXT("goarrow") || Cmd == TEXT("sort") || Cmd == TEXT("sssort")
+        || Cmd == TEXT("mt") || Cmd == TEXT("mf") || Cmd == TEXT("vit"))
+    {
+        auto* Host = Client->GetGameInstance()->GetSubsystem<UACEPluginSubsystem>();
+        if (Host && Host->DispatchLegacyCommand(Cmd, Args))
+        {
+            if (!Host->Notice.IsEmpty()) AppendLocalChatLine(Host->Notice, ACEChatMessageType::System);
+            return true;
+        }
+    }
 	if (Cmd == TEXT("acueplugins") || Cmd == TEXT("acueplugin") || Cmd == TEXT("acueucm") || Cmd == TEXT("acueitems"))
     {
         if (auto* Host=Client->GetGameInstance()->GetSubsystem<UACEPluginSubsystem>())
@@ -1556,7 +1621,7 @@ bool UACEUIGameplayBinder::TryDispatchChatCommand(const FString& Message, UEdita
 			return true;
 		}
 		Client->SendChatMessage(Args);
-		HandleChatMessage(Args, TEXT("You"), ACEChatMessageType::Speech);
+		Client->ReceiveChatMessage(Args, TEXT("You"), ACEChatMessageType::Speech);
 		return true;
 	}
 
@@ -1580,7 +1645,7 @@ bool UACEUIGameplayBinder::TryDispatchChatCommand(const FString& Message, UEdita
 		FACEWorldObject Self;
 		Client->GetWorldObject(Client->GetPlayerGuid(), Self);
 		// Unlike DAT poses, raw @sm has no separate first-person phrase.
-		HandleChatMessage(Args, Self.Name.IsEmpty() ? TEXT("You") : Self.Name, ACEChatMessageType::Emote);
+		Client->ReceiveChatMessage(Args, Self.Name.IsEmpty() ? TEXT("You") : Self.Name, ACEChatMessageType::Emote);
 		return true;
 	}
 

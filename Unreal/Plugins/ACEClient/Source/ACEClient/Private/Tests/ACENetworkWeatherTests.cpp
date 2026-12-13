@@ -115,6 +115,40 @@ bool FACERetailNetworkWeatherTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("Network noon updates sky/fog tint"),Sky->LastFillColor.Equals(NightFill,.01f));
     TestTrue(TEXT("Network noon updates actual world lighting"),Sky->AppliedDirIntensity>NightLight);
 
+    // LScape::SetDay samples this day's noon light. GameSky::UseTime and
+    // GetWorldFog still see the actual rainy night, including both rain curtains.
+    const auto NoonRotation = Sky->AppliedSunRotation;
+    const auto NoonColor = Sky->AppliedDirColor;
+    const float NoonIntensity = Sky->AppliedDirIntensity;
+    auto VisibleSkyAmbient = [&]()
+    {
+        for (const auto& Slot : Sky->Slots)
+            if (Slot.Mesh && Slot.Mesh->IsVisible() && !Slot.Mids.IsEmpty() && Slot.Mids[0])
+                return Slot.Mids[0]->K2_GetVectorParameterValue(TEXT("SkyAmbient"));
+        return FLinearColor::Transparent;
+    };
+    const auto NoonSkyAmbient = VisibleSkyAmbient();
+    Sync(RainNight);
+    const float NightFogEnd = Dat->GetWorldFogEndCm();
+    const auto PreviousState = Session->State;
+    Session->State = EACESessionState::InWorld;
+    Client->SendSetSingleCharacterOption(0x05,true);
+    Sky->Tick(.016f);
+    TestTrue(TEXT("Always daylight uses the forecast's noon sun on the next frame"),
+        Sky->AppliedSunRotation.Equals(NoonRotation,.2f) && Sky->AppliedDirColor.Equals(NoonColor,.009f)
+        && FMath::IsNearlyEqual(Sky->AppliedDirIntensity,NoonIntensity,.05f));
+    TestTrue(TEXT("Always daylight preserves night stars and rainy weather"),StarsVisible() && RainCount()==2);
+    TestTrue(TEXT("Night sky objects receive the same world ambient as at noon"),
+        NoonSkyAmbient != FLinearColor::Transparent && VisibleSkyAmbient().Equals(NoonSkyAmbient,.009f));
+    TestTrue(TEXT("Always daylight keeps the night sky tint, fog and clock"),
+        Sky->LastFillColor.Equals(NightFill,.01f) && FMath::IsNearlyEqual(Dat->GetWorldFogEndCm(),NightFogEnd,1.f)
+        && FMath::IsNearlyEqual(Client->GetGameDayFraction(),.1f,.001f));
+    Client->SendSetSingleCharacterOption(0x05,false);
+    Sky->Tick(.016f);
+    TestTrue(TEXT("Clearing daylight restores night lighting on the next frame"),
+        FMath::IsNearlyEqual(Sky->AppliedDirIntensity,NightLight,.05f));
+    Session->State = PreviousState;
+
     // Exercise the real authenticated TimeSync -> actor -> material route.
     // DeltaSeconds stays fixed: accelerated timestamps must move the clouds.
     for (double Rate : {.125, 4., 64., 1000.})
@@ -174,7 +208,25 @@ bool FACERetailNetworkWeatherTest::RunTest(const FString& Parameters)
     Sync(39757.0*7620.0-3600.0+3810.0);
     TestEqual(TEXT("Group 7 deliberately retains rainfall at noon"),RainCount(),2);
     TestFalse(TEXT("A full rainy day still advances to daylight"),StarsVisible());
+    auto Environs = [&](uint32 Option)
+    {
+        FACEBinaryWriter W; W.WriteUInt32(ACEOpcode::AdminEnvirons); W.WriteUInt32(Option);
+        Session->HandleGameMessage(W.GetData());
+    };
+    for (uint32 Option : {1u,2u,3u,4u,5u,6u,9999u})
+    {
+        Environs(Option);
+        TestTrue(TEXT("Retail fog event activates the sky-object gate"),Session->HasEnvironmentFogOverride());
+        Environs(118); // Thunder sound
+        FACEBinaryWriter Truncated; Truncated.WriteUInt32(ACEOpcode::AdminEnvirons);
+        Session->HandleGameMessage(Truncated.GetData());
+        TestTrue(TEXT("Sound and truncated events preserve active fog"),Session->HasEnvironmentFogOverride());
+        Environs(0);
+        TestFalse(TEXT("Clear fog event restores ordinary sky"),Session->HasEnvironmentFogOverride());
+    }
+    Environs(1);
     Session->ClearWorldState();
+    TestFalse(TEXT("Character changes release the previous environment"),Session->HasEnvironmentFogOverride());
     TestTrue(TEXT("Character switch on the same server preserves its clock"),Client->HasGameTime());
     Session->Disconnect(); Sky->Tick(.016f);
     TestFalse(TEXT("Disconnect clears the old server clock"),Client->HasGameTime());

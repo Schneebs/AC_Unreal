@@ -225,7 +225,7 @@ namespace ACECombatChat
 
 	FString FormatEvasionAttacker(const FString& DefenderName)
 	{
-		return FString::Printf(TEXT("%s evaded your attack!"), *DefenderName);
+		return FString::Printf(TEXT("%s evaded your attack."), *DefenderName);
 	}
 
 	FString FormatEvasionDefender(const FString& AttackerName)

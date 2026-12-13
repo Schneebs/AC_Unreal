@@ -389,6 +389,9 @@ struct ACECLIENT_API FACEObjDesc
 	/** Decal palette slots retain wire order before render-layer replacement. */
 	TArray<FACEObjDescSubPalette> WireSubPalettes;
 	bool bHasWireSubPalettes = false;
+#if PLATFORM_WINDOWS
+	TArray<uint8> DecalModelData;
+#endif
 
 	UPROPERTY(BlueprintReadOnly, Category = "ACE")
 	int32 PaletteBaseId = 0;
@@ -1109,6 +1112,11 @@ struct ACECLIENT_API FACEPlayerVitals
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") TArray<FACESkillInfo> Skills;
 	/** Integer qualities contributing to skills (augmentation bonuses). */
 	TMap<int32, int32> StatQualityInts;
+	uint32 DescriptionType=0;
+	uint32 DescriptionAttributeMask=0;
+	uint32 DescriptionVectorHeader=0;
+	TMap<int32,uint32> QualityDataIds;
+	TMap<int32,int32> QualityInstanceIds;
 	/** Server character qualities retained for plugin queries, including custom IDs. */
 	TMap<int32, int64> QualityInt64s;
 	TMap<int32, bool> QualityBools;
@@ -1705,6 +1713,7 @@ struct ACECLIENT_API FACEAppraisalInfo
 	int32 ObjectDescriptionFlags = 0;
 	TMap<uint32, int32> IntProperties;
 	TMap<uint32, uint64> Int64Properties;
+	TMap<uint32, uint32> DataIdProperties;
 	TMap<uint32, bool> BoolProperties;
 	TMap<uint32, double> FloatProperties;
 	TMap<uint32, FString> StringProperties;

@@ -196,8 +196,7 @@ int32 UACEMobileWidget::Paint(const FGeometry& G,FSlateWindowElementList& Out,in
         }
         const auto Target=ReadoutRect("Target name"),Chat=ReadoutRect("Chat preview");
         Text(Target.GetTopLeft(),Settings->HUDPositions.Contains("Target name")?FVector2D(Target.GetSize()):FVector2D(ViewSize.X-464,26),Client->GetSelectedObject().Name,18,White,false);
-        const auto& History=Client->GetChatHistory();
-        if(!History.IsEmpty())Text(Chat.GetTopLeft(),Settings->HUDPositions.Contains("Chat preview")?FVector2D(Chat.GetSize()):FVector2D(ViewSize.X-32,20),History.Last().Text.Replace(TEXT("\n"),TEXT(" ")),14,Muted,false);
+        if(!ChatPreviewText.IsEmpty())Text(Chat.GetTopLeft(),Settings->HUDPositions.Contains("Chat preview")?FVector2D(Chat.GetSize()):FVector2D(ViewSize.X-32,20),ChatPreviewText,14,Muted,false);
         const FName Header[]={"Chat","Inventory","Plugins","Menu"};
         for(int32 I=0;I<4;++I)
         {

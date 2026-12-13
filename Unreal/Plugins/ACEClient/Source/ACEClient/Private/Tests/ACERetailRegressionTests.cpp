@@ -810,7 +810,7 @@ bool FACERetailRuntimeRegressionTest::RunTest(const FString& Parameters)
             const auto* Region = Dat->GetRegionSkyInfo();
             if (!Region || Region->DayGroups.IsEmpty() || Region->DayGroups[0].TimesOfDay.IsEmpty()) return false;
             const auto& InitialLight = Region->DayGroups[0].TimesOfDay[0];
-            Sky->UpdateWorldLighting(InitialLight, InitialLight, 0.f, InitialLight.Begin);
+            Sky->UpdateWorldLighting({InitialLight, InitialLight, 0.f}, InitialLight.Begin, false);
             if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
             auto* Target=NewObject<UTextureRenderTarget2D>(Land); Target->ClearColor=FLinearColor(.1f,.15f,.25f);
             Target->InitCustomFormat(640,480,PF_B8G8R8A8,false);
@@ -1217,7 +1217,7 @@ bool FACERetailRuntimeRegressionTest::RunTest(const FString& Parameters)
                 const FACEDatSkyTimeOfDay* NightKey=&InitialLight;
                 for (const auto& Key:Region->DayGroups[0].TimesOfDay)
                     if (Key.DirBright<NightKey->DirBright) NightKey=&Key;
-                Sky->UpdateWorldLighting(*NightKey,*NightKey,0,NightKey->Begin);
+                Sky->UpdateWorldLighting({*NightKey, *NightKey, 0.f}, NightKey->Begin, false);
                 for (const auto& Pair:Rooms) Pair.Value->SetEnvCellHiddenInGame(false);
                 const FVector DoorEye=Door+Exit.WorldNormal*600+FVector(0,0,100);
                 Capture->SetWorldLocationAndRotation(DoorEye,(Door-FVector(0,0,65)-DoorEye).Rotation());
@@ -1273,7 +1273,7 @@ bool FACERetailRuntimeRegressionTest::RunTest(const FString& Parameters)
                 for (const auto& Group : Region->DayGroups)
                 for (const auto& Key : Group.TimesOfDay)
                 {
-                    Sky->UpdateWorldLighting(Key, Key, 0.f, Key.Begin);
+                    Sky->UpdateWorldLighting({Key, Key, 0.f}, Key.Begin, false);
                     for (auto* Shell : Shells) Shell->SetCastShadow(true);
                     const FString KeyName = FString::Printf(TEXT("YaraqRuntime_%s_Time%03d"), *Group.DayName, FMath::RoundToInt(Key.Begin * 1000));
                     const auto Shadows = Render(KeyName + TEXT("_Shadows"));

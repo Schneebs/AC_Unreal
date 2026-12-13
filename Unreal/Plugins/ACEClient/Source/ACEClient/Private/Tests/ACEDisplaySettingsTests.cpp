@@ -46,7 +46,10 @@ bool FACEDisplaySettingsTest::RunTest(const FString&)
     }
     ACERuntimeOptions::Set(TEXT("ScreenBrightness"),1.f);
     ACERuntimeOptions::Set(TEXT("Contrast"),1.f);
+    TestEqual(TEXT("The imported AC2 sky remains optional"),ACERuntimeOptions::Get(TEXT("LegionsSky")),0.f);
+    ACERuntimeOptions::Set(TEXT("LegionsSky"),1.f);
     ACERuntimeOptions::Apply();
+    TestTrue(TEXT("An imported sky with no saved palette uses AC1 daytime colors"),ACERuntimeOptions::LegionsAC1DayColors());
 
     const auto Values=UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(true)
         .CreateNavigation(false).CreateAISystem(false);
@@ -57,6 +60,33 @@ bool FACEDisplaySettingsTest::RunTest(const FString&)
     ON_SCOPE_EXIT { GI->Shutdown(); GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
 
     auto* Options=CreateWidget<UACEVideoSettingsWidget>(GI); Options->TakeWidget();
+    {
+        auto* Colors=CastChecked<UCheckBox>(Options->GetWidgetFromName(TEXT("LegionsAC1DayColors")));
+        if (Colors->GetIsEnabled())
+        {
+            TestTrue(TEXT("Imported sky starts with AC1 daytime colors checked"),Colors->IsChecked());
+            Colors->SetIsChecked(false);
+            Colors->OnCheckStateChanged.Broadcast(false);
+        }
+        else
+        {
+            ACERuntimeOptions::Set(TEXT("LegionsAC1DayColors"),0.f);
+            ACERuntimeOptions::Apply();
+        }
+        FConfigFile Reloaded;
+        Reloaded.Read(GGameUserSettingsIni);
+        GConfig->SetFile(GGameUserSettingsIni,&Reloaded);
+        ACERuntimeOptions::Apply();
+        TestTrue(TEXT("Reload preserves the AC2 sky with its original colors"),
+            ACERuntimeOptions::LegionsSky() && !ACERuntimeOptions::LegionsAC1DayColors());
+        Options->ChangeLegionsSky(false);
+        Options->ChangeLegionsSky(true);
+        TestFalse(TEXT("Re-enabling the imported sky preserves the opt-out"),ACERuntimeOptions::LegionsAC1DayColors());
+        Options->DefaultsVideo();
+        TestTrue(TEXT("Defaults restore the AC1 palette for the next time the imported sky is enabled"),
+            !ACERuntimeOptions::LegionsSky() && ACERuntimeOptions::LegionsAC1DayColors());
+        Options->ResetVideo();
+    }
     {
         auto* Missile=Cast<UCheckBox>(Options->WidgetTree->FindWidget(TEXT("StationaryMissileAttacks")));
         if(!TestNotNull(TEXT("Input Options offers stationary missile attacks"),Missile))return false;

@@ -125,6 +125,9 @@ bool UACEPluginSubsystem::IsOwnedPluginItem(const FACEWorldObject& Item) const
 }
 void UACEPluginSubsystem::ObserveAppraisal(const FACEAppraisalInfo& Info)
 {
+#if PLATFORM_WINDOWS
+    InvalidateDecalObject(Info.ObjectGuid);
+#endif
     // OnAppraisalObserved runs before the client consumes the background-request
     // marker. Inventory maintenance (including salvage scans) is not a manual
     // TestItem request. Keep caching the assessment, but do not announce it.
@@ -1467,6 +1470,56 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     PendingDebuffCasts.RemoveAll([Now](const auto& E){return Now-N(E->AsObject(),TEXT("sent"))>30;});
     Out->SetNumberField(TEXT("debuff_revision"),DebuffRevision);Out->SetNumberField(TEXT("debuff_target"),uint32(LastDebuffTarget));Out->SetNumberField(TEXT("debuff_spell"),LastDebuffSpell);
 }
+#if PLATFORM_WINDOWS
+bool UACEPluginSubsystem::CheckDecalGeometry(int32 Kind,int32 Target,int32 Height,float Radius,float Step) const
+{
+    auto* World=GetWorld();
+    auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
+    if(!World||!C||!C->GetPlayerPosition().CellId)return false;
+    auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
+    FACEPosition Player=C->GetPlayerPosition();
+    if(PC)PC->TryGetLocallyPredictedPosition(Player);
+    const FVector Feet=Player.ToUnrealLocation();
+    FACEPluginSightQuery Sight(*World,PC?PC->GetPawn():nullptr);
+    if(Kind==0)
+    {
+        const FVector Forward=FACEPosition::UnrealDirFromAceHeadingDegrees(Player.GetAceHeadingDegrees())*300.;
+        // vTank probes two 0.6 m spheres three metres ahead, with a 0.1 m lift.
+        for(double Z:{58.8,140.4})
+        {
+            const FVector Start=Feet+FVector(0,0,Z+10.);
+            if(!Sight.Clear(Start,Start+Forward,60.f))return false;
+        }
+        return true;
+    }
+    const auto* Obj=C->FindWorldObject(Target);
+    const auto* Self=C->FindWorldObject(C->GetPlayerGuid());
+    if(!Obj||!Obj->bHasPosition||!Self||!Obj->Position.CellId)return false;
+    auto* Dat=GetGameInstance()->GetSubsystem<UACEDatSubsystem>();
+    const FVector TargetFeet=Sight.Location(*Obj);
+    const FVector Direction=(TargetFeet-Feet).GetSafeNormal2D();
+    const bool Arc=Kind==2, Arrow=Kind==3;
+    const float SourceHeight=BodyHeight(Dat,*Self);
+    const FVector Start=Feet+Direction*(Arc?44.:Arrow?61.:66.)+FVector(0,0,SourceHeight*(Arc?1.:2./3.));
+    const float AimHeight=Arc?5.f/6.f:!Arrow?.5f:Height==1?5.f/6.f:Height==2?.5f:1.f/6.f;
+    const FVector End=TargetFeet+FVector(0,0,BodyHeight(Dat,*Obj)*AimHeight);
+    const float Clearance=Radius*100.f;
+    if(!Arc&&!Arrow)return Sight.Clear(Start,End,Clearance,true);
+    const double Speed=Arc?3751.85:(C->GetCharacterOptions1()&65536)?4600.:2300.;
+    const double Flight=FVector::Dist2D(Start,End)/Speed;
+    const int32 Segments=FMath::Clamp(FMath::CeilToInt(FVector::Dist(Start,End)/(Step*100.)),1,96);
+    FVector Last=Start;
+    for(int32 Index=1;Index<=Segments;++Index)
+    {
+        const double T=double(Index)/Segments;
+        const FVector Next=FMath::Lerp(Start,End,T)+FVector(0,0,490.*Flight*Flight*T*(1.-T));
+        if(!Sight.Clear(Last,Next,Clearance,true))return false;
+        Last=Next;
+    }
+    return true;
+}
+#endif
+
 bool UACEPluginSubsystem::HasClearCombatSight(const FACEWorldObject& Target) const
 {
     auto* World=GetWorld();if(!World)return false;

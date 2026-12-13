@@ -11,6 +11,9 @@ class FACESession;
 
 struct FACEBufferedChatMessage
 {
+	// The low five bits select chat windows. Decal's explicit destinations
+	// replace normal routing, while a Lua "show" adds a destination.
+	static constexpr uint8 ExclusiveWindows = 0x80;
 	FString Text, Sender;
 	int32 Type = 0;
 	int32 FilterType = INDEX_NONE;
@@ -109,6 +112,7 @@ class ACECLIENT_API UACEClientSubsystem : public UGameInstanceSubsystem, public 
 	friend class FACEMovementReviewTest;
 
 	friend class FACERetailScreenTest;
+	friend class FACECharacterTitlesTest;
 	friend class FACECameraEdgeTest;
     friend class FACERetailCharacterCreationTest;
     friend class FACERetailCharacterCreationScreenTest;
@@ -170,10 +174,31 @@ public:
 	// UI routing is independent of the wire type/color retained for plugin observers.
 	UPROPERTY()
 	FACERoutedChatMessageDyn OnRoutedChatMessage;
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnStatusText, const FString&);
+	FOnStatusText OnStatusText;
 
 	// Retain server messages received before the gameplay HUD exists (world entry).
 	const TArray<FACEBufferedChatMessage>& GetChatHistory() const { return ChatHistory; }
-	void ReceiveChatMessage(const FString& Text, const FString& Sender, int32 Type, int32 FilterType = INDEX_NONE, uint8 ForcedWindows = 0, TOptional<FLinearColor> Color = {});
+	void ReceiveChatMessage(const FString& Text, const FString& Sender, int32 Type, int32 FilterType = INDEX_NONE, uint8 ForcedWindows = 0, TOptional<FLinearColor> Color = {}, const FString* RetailLine = nullptr);
+#if PLATFORM_WINDOWS
+	const FString* GetRetailChatLine() const { return CurrentRetailChatLine; }
+	uint64 ClaimDecalChat(const FString& Host);
+	void ResolveDecalChat(const FString& Host, uint64 Id, bool ChatEaten, bool StatusEaten);
+	void ReleaseDecalChat(const FString& Host);
+	void FinishMagChatPoll();
+private:
+	const FString* CurrentRetailChatLine = nullptr;
+	struct FDeferredChat { FACEBufferedChatMessage Message;uint64 Id;double Deadline;bool ChatEaten=false;bool StatusEaten=false;TSet<FString> Readers; };
+	friend class FACEMagCompatibilityTest;
+	TArray<FDeferredChat> MagChatQueue;
+	TSet<FString>* CurrentChatReaders=nullptr;
+	uint64 MagChatSequence=0,CurrentMagChat=0,LastMagChatPoll=0;
+	bool bClaimableMagChat=false;
+	void FlushMagChat(bool All=false, uint64 ExpireThrough=0);
+#endif
+private:
+	void PresentChatMessage(const FString& Text,const FString& Sender,int32 Type,int32 FilterType,uint8 ForcedWindows,TOptional<FLinearColor> Color,bool ChatEaten=false,bool StatusEaten=false);
+public:
 	uint8 CurrentChatWindows = 0;
 	TOptional<FLinearColor> CurrentChatColor;
 	TArray<FACEBufferedChatMessage> ChatHistory;
@@ -638,7 +663,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "ACE|Magic")
 	bool SendCastSpell(int32 SpellId, int32 CasterItemGuid = 0);
 	/** Shared retail target eligibility, used by UI, keyboard and VR trigger casting. */
-	bool ResolveSpellCastTarget(int32 SpellId, int32 SelectedGuid, int32& OutTarget, bool bAllowFreeAim = false) const;
+	bool ResolveSpellCastTarget(int32 SpellId, int32 SelectedGuid, int32& OutTarget, bool bAllowFreeAim = false, bool* bUsedSelection = nullptr) const;
 
 	UFUNCTION(BlueprintPure, Category = "ACE|Magic")
 	TArray<int32> GetKnownSpells() const;
@@ -654,6 +679,7 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "ACE")
 	int32 GetShortcutObject(int32 SlotIndex) const;
+	int32 GetCarriedShortcutObject(int32 SlotIndex) const;
 
 	/** Local player attributes + vitals (valid after PlayerDescription arrives). */
 	UFUNCTION(BlueprintPure, Category = "ACE")

@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Sky/ACELegionsEnvironment.h"
+#include "Sky/ACELegionsSkyRenderer.h"
 #include "Sky/ACELegionsTreeFit.h"
 #include "Personal/PersonalFarSceneryPlacement.h"
 #include "Personal/PersonalFarTerrainBake.h"
@@ -131,6 +132,153 @@ bool FACEAlternateArchiveTest::RunTest(const FString&)
 		}
 		AddInfo(FString::Printf(TEXT("%s: %d layers, %d rain schedules, %d ground surfaces, %d trees, grass atlas %dx%d"),
 			*Folder, Sky.Layers.Num(), Sky.RainDays.Num(), Env.Surfaces.Num(), Env.TreeModels.Num(), Env.GrassCards.Width, Env.GrassCards.Height));
+		const auto* Moon = Sky.Layers.FindByPredicate([](const auto& Layer){return Layer.Setup == 0x040000b6;});
+		if (!TestNotNull(TEXT("Catalog contains its base moon setup"), Moon)) return false;
+		const int32 Disk = Moon->Sections.IndexOfByPredicate([](const auto& Section){return !Section.Additive;});
+		if (!TestTrue(TEXT("Moon has a diffuse disk"), Disk != INDEX_NONE)) return false;
+		AddInfo(FString::Printf(TEXT("%s moon disk %08X, day 57 appearance override %08X"),
+			*Folder,Moon->Sections[Disk].Texture,Sky.MoonTextureForDay(57)));
+		const bool Icefire = Moon->Sections[Disk].Texture == 0x40000790;
+		if (Icefire)
+			TestFalse(TEXT("Icefire's unused glasses artwork stays out of the sky"), Sky.bHasMoonVariants);
+		const bool OldMoon = Moon->Sections[Disk].Texture == 0x400012e7;
+		if (OldMoon)
+		{
+			TestEqual(TEXT("7148 uses the regular moon before its rare day"), Sky.MoonTextureForDay(56), 0u);
+			TestEqual(TEXT("7148 selects the referenced glasses texture on its rare day"), Sky.MoonTextureForDay(57), 0x400012eeu);
+			TestEqual(TEXT("7148 restores the regular moon the following day"), Sky.MoonTextureForDay(58), 0u);
+			TestEqual(TEXT("7148 uses its full-width day hash at the 99 percent boundary"), Sky.MoonTextureForDay(424204), 0x400012eeu);
+		}
+		if (!OldMoon && !Icefire) continue;
+		const auto* Flyer = Sky.Layers.FindByPredicate([](const auto& L){return L.Animation.IsValid();});
+		if (!TestNotNull(TEXT("Alternate archive resolves the animated dry-day sky visual"), Flyer)) return false;
+		const FVector BindVertex = Flyer->Vertices[0];
+		TArray<int32> Dates;
+		for (int32 Index = 0; Index < Sky.Days.Num(); ++Index)
+		{
+			int32 Date = 0;
+			while (Date < 10000 && Sky.CalendarIndex(Date) != Index) ++Date;
+			if (!TestTrue(TEXT("Native calendar can reach each positive-weight day"), Date < 10000)) return false;
+			Dates.Add(Date);
+		}
+		TestEqual(TEXT("All native days including four flyby schedules survive packing"),Dates.Num(),OldMoon ? 8 : 7);
+		if (GUsingNullRHI) continue;
+		const FVector MoonCenter = Moon->Center;
+		const int32 Halo = Moon->Sections.IndexOfByPredicate([](const auto& Section){return Section.Additive;});
+		if (!TestTrue(TEXT("Moon has a separate glow"), Halo != INDEX_NONE)) return false;
+		const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).CreateNavigation(false).CreateAISystem(false);
+		UWorld* World = UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Init);
+		auto& Context = GEngine->CreateNewWorldContext(EWorldType::Game);
+		Context.SetCurrentWorld(World);
+		ON_SCOPE_EXIT { GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
+		AActor* Owner = World->SpawnActor<AActor>();
+		auto* Root = NewObject<USceneComponent>(Owner);
+		Owner->SetRootComponent(Root);
+		Root->RegisterComponent();
+		FACELegionsSkyRenderer Renderer;
+		if (!TestTrue(TEXT("Render the cached alternate artwork"), Renderer.Build(*Owner,MoveTemp(Sky)))) return false;
+		TInlineComponentArray<UProceduralMeshComponent*> Parts(Owner);
+		auto Flyers = Parts.FilterByPredicate([&](auto* Mesh)
+		{
+			const auto* Section = Mesh->GetProcMeshSection(0);
+			return Section && !Section->ProcVertexBuffer.IsEmpty() && Section->ProcVertexBuffer[0].Position.Equals(BindVertex,1.);
+		});
+		if (!TestEqual(TEXT("Four native schedules contain five flying sky objects"),Flyers.Num(),5)) return false;
+		FACELegionsSkyFrame Frame;
+		for (int32 I = 0; I < Dates.Num(); ++I)
+		{
+			Frame.CalendarDay = Dates[I];
+			Renderer.Update(.5f,Frame);
+			TestFalse(TEXT("No flyby is scheduled at clear noon"),Flyers.ContainsByPredicate([](const auto* M){return M->IsVisible();}));
+			for (const float Phase : {.555f,.315f,.7145f,.985f})
+			{
+				Frame.Seconds = .1;
+				Renderer.Update(Phase,Frame);
+				auto Visible = Flyers.FilterByPredicate([](const auto* M){return M->IsVisible();});
+				const int32 Expected = I == 0 && Phase == .555f ? 1 : I == 1 && Phase == .315f ? 1 :
+					I == 2 && Phase == .7145f ? 2 : I == 3 && Phase == .985f ? 1 : 0;
+				TestEqual(TEXT("Only the scheduled flybys draw on this day and time"),Visible.Num(),Expected);
+				if (!Visible.IsEmpty())
+				{
+					const auto Before = Visible[0]->GetProcMeshSection(0)->ProcVertexBuffer;
+					Frame.Seconds += .5;
+					Renderer.Update(Phase,Frame);
+					const auto& After = Visible[0]->GetProcMeshSection(0)->ProcVertexBuffer;
+					bool Moved = false;
+					for (int32 V = 0; V < Before.Num(); ++V) Moved |= !Before[V].Position.Equals(After[V].Position,1.);
+					TestTrue(TEXT("The original animation deforms the visible mesh"),Moved);
+					if (Visible.Num() == 2)
+					{
+						auto* Camera = NewObject<USceneCaptureComponent2D>(Owner);
+						Camera->bCaptureEveryFrame = false;
+						Camera->bCaptureOnMovement = false;
+						Camera->CaptureSource = ESceneCaptureSource::SCS_FinalColorLDR;
+						Camera->ShowFlags.SetEyeAdaptation(false);
+						Camera->ShowFlags.SetTonemapper(false);
+						Camera->ShowFlags.SetAtmosphere(false);
+						Camera->FOVAngle = 45.f;
+						auto* Target = NewObject<UTextureRenderTarget2D>(Owner);
+						Target->ClearColor = FLinearColor::Black;
+						Target->InitCustomFormat(640,360,PF_B8G8R8A8,false);
+						Target->UpdateResourceImmediate(true);
+						Camera->TextureTarget = Target;
+						Camera->RegisterComponent();
+						const auto* Section = Visible[0]->GetProcMeshSection(0);
+						const FVector Aim = Visible[0]->GetComponentTransform().TransformPosition(Section->SectionLocalBox.GetCenter());
+						Camera->SetWorldRotation(Aim.Rotation());
+#if WITH_EDITOR
+						if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+#endif
+						auto Capture = [&](TArray<FColor>& Pixels)
+						{
+							World->SendAllEndOfFrameUpdates();
+							Camera->CaptureScene(); FlushRenderingCommands();
+							return Target->GameThread_GetRenderTargetResource()->ReadPixels(Pixels);
+						};
+						TArray<FColor> With, Without;
+						if (!Capture(With)) return false;
+						for (auto* Mesh : Visible) Camera->HideComponent(Mesh);
+						if (!Capture(Without)) return false;
+						int32 Changed = 0;
+						for (int32 P = 0; P < With.Num(); ++P)
+						{
+							With[P].A = 255;
+							Changed += FMath::Max3(FMath::Abs(int32(With[P].R)-Without[P].R),
+								FMath::Abs(int32(With[P].G)-Without[P].G),FMath::Abs(int32(With[P].B)-Without[P].B)) > 4;
+						}
+						AddInfo(FString::Printf(TEXT("Scheduled AC2 sky objects at %.4f: %d changed pixels facing %s"),Phase,Changed,*Aim.Rotation().ToCompactString()));
+						TestTrue(TEXT("The native flyby contributes visible pixels"),Changed > 12);
+						TArray64<uint8> PNG;
+						FImageUtils::PNGCompressImageArray(640,360,With,PNG);
+						FFileHelper::SaveArrayToFile(PNG,*(FPaths::ProjectSavedDir() / TEXT("Automation/LegionsArtwork") /
+							(OldMoon ? TEXT("7148-flyby.png") : TEXT("icefire-flyby.png"))));
+						Camera->DestroyComponent();
+					}
+				}
+			}
+		}
+		if (!OldMoon) { Renderer.Clear(); continue; }
+		auto* Part = Parts.FindByPredicate([&](auto* Mesh)
+		{
+			const auto* Section = Mesh->GetProcMeshSection(0);
+			return Section && Section->SectionLocalBox.GetCenter().Equals(MoonCenter,2.);
+		});
+		if (!TestNotNull(TEXT("Locate the rendered 7148 moon"),Part)) return false;
+		auto* DiskMaterial = CastChecked<UMaterialInstanceDynamic>((*Part)->GetMaterial(Disk));
+		auto* HaloMaterial = CastChecked<UMaterialInstanceDynamic>((*Part)->GetMaterial(Halo));
+		Frame.CalendarDay = 56;
+		Renderer.Update(.04f,Frame);
+		auto* Regular = DiskMaterial->K2_GetTextureParameterValue(TEXT("ACETexture"));
+		auto* Glow = HaloMaterial->K2_GetTextureParameterValue(TEXT("ACETexture"));
+		Frame.Moon.Opacity = 1.f;
+		Frame.CalendarDay = 57;
+		Renderer.Update(.04f,Frame);
+		TestTrue(TEXT("Rare day changes the moon disk material"),Regular && DiskMaterial->K2_GetTextureParameterValue(TEXT("ACETexture")) != Regular);
+		TestTrue(TEXT("Rare day keeps the original halo"),Glow && HaloMaterial->K2_GetTextureParameterValue(TEXT("ACETexture")) == Glow);
+		Frame.CalendarDay = 58;
+		Renderer.Update(.04f,Frame);
+		TestTrue(TEXT("Normal day restores the original disk material"),DiskMaterial->K2_GetTextureParameterValue(TEXT("ACETexture")) == Regular);
+		Renderer.Clear();
 	}
 	return !HasAnyErrors();
 }

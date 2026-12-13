@@ -60,7 +60,12 @@ bool FACEClassicRenderingTest::RunTest(const FString&)
     ACERuntimeOptions::Set(TEXT("LegionsTrees"), HasArtwork);
     ACERuntimeOptions::Set(TEXT("LegionsGroundCover"), HasArtwork);
     ACERuntimeOptions::Set(TEXT("ClassicRendering"), 0);
+    ACERuntimeOptions::Set(TEXT("DesktopLumenGI"), 1);
     ACERuntimeOptions::Apply();
+    const auto* GI = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DynamicGlobalIlluminationMethod"));
+    if (!TestNotNull(TEXT("GI method is available"), GI)) return false;
+    const int32 EnhancedGI = ACERuntimeOptions::SupportsDesktopLumenGI() ? 1 : 0;
+    TestEqual(TEXT("Enhanced mode respects desktop GI capability"), GI->GetInt(), EnhancedGI);
     const auto OriginalArt = ACELegionsSky::ActiveEnvironment();
     if (HasArtwork) TestTrue(TEXT("Fixture starts with imported trees and ground"),
         (OriginalArt->Enabled & ACELegionsSky::Trees) && (OriginalArt->Enabled & ACELegionsSky::Ground));
@@ -97,6 +102,7 @@ bool FACEClassicRenderingTest::RunTest(const FString&)
     ACERuntimeOptions::ToggleClassicRendering();
     FlushRenderingCommands();
     const auto ClassicArt = ACELegionsSky::ActiveEnvironment();
+    TestEqual(TEXT("Classic rendering suppresses Lumen"), GI->GetInt(), 0);
     TestTrue(TEXT("Terrain workers see the classic profile"), ClassicArt->bClassicRendering);
     TestEqual(TEXT("Only AC1 artwork is active"), int32(ClassicArt->Enabled), 0);
     TestTrue(TEXT("Classic grass cards are absent"), ClassicArt->GrassCards.Mips.IsEmpty());
@@ -127,6 +133,7 @@ bool FACEClassicRenderingTest::RunTest(const FString&)
     ACERuntimeOptions::ToggleClassicRendering();
     FlushRenderingCommands();
     TestTrue(TEXT("Original texture object is still bound"), Resolver->GetOrCreateUTexture(Id, Dat.Get()) == Texture.Get());
+    TestEqual(TEXT("Leaving classic restores the enhanced GI preference"), GI->GetInt(), EnhancedGI);
     TestEqual(TEXT("Texture first streamed in classic can restore its enhanced source"), NewTexture->GetSizeX(), Original.Width);
     TestEqual(TEXT("Original texture source restored"), Texture->GetSizeX(), Original.Width);
     TestEqual(TEXT("Original GPU resolution restored"), int32(Texture->GetResource()->GetSizeX()), OriginalGpuWidth);

@@ -38,6 +38,10 @@ public:
     static FSlateFontInfo ScaleFont(FSlateFontInfo Font);
     static TAttribute<FSlateFontInfo> ScaledFont(TAttribute<FSlateFontInfo> Font);
     static constexpr float ButtonPadding=6.f, CompactButtonPadding=4.f, IconButtonPadding=2.f, ChromeButtonPadding=1.f;
+    // Retail desktop bar: 16px artwork, a 20px button and a 24px row.
+    static constexpr float BarIconSize=16.f, BarGutter=2.f;
+    static constexpr float BarButtonSize=BarIconSize+2*IconButtonPadding, BarCellSize=BarButtonSize+2*BarGutter;
+    static TSharedRef<SWidget> BarArtwork(TSharedRef<SWidget> Icon);
     virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
     virtual FString GetReferencerName() const override {return TEXT("ACEPluginStyle");}
     const FSlateBrush* Image(uint32 Id);

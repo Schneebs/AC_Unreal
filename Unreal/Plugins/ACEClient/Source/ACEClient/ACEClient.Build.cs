@@ -41,6 +41,7 @@ public class ACEClient : ModuleRules
 			PublicSystemLibraries.Add("Crypt32.lib");
 			PublicSystemLibraries.Add("Ole32.lib");
 			PublicSystemLibraries.Add("Shell32.lib");
+			PublicSystemLibraries.Add("Advapi32.lib");
 		}
 		if (Target.Platform == UnrealTargetPlatform.Android)
 		{

@@ -1,4 +1,5 @@
 #include "VR/ACEVRComponent.h"
+#include "ACERuntimeOptions.h"
 #include "VR/ACEVRWidgetComponent.h"
 #include "VR/ACEVRPointerVisuals.h"
 #include "ACEVRNativeHUD.h"
@@ -229,11 +230,13 @@ void UACEVRComponent::ActivateRig()
 	if (auto* App = GetOwner()->FindComponentByClass<UACECharacterAppearanceComponent>())
 		AddTickPrerequisiteComponent(App);
 	bActive = true;
+	ACERuntimeOptions::ApplyDesktopLumenGI();
 	ACEClientBuild::UpdateWindowTitle(GetWorld(), true);
 	Client->OnVendorOpened.AddUniqueDynamic(this, &UACEVRComponent::RevealRetailDialog);
 	Client->OnExternalContainerOpened.AddUniqueDynamic(this, &UACEVRComponent::RevealRetailDialog);
 	Client->OnTradeStateChanged.AddUniqueDynamic(this, &UACEVRComponent::TradeChanged);
-	Client->OnChatMessage.AddUniqueDynamic(this, &UACEVRComponent::CombatMessage);
+	Client->OnRoutedChatMessage.AddUniqueDynamic(this, &UACEVRComponent::CombatMessage);
+	Client->OnStatusText.AddUObject(this, &UACEVRComponent::StatusMessage);
 	if (auto Session = Client->GetSession())
 	{
 		Session->OnNPCSpeech.AddUObject(this, &UACEVRComponent::NPCSpeech);
@@ -453,7 +456,8 @@ void UACEVRComponent::EndPlay(const EEndPlayReason::Type Reason)
 		Client->OnVendorOpened.RemoveDynamic(this, &UACEVRComponent::RevealRetailDialog);
 		Client->OnExternalContainerOpened.RemoveDynamic(this, &UACEVRComponent::RevealRetailDialog);
 		Client->OnTradeStateChanged.RemoveDynamic(this, &UACEVRComponent::TradeChanged);
-		Client->OnChatMessage.RemoveDynamic(this, &UACEVRComponent::CombatMessage);
+		Client->OnRoutedChatMessage.RemoveDynamic(this, &UACEVRComponent::CombatMessage);
+		Client->OnStatusText.RemoveAll(this);
 	}
 	if (PresentationActor) PresentationActor->Destroy();
 	if (MenuMirrorActor) MenuMirrorActor->Destroy();

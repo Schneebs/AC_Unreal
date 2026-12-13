@@ -388,6 +388,7 @@ struct FACEDatContractInfo
 struct FACESpellComponentInfo
 {
 	uint32 ComponentId = 0;
+	FString SpellWord;
 	/** Weenie class id from DualDidMapper 0x27000002; 0 when the mapper has no entry. */
 	uint32 Wcid = 0;
 	FString Name;

@@ -663,8 +663,9 @@ void FACESession::HandleSalvageOperationsResult(FACEBinaryReader& Reader)
 	}
 	const uint32 Skill = Reader.ReadUInt32();
 	const uint32 NotSalvageableCount = Reader.ReadUInt32();
+	if (NotSalvageableCount > uint32(Reader.Remaining() / 4)) return;
 	TArray<FString> BadNames;
-	for (uint32 i = 0; i < NotSalvageableCount && Reader.CanRead(4); ++i)
+	for (uint32 i = 0; i < NotSalvageableCount; ++i)
 	{
 		const int32 Guid = static_cast<int32>(Reader.ReadUInt32());
 		FACEWorldObject Obj;
@@ -672,51 +673,41 @@ void FACESession::HandleSalvageOperationsResult(FACEBinaryReader& Reader)
 		{
 			BadNames.Add(Obj.Name);
 		}
-		else
-		{
-			BadNames.Add(FString::Printf(TEXT("0x%08X"), Guid));
-		}
 	}
 	if (!Reader.CanRead(4))
 	{
 		return;
 	}
 	const uint32 ResultCount = Reader.ReadUInt32();
-	TArray<FString> ResultLines;
-	for (uint32 i = 0; i < ResultCount && Reader.CanRead(16); ++i)
+	if (ResultCount > uint32(Reader.Remaining() / 16)) return;
+	FString Materials;
+	for (uint32 i = 0; i < ResultCount; ++i)
 	{
 		const uint32 Material = Reader.ReadUInt32();
 		const double Workmanship = Reader.ReadDouble();
 		const uint32 Units = Reader.ReadUInt32();
-		ResultLines.Add(FString::Printf(
-			TEXT("You obtain %u %s (ws %.2f) using your knowledge of %s."),
-			Units, GetMaterialTypeName(Material), Workmanship, SkillNameForSalvage(Skill)));
+		if (i > 0) Materials += (i + 1 == ResultCount) ? TEXT(" and ") : TEXT(", ");
+		Materials += FString::Printf(TEXT("%u %s (ws %.2f)"), Units, GetMaterialTypeName(Material), Workmanship);
 	}
 	uint32 AugPct = 0;
 	if (Reader.CanRead(4))
 	{
 		AugPct = Reader.ReadUInt32();
 	}
-	if (ResultLines.Num() == 0 && BadNames.Num() == 0)
+	if (!ResultCount && !NotSalvageableCount)
 	{
-		EmitChatMessage(TEXT("Salvaging Failed!"), TEXT(""), ACEChatMessageType::System);
+		EmitChatMessage(TEXT("Salvaging Failed!"), {}, ACEChatMessageType::Broadcast);
 		return;
 	}
-	for (const FString& Line : ResultLines)
+	if (ResultCount)
 	{
-		EmitChatMessage(Line, TEXT(""), ACEChatMessageType::System);
+		FString Line = FString::Printf(TEXT("You obtain %s using your knowledge of %s."), *Materials, SkillNameForSalvage(Skill));
+		if (AugPct) Line += FString::Printf(TEXT(" Your augmentation has given you a return bonus of %u%%!"), AugPct);
+		EmitChatMessage(Line, {}, ACEChatMessageType::Broadcast);
 	}
-	if (AugPct > 0)
+	if (!BadNames.IsEmpty())
 	{
-		EmitChatMessage(
-			FString::Printf(TEXT("Your augmentation increases the amount of salvage obtained by %u%%!"), AugPct),
-			TEXT(""), ACEChatMessageType::System);
-	}
-	for (const FString& Name : BadNames)
-	{
-		EmitChatMessage(
-			FString::Printf(TEXT("You were unable to salvage %s."), *Name),
-			TEXT(""), ACEChatMessageType::System);
+		EmitChatMessage(TEXT(" The following were not suitable for salvaging: ") + FString::Join(BadNames,TEXT(", ")) + TEXT("."), {}, ACEChatMessageType::Broadcast);
 	}
 }
 

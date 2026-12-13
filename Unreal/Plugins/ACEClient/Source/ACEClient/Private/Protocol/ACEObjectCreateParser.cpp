@@ -101,6 +101,9 @@ uint32 FACEObjectCreateParser::ReadPackedKnown(FACEBinaryReader& Reader, uint32 
 
 bool FACEObjectCreateParser::ParseModelData(FACEBinaryReader& Reader, FACEObjDesc& Out)
 {
+#if PLATFORM_WINDOWS
+	const int32 ModelStart=Reader.Tell();
+#endif
 	Out = FACEObjDesc();
 	if (!Reader.CanRead(4))
 	{
@@ -161,6 +164,9 @@ bool FACEObjectCreateParser::ParseModelData(FACEBinaryReader& Reader, FACEObjDes
 		ACEAppearanceComposition::AddAnimPartChange(Out, Part);
 	}
 	Reader.Align();
+#if PLATFORM_WINDOWS
+	Out.DecalModelData.Append(Reader.GetData()+ModelStart,Reader.Tell()-ModelStart);
+#endif
 	return true;
 }
 

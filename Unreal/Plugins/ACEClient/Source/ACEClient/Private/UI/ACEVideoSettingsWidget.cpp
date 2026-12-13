@@ -140,7 +140,7 @@ TSharedRef<SWidget> UACEVideoSettingsWidget::RebuildWidget()
  Box->AddChild(Fixed(BackgroundAudio,272,20));
  Section(TEXT("Camera Options"));
  for (const TCHAR* Key:{TEXT("CameraStiffness"),TEXT("CameraAdjustment"),TEXT("PersonalCameraHeight"),TEXT("FieldOfViewDegrees")}) AddValue(Key); // personal: camera
- Box->AddChild(Fixed(UPersonalOptionCheckBox::Make(WidgetTree,RoundToggle,Label(TEXT("Save Camera Position")),TEXT("PersonalCameraSave"),TEXT("Keep the camera distance and pitch between sessions. Changes apply and save immediately.")),272,20)); // personal: camera
+ Box->AddChild(Fixed(UPersonalOptionCheckBox::Make(WidgetTree,RoundToggle,Label(TEXT("Save Camera Position")),TEXT("PersonalCameraSave"),TEXT("Also keep the camera angle between sessions. Zoom distance is always remembered.")),272,20)); // personal: camera
  Box->AddChild(Fixed(UPersonalOptionCheckBox::Make(WidgetTree,RoundToggle,Label(TEXT("Free Camera Restriction")),TEXT("PersonalCameraFree"),TEXT("Zoom out to the same distance at every camera angle. Off keeps the limit that depends on the camera angle. Changes apply and save immediately.")),272,20)); // personal: camera
  CameraAlignToSlope=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),TEXT("CameraAlignToSlope"));
  CameraAlignToSlope->SetWidgetStyle(RoundToggle); CameraAlignToSlope->SetContent(Label(TEXT("Align camera to slope"))); Box->AddChild(Fixed(CameraAlignToSlope,272,20));
@@ -165,6 +165,15 @@ TSharedRef<SWidget> UACEVideoSettingsWidget::RebuildWidget()
  UniformDungeonLighting=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),TEXT("UniformDungeonLighting"));
  UniformDungeonLighting->SetWidgetStyle(RoundToggle); UniformDungeonLighting->SetContent(Label(TEXT("Uniform dungeon lighting"))); Box->AddChild(Fixed(UniformDungeonLighting,272,20));
  UniformDungeonLighting->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeUniformDungeonLighting);
+ if (ACERuntimeOptions::SupportsDesktopLumenGI())
+ {
+  DesktopLumenGI=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),TEXT("DesktopLumenGI"));
+  DesktopLumenGI->SetWidgetStyle(RoundToggle);
+  DesktopLumenGI->SetContent(Label(TEXT("Lumen indirect lighting (experimental)")));
+  Box->AddChild(Fixed(DesktopLumenGI,272,20));
+  DesktopLumenGI->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeDesktopLumenGI);
+  UACEHoverTooltipWidget::SetWidgetTooltip(DesktopLumenGI,FText::FromString(TEXT("Adds indirect lighting in enhanced desktop mode. May reduce frame rate.")));
+ }
  UACEHoverTooltipWidget::SetWidgetTooltip(UniformDungeonLighting,FText::FromString(TEXT("Light enclosed dungeon rooms, objects, and characters evenly. Turn off for torchlight and shadows. Changes apply and save immediately.")));
  LegionsDirectory=WidgetTree->ConstructWidget<UEditableTextBox>(UEditableTextBox::StaticClass(),TEXT("LegionsDatPath"));
  const FLinearColor Bronze(.37f,.23f,.085f), Gold(.78f,.53f,.16f);
@@ -214,6 +223,7 @@ TSharedRef<SWidget> UACEVideoSettingsWidget::RebuildWidget()
   Toggle->OnCheckStateChanged.AddDynamic(this,&UACEVideoSettingsWidget::ChangeLegionsEnvironment);
   LegionsEnvironmentChecks.Add(Key,Toggle);
  };
+ ArtworkToggle(TEXT("LegionsAC1DayColors"),TEXT("Use AC1 daytime sky colors"),TEXT("Use Dereth’s daytime colors with AC2 clouds, stars, and asteroid belt. Turn off for the original AC2 colors."));
  ArtworkToggle(TEXT("LegionsGround"),TEXT("AC2 ground textures"),TEXT("Use matching AC2 ground and road textures. Other surfaces keep their AC1 artwork."));
  ArtworkToggle(TEXT("LegionsGrass"),TEXT("AC2 grass textures"),TEXT("Use imported AC2 grass on grassy terrain."));
  ArtworkToggle(TEXT("LegionsGroundCover"),TEXT("AC2 interactive grass"),TEXT("Draw grass tufts outdoors that bend as you walk through them."));
@@ -418,6 +428,7 @@ void UACEVideoSettingsWidget::ResetVideo()
  CursorScaleLabel->SetText(FText::FromString(FString::Printf(TEXT("%d%%"),FMath::RoundToInt(CursorScale->GetValue()*100.f))));
  ObjectGlow->SetIsChecked(ACERuntimeOptions::Get(TEXT("ObjectGlow"))>.5f);
  UniformDungeonLighting->SetIsChecked(ACERuntimeOptions::Get(TEXT("UniformDungeonLighting"))>.5f);
+ if (DesktopLumenGI) DesktopLumenGI->SetIsChecked(ACERuntimeOptions::Get(TEXT("DesktopLumenGI"))>.5f);
  RefreshLegionsOptions();
  ConstrainUIWindows->SetIsChecked(ACERuntimeOptions::Get(TEXT("ConstrainUIWindows"))>.5f);
  RefreshFrameRateOption();
@@ -597,11 +608,19 @@ void UACEVideoSettingsWidget::ChangeUniformDungeonLighting(bool bEnabled)
  ACERuntimeOptions::Apply();
 }
 
+void UACEVideoSettingsWidget::ChangeDesktopLumenGI(bool bEnabled)
+{
+ if (LoadingSettings || (ACERuntimeOptions::Get(TEXT("DesktopLumenGI"))>.5f)==bEnabled) return;
+ ACERuntimeOptions::Set(TEXT("DesktopLumenGI"),bEnabled?1.f:0.f);
+ ACERuntimeOptions::Apply();
+}
+
 void UACEVideoSettingsWidget::ChangeLegionsSky(bool bEnabled)
 {
  if (LoadingSettings || bEnabled==(ACERuntimeOptions::Get(TEXT("LegionsSky")) > .5f)) return;
  ACERuntimeOptions::Set(TEXT("LegionsSky"),bEnabled ? 1.f : 0.f);
  ACERuntimeOptions::Apply();
+ RefreshLegionsOptions();
 }
 
 void UACEVideoSettingsWidget::RefreshLegionsOptions()
@@ -613,7 +632,8 @@ void UACEVideoSettingsWidget::RefreshLegionsOptions()
  LegionsSky->SetIsChecked(HasSky && (ACERuntimeOptions::Get(TEXT("LegionsSky")) > .5f));
  for (const auto& Choice : LegionsEnvironmentChecks)
  {
-  const bool Available=Choice.Key==TEXT("LegionsGroundCover") ? HasCards : Choice.Key==TEXT("LegionsBoulders") ? HasBoulders : HasEnvironment;
+  const bool Available=Choice.Key==TEXT("LegionsAC1DayColors") ? LegionsSky->IsChecked() :
+   Choice.Key==TEXT("LegionsGroundCover") ? HasCards : Choice.Key==TEXT("LegionsBoulders") ? HasBoulders : HasEnvironment;
   Choice.Value->SetIsEnabled(Available);
   Choice.Value->SetIsChecked(Available && ACERuntimeOptions::Get(*Choice.Key)>.5f);
  }
@@ -779,7 +799,9 @@ void UACEVideoSettingsWidget::DefaultsVideo()
  CursorScale->SetValue(1.f); ChangeCursorScale(1.f);
  ObjectGlow->SetIsChecked(true); ChangeObjectGlow(true);
  UniformDungeonLighting->SetIsChecked(false); ChangeUniformDungeonLighting(false);
+ if (DesktopLumenGI) { DesktopLumenGI->SetIsChecked(false); ChangeDesktopLumenGI(false); }
  LegionsSky->SetIsChecked(false); ChangeLegionsSky(false);
+ ACERuntimeOptions::Set(TEXT("LegionsAC1DayColors"),ACERuntimeOptions::DefaultLegionsAC1DayColors);
  for (auto& Choice : LegionsEnvironmentChecks) Choice.Value->SetIsChecked(false);
  ChangeLegionsEnvironment(false);
  ConstrainUIWindows->SetIsChecked(true);

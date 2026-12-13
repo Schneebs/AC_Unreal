@@ -21,6 +21,8 @@ uint32 FACEKeyboardRouter::NumpadVirtualKey(uint32 Key, uint32 Scan, bool Extend
 #include "Framework/Application/IInputProcessor.h"
 #include "GameFramework/PlayerController.h"
 #include "Engine/GameViewportClient.h"
+#include "Engine/GameInstance.h"
+#include "Mods/ACEPluginSubsystem.h"
 #include "Engine/World.h"
 #include "Widgets/SWindow.h"
 #include "GenericPlatform/GenericWindow.h"
@@ -50,6 +52,9 @@ public:
         auto* PC=Controller.Get();auto* Viewport=PC && PC->GetWorld() ? PC->GetWorld()->GetGameViewport() : nullptr;
         const auto GameWindow=Viewport ? Viewport->GetWindow() : nullptr;
         if (!GameWindow || !GameWindow->GetNativeWindow() || GameWindow->GetNativeWindow()->GetOSWindowHandle()!=Window) return false;
+        if(Message==WM_LBUTTONDOWN && PC->GetGameInstance())
+            if(auto* Plugins=PC->GetGameInstance()->GetSubsystem<UACEPluginSubsystem>())
+                Plugins->NotifyMagViewportClick(int16(Data&0xffff),int16((Data>>16)&0xffff));
         if (Message==WM_KILLFOCUS) { Pending.Reset();RoutedKeys.Reset();return false; }
         const bool Down=Message==WM_KEYDOWN || Message==WM_SYSKEYDOWN;
         if (!Down && Message!=WM_KEYUP && Message!=WM_SYSKEYUP) return false;

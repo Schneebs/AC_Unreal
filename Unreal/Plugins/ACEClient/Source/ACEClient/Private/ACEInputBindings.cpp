@@ -44,9 +44,11 @@ FKey NumpadEnterKey()
  return Key;
 }
 static TMap<FKey,TArray<FCandidate>> PhysicalBindings;
+static uint32 BindingRevision=0;
 static void IndexBindings()
 {
  PhysicalBindings.Reset();
+ ++BindingRevision;
  for(const auto& Pair:Live)for(const auto& Chord:Pair.Value)if(Chord.Key.IsValid())PhysicalBindings.FindOrAdd(Chord.Key).Add({Pair.Key,Chord});
 }
 static bool bLoaded=false, bEditing=false;
@@ -405,6 +407,16 @@ bool IsEditing(){return bEditing;}
 FString GetKeymapFileName(){Load();return bEditing?DraftFileName:LiveFileName;}
 void SetKeymapFileName(const FString& Name){if(bEditing&&!Name.IsEmpty())DraftFileName=FPaths::GetCleanFilename(Name);}
 FInputChord Get(FKey Key,int32 Slot){Load();const auto* B=(bEditing?Draft:Live).Find(Key);return B&&B->IsValidIndex(Slot)?static_cast<const FInputChord&>((*B)[Slot]):FInputChord();}
+FKey LiveKeyboardKey(FKey ActionKey)
+{
+ Load();
+ if(const auto* Bindings=Live.Find(ActionKey))
+  for(const auto& Binding:*Bindings)
+   if(Binding.Key.IsValid() && !Binding.Key.IsGamepadKey() && !Binding.Key.IsAxis1D()
+      && Binding.ControllerModifiers.IsEmpty() && !Binding.HasAnyModifierKeys())return Binding.Key;
+ return FKey();
+}
+uint32 LiveRevision(){Load();return BindingRevision;}
 TArray<FKey> GetControllerModifiers(FKey Key,int32 Slot)
 {Load();const auto* B=(bEditing?Draft:Live).Find(Key);return B&&B->IsValidIndex(Slot)?(*B)[Slot].ControllerModifiers:TArray<FKey>();}
 void Set(FKey Key,int32 Slot,FInputChord Chord,const TArray<FKey>& ControllerModifiers)

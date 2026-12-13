@@ -94,8 +94,9 @@ Set a default title and icon filename in `plugin.json`:
 
 Save the PNG under the plugin's `images/` directory. The title appears in the
 window header and on hover. Without a usable title or icon, the host uses the
-manifest name and a built-in emblem. Icons preserve aspect ratio in the
-26-pixel toolbar slot.
+manifest name and a built-in emblem. The desktop plugin bar fits each icon
+inside a 16×16 square and preserves its aspect ratio. Each button and its
+spacing take up 24 pixels at the default UI scale.
 
 With `ui` permission, API 1 companions and API 2 plugins can return runtime
 `presentation`:

@@ -503,8 +503,9 @@ void UACEVRComponent::SetCastFeedback(const FString& Text)
 	UE_LOG(LogTemp, Log, TEXT("ACE VR combat: %s"), *Text);
 }
 
-void UACEVRComponent::CombatMessage(const FString& Text, const FString& Sender, int32 ChatType)
+void UACEVRComponent::CombatMessage(const FString& Text, const FString& Sender, int32 ChatType, int32 FilterType)
 {
+	if (ACEChatMessageType::IsTransientNotice(ChatType)) return;
 	if (Sender.IsEmpty() && (ChatType == ACEChatMessageType::Magic ||
 		(ChatType == ACEChatMessageType::CombatSelf && Text.Contains(TEXT(" points of periodic ")))))
 	{
@@ -512,14 +513,18 @@ void UACEVRComponent::CombatMessage(const FString& Text, const FString& Sender, 
 		if (ACECombatChat::ParseOutgoingSpellDamage(Text, Target, Damage, Critical))
 			CombatFeedback(Target, Damage, false, Critical);
 	}
-	if (Sender.IsEmpty() && ACEChatMessageType::IsTransientNotice(ChatType))
-		ShowWorldNotice(Text, 0, 3, FLinearColor(FColor(255,225,75)));
 	if (Sender.IsEmpty() && ChatType == ACEChatMessageType::Broadcast && Text.Contains(TEXT(" gives you ")))
 		ShowWorldNotice(Text, 0, 1, FLinearColor(1.f,.8f,.35f));
 	// Cast errors arrive through the existing system-chat channel. Keep them in
 	// the headset even while the large retail chat window is closed.
 	if (Sender.IsEmpty() && GetWorld()->GetTimeSeconds() - LastCast < 8.f)
 		SetCastFeedback(Text.Left(240));
+}
+
+void UACEVRComponent::StatusMessage(const FString& Text)
+{
+	ShowWorldNotice(Text, 0, 3, FLinearColor(FColor(255,225,75)));
+	if (GetWorld()->GetTimeSeconds() - LastCast < 8.f) SetCastFeedback(Text.Left(240));
 }
 
 FString UACEVRComponent::GetCastFeedback() const

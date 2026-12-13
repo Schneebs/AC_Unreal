@@ -239,7 +239,7 @@ bool FACEMobileShadowTest::RunTest(const FString&)
     auto* Sky=World->SpawnActor<AACESkyDomeActor>();
     FACEDatSkyTimeOfDay Key; Key.DirBright=.8f; Key.DirPitch=55; Key.DirHeading=90;
     Key.DirColor=0xFFFFFFFF; Key.AmbColor=0xFFFFFFFF; Key.AmbBright=.35f;
-    Sky->UpdateWorldLighting(Key,Key,0,.5f);
+    Sky->UpdateWorldLighting({Key, Key, 0.f}, .5f, false);
     auto* Light=Sky->SunLightActor->FindComponentByClass<UDirectionalLightComponent>();
     const bool Mobile=World->GetFeatureLevel()==ERHIFeatureLevel::ES3_1;
     TestTrue(TEXT("Startup permits the mobile shadow region"),IConsoleManager::Get().FindConsoleVariable(TEXT("r.Shadow.CSM.MaxCascades"))->GetInt()>=1);
@@ -317,7 +317,7 @@ bool FACEMobileShadowTest::RunTest(const FString&)
     TestTrue(TEXT("Runtime cascades cast a human shadow at AC world coordinates"),Darkened>80);
     Player->Appearance->SetPartsCastShadow(true,false);
     Quality.ShadowQuality=0; Scalability::SetQualityLevels(Quality);
-    IConsoleManager::Get().CallAllConsoleVariableSinks(); Sky->UpdateWorldLighting(Key,Key,0,.5f);
+    IConsoleManager::Get().CallAllConsoleVariableSinks(); Sky->UpdateWorldLighting({Key, Key, 0.f}, .5f, false);
     const auto SettingsOff=Render(TEXT("Shadow-Settings-Off.png"));
     // Changing scalability also changes sky rendering. Isolate the caster
     // at the same quality so that background changes cannot count as shadow.
@@ -330,7 +330,7 @@ bool FACEMobileShadowTest::RunTest(const FString&)
     Quality.ShadowQuality=3; Scalability::SetQualityLevels(Quality);
     // ApplyNonResolutionSettings runs these sinks in gameplay. They rebuild
     // cached mesh passes that were created while shadow quality was zero.
-    IConsoleManager::Get().CallAllConsoleVariableSinks(); Sky->UpdateWorldLighting(Key,Key,0,.5f);
+    IConsoleManager::Get().CallAllConsoleVariableSinks(); Sky->UpdateWorldLighting({Key, Key, 0.f}, .5f, false);
     const auto SettingsRestored=Render(TEXT("Shadow-Settings-Restored.png"));
     int32 RestoredShadow=0;
     for(int32 I=0;I<Without.Num();++I) RestoredShadow+=int32(Without[I].R)-SettingsRestored[I].R>12;

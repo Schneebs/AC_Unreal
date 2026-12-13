@@ -1065,7 +1065,7 @@ bool FACENPCStackExchangeTest::RunTest(const FString& Parameters)
             ContainerQuality(12, 0); ContainerQuality(11, 100);
             TestEqual(TEXT("Older return IID cannot override a newer cleared-container quality"), Session.WorldObjects[202].ContainerId, 0);
             Contain(202, 900, 0, 4);
-            Session.PendingInventoryTransfers.Add(202, FPlatformTime::Seconds());
+            Session.PendingInventoryTransfers.Add(202, {FPlatformTime::Seconds(),5});
             ContainerQuality(13, 100);
             TestEqual(TEXT("Container IID cannot complete a pending inventory request"), Session.WorldObjects[202].ContainerId, 900);
             TestTrue(TEXT("Container IID cannot clear pending inventory arbitration"), Session.PendingInventoryTransfers.Contains(202));

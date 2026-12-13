@@ -84,7 +84,7 @@ bool FACERetailWeatherTest::RunTest(const FString& Parameters)
     PC->SetViewTarget(Viewer); PC->PlayerCameraManager->UpdateCamera(.016f);
     // Sky transforms and replacements retain the source topology and discrete
     // headings. A radial remap/reversed shell recreates the reported color panels.
-    for (uint32 Id : {0x010015F1u,0x010015EFu,0x01004C36u})
+    for (uint32 Id : {0x010015EEu,0x010015EFu,0x010015F0u,0x010015F1u,0x010015F2u,0x01004C36u})
     {
         AACESkyDomeActor::FSkySlot Slot;
         Slot.Def.DefaultGfxObjectId=Id; Slot.Def.TexVelocityX=Id==0x01004C36u ? .01f : 0.f;
@@ -97,13 +97,33 @@ bool FACERetailWeatherTest::RunTest(const FString& Parameters)
             {
                 if (Sec.IsEmpty() || Sec.bFullyTransparent || Sec.bCollisionOnly) continue;
                 const auto* Draw=Slot.Mesh->GetProcMeshSection(Index++);
-                bool Same=Draw && Draw->ProcVertexBuffer.Num()==Sec.Vertices.Num() && Draw->ProcIndexBuffer.Num()==Sec.Triangles.Num();
+                bool Same = Draw && Draw->ProcVertexBuffer.Num() == Sec.Vertices.Num()
+                    && Sec.UVs.Num() == Sec.Vertices.Num() && Draw->ProcIndexBuffer.Num() == Sec.Triangles.Num();
                 if (Same)
                 {
                     for (int32 I=0;I<Sec.Vertices.Num();++I) Same &= FVector(Draw->ProcVertexBuffer[I].Position).Equals(Part.BindTransform.TransformPosition(Sec.Vertices[I]),.1);
+                    for (int32 I=0;I<Sec.UVs.Num();++I) Same &= FVector2D(Draw->ProcVertexBuffer[I].UV0).Equals(Sec.UVs[I],.0001);
                     for (int32 I=0;I<Sec.Triangles.Num();++I) Same &= Draw->ProcIndexBuffer[I]==uint32(Sec.Triangles[I]);
                 }
-                TestTrue(TEXT("Sky retains authored vertices and winding"),Same);
+                TestTrue(TEXT("Sky retains authored vertices, UVs and winding"),Same);
+            }
+            if (Id != 0x01004C36u)
+            {
+                int32 Triangles = 0;
+                for (int32 Section=0; Section<Slot.Mesh->GetNumSections(); ++Section)
+                    Triangles += Slot.Mesh->GetProcMeshSection(Section)->ProcIndexBuffer.Num()/3;
+                // The four gradient shells have 28 front triangles. The ten star
+                // triangles have SidesType=None and use the same art on both sides.
+                TestEqual(TEXT("All stock sky pane triangles reach the renderer"),Triangles,Id == 0x010015EFu ? 20 : 28);
+                for (const float Bearing : {0.f,90.f,270.f})
+                {
+                    AACESkyDomeActor::FCelestialState Frame;
+                    Frame.HeadingDeg = Bearing;
+                    Sky->ApplySlotFrame(Slot,Frame);
+                    const FVector North = Slot.Mesh->GetRelativeRotation().RotateVector(FVector::YAxisVector);
+                    TestTrue(TEXT("Cube orientation follows retail compass bearings"),
+                        North.Equals(FACEPosition::UnrealDirFromAceHeadingDegrees(Bearing),.001));
+                }
             }
         }
         Sky->DestroySlotMesh(Slot);
@@ -153,14 +173,14 @@ bool FACERetailWeatherTest::RunTest(const FString& Parameters)
     }
     TestEqual(TEXT("Both retail rain curtains have drawable meshes"), RainCount, 2);
     // Frame::grotate rotates the already headed frame about the world -Y axis.
-    // At heading=90 and rotation=90 the AC +X basis (UE -X) ends along AC +Y,
-    // rather than the AC +Z produced by applying the rotations in reverse.
+    // At compass heading 90 the AC +X basis points south. A subsequent world
+    // -Y rotation leaves that axis in place.
     if (!Sky->Slots.IsEmpty() && Sky->Slots[0].Mesh)
     {
         AACESkyDomeActor::FCelestialState Frame;Frame.HeadingDeg=90;Frame.RotationDeg=90;
         Sky->ApplySlotFrame(Sky->Slots[0],Frame);
         const FVector Axis=Sky->Slots[0].Mesh->GetRelativeRotation().Quaternion().RotateVector(FVector(-1,0,0));
-        TestTrue(TEXT("Celestial frames use retail global rotation after heading"),Axis.Equals(FVector(0,1,0),.001));
+        TestTrue(TEXT("Celestial frames use retail global rotation after heading"),Axis.Equals(FVector(0,-1,0),.001));
     }
     Sky->SetWeatherEnabled(true);
     Sky->UpdateSky(.1f, .1f);
@@ -232,6 +252,38 @@ bool FACERetailWeatherTest::RunTest(const FString& Parameters)
             {FVector(20,-10000,-10000),FVector(20,10000,-10000),FVector(20,10000,10000),FVector(20,-10000,10000)},
             {0,2,1,0,3,2,0,1,2,0,2,3},{},{},{},{},false);
         CompareOcclusion(TEXT("Opaque wall"));
+        // Two sky objects can play the same storm PES. Ending one must not
+        // cancel the other object's delayed thunder or two short flashes.
+        auto* Weather=Sky->WeatherScripts.Get();
+        const auto PreviousRandom=Weather->Random;
+        Weather->Random.Initialize(420);
+        Weather->StartSkyScript(90,0x33000453,2090);
+        Weather->StartSkyScript(91,0x33000453,2091);
+        Weather->StopSkyScript(90);
+        Weather->TickScripts(.01f);
+        Weather->TickEmitters(.12f);
+        const auto* Storm=Weather->ActiveEmitters.FindByPredicate([](const auto& E)
+        { return E.AuthoredEmitterId==0x320002C2u && E.SourcePlayScript==92; });
+        TestFalse(TEXT("First storm releases its particle slot"),Weather->ActiveEmitters.ContainsByPredicate([](const auto& E){ return E.SourcePlayScript==91; }));
+        if (TestNotNull(TEXT("Second storm retains its flash emitter"),Storm)
+            && TestEqual(TEXT("DAT flash births"),Storm->Particles.Num(),1)
+            && TestTrue(TEXT("DAT flash has render geometry"),Storm->Particles[0].Mesh.IsValid()))
+        {
+            auto* Flash=Storm->Particles[0].Mesh.Get();
+            auto* Material=Flash->GetMaterial(0);
+            TestTrue(TEXT("Storm flash uses additive weather after-pass"), Material && Material->GetBlendMode()==BLEND_Additive && Material->GetMaterial()->bDisableDepthTest);
+            if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+            const auto Wall=Read();
+            Capture->ShowOnlyComponents.Add(Flash);
+            const auto Lit=Read();
+            int32 Raised=0;
+            for (int32 I=0; I<Lit.Num(); ++I) if (int32(Lit[I].B)>int32(Wall[I].B)+2) ++Raised;
+            TestTrue(FString::Printf(TEXT("Lightning brightens foreground geometry (%d of %d pixels)"),Raised,Lit.Num()),Raised>Lit.Num()/2);
+            AddInfo(FString::Printf(TEXT("DAT lightning brightened %d of %d foreground pixels"),Raised,Lit.Num()));
+            Capture->ShowOnlyComponents.Remove(Flash);
+        }
+        Weather->StopSkyScript(91);
+        Weather->Random=PreviousRandom;
         Occluder->CreateMeshSection_LinearColor(0,
             {FVector(-10000,-10000,-5020),FVector(10000,-10000,4980),FVector(10000,10000,4980),FVector(-10000,10000,-5020)},
             {0,2,1,0,3,2,0,1,2,0,2,3},{},{},{},{},false);
@@ -494,7 +546,7 @@ bool FACERetailWeatherTest::RunTest(const FString& Parameters)
                         Capture->ShowOnlyComponents.Add(Foreground);
                     }
                     const auto Pixels=Read();
-                    TestTrue(TEXT("Horizon sky stays behind geometry in every direction"),Pixels[270*640+320].Equals(ForegroundOnly[270*640+320],.0001f));
+                    TestTrue(FString::Printf(TEXT("Horizon sky stays behind geometry in group %d, fraction %.2f, yaw %d"),GroupIndex,Fraction,Yaw),Pixels[270*640+320].Equals(ForegroundOnly[270*640+320],.0001f));
                     if (GroupIndex==16 && Fraction==.1f)
                     {
                         // Keep the same projected foreground while crossing the
@@ -541,6 +593,7 @@ bool FACERetailWeatherTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("Existing outdoor shader uses the shared fog collection"),
             Outdoor->GetParameterCollectionParameterValue(TEXT("FogStart"), Bound) && Bound == Collection);
         FACEDatSkyTimeOfDay A, B;
+        A.WorldFog=B.WorldFog=1;
         A.MinWorldFog=0; A.MaxWorldFog=1000; A.WorldFogColor=0xFF204060;
         B.MinWorldFog=20; B.MaxWorldFog=1400; B.WorldFogColor=0xFF6080A0;
         Sky->FogClampLandblocks=1.f;

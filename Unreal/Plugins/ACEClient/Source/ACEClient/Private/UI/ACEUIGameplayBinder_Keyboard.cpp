@@ -393,7 +393,7 @@ void UACEUIGameplayBinder::PollKeyboardActions(APlayerController* PC)
  if(ACEInputBindings::Pressed(PC,EKeys::Zero))
  {
   const int32 Guid=Client->GetSelectedObject().Guid;
-  if(Guid)for(int32 I=0;I<18;++I)if(!Client->GetShortcutObject(I)){AssignInventoryShortcut(Guid,I);break;}
+  if(Guid)AssignInventoryShortcut(Guid,INDEX_NONE);
  }
  if(Pressed(TEXT("Examine")))ExamineSelectedObject();
  if(ACEInputBindings::Pressed(PC,EKeys::F))UseInventoryItem(Client->GetSelectedObject().Guid);

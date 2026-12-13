@@ -32,6 +32,7 @@
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformFileManager.h"
 #include "Misc/CommandLine.h"
+#include "Misc/CoreDelegates.h"
 #include "Misc/App.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -62,6 +63,7 @@ class FACEPerformanceScene : public TSharedFromThis<FACEPerformanceScene>
 public:
  ~FACEPerformanceScene()
  {
+  FCoreDelegates::OnEndFrame.Remove(ColdFrameHandle);
   if(LagSession){LagSession->OnPositionUpdate.Remove(LagPositionHandle);LagSession->OnMotionUpdate.Remove(LagMotionHandle);}
  }
  static void Start(const TArray<FString>& Args,UWorld* World)
@@ -89,7 +91,8 @@ public:
   const FString Scene=Args.Num()?Args[0]:TEXT("outdoor");
   const bool bCaulTower=Scene==TEXT("caul-tower");
   const bool bSawatoGrove = Scene == TEXT("sawato-grove");
-  if(!bSawatoGrove && Scene!=TEXT("outdoor") && Scene!=TEXT("indoor") && Scene!=TEXT("effects") && Scene!=TEXT("caul") && !bCaulTower && Scene!=TEXT("swarm") && Scene!=TEXT("wasps") && Scene!=TEXT("frozen") && Scene!=TEXT("frozen-tuskers") && Scene!=TEXT("glenden") && Scene!=TEXT("facility"))return;
+  const bool bMarketplace = Scene == TEXT("marketplace-doorway");
+  if(!bMarketplace && !bSawatoGrove && Scene!=TEXT("outdoor") && Scene!=TEXT("indoor") && Scene!=TEXT("effects") && Scene!=TEXT("caul") && !bCaulTower && Scene!=TEXT("swarm") && Scene!=TEXT("wasps") && Scene!=TEXT("frozen") && Scene!=TEXT("frozen-tuskers") && Scene!=TEXT("glenden") && Scene!=TEXT("facility"))return;
   UE_LOG(LogTemp,Display,TEXT("ACE PerfScene preparing %s"),*Scene);
   // The login path intentionally defers cell DAT indexing. This offline setup
   // phase is outside the timed sample and needs both databases immediately.
@@ -118,11 +121,15 @@ public:
    }
   }
   auto Run=MakeShared<FACEPerformanceScene>();Run->World=World;Run->Scene=Scene;
+  const bool bColdAppearances = Outfits.Num() == 32 && FParse::Param(FCommandLine::Get(),TEXT("ACEPerfColdAppearances"));
+  if (bColdAppearances)
+   Run->ColdFrameHandle = FCoreDelegates::OnEndFrame.AddSP(Run, &FACEPerformanceScene::RecordColdFrame);
   Run->bCompareTreeArt = Scene == TEXT("outdoor") && FParse::Param(FCommandLine::Get(), TEXT("ACEPerfCompareTrees"));
   Run->bOriginalTrees = (ACELegionsSky::ActiveEnvironment()->Enabled & ACELegionsSky::Trees) != 0;
   Run->bControlResolution=FParse::Value(FCommandLine::Get(),TEXT("ACEPerfResolution="),Run->PerfResolution)
    || FParse::Param(FCommandLine::Get(),TEXT("ACEPerfCleanView"));
   FACEPosition Spawn;Spawn.CellId=0x7D640001;Spawn.Location=FVector(100,100,0);
+  FVector DoorwayFacing=FVector::ZeroVector;
   const bool bYaraqBind = Scene == TEXT("outdoor") && FParse::Param(FCommandLine::Get(),TEXT("ACEPerfYaraqBind"));
   if (bYaraqBind)
   {
@@ -191,6 +198,40 @@ public:
    Spawn.CellId=0x8A020212;Spawn.Location=FVector(60,-90,6.005);
    if(!Dat->GetOrBuildEnvCellMesh(Spawn.CellId,100))return;
   }
+  else if(bMarketplace)
+  {
+   Spawn.CellId=0x016C01BC;
+   const auto* Room=Dat->GetOrBuildEnvCellMesh(Spawn.CellId,100);
+   if (!Room) return;
+   const FTransform Frame=Room->GetCellLocalToLandblock(100);
+   FACEPosition Origin; Origin.CellId=Spawn.CellId;
+   const FVector WorldOrigin=Origin.ToUnrealLocation(100);
+   for (int32 I=0; I<Room->CellPortals.Num(); ++I)
+   {
+    if (Room->CellPortals[I].IsOutsidePortal() || !Room->PortalApertureLocalVerts.IsValidIndex(I)) continue;
+    const auto& Verts=Room->PortalApertureLocalVerts[I];
+    if (Verts.Num()<3) continue;
+    FBox Bounds(ForceInit);
+    for (const FVector& V : Verts) Bounds+=Frame.TransformPosition(V);
+    const FVector Normal=Frame.TransformVectorNoScale(FVector::CrossProduct(Verts[1]-Verts[0],Verts[2]-Verts[0]).GetSafeNormal());
+    if (FMath::Abs(Normal.Z)>.15 || Bounds.GetSize().Z<150) continue;
+    FVector Foot=Bounds.GetCenter(); Foot.Z=Bounds.Min.Z+1;
+    for (float Side : {-1.f, 1.f})
+    {
+     const FVector Inward=Side*Normal.GetSafeNormal2D();
+     FVector Offset=Inward*350+FVector::CrossProduct(FVector::UpVector,Inward)*85;
+     if (!Dat->IsPointInsideEnvCell(Spawn.CellId,WorldOrigin+Foot+Offset+FVector(0,0,100),100,0)) Offset=Inward*180;
+     if (!Dat->IsPointInsideEnvCell(Spawn.CellId,WorldOrigin+Foot+Offset+FVector(0,0,100),100,0)) continue;
+     Spawn.Location=FACEPosition::AceVectorToUnreal(Foot+Offset,.01f);
+     DoorwayFacing=-Offset.GetSafeNormal();
+     UE_LOG(LogTemp,Display,TEXT("Marketplace doorway %08X -> %08X at %s, eye faces %s"),Spawn.CellId,
+      (Spawn.CellId&0xffff0000)|Room->CellPortals[I].OtherCellId,*Spawn.Location.ToString(),*DoorwayFacing.ToString());
+     break;
+    }
+    if (!DoorwayFacing.IsZero()) break;
+   }
+   if (DoorwayFacing.IsZero()) { UE_LOG(LogTemp,Error,TEXT("No usable Marketplace doorway")); return; }
+  }
   else if(Scene==TEXT("indoor"))
   {
    Spawn.CellId=0xC88C0143;
@@ -224,11 +265,13 @@ public:
   FACEWorldObject Self;Self.Guid=Session->PlayerGuid;Self.Name=TEXT("Offline performance fixture");
   Self.SetupId=0x02000001;Self.MotionTableId=0x09000001;Self.ItemType=ACEItemType::Creature;
   Self.bIsPlayer=true;Self.bIsSelf=true;Self.bHasPosition=true;Self.Position=Spawn;
-  if (bYaraqBind && Outfits.IsValidIndex(2)) Self.Appearance=Outfits[2];
+  if ((bYaraqBind || bColdAppearances) && Outfits.IsValidIndex(2)) Self.Appearance=Outfits[2];
+  if (bColdAppearances) Self.Name=TEXT("Thwargle (fixture)");
   Session->WorldObjects.Add(Self.Guid,Self);
   // The Yaraq reference was taken at 15:37 EST on 2026-12-06. Use ACE's
   // standard server epoch for its forecast as well as its time-of-day keys.
-  const int32 SkyDay = bYaraqBind ? 40775 : 39755;
+  int32 SkyDay = bYaraqBind ? 40775 : 39755;
+  FParse::Value(FCommandLine::Get(), TEXT("ACEPerfSkyDay="), SkyDay);
   float DayFraction = bYaraqBind ? .724f : .5f;
   FParse::Value(FCommandLine::Get(), TEXT("ACEPerfDayFraction="), DayFraction);
   Session->ApplyServerTime(SkyDay*7620.0-3600.0 + 7620.0*FMath::Clamp(DayFraction,0.f,1.f),FPlatformTime::Seconds(),TEXT("offline performance fixture"));
@@ -245,9 +288,10 @@ public:
   }
   // A static camera benchmark has no walking input. Keep the reported cell
   // while the asynchronous dungeon loads instead of predicting a fall in it.
-  if(Scene==TEXT("wasps") || Scene==TEXT("glenden") || Scene==TEXT("facility"))PC->bSyncPossessedPawn=false;
+  if(bMarketplace || Scene==TEXT("wasps") || Scene==TEXT("glenden") || Scene==TEXT("facility"))PC->bSyncPossessedPawn=false;
   int32 Count=(bSawatoGrove || Scene==TEXT("frozen") || Scene==TEXT("facility") || bCaulTower)?0:Scene==TEXT("frozen-tuskers")?12:Scene==TEXT("swarm")?64:(Scene==TEXT("indoor") || Scene==TEXT("glenden"))?8:32;
   FString CaulPolicy;
+  if (bMarketplace) Count=0;
   if(bCaulTower)FParse::Value(FCommandLine::Get(),TEXT("ACEPerfCaulUCM="),CaulPolicy);
   if (Scene == TEXT("outdoor") && FParse::Value(FCommandLine::Get(), TEXT("ACEPerfOutdoorCrowd="), Count))
    Count = FMath::Clamp(Count, 0, 32);
@@ -270,11 +314,16 @@ public:
   for(int32 I=0;I<Count;++I)
   {
    FACEWorldObject NPC=Self;NPC.Guid+=I+1;NPC.bIsSelf=false;NPC.bIsPlayer=false;
+   if (bColdAppearances) NPC.Name=TEXT("Offline performance fixture");
    if (Outfits.IsValidIndex(I))
    {
     NPC.bIsPlayer=true;
     NPC.SetupId=(I%2) ? 0x0200004E : 0x02000001;
     NPC.Appearance=Outfits[I];
+   }
+   if (bColdAppearances && I==0)
+   {
+    NPC.Name=TEXT("Town Crier (fixture)"); NPC.WeenieClassId=5775; NPC.bIsPlayer=false;
    }
    NPC.Position.Location+=FVector(3+(I%8)*1.4,(I/8-1.5)*1.4,0);
    if(bCaulTower)
@@ -386,7 +435,7 @@ public:
   // through the model and hides much of the measured scene. Keep outdoor runs
   // behind/above it, looking over the synthetic crowd. The indoor eye sits
   // just in front of the avatar, still inside the same authored room.
-  const bool Interior=Scene==TEXT("indoor") || Scene==TEXT("glenden") || Scene==TEXT("swarm") || Scene==TEXT("wasps") || Scene==TEXT("facility");
+  const bool Interior=bMarketplace || Scene==TEXT("indoor") || Scene==TEXT("glenden") || Scene==TEXT("swarm") || Scene==TEXT("wasps") || Scene==TEXT("facility");
   FVector Eye=Interior ? Center+Forward*100+FVector(0,0,170)
    : Center-Forward*900+FVector(0,0,600);
   FVector LookAt=Center+Forward*800+FVector(0,0,100);
@@ -415,6 +464,13 @@ public:
   Run->CameraOrigin=Eye;
   Run->Camera->SetActorRotation(Interior ? Forward.Rotation()
    : (LookAt-Eye).Rotation());
+  if (bMarketplace)
+  {
+   Run->CameraOrigin=Center+FVector(0,0,160)+DoorwayFacing*40;
+   Run->Camera->SetActorLocationAndRotation(Run->CameraOrigin,DoorwayFacing.Rotation());
+   Run->DoorwayRotation=DoorwayFacing.Rotation();
+   Run->bCheckDoorwayClassic=FParse::Param(FCommandLine::Get(),TEXT("ACEPerfDoorwayClassic"));
+  }
   Run->Camera->GetCameraComponent()->SetFieldOfView(bYaraqBind ? ACECameraRetail::HorizontalFovDegrees(16.f/9.f) : 90.f);
   Run->Camera->GetCameraComponent()->bConstrainAspectRatio=false;
   PC->SetViewTarget(Run->Camera.Get());
@@ -424,6 +480,15 @@ public:
    Run->CastingSeconds>0?Run->CastingSeconds:Run->Wasps.IsEmpty()?(Run->bCompareTreeArt?15.f:30.f):60.f);
  }
 private:
+ FDelegateHandle ColdFrameHandle;
+ double PreviousFrameEnd=0;
+ TArray<TPair<uint64,double>> ColdFrames;
+ void RecordColdFrame()
+ {
+  const double Now=FPlatformTime::Seconds();
+  if (PreviousFrameEnd>0) ColdFrames.Emplace(GFrameCounter,(Now-PreviousFrameEnd)*1000.);
+  PreviousFrameEnd=Now;
+ }
  void LogResources(const TCHAR* Phase) const
  {
   int32 Providers=0;int64 RetainedBytes=0,AllocatedBytes=0;
@@ -442,6 +507,11 @@ private:
  TWeakObjectPtr<UWorld> World;
  TWeakObjectPtr<ACameraActor> Camera;
  FVector CameraOrigin=FVector::ZeroVector;
+ FRotator DoorwayRotation=FRotator::ZeroRotator;
+ bool bCapturedDoorwaySide=false;
+ bool bCheckDoorwayClassic=false;
+ int32 DoorwayClassicPhase=0;
+ double NextDoorwayCheck=0;
  FString Scene,Directory;
  FString PerfResolution=TEXT("1920x1080");
  bool bControlResolution=false;
@@ -739,6 +809,39 @@ private:
   TickPlayerMotion(Elapsed,Ms);
   TickLagTraffic(Now,Elapsed);
   TickFacility(Elapsed,Ms);
+  if (Scene==TEXT("marketplace-doorway") && Elapsed>=27 && Elapsed<35)
+  {
+   // Let temporal GI settle with the doorway out of frame, keeping the eye
+   // and room lights fixed. The original view is restored before profiling.
+   Camera->SetActorRotation(DoorwayRotation+FRotator(0,105,0));
+   if (Elapsed>=32 && !bCapturedDoorwaySide && !FParse::Param(FCommandLine::Get(),TEXT("ACEPerfNoCapture")))
+   {
+    bCapturedDoorwaySide=true;
+    FScreenshotRequest::RequestScreenshot(Directory/TEXT("side.png"),false,false);
+   }
+  }
+  else if (Scene==TEXT("marketplace-doorway") && Elapsed>=35 && !Camera->GetActorRotation().Equals(DoorwayRotation))
+   Camera->SetActorRotation(DoorwayRotation);
+  // Exercise the same option handler as Alt+V with the room and camera resident.
+  // Leave several rendered frames between each switch and its screenshot.
+  if (bCheckDoorwayClassic && Elapsed>=36 && Now>=NextDoorwayCheck && DoorwayClassicPhase<4)
+  {
+   if (DoorwayClassicPhase==0 || DoorwayClassicPhase==2)
+    ACERuntimeOptions::ToggleClassicRendering();
+   else
+   {
+    const auto* Method=IConsoleManager::Get().FindConsoleVariable(TEXT("r.DynamicGlobalIlluminationMethod"));
+    const auto* Diffuse=IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.DiffuseIndirect.Allow"));
+    const TCHAR* Phase=DoorwayClassicPhase==1?TEXT("classic"):TEXT("restored");
+    UE_LOG(LogTemp,Display,TEXT("ACE PerfScene doorway %s: classic=%d preference=%.0f method=%d diffuse=%d"),Phase,
+     int32(ACERuntimeOptions::ClassicRendering()),ACERuntimeOptions::Get(TEXT("DesktopLumenGI")),
+     Method?Method->GetInt():-1,Diffuse?Diffuse->GetInt():-1);
+    if (!FParse::Param(FCommandLine::Get(),TEXT("ACEPerfNoCapture")))
+     FScreenshotRequest::RequestScreenshot(Directory/(FString(Phase)+TEXT(".png")),false,false);
+   }
+   ++DoorwayClassicPhase;
+   NextDoorwayCheck=Now+4;
+  }
   if(FParse::Param(FCommandLine::Get(),TEXT("ACEPerfCameraMotion")))
    Camera->SetActorLocation(CameraOrigin+FVector(8*FMath::Sin(Elapsed),8*FMath::Cos(Elapsed),2*FMath::Sin(2*Elapsed)));
   if(Scene==TEXT("glenden"))
@@ -821,6 +924,15 @@ private:
   {
    bWarmupCapture=true;Directory=FPaths::ProjectSavedDir()/TEXT("Performance")/Scene;
    IFileManager::Get().MakeDirectory(*Directory,true);
+   if (ColdFrameHandle.IsValid())
+   {
+    FCoreDelegates::OnEndFrame.Remove(ColdFrameHandle);
+    ColdFrameHandle.Reset();
+    FString Rows=TEXT("frame,wall_ms\n");
+    for (const auto& Frame:ColdFrames) Rows+=FString::Printf(TEXT("%llu,%.3f\n"),Frame.Key,Frame.Value);
+    FFileHelper::SaveStringToFile(Rows,*(Directory/TEXT("cold-frames.csv")));
+    ColdFrames.Empty();
+   }
    // Screenshot readback/encoding is diagnostic work, not gameplay. It can
    // stall for seconds on a first ES3.1 capture, so finish it before sampling.
    if(!FParse::Param(FCommandLine::Get(),TEXT("ACEPerfNoCapture")))
@@ -835,8 +947,10 @@ private:
    bRequestedGPUProfile = true;
    GEngine->Exec(World.Get(), TEXT("ProfileGPU"));
   }
-  if(!bSampling && Elapsed>=45 && Now >= ResumeSampleTime)
+  if(!bSampling && Elapsed>=45 && Now >= ResumeSampleTime && (!bCheckDoorwayClassic || DoorwayClassicPhase==4))
   {
+   for (const TCHAR* Name : {TEXT("r.DynamicGlobalIlluminationMethod"),TEXT("r.Lumen.DiffuseIndirect.Allow"),TEXT("r.GenerateMeshDistanceFields"),TEXT("ace.Render.BatchScenerySections")})
+    if (auto* C=IConsoleManager::Get().FindConsoleVariable(Name)) UE_LOG(LogTemp,Display,TEXT("ACE PerfScene setting %s=%d"),Name,C->GetInt());
    bSampling=true;SampleStartTime=Now;
    if(!FTraceAuxiliary::IsConnected() && !FParse::Param(FCommandLine::Get(),TEXT("ACEPerfNoTrace")))
    {
@@ -959,7 +1073,7 @@ private:
  }
 };
 static FAutoConsoleCommandWithWorldAndArgs GACEPerfScene(TEXT("ace.PerfScene"),
- TEXT("Disconnected development benchmark: outdoor, sawato-grove (authored trees), indoor, glenden (dungeon camera sweep), facility (Hub stairs/room replay), effects, caul, caul-tower (stationary at 0909000B; -ACEPerfCaulCrowd adds 80 creatures and 32 corpses; -ACEPerfCaulUCM=baseline or optimized includes the crowd and stationary UCM workload), swarm, wasps (idle/cast/stop/death), frozen or frozen-tuskers (spawn/death/corpse cycles). Writes Saved/Performance after 75 seconds (wasps: 105). -ACEPerfOutdoorCrowd=0..32 controls the Yaraq crowd; -ACEPerfOutdoorEquipment adds dyed Celdon, over-robes and held staves; -ACEPerfCompareTrees measures both tree sets and the original again in the same town; -ACEPerfProfileGPU captures the warmed render passes. -ACEPerfCleanView hides HUD; -ACEPerfResolution=WxH overrides 1920x1080. Wasps: -ACEPerfPlayerMotion exercises keyboard movement/jumps, -ACEPerfWaspCount=32 (1-128), -ACEPerfVolleyInterval=3 (.5-3 seconds), -ACEPerfVolleyWasps limits each staggered volley, -ACEPerfCastingSeconds runs sustained casts instead of phases. -ACEPerfCombatChat floods combat messages; -ACEPerfConfigPanel opens Options."),
+ TEXT("Disconnected development benchmark: outdoor, sawato-grove (authored trees), indoor, marketplace-doorway (recall room and adjacent passage), glenden (dungeon camera sweep), facility (Hub stairs/room replay), effects, caul, caul-tower (stationary at 0909000B; -ACEPerfCaulCrowd adds 80 creatures and 32 corpses; -ACEPerfCaulUCM=baseline or optimized includes the crowd and stationary UCM workload), swarm, wasps (idle/cast/stop/death), frozen or frozen-tuskers (spawn/death/corpse cycles). Writes Saved/Performance after 75 seconds (wasps: 105). -ACEPerfOutdoorCrowd=0..32 controls the Yaraq crowd; -ACEPerfOutdoorEquipment adds dyed Celdon, over-robes and held staves; -ACEPerfCompareTrees measures both tree sets and the original again in the same town; -ACEPerfProfileGPU captures the warmed render passes. -ACEPerfCleanView hides HUD; -ACEPerfResolution=WxH overrides 1920x1080. Wasps: -ACEPerfPlayerMotion exercises keyboard movement/jumps, -ACEPerfWaspCount=32 (1-128), -ACEPerfVolleyInterval=3 (.5-3 seconds), -ACEPerfVolleyWasps limits each staggered volley, -ACEPerfCastingSeconds runs sustained casts instead of phases. -ACEPerfCombatChat floods combat messages; -ACEPerfConfigPanel opens Options."),
  FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&FACEPerformanceScene::Start));
 #endif
 

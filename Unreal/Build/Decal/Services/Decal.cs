@@ -1,0 +1,462 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Drawing;
+using System.Linq;
+using Decal.Adapter.Wrappers;
+using Decal.Interop.Filters;
+
+// These are managed contracts. No COM activation or retail process pointers.
+namespace Decal.Adapter
+{
+    public abstract class FilterBase : Extension
+    {
+        protected NetServiceHost Host {get;}=new NetServiceHost();
+        protected event EventHandler<NetworkMessageEventArgs> ServerDispatch {add{Core.EchoFilter.ServerDispatch+=value;}remove{Core.EchoFilter.ServerDispatch-=value;}}
+        protected event EventHandler<NetworkMessageEventArgs> ClientDispatch {add{Core.EchoFilter.ClientDispatch+=value;}remove{Core.EchoFilter.ClientDispatch-=value;}}
+        protected override void Startup() {}
+        protected override void Shutdown() {}
+    }
+    public class DisposableByRefObject : MarshalByRefObject,IDisposable {public virtual void Dispose(){}}
+    public class GenericDisposableWrapper<T> : DisposableByRefObject where T:new()
+    {
+        public T Underlying {get;}=new T();
+    }
+    public enum MessageDirection {Inbound,Outbound}
+    public class MessageStruct : MarshalByRefObject
+    {
+        internal Dictionary<string,object> Fields = new Dictionary<string,object>(StringComparer.InvariantCultureIgnoreCase);
+        internal MessageStruct[] Rows;
+        internal struct Field { internal string Name;internal object Value;internal int Start,Length; }
+        internal List<Field> Layout;
+        internal int ParentIndex;
+        public MessageStruct Parent {get;internal set;}
+        public object Next => Parent?[ParentIndex+1];
+        public int Count => Rows?.Length ?? Layout?.Count ?? Fields.Count;
+        internal ArraySegment<byte> Wire {get;set;}
+        public byte[] RawData {get{
+            if(Parent?.Layout!=null && Parent.Rows==null && ParentIndex<Parent.Layout.Count)
+                return Parent.RawValue(ParentIndex);
+            if(Wire.Array==null)return Array.Empty<byte>();
+            var bytes=new byte[Wire.Count];
+            Buffer.BlockCopy(Wire.Array,Wire.Offset,bytes,0,bytes.Length);
+            return bytes;
+        }}
+        internal int Index(string key)
+        {
+            if(key==null)return -1;
+            if(Rows!=null)return int.TryParse(key,out int i) && i>=0 && i<Rows.Length && i.ToString()==key ? i : -1;
+            if(Layout!=null)return Layout.FindIndex(f=>StringComparer.InvariantCultureIgnoreCase.Equals(f.Name,key));
+            int index=0;
+            foreach(var name in Fields.Keys){if(StringComparer.InvariantCultureIgnoreCase.Equals(name,key))return index;index++;}
+            return -1;
+        }
+        public object this[int i] => i<0||i>=Count ? null : Rows!=null ? Rows[i] : Layout!=null ? Layout[i].Value : Fields.Values.ElementAt(i);
+        public object this[string key] {get{
+            if(key==null)return null;
+            if(Rows!=null)return this[Index(key)];
+            return Fields.TryGetValue(key,out var v)?v:null;
+        }}
+        public string Name(int i) => i<0||i>=Count ? null : Rows!=null ? i.ToString() : Layout!=null ? Layout[i].Name : Fields.Keys.ElementAt(i);
+        public string Name(string key) => Name(Index(key));
+        public MessageStruct Struct(string key){return this[key] as MessageStruct;}
+        public MessageStruct Struct(int index){return this[index] as MessageStruct;}
+        static T FieldValue<T>(object value)
+        {
+            if(value==null)return default(T);
+            if(value is T exact)return exact;
+            var converter=System.ComponentModel.TypeDescriptor.GetConverter(value.GetType());
+            if(converter.CanConvertTo(typeof(T)))return (T)converter.ConvertTo(value,typeof(T));
+            return (T)value;
+        }
+        public T Value<T>(int index){return FieldValue<T>(this[index]);}
+        public T Value<T>(string name){return FieldValue<T>(this[name]);}
+        public byte[] RawValue(string name) => RawValue(Index(name));
+        public byte[] RawValue(int i)
+        {
+            if(i<0 || i>=Count)return null;
+            if(Rows!=null)return Rows[i]?.RawData;
+            if(Layout==null || Wire.Array==null)return null;
+            var field=Layout[i];
+            var bytes=new byte[field.Length];
+            Buffer.BlockCopy(Wire.Array,field.Start,bytes,0,bytes.Length);
+            return bytes;
+        }
+    }
+    public class Message : MessageStruct {public int Type {get;internal set;}}
+    public class NetworkMessageEventArgs : EventArgs {public Message Message {get;internal set;}}
+    public class MessageProcessedEventArgs : EventArgs
+    {
+        public Message Message {get;internal set;}
+        public int Size => Message.Wire.Count;
+        // Retail owns this buffer for the duration of the callback. Keep any
+        // unmanaged reader inside this x86 helper and off the game's own memory.
+        private System.Runtime.InteropServices.GCHandle pinned;
+        private bool active=true;
+        public int Data {get{
+            if(!active || Size==0)return 0;
+            if(!pinned.IsAllocated)pinned=System.Runtime.InteropServices.GCHandle.Alloc(Message.RawData,System.Runtime.InteropServices.GCHandleType.Pinned);
+            return pinned.AddrOfPinnedObject().ToInt32();
+        }}
+        internal void Finish(){active=false;if(pinned.IsAllocated)pinned.Free();}
+    }
+    public class ChatParserInterceptEventArgs : EatableEventArgs {public string Text {get;internal set;}}
+    public class ChatClickInterceptEventArgs : ChatParserInterceptEventArgs {public int Id {get;internal set;}}
+    public class WindowMessageEventArgs : EatableEventArgs {public short Msg {get;internal set;} public int WParam {get;internal set;} public int LParam {get;internal set;}}
+    public class RegionChange3DEventArgs : EventArgs {}
+    public class ItemDestroyedEventArgs : EventArgs {public int ItemGuid {get;internal set;}}
+    public class ContainerOpenedEventArgs : EventArgs {public int ItemGuid {get;internal set;}}
+    public class ItemSelectedEventArgs : EventArgs {public int ItemGuid {get;internal set;}}
+    public abstract partial class Extension
+    {
+        protected event EventHandler<ChatParserInterceptEventArgs> CommandLineText {add{Core.CommandLineText+=value;}remove{Core.CommandLineText-=value;}}
+        protected event EventHandler<WindowMessageEventArgs> WindowMessage {add{Core.WindowMessage+=value;}remove{Core.WindowMessage-=value;}}
+        protected event EventHandler<RegionChange3DEventArgs> RegionChange3D;
+        internal void Resized(){RegionChange3D?.Invoke(this,new RegionChange3DEventArgs());}
+    }
+    public abstract partial class PluginBase
+    {
+        internal bool Status(string text)=>((Decal.Interop.Core.Site)Host.Underlying).Status(text);
+        protected event EventHandler<NetworkMessageEventArgs> ServerDispatch {add{Core.EchoFilter.ServerDispatch+=value;}remove{Core.EchoFilter.ServerDispatch-=value;}}
+        protected event EventHandler<NetworkMessageEventArgs> ClientDispatch {add{Core.EchoFilter.ClientDispatch+=value;}remove{Core.EchoFilter.ClientDispatch-=value;}}
+        protected event EventHandler GraphicsReset;
+        internal void ResetGraphics(){GraphicsReset?.Invoke(this,EventArgs.Empty);}
+    }
+    public partial class CoreManager
+    {
+        public T Filter<T>() where T:FilterBase {return FileService as T;}
+        public WorldFilter WorldFilter {get;}=new WorldFilter();
+        public FilterBase FileService {get;}=new Decal.Filters.FileService();
+        public EchoFilter2 EchoFilter {get;}=new EchoFilter2();
+        public HotkeySystem HotkeySystem {get;}=new HotkeySystem();
+        public D3DService D3DService {get;}=new D3DService();
+        public event EventHandler<ChatParserInterceptEventArgs> CommandLineText;
+        public event EventHandler<ChatClickInterceptEventArgs> ChatNameClicked;
+        public event EventHandler<WindowMessageEventArgs> WindowMessage;
+        public event EventHandler<ItemDestroyedEventArgs> ItemDestroyed;
+        public event EventHandler<ContainerOpenedEventArgs> ContainerOpened;
+        public event EventHandler<ItemSelectedEventArgs> ItemSelected;
+        internal void Selection(int id)
+        {
+            if(Actions.CurrentSelection==id)return;
+            Actions.CurrentSelection=id;
+            ItemSelected?.Invoke(this,new ItemSelectedEventArgs {ItemGuid=id});
+        }
+        internal void Container(int id)
+        {
+            if(Actions.GameContainer==id)return;
+            Actions.OpenedContainer=id;
+            if(id!=0)ContainerOpened?.Invoke(this,new ContainerOpenedEventArgs {ItemGuid=id});
+        }
+        public event EventHandler<MessageProcessedEventArgs> MessageProcessed;
+        public event EventHandler<EventArgs> PluginTermComplete;
+        internal bool Command(string line)
+        {
+            var args=new ChatParserInterceptEventArgs {Text=line};
+            CommandLineText?.Invoke(this,args);
+            return args.Eat;
+        }
+        internal void Terminate(){PluginTermComplete?.Invoke(this,EventArgs.Empty);}
+        internal void Removed(int id){ItemDestroyed?.Invoke(this,new ItemDestroyedEventArgs {ItemGuid=id});}
+        internal void Click(string text,int id){ChatNameClicked?.Invoke(this,new ChatClickInterceptEventArgs {Text=text,Id=id});}
+        internal bool DispatchKey(short message,int key,int detail)
+        {
+            var args=new WindowMessageEventArgs {Msg=message,WParam=key,LParam=detail};
+            WindowMessage?.Invoke(this,args);
+            return args.Eat;
+        }
+        internal void Mouse(short msg,int flags,int x,int y)
+        {
+            WindowMessage?.Invoke(this,new WindowMessageEventArgs {Msg=msg,WParam=flags,LParam=(x&65535)|(y<<16)});
+        }
+        internal void Process(Message msg)
+        {
+            if(MessageProcessed==null)return;
+            if(msg.Wire.Array==null)MessageWire.EncodeSnapshot(msg);
+            var args=new MessageProcessedEventArgs {Message=msg};
+            try{MessageProcessed(this,args);}finally{args.Finish();}
+        }
+    }
+}
+namespace Decal.Adapter.Wrappers
+{
+    public enum CharFilterIndex {Vassals,Enchantments,Vitals,Attributes,Skills,Characters,Spells}
+    public enum CharFilterSkillType {Axe=1,Bow=2,Crossbow=3,Dagger=4,Mace=5,MeleeDefense=6,MissileDefense=7,Spear=9,Staff=10,Sword=11,ThrownWeapons=12,Unarmed=13,ArcaneLore=14,MagicDefense=15,ManaConversion=16,ItemTinkering=18,AssessPerson=19,Deception=20,Healing=21,Jump=22,Lockpick=23,Run=24,AssessCreature=27,WeaponTinkering=28,ArmorTinkering=29,MagicItemTinkering=30,CreatureEnchantment=31,ItemEnchantment=32,LifeMagic=33,WarMagic=34,Leadership=35,Loyalty=36,Fletching=37,Alchemy=38,Cooking=39,Salvaging=40,TwoHandedCombat=41,Gearcraft=42,VoidMagic=43,HeavyWeapons=44,LightWeapons=45,FinesseWeapons=46,MissileWeapons=47,Shield=48,DualWield=49,Recklessness=50,SneakAttack=51,DirtyFighting=52,Summoning=54}
+    public enum CharFilterAttributeType {Strength=1,Endurance,Quickness,Coordination,Focus,Self}
+    public enum CharFilterVitalType {Health=2,Stamina=4,Mana=6}
+    public enum VitalType {MaximumHealth=1,CurrentHealth,MaximumStamina,CurrentStamina,MaximumMana,CurrentMana}
+    public enum AttributeType {}
+    public enum SkillType {}
+    public enum CombatState {Peace=1,Melee=2,Missile=4,Magic=8}
+    public enum TrainingType {Unusable,Untrained,Trained,Specialized}
+    public enum PortalEventType {EnterPortal,ExitPortal}
+    public enum LogoffEventType {Requested,Authorized}
+    public enum FellowshipEventType {Create,Quit,Dismiss,Recruit,Disband}
+    public class ChangePortalModeEventArgs : EventArgs {public PortalEventType Type {get;internal set;}}
+    public class ChangeFellowshipEventArgs : EventArgs {public int Id {get;internal set;} public FellowshipEventType Type {get;internal set;}}
+    public class SpellCastEventArgs : EventArgs {public int SpellId {get;internal set;} public int TargetId {get;internal set;}}
+    public class ChangeVitalEventArgs : EventArgs {public CharFilterVitalType Type {get;internal set;}}
+    public class ChangeExperienceEventArgs : EventArgs {}
+    public class DeathEventArgs : EventArgs {public string Text {get;internal set;}}
+    public partial class SkillInfoWrapper
+    {
+        public int Buffed {get;internal set;}
+        public TrainingType Training {get;internal set;}
+    }
+    public enum AddRemoveEventType {Add,Delete}
+    public class ChangeEnchantmentsEventArgs : EventArgs
+    {
+        public AddRemoveEventType Type {get;internal set;}
+        public EnchantmentWrapper Enchantment {get;internal set;}
+    }
+    public class EnchantmentWrapper
+    {
+        public int SpellId {get;internal set;}
+        public int Layer {get;internal set;}
+        public int Family {get;internal set;}
+        public int Affected {get;internal set;}
+        public int AffectedMask {get;internal set;}
+        public double Adjustment {get;internal set;}
+        public double Duration {get;internal set;}
+        internal double RemainingAtReceipt;
+        readonly System.Diagnostics.Stopwatch elapsed=System.Diagnostics.Stopwatch.StartNew();
+        public int TimeRemaining {get{return Duration<0?-1:(int)Math.Min(int.MaxValue,Math.Max(0,RemainingAtReceipt-elapsed.Elapsed.TotalSeconds));}}
+        public DateTime Expires {get{return DateTime.Now.AddSeconds(TimeRemaining);}}
+    }
+    public class IndexedCollection<T,K,V> : IEnumerable<V> where V:new()
+    {
+        internal readonly Dictionary<K,V> Values=new Dictionary<K,V>();
+        public V this[K key] {get{V v;return Values.TryGetValue(key,out v)?v:new V();}}
+        public IEnumerator<V> GetEnumerator(){return Values.Values.GetEnumerator();}
+        IEnumerator IEnumerable.GetEnumerator(){return GetEnumerator();}
+    }
+    public class HookIndexer<T>
+    {
+        internal readonly Dictionary<int,int> Values=new Dictionary<int,int>();
+        public int this[T key] {get{int v;Values.TryGetValue(Convert.ToInt32(key),out v);return v;}}
+    }
+    public partial class CharacterFilter
+    {
+        public int Age {get;internal set;}
+        public int Level {get;internal set;}
+        long totalXP;
+        public long TotalXP {get{return totalXP;}internal set{if(totalXP==value)return;totalXP=value;ChangeExperience?.Invoke(this,new ChangeExperienceEventArgs());}}
+        public event EventHandler<ChangeExperienceEventArgs> ChangeExperience;
+        public long XPToNextLevel {get;internal set;}
+        internal long? Luminance;
+        public int Rank {get;internal set;}
+        public int CharacterOptionFlags {get;internal set;}
+        // A locally scoped profile label, never the login account or password.
+        public string AccountName {get;internal set;}="ACUnreal";
+        public IndexedCollection<CharFilterIndex,CharFilterSkillType,SkillInfoWrapper> Skills {get;}=new IndexedCollection<CharFilterIndex,CharFilterSkillType,SkillInfoWrapper>();
+        public IndexedCollection<CharFilterIndex,int,EnchantmentWrapper> Enchantments {get;}=new IndexedCollection<CharFilterIndex,int,EnchantmentWrapper>();
+        internal readonly List<int> Known=new List<int>();
+        public ReadOnlyCollection<int> SpellBook {get{return Known.AsReadOnly();}}
+        public event EventHandler<ChangePortalModeEventArgs> ChangePortalMode;
+        public event EventHandler<SpellCastEventArgs> SpellCast;
+        public event EventHandler<ChangeVitalEventArgs> ChangeVital;
+        public event EventHandler<DeathEventArgs> Death;
+        public event EventHandler<ChangeFellowshipEventArgs> ChangeFellowship;
+        internal void Portal(bool entering){ChangePortalMode?.Invoke(this,new ChangePortalModeEventArgs {Type=entering?PortalEventType.EnterPortal:PortalEventType.ExitPortal});}
+        public event EventHandler<ChangeEnchantmentsEventArgs> ChangeEnchantments;
+        internal void AuraChanged(EnchantmentWrapper effect,AddRemoveEventType change)
+        {
+            ChangeEnchantments?.Invoke(this,new ChangeEnchantmentsEventArgs {Enchantment=effect,Type=change});
+        }
+        internal void Cast(int spell,int target){SpellCast?.Invoke(this,new SpellCastEventArgs {SpellId=spell,TargetId=target});}
+        internal void Changed(int index){ChangeVital?.Invoke(this,new ChangeVitalEventArgs {Type=(CharFilterVitalType)index});}
+        internal void Died(string text){Death?.Invoke(this,new DeathEventArgs {Text=text});}
+        internal void Fellow(int id,int type){ChangeFellowship?.Invoke(this,new ChangeFellowshipEventArgs {Id=id,Type=(FellowshipEventType)type});}
+    }
+    public class EchoFilter2
+    {
+        public event EventHandler<NetworkMessageEventArgs> ServerDispatch,ClientDispatch;
+        internal void Dispatch(Message message,bool inbound)
+        {
+            var callback=inbound?ServerDispatch:ClientDispatch;
+            callback?.Invoke(this,new NetworkMessageEventArgs {Message=message});
+        }
+    }
+    public class DecalWrapper
+    {
+        public object GetObject(string service)
+        {
+            if(String.Equals(service,@"services\DecalRender.RenderService",StringComparison.OrdinalIgnoreCase))
+                return global::Decal.Interop.Render.RenderService.Instance;
+            throw new NotSupportedException("Unsupported Decal service "+service);
+        }
+        public IntPtr Hwnd {get{return Companion.WindowHandle;}}
+        public object GetObject(string service,string id)
+        {
+            if(String.Equals(service,@"services\DecalNet.NetService",StringComparison.OrdinalIgnoreCase) &&
+                String.Equals(id,"{AA405035-E001-4CC3-B43A-156206843D64}",StringComparison.OrdinalIgnoreCase))return this;
+            throw new NotSupportedException("Unsupported Decal service "+service);
+        }
+    }
+    public class NetServiceHost
+    {
+        public DecalWrapper Decal {get{return CoreManager.Current.Decal;}}
+    }
+    public partial class PluginHost
+    {
+        public PluginHost() { Companion.Frame=((global::Decal.Interop.Core.Site)Underlying).Frame; }
+        public DecalWrapper Decal {get;}=new DecalWrapper();
+        public RenderServiceWrapper Render {get;}=new RenderServiceWrapper();
+        public global::Decal.Interop.Core.IPluginSite2 Underlying {get;}=new global::Decal.Interop.Core.Site();
+        public int GetKeyboardMapping(string name){return DesktopContext.Key(name);}
+    }
+    public partial class HooksWrapper
+    {
+        internal void Reset()
+        {
+            CurrentSelection=Landcell=OpenedContainer=VendorId=BusyState=BusyStateId=0;
+            ChatState=false;
+            vendorBuy.Clear();vendorSell.Clear();
+            LocationX=LocationY=LocationZ=Heading=0;
+            Vital.Values.Clear();Attribute.Values.Clear();Skill.Values.Clear();SkillTrainLevel.Values.Clear();
+        }
+        public HookIndexer<VitalType> Vital {get;}=new HookIndexer<VitalType>();
+        public HookIndexer<AttributeType> Attribute {get;}=new HookIndexer<AttributeType>();
+        public HookIndexer<SkillType> Skill {get;}=new HookIndexer<SkillType>();
+        public HookIndexer<SkillType> SkillTrainLevel {get;}=new HookIndexer<SkillType>();
+        public int CurrentSelection {get;internal set;}
+        public int BusyState {get;internal set;}
+        public int BusyStateId {get;internal set;}
+        // Mag-Tools looks up goods via GetByContainer(OpenedContainer).
+        // Preserve the game container underneath so closing a vendor restores it.
+        internal int GameContainer;
+        public int OpenedContainer {get{return VendorId!=0?VendorId:GameContainer;}internal set{GameContainer=value;}}
+        int vendorId;
+        public int VendorId {get{return vendorId;}internal set{if(value!=vendorId){vendorBuy.Clear();vendorSell.Clear();vendorId=value;}}}
+        readonly Dictionary<int,int> vendorBuy=new Dictionary<int,int>(),vendorSell=new Dictionary<int,int>();
+        public void VendorClearBuyList(){vendorBuy.Clear();}
+        public void VendorClearSellList(){vendorSell.Clear();}
+        public void VendorAddSellList(int id){if(VendorId!=0&&id!=0&&vendorSell.Count<128)vendorSell[id]=Math.Max(1,CoreManager.Current.WorldFilter[id]?.Values(LongValueKey.StackCount)??1);}
+        public void VendorAddBuyList(int id,int amount)
+        {
+            if(VendorId==0||id==0||amount<1||vendorBuy.Count>=128)return;
+            int prior;vendorBuy.TryGetValue(id,out prior);
+            vendorBuy[id]=(int)Math.Min(int.MaxValue,(long)amount+prior);
+        }
+        public void VendorBuyAll(){SubmitVendor("BUY",vendorBuy);}
+        public void VendorSellAll(){SubmitVendor("SELL",vendorSell);}
+        void SubmitVendor(string action,Dictionary<int,int> list)
+        {
+            if(VendorId==0||list.Count==0)return;
+            if(!CoreManager.Current.CharacterFilter.InWorld){list.Clear();return;}
+            var rows=string.Join(",",list.Select(p=>p.Key+":"+p.Value));
+            DecalHost.Output.WriteLine("ACTION\t"+CoreManager.Current.CharacterFilter.Id+"\t"+action+"\t"+VendorId+"\t0\t"+rows);
+            list.Clear();
+        }
+        public bool ChatState {get;internal set;}
+        public int Landcell {get;internal set;}
+        public double LocationX {get;internal set;}
+        public double LocationY {get;internal set;}
+        public double LocationZ {get;internal set;}
+        public double Heading {get;internal set;}
+        public double HeadingRadians {get{return Heading*Math.PI/180;}}
+        public Rectangle RegionWindow {get{return DesktopContext.Window;}}
+        public Rectangle Region3D {get{return DesktopContext.World;}}
+        public int SelectedStackCount {get;set;}
+        public int MaxSelectedStackCount {get{return CoreManager.Current.WorldFilter[CurrentSelection]?.Values((LongValueKey)218103814,1)??0;}}
+        public CombatState CombatMode {get;internal set;}=CombatState.Peace;
+        public bool IsValidObject(int id){return CoreManager.Current.WorldFilter[id]!=null;}
+        public void SelectItem(int id){Companion.Request("SELECT",id);}
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        public void RequestId(int id){CoreManager.Current.IDQueue.AddForCaller(id,System.Reflection.Assembly.GetCallingAssembly(),DateTime.MaxValue);}
+        public void UseItem(int id,int state){UseItem(id,state,0);}
+        public void UseItem(int id,int state,int method)
+        {
+            Companion.Request(state==0?"USE":"ACTIVATE",id,state==0?0:method);
+        }
+        public void ApplyItem(int item,int target){Companion.Request("APPLY",item,target);}
+        public void CastSpell(int spell,int target){Companion.Request("CAST",spell,target);}
+        public void SetCombatMode(CombatState mode){Companion.Request("MODE",(int)mode);}
+        public void InvokeChatParser(string line)
+        {
+            var core=CoreManager.Current;
+            if(string.IsNullOrWhiteSpace(line)||line.Length>1024||line.Any(char.IsControl))return;
+            string command=line.Trim();
+            if(core.Command(command))return;
+            if((VirindiViewService.Service.Plugin?.GetName().Name=="uTank2"||VirindiViewService.Service.Plugin?.GetName().Name=="MagTools")&&core.CharacterFilter.InWorld&&
+                (command.StartsWith("/")||command.StartsWith("@")))
+            {
+                string[] words=command.Substring(1).Split(new[]{' '},3,StringSplitOptions.RemoveEmptyEntries);
+                if(words.Length==0)return;
+                bool tank=VirindiViewService.Service.Plugin?.GetName().Name=="uTank2";
+                if(tank&&words[0].Equals("og",StringComparison.OrdinalIgnoreCase) && words.Length==3 &&
+                    words[1].Equals("summon",StringComparison.OrdinalIgnoreCase))
+                {
+                    string value=words[2].ToLowerInvariant();
+                    if(value=="off"||value=="false"||value=="on"||value=="true")
+                    {
+                        core.Command("/vt opt set SummonPets "+(value=="on"||value=="true"?"true":"false"));
+                        return;
+                    }
+                }
+                if(tank&&!Legacy.MagClient.ToolsOnline&&words[0].Equals("mt",StringComparison.OrdinalIgnoreCase))
+                {
+                    if(words.Length!=3||!TankToolCommand(words[1].ToLowerInvariant(),words[2].Trim()))
+                        DecalHost.Display("Unrecognized Mag-Tools command: "+command);
+                    return;
+                }
+                // Known vTank commands have already gone through its original handler.
+                if(tank&&(words[0].Equals("vt",StringComparison.OrdinalIgnoreCase)||words[0].Equals("og",StringComparison.OrdinalIgnoreCase)))
+                {
+                    DecalHost.Display("Unhandled plugin command: "+command);
+                    return;
+                }
+                string payload=Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(command));
+                DecalHost.Output.WriteLine("ACTION\t"+core.CharacterFilter.Id+"\tCHATCOMMAND\t0\t0\t"+payload);
+                return;
+            }
+            Companion.Unsupported("outgoing chat");
+        }
+        bool TankToolCommand(string verb,string argument)
+        {
+            var core=CoreManager.Current;
+            var world=core.WorldFilter;
+            int player=core.CharacterFilter.Id;
+            if(verb=="face"&&int.TryParse(argument,out var heading))return FaceHeading(heading,true);
+            var inventory=world.GetInventory();
+            var landscape=world.GetLandscape().Where(o=>o.Id!=player&&o.Values(LongValueKey.Wielder)==0&&o.Point!=null)
+                .OrderBy(o=>world.Distance(player,o.Id)).ThenBy(o=>o.Id);
+            if(verb=="use"||verb=="usep")
+            {
+                // Mag-Tools checks exact matches in inventory and landscape before partial names.
+                var items=inventory.Concat(landscape);
+                var item=items.FirstOrDefault(o=>string.Equals(o.Name,argument,StringComparison.OrdinalIgnoreCase));
+                if(item==null&&verb=="usep")item=items.FirstOrDefault(o=>o.Name.IndexOf(argument,StringComparison.OrdinalIgnoreCase)>=0);
+                if(item!=null)UseItem(item.Id,0);
+                return true;
+            }
+            int split=argument.LastIndexOf(" to ",StringComparison.OrdinalIgnoreCase);
+            if(verb!="give"||split<=0||split+4>=argument.Length)return false;
+            string name=argument.Substring(0,split).Trim(),recipient=argument.Substring(split+4).Trim();
+            var gift=inventory.FirstOrDefault(o=>string.Equals(o.Name,name,StringComparison.OrdinalIgnoreCase));
+            var target=landscape.FirstOrDefault(o=>string.Equals(o.Name,recipient,StringComparison.OrdinalIgnoreCase));
+            if(gift!=null&&target!=null)GiveItem(gift.Id,target.Id);
+            return true;
+        }
+        public void MoveItem(int id,int pack,int slot,bool stack)
+        {
+            if(!CoreManager.Current.CharacterFilter.InWorld)return;
+            var player=CoreManager.Current.CharacterFilter.Id;
+            if(player!=0)DecalHost.Output.WriteLine("ACTION\t"+player+"\tPACK\t"+id+"\t"+pack+"\t"+slot+"\t"+(stack?"1":"0"));
+        }
+        public void MoveItem(int id,int destination){Companion.Request("MOVE",id,destination);}
+        public void GiveItem(int id,int target){Companion.Request("GIVE",id,target);}
+        public void SalvagePanelAdd(int id){Companion.Unsupported("salvage");}
+        public void SalvagePanelSalvage(){Companion.Unsupported("salvage");}
+        public void SetAutorun(bool run){Companion.MovementBit(2,run);}
+        public bool FaceHeading(double heading,bool option)
+        {
+            if(double.IsNaN(heading)||double.IsInfinity(heading)||!CoreManager.Current.CharacterFilter.InWorld)return false;
+            Companion.Request("FACE",(int)Math.Round((heading%360)*1000));return true;
+        }
+        public void SetIdleTime(double duration){} // No retail idle timer to reset.
+        public IntPtr PhysicsObject(int id){return IntPtr.Zero;}
+        public IntPtr WeenieObject(int id){return IntPtr.Zero;}
+    }
+}

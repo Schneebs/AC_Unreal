@@ -71,13 +71,35 @@ void UACEPluginSubsystem::ObservePluginChat(const FString& Text,const FString& S
 {
     using namespace ACEPluginCompanionPrivate; using ACEPluginCompanionPrivate::S; using ACEPluginCompanionPrivate::N;
     UpdateCompanionChatContext();
-    if(!PluginChatPlayer||!Plugins.ContainsByPredicate([](const auto& P){return P->HasPresentation()&&P->Enabled&&P->Permissions.Contains(TEXT("chat"));}))return;
+    if(!PluginChatPlayer)return;
+    const bool LuaReaders=Plugins.ContainsByPredicate([](const auto& P){return P->HasPresentation()&&P->Enabled&&P->Permissions.Contains(TEXT("chat"));});
+#if PLATFORM_WINDOWS
+    if(!LuaReaders&&!HasDecalHost())return;
+#else
+    if(!LuaReaders)return;
+#endif
     // Subscribe to the client feed at initialization, before its first world
     // maintenance tick. This is independent of UCM, appraisals and UI filters.
     FString Line=Text;
-    if(Type==ACEChatMessageType::Tell)Line=FString::Printf(TEXT("%s tells you, \"%s\""),Sender.IsEmpty()?TEXT("Someone"):*Sender,*Text);
+    if(Type==ACEChatMessageType::Tell&&!Sender.IsEmpty())Line=FString::Printf(TEXT("%s tells you, \"%s\""),*Sender,*Text);
     else if(Type==ACEChatMessageType::Speech&&!Sender.IsEmpty())Line=Sender.Equals(TEXT("You"),ESearchCase::IgnoreCase)?FString::Printf(TEXT("You say, \"%s\""),*Text):FString::Printf(TEXT("%s says, \"%s\""),*Sender,*Text);
     else if(Type==ACEChatMessageType::Emote&&!Sender.IsEmpty())Line=Sender+TEXT(" ")+Text;
+#if PLATFORM_WINDOWS
+    if(HasDecalHost())
+    {
+        if(Type==ACEChatMessageType::Spellcasting&&!Sender.IsEmpty())
+        {
+            // Decal plugins match the retail first-person incantation to the DAT spell words.
+            const auto Session=PluginChatSession.Pin();
+            const bool Self=Sender.Equals(TEXT("You"),ESearchCase::IgnoreCase)
+                ||(Session&&Sender.Equals(Session->GetPlayerName(),ESearchCase::IgnoreCase));
+            ForwardDecalChat(Self?FString::Printf(TEXT("You say, \"%s\""),*Text)
+                :FString::Printf(TEXT("%s says, \"%s\""),*Sender,*Text),Type);
+        }
+        else ForwardDecalChat(Line,Type);
+    }
+    if(!LuaReaders)return;
+#endif
     Line=Line.Left(4096);const FString Raw=Text.Left(4096),Speaker=Sender.Left(256);
     const int32 Bytes=FTCHARToUTF8(*Line).Length()+FTCHARToUTF8(*Raw).Length()+FTCHARToUTF8(*Speaker).Length();
     auto E=MakeShared<FJsonObject>();E->SetNumberField(TEXT("serial"),++PluginChatSerial);E->SetStringField(TEXT("text"),Line);
@@ -512,6 +534,17 @@ TArray<FACEPluginMarker> UACEPluginSubsystem::GetPluginMarkers() const
     if(C->GetSessionState()!=EACESessionState::InWorld)return Result;
     for(const auto& P:Plugins)if(P->HasPresentation()&&P->Running&&P->Enabled&&P->Player==C->GetPlayerGuid())for(const auto& M:P->Markers)
     {FACEWorldObject O;if(C->GetWorldObject(M.Id,O)&&O.IsSelectableWorldObject()&&!O.bDying&&SameArea(C->GetPlayerPosition(),O.Position)&&FVector::DistSquared(C->GetPlayerPosition().ToUnrealLocation(),O.Position.ToUnrealLocation())<=FMath::Square(24000.)){Result.Add(M);if(Result.Num()>=128)return Result;}}
+#if PLATFORM_WINDOWS
+    TArray<FACEPluginMarker> DecalMarkers;
+    AppendDecalMarkers(DecalMarkers,*C);
+    for(const auto& M:DecalMarkers)
+    {
+        if(Result.Num()>=128)break;
+        const auto* O=C->FindWorldObject(M.Id);
+        if(O&&O->IsSelectableWorldObject()&&!O->bDying&&SameArea(C->GetPlayerPosition(),O->Position)&&
+            FVector::DistSquared(C->GetPlayerPosition().ToUnrealLocation(),O->Position.ToUnrealLocation())<=FMath::Square(24000.))Result.Add(M);
+    }
+#endif
     return Result;
 }
 
@@ -532,12 +565,14 @@ void UACEPluginSubsystem::DrawPluginMarkers()
     const auto* PC=GetGameInstance()->GetFirstLocalPlayerController();const FVector Right=PC?PC->GetControlRotation().RotateVector(FVector::RightVector):FVector::RightVector;
     const auto* Presenter=W->GetAuthGameMode()?W->GetAuthGameMode()->FindComponentByClass<UACEWorldPresenterComponent>():nullptr;
     TArray<FVector> Vertices,Normals;TArray<FLinearColor> Colors;TArray<int32> Indices;
-    for(const auto& M:Markers)if(M.World)
+    for(const auto& M:Markers)if(M.World&&M.Icon.IsEmpty())
     {
         FACEWorldObject O;if(!C->GetWorldObject(M.Id,O))continue;
         FVector Center=O.Position.ToUnrealLocation()-Origin+FVector(0,0,220);
         if(auto* Actor=Presenter?Presenter->FindEntityActor(M.Id):nullptr)Center=Actor->GetActorLocation()+FVector(0,0,FMath::Max(30.f,Actor->GetMeleeBodyHeight())+35)-Origin;
-        auto Tri=[&](FVector2D A,FVector2D B,FVector2D D){int Base=Vertices.Num();for(auto V:{A,B,D}){Vertices.Add(Center+Right*V.X+FVector::UpVector*V.Y);Normals.Add(FVector::ForwardVector);Colors.Add(M.Color);}Indices.Append({Base,Base+1,Base+2,Base+2,Base+1,Base});};
+        const float MarkerScale=M.Scale*(M.AutoScale?FMath::Clamp(float(Center.Size()/1000.),1.f,4.f):1.f);
+        if(M.BouncePeriod>0)Center.Z+=M.BounceHeight*50.f*(1.-FMath::Cos(Now*2.*PI/M.BouncePeriod));
+        auto Tri=[&](FVector2D A,FVector2D B,FVector2D D){int Base=Vertices.Num();for(auto V:{A,B,D}){Vertices.Add(Center+(Right*V.X+FVector::UpVector*V.Y)*MarkerScale);Normals.Add(FVector::ForwardVector);Colors.Add(M.Color);}Indices.Append({Base,Base+1,Base+2,Base+2,Base+1,Base});};
         auto Rect=[&](float L,float B,float R,float T){Tri({L,B},{R,B},{R,T});Tri({L,B},{R,T},{L,T});};
         if(M.Shape==TEXT("!")){Rect(-4,0,4,24);Rect(-4,-12,4,-5);}
         else if(M.Shape==TEXT("arrow")){Rect(-4,0,4,22);Tri({-14,0},{14,0},{0,-16});}

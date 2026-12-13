@@ -1,0 +1,274 @@
+#requires -Version 7
+# Supply trusted original DLL paths explicitly. Capture their BAR messages,
+# run the editor toolbar test with -TestDecalOriginalBars, then replay its OPEN messages.
+param(
+    [Parameter(Mandatory)][string[]]$PluginDll,
+    [switch]$ReplayToolbar,
+    [switch]$UpstreamMagCommands
+)
+$ErrorActionPreference='Stop'
+$root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../../TestOutput/Decal'))
+$bridge=(Resolve-Path (Join-Path $PSScriptRoot '../../../Binaries/Win64/ACDecalHost.exe')).Path
+$work=Join-Path $root ('OriginalViews-'+[guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $work | Out-Null
+$driver=Join-Path $work Driver.exe
+& "$env:WINDIR/Microsoft.NET/Framework/v4.0.30319/csc.exe" /nologo /platform:x86 "/out:$driver" (Join-Path $PSScriptRoot Driver.cs)
+if($LASTEXITCODE){throw 'Test driver compilation failed.'}
+Copy-Item -LiteralPath ($bridge+'.config') -Destination ($driver+'.config')
+function Encode([string]$Value){[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Value))}
+. (Join-Path $PSScriptRoot MagChatFilterCases.ps1)
+$state="STATE`t2095644713`t31`t90`t12`t45`t0`t1`t200`t500`t500`t400`t400`t350`t350`t500`t400`t350`t250`t250`t250`t250`t250`t250`t200`t200`t200`t200`t200`t200"
+$entries=@{SSSort='SSSort.PluginCore';VirindiSense='VirindiSense.PluginCore';VirindiReporter='VirindiReporter.PluginCore';VCS5='VCS5.PluginCore';Radar='Commander.Radar.PluginCore';SkunkVision_CSharp='SkunkVision_CSharp.Plugin'}
+$bars=@()
+$entries['VirindiItemTool']='VirindiItemTool.PluginCore'
+$entries['VirindiHotkeySystem']='VirindiHotkeySystem.PluginCore'
+$entries['VirindiGlobalInventory']='VirindiGlobalInventory.PluginCore'
+$entries['MagTools']='MagTools.PluginCore'
+$clicks=@{}
+if($ReplayToolbar){
+    foreach($line in Get-Content -LiteralPath (Join-Path $root 'registered-clicks.txt')){
+        $name,$action=$line -split "`t",2
+        $clicks[$name]=$action
+    }
+}
+foreach($path in $PluginDll){
+    $file=(Resolve-Path -LiteralPath $path).Path
+    $name=[IO.Path]::GetFileNameWithoutExtension($file)
+    if(!$entries.ContainsKey($name)){throw "No original interaction test for $name"}
+    $hash=(Get-FileHash -LiteralPath $file).Hash
+    $filterDecisions=@{}
+    $events=@(
+        'ENDREG'
+        if($name -in 'SSSort','VirindiGlobalInventory','MagTools'){Get-Content (Join-Path $root tables.txt)}
+        "BEGIN`t43`tQWxpY2U=`tVGVzdA=="
+        "$state`t5100000000`t0`t100"
+        if($name -eq 'VirindiGlobalInventory'){
+            "CHARINFO`t1700000000`t84`t25200`t3`t7`t$(Encode 'Male')`t$(Encode 'Aluvian')`t12`t5000000000`t5`t230"
+            foreach($id in 1..6){"ATTRIBUTE`t$id`t200`t250`t100`t12345"}
+            "SKILL`t33`t2`t350`t300`t$(Encode 'Life Magic')`t20`t54321`t10"
+            "VITALDETAIL`t2`t450`t500`t500`t100`t4321"
+        }
+        "OBJECT`t43`tQWxpY2U=`t24`t0`t0`t-21.5`t-1.8`t31`t90`t12`t218103808`t1"
+        'ENTER'
+        'TICK'
+        if($ReplayToolbar){
+            if($clicks[$name] -notmatch '^OPEN\t[1-9][0-9]*$'){throw "Missing Slate click for $name"}
+            'HIDEBAR'
+            $clicks[$name]
+        }else{'CHECKBAR'}
+        'VERIFYBAR'
+        'VIEWS'
+        switch($name){
+            'MagTools' {
+                'CHECK'
+                "MAGTEST`tsettingsimport"
+                "MAGTEST`tchatsize"
+                "MAGTEST`twindow"
+                foreach($cmd in 'send enter','send pause','send f4','send f12','send cntrl+a','movement w 200','jump 100','click 31 23'){
+                    "COMMAND`t$(Encode ('/mt '+$cmd))"
+                }
+                if($UpstreamMagCommands){
+                    "OBJECT`t78`t$(Encode 'Probe Monster')`t5`t0`t0`t-21.5`t-1.8`t31`t90`t12`t218103808`t1"
+                    $combat=$state.Split("`t");$combat[6]='78';$combat[7]='2';$combat -join "`t"
+                    "COMMAND`t$(Encode '/mt send del')"
+                    "COMMAND`t$(Encode '/mt attack_melee')"
+                }
+                'TICK'
+                if($UpstreamMagCommands){"MAGTEST`twindowcheck`tupstream"}else{"MAGTEST`twindowcheck"}
+                "OBJECT`t51`t$(Encode 'Clay Figurine')`t16`t43`t0`t0`t0`t0`t0`t0`t218103817`t1"
+                "OBJECT`t75`t$(Encode 'Test Merchant')`t12`t0`t0`t-21.5`t-1.8`t32`t90`t12`t218103808`t1"
+                "OBJECT`t77`t$(Encode 'Test Friend')`t24`t0`t0`t-21.5`t-1.8`t32`t90`t12`t218103808`t1"
+                "COMMAND`t$(Encode '/mt cast 27 on Test Friend')"
+                "COMMAND`t$(Encode '/mt fellow recruit Test Friend')"
+                foreach($cmd in @('selectp Figurine','usei Clay Figurine','give Clay Figurine to Test Merchant','drop Clay Figurine',
+                    'face 90','combatstate melee','trade add Clay Figurine','trade accept','trade decline','trade reset','trade end',
+                    'fellow create Probe Fellowship','fellow open','fellow close','fellow quit','fellow disband','click ok','click yes','click no',
+                    'opt set misc.maxfps 35')){
+                    "COMMAND`t$(Encode ('/mt '+$cmd))"
+                }
+                'TICK'
+                New-MagChatFilterEvents $filterDecisions
+                "OBJECT`t199`t$(Encode 'Lead Scarab')`t9`t43`t0`t0`t0`t0`t0`t0`t218103808`t700"
+                "VENDOR`t75`t-1`t0`t100000`t1`t0.5`t1"
+                "STOCK`t200`t$(Encode 'Lead Scarab')`t9`t0`t0`t0`t0`t0`t0`t0`t218103808`t700`t218103834`t4096`t19`t25`tDESC`t8`t0`t0`t-1"
+                'ENDVENDOR'
+                foreach($cmd in 'vendor addbuy Lead Scarab 4','vendor clearbuy','vendor addbuyp Scarab 2','vendor buy',
+                    'vendor addsell Clay Figurine','vendor clearsell','vendor addsellp Figurine','vendor sell'){
+                    "COMMAND`t$(Encode ('/mt '+$cmd))"
+                }
+                "COMMAND`t$(Encode '/mt logout')"
+            }
+            'VirindiGlobalInventory' {
+                'CHECKVGIDATA'
+                "UI`tclick`tchkEnableThisCharEverything"
+                'TICK'
+                "OBJECT`t51`t$(Encode 'Probe Sword')`t1`t43`t100663298`t0`t0`t0`t0`t0`t218103808`t1"
+                "IDENT`t51`tI19`t100`tI28`t8"
+                'TICK'
+                "UI`tedit`ttxtFilter_Name`tProbe"
+                "UI`tclick`tcmdSearch"
+                'TICK'
+                "UI`trow`tlstResults`tProbe Sword"
+                'CHECK'
+            }
+            'VirindiHotkeySystem' {
+                $binding=if($ReplayToolbar){(Get-Content -LiteralPath (Join-Path $root 'brokered-key.txt') -TotalCount 1)}else{
+                    "BIND`t123.7`t$(Encode 'Probe plugin')`t$(Encode 'Probe binding')`t$(Encode 'Probe action')`t65`t1"
+                }
+                $parts=$binding -split "`t"
+                $keyName=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($parts[3]))
+                $binding
+                'TICK'
+                "UI`tselect`tlstKeys`t$keyName"
+                "UI`tclick`tcmdUnsetKey"
+                'TICK'
+                "UI`tselect`tlstKeys`t$keyName"
+                "UI`tclick`tcmdSetKey"
+                "UI`tkey`tlstKeys`t66"
+                'TICK'
+            }
+            'VirindiItemTool' {
+                "UI`ttab`tNotebook1`t1"
+                'CHECK'
+            }
+            'SkunkVision_CSharp' {
+                "UI`tclick`tchkSlope"
+                "UI`tclick`tchkWater"
+                "UI`tclick`tchkLight"
+            }
+            'VirindiSense' {
+                "UI`tedit`ttxtNewName`tProbe Mosswart"
+                "UI`tclick`tcmdAdd"
+                "UI`trow`tlstSetup`tProbe Mosswart"
+                "OBJECT`t97`t$(Encode 'Probe Mosswart')`t5`t0`t0`t-21.5`t-1.8`t32`t91`t12`t218103808`t1"
+                "UI`ttab`tNotebook1`t0"
+                'VIEWS'
+                "RESIZE`t420`t490"
+                "RESIZE`t220`t290"
+            }
+            'VirindiReporter' {
+                "$state`t5100001234`t0`t100"
+                "UI`tclick`tcmdReport"
+            }
+            'VCS5' {
+                'CHATMODE'
+                "UI`tedit`tiWindows`t1"
+                "UI`tedit`tiAction`t0"
+                "UI`tedit`tiPattext`tProbe Mosswart"
+                "UI`tchoice-name`tiChangecolor`tFilter"
+                "UI`tclick`tbChange"
+                "UI`trow`tfilterlist`tProbe Mosswart"
+                "CHATQUERY`t301`t3`t0`t0`t$(Encode 'Probe Mosswart')"
+                "CHATQUERY`t302`t3`t0`t0`t$(Encode 'Nearby Drudge')"
+                "UI`tedit`tiPattext`tProbe Drudge"
+                "UI`tedit`tiWindows`t3"
+                "UI`tedit`tiAction`t0"
+                "UI`tchoice-name`tiChangecolor`tWhite"
+                "UI`tclick`tbChange"
+                "CHATQUERY`t303`t3`t0`t0`t$(Encode 'Probe Drudge')"
+            }
+            'Radar' {
+                "OBJECT`t97`t$(Encode 'Probe Mosswart')`t5`t0`t0`t-21.5`t-1.8`t32`t91`t12`t218103808`t1"
+                "UI`tclick`tRescan"
+                "UI`trow`tMonsterList`tProbe Mosswart"
+            }
+            'SSSort' {
+                foreach($id in 51,52){
+                    "OBJECT`t$id`t$(Encode "Stone $id")`t16`t43`t0`t0`t0`t0`t0`t0`t218103817`t$($id-51)"
+                    $mana=if($id -eq 51){300}else{100}
+                    "IDENT`t$id`tI107`t$mana"
+                }
+                "COMMAND`t$(Encode '/sort mode mana')"
+                "UI`tclick`tbtnMainPack"
+                'TICK'
+                "OBJECT`t52`t$(Encode 'Stone 52')`t16`t43`t0`t0`t0`t0`t0`t0`t218103817`t0"
+            }
+        }
+        'LOGOFF'
+    )
+    $result=$events | & $driver $bridge $file test $entries[$name] 2>&1 | ForEach-Object {
+        if("$_".StartsWith("TEXT`t")){[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("$_".Substring(5)))}else{"$_"}
+    }
+    $exit=$LASTEXITCODE
+    $log=Join-Path $work ($name+'.log')
+    $result | Set-Content -LiteralPath $log
+    if($name -eq 'VirindiSense'){
+        $parts=@{}
+        $skin=$null
+        $captured=$false
+        $expanded=$false
+        foreach($line in $result){
+            $f=$line -split [char]9,3
+            if($f[0] -eq 'VIEWPART'){$parts[$f[1]]+=$f[2]}
+            if($f[0] -ne 'VIEWSHOW'){continue}
+            $frame=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($parts[$f[1]]))|ConvertFrom-Json -AsHashtable
+            $parts.Remove($f[1])
+            if($frame.skin){$skin=$frame.skin}
+            $list=$frame.controls|Where-Object name -eq 'lstDetected'
+            if($list -and $list.rows.Count -and ($list.rows[0].art -contains '4600')){
+                if($frame.w -eq 420){
+                    $expanded=$list.w -ge 420 -and $list.h -ge 440 -and $list.widths[0] -gt 70
+                    continue
+                }
+                if($skin){$frame.skin=$skin}
+                Encode ($frame|ConvertTo-Json -Depth 50 -Compress) | Set-Content -LiteralPath (Join-Path $root 'VirindiSense-view.txt') -Encoding utf8NoBOM
+                $captured=$true
+            }
+        }
+        if(!$captured -or !$expanded){throw "Missing original or expanded Virindi Sense detection list. See $log"}
+    }
+    $expected=switch($name){
+        'MagTools' {'^VIEW Mag-Tools tabs=[1-9][0-9]*$'}
+        'VirindiGlobalInventory' {'^VIEW Virindi Global Inventory tabs=[1-9]$'}
+        'VirindiHotkeySystem' {"^KEYSET\t$([regex]::Escape($parts[1]))\t66$"}
+        'SkunkVision_CSharp' {'^TERRAIN\t7\t'}
+        'VirindiItemTool' {'^VIEW Virindi Item Tool tabs=[3-9]$'}
+        'SSSort' {'^ACTION\t43\tPACK\t52\t43\t0\t0$'}
+        'VirindiReporter' {"You've made 1,234 XP"}
+        default {'^ROW verified Probe Mosswart$'}
+    }
+    if($exit -or $result -notcontains 'BAR OPEN verified' -or !($result -match $expected) -or
+       ($result -match 'Missing(Method|Field)|TypeLoadException|InvalidCastException') -or (Get-FileHash -LiteralPath $file).Hash -ne $hash){
+        throw "$name failed. See $log"
+    }
+    if($name -eq 'VirindiGlobalInventory' -and ($result -notcontains 'VGI original character snapshot verified' -or
+        $result -notcontains 'ROW verified Probe Sword')){throw "GlobalInventory did not track character/item data. See $log"}
+    if($name -eq 'VCS5'){
+        foreach($decision in "CHATWANT","CHATRESULT`t301`t1`t0","CHATRESULT`t302`t0`t0","CHATRESULT`t303`t1`t0"){
+            if($result -cnotcontains $decision){throw "Missing original VCS5 decision $decision. See $log"}
+        }
+        $replacement=@($result -ceq "CHATOUT`t2`t3`t$(Encode 'Probe Drudge')")
+        if($replacement.Count -ne 1 -or $result -cmatch ("^CHATOUT\t.*\t"+[regex]::Escape((Encode 'Probe Mosswart'))+'$')){
+            throw "Incorrect original VCS5 replacement or routing. See $log"
+        }
+    }
+    if($name -eq 'MagTools'){
+        if($result -notcontains 'Original MagTools scoped viewport input verified'){throw "No game-window input verification. See $log"}
+        if($result -notcontains 'Isolated Mag retail settings and profile import verified'){throw "No profile import verification. See $log"}
+        foreach($action in @('CHATSIZE 1 0','CHATSIZE 0 0','CAST 27 77','FELLOWRECRUIT 77 0','SELECT 51 0','USE 51 0','GIVE 51 75','DROP 51 0','FACE 90000 0','MODE 2 0',
+            'TRADEADD 51 0','TRADEACCEPT 0 0','TRADEDECLINE 0 0','TRADERESET 0 0','TRADEEND 0 0',
+            'BUY 75 0 200:2','SELL 75 0 51:1',
+            ('FELLOWCREATE 0 0 '+(Encode 'Probe Fellowship')),'FELLOWOPEN 1 0','FELLOWOPEN 0 0',
+            'FELLOWQUIT 0 0','FELLOWQUIT 1 0','DIALOG 0 0','DIALOG 1 0','DIALOG 2 0','LOGOUT 0 0')){
+            if($result -cnotcontains ("ACTION`t43`t"+$action.Replace(' ',"`t"))){throw "Missing original /mt action: $action. See $log"}
+        }
+        foreach($decision in $filterDecisions.Values){
+            if($result -cnotcontains $decision.Result){throw "Incorrect filter decision for $($decision.Case), expected $($decision.Result). See $log"}
+        }
+        Write-Host "Verified $($filterDecisions.Count) chat and status decisions through the 29 original filter controls."
+        if(!($result -match '^MAGFPS\t35\t')){throw "Missing original MaxFPS setting. See $log"}
+    }
+    if($ReplayToolbar -and $name -eq 'VirindiHotkeySystem'){
+        $returned=$result | Where-Object {$_ -match $expected} | Select-Object -Last 1
+        $returned | Set-Content -LiteralPath (Join-Path $root 'edited-key.txt') -Encoding utf8NoBOM
+    }
+    $record=$result | Where-Object {$_ -match '^BAR\t[1-9][0-9]*\t'} | Select-Object -First 1
+    if(!$record){throw "Missing toolbar registration from $name"}
+    $art=($record -split "`t",4)[3]
+    if($name -in 'Radar','VirindiHotkeySystem'){
+        if(!$art.StartsWith('@') -or [Convert]::FromBase64String($art.Substring(1)).Length -ne 4096){throw "Missing original $name bitmap"}
+    }elseif($art -notmatch '^[1-9][0-9]*$'){throw "Missing original portal icon for $name"}
+    $bars+="$name`t$record"
+    Write-Host "$name passed ($log)"
+}
+if(!$ReplayToolbar){$bars | Set-Content -LiteralPath (Join-Path $root 'registered-bars.txt') -Encoding utf8NoBOM}

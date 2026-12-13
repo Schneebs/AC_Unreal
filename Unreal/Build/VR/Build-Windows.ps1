@@ -19,4 +19,5 @@ if ($LASTEXITCODE -ne 0 -or !($listing -match '"(?:Engine/Content/Certificates/T
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Launch-VR.ps1'), (Join-Path $PSScriptRoot 'Launch-VR.bat'), (Join-Path $PSScriptRoot 'AC-Unreal.bat'), (Join-Path $PSScriptRoot 'AC-VR.bat'), (Join-Path $PSScriptRoot 'Update-Client.ps1') -Destination (Join-Path $archive 'Windows') -Force
 & (Join-Path $PSScriptRoot 'Build-UpdateHelper.ps1') -OutputDirectory (Join-Path $archive 'Windows')
+& (Join-Path $PSScriptRoot '../Decal/Build-Host.ps1') -OutputDirectory (Join-Path $archive 'Windows/ACUnreal/Binaries/Win64')
 Write-Host "AC:Unreal / AC:VR Windows build ready in $archive\Windows. Build log: $log"

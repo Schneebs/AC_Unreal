@@ -1,4 +1,5 @@
 #include "ACEClientSubsystem.h"
+#include "ACERetailChat.h"
 #include "ACECameraSettings.h"
 #include "ACECharacterOptions.h"
 #include "ACETerrainPresenterComponent.h"
@@ -27,17 +28,92 @@
 static TAutoConsoleVariable<int32> CVarACEFrameHitches(TEXT("ace.Performance.Hitches"),1,
 	TEXT("Log up to 20 slow gameplay frames per session, at least 10 seconds apart. No capture or GPU readback."));
 
-void UACEClientSubsystem::ReceiveChatMessage(const FString& Text, const FString& Sender, int32 Type, int32 FilterType, uint8 ForcedWindows, TOptional<FLinearColor> Color)
+void UACEClientSubsystem::ReceiveChatMessage(const FString& Text, const FString& Sender, int32 Type, int32 FilterType, uint8 ForcedWindows, TOptional<FLinearColor> Color, const FString* RetailLine)
 {
 	TGuardValue<uint8> WindowsScope(CurrentChatWindows, ForcedWindows);
 	TGuardValue<TOptional<FLinearColor>> ColorScope(CurrentChatColor, Color);
+#if PLATFORM_WINDOWS
+	TSet<FString> Readers;
+	TGuardValue<TSet<FString>*> ReadersScope(CurrentChatReaders,&Readers);
+	TGuardValue<uint64> Ticket(CurrentMagChat,0);
+	TGuardValue<const FString*> LineScope(CurrentRetailChatLine, RetailLine);
+	TGuardValue<bool> Claimable(bClaimableMagChat,FilterType!=ACEChatMessageType::Plugin);
+#endif
+	OnChatMessage.Broadcast(Text, Sender, Type);
+#if PLATFORM_WINDOWS
+	if(CurrentMagChat||!MagChatQueue.IsEmpty())
+	{
+		if(MagChatQueue.Num()>=128)
+		{
+			MagChatQueue[0].Id=0;
+			FlushMagChat();
+		}
+		MagChatQueue.Add({{Text.Left(16384),Sender.Left(256),Type,FilterType,ForcedWindows,Color},CurrentMagChat,FPlatformTime::Seconds()+.25,false,false,MoveTemp(Readers)});
+		FlushMagChat();
+		return;
+	}
+#endif
+	PresentChatMessage(Text,Sender,Type,FilterType,ForcedWindows,Color);
+}
+
+#if PLATFORM_WINDOWS
+uint64 UACEClientSubsystem::ClaimDecalChat(const FString& Host)
+{
+	if (!bClaimableMagChat || !CurrentChatReaders) return 0;
+	CurrentChatReaders->Add(Host);
+	if (!CurrentMagChat) CurrentMagChat = ++MagChatSequence;
+	return CurrentMagChat;
+}
+void UACEClientSubsystem::ResolveDecalChat(const FString& Host,uint64 Id,bool ChatEaten,bool StatusEaten)
+{
+	if(!Id)return;
+	for (auto& Line : MagChatQueue)
+	{
+		if (Line.Id != Id || !Line.Readers.Remove(Host)) continue;
+		Line.ChatEaten |= ChatEaten;
+		Line.StatusEaten |= StatusEaten;
+		if (Line.Readers.IsEmpty()) Line.Id = 0;
+		break;
+	}
+	FlushMagChat();
+}
+void UACEClientSubsystem::ReleaseDecalChat(const FString& Host)
+{
+	for (auto& Line : MagChatQueue)
+		if (Line.Readers.Remove(Host) && Line.Readers.IsEmpty()) Line.Id = 0;
+	FlushMagChat();
+}
+void UACEClientSubsystem::FinishMagChatPoll()
+{
+	// Drain returned decisions before expiring any tickets. A slow frame can span
+	// the entire timeout while the helper's reply is already waiting in the pipe.
+	FlushMagChat(false, LastMagChatPoll);
+	LastMagChatPoll=MagChatSequence;
+}
+void UACEClientSubsystem::FlushMagChat(bool All, uint64 ExpireThrough)
+{
+	const double Now=FPlatformTime::Seconds();
+	while(!MagChatQueue.IsEmpty()&&(All||!MagChatQueue[0].Id||(MagChatQueue[0].Id<=ExpireThrough&&MagChatQueue[0].Deadline<=Now)))
+	{
+		auto Line=MoveTemp(MagChatQueue[0]);MagChatQueue.RemoveAt(0,1,EAllowShrinking::No);
+		const auto& M=Line.Message;
+		PresentChatMessage(M.Text,M.Sender,M.Type,M.FilterType,M.ForcedWindows,M.Color,Line.ChatEaten,Line.StatusEaten);
+	}
+}
+#endif
+
+void UACEClientSubsystem::PresentChatMessage(const FString& Text,const FString& Sender,int32 Type,int32 FilterType,uint8 ForcedWindows,TOptional<FLinearColor> Color,bool ChatEaten,bool StatusEaten)
+{
+	TGuardValue<uint8> WindowsScope(CurrentChatWindows, ForcedWindows);
+	TGuardValue<TOptional<FLinearColor>> ColorScope(CurrentChatColor, Color);
+	if (!StatusEaten && ACEChatMessageType::IsTransientNotice(Type)) OnStatusText.Broadcast(ACERetailChat::DisplayText(Text));
+	if (ChatEaten || Type == ACEChatMessageType::TransientInfo) return;
 	// Transient notices should not reappear after changing the HUD.
 	if (!ACEChatMessageType::IsTransientNotice(Type))
 	{
 		if (ChatHistory.Num() >= 256) ChatHistory.RemoveAt(0);
 		ChatHistory.Add({Text.Left(16384), Sender.Left(256), Type, FilterType, ForcedWindows, Color});
 	}
-	OnChatMessage.Broadcast(Text, Sender, Type);
 	OnRoutedChatMessage.Broadcast(Text, Sender, Type, FilterType);
 }
 
@@ -61,6 +137,12 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	if (UGameInstance* GI = GetGameInstance())
 	{
 		UACEDatSubsystem* Dat = GI->GetSubsystem<UACEDatSubsystem>();
+		Session->SpellNameResolver = [Dat](uint16 Id)
+		{
+			FString Name;
+			uint32 Icon = 0;
+			return Dat && Dat->TryGetSpellInfo(Id, Name, Icon) ? Name : FString();
+		};
 		Session->StatResolver = [Dat](FACEPlayerVitals& Vitals, const TArray<FACEActiveEnchantment>& Enchantments)
 		{
 			if (Dat) { Dat->RecomputePlayerStats(Vitals, Enchantments); }
@@ -73,6 +155,9 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 	Session->OnStateChanged.AddLambda([this](EACESessionState S)
 	{
+#if PLATFORM_WINDOWS
+		if(S!=EACESessionState::InWorld)MagChatQueue.Reset();
+#endif
 		if (S == EACESessionState::EnteringWorld || S == EACESessionState::Connecting || S == EACESessionState::Disconnected)
 			ChatHistory.Reset();
 		OnSessionStateChanged.Broadcast(S);
@@ -131,7 +216,7 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	});
 	Session->OnRoutedChatMessage.AddLambda([this](const FString& Text, const FString& Sender, int32 Type, int32 FilterType)
 	{
-		ReceiveChatMessage(Text, Sender, Type, FilterType);
+		ReceiveChatMessage(Text, Sender, Type, FilterType, 0, {}, Session->GetRetailChatLine());
 	});
 	Session->OnVitalsUpdated.AddLambda([this](const FACEPlayerVitals& Vitals)
 	{
@@ -1324,9 +1409,10 @@ void UACEClientSubsystem::SendRemoveShortcut(int32 SlotIndex)
 	}
 }
 
-bool UACEClientSubsystem::ResolveSpellCastTarget(int32 SpellId, int32 SelectedGuid, int32& OutTarget, bool bAllowFreeAim) const
+bool UACEClientSubsystem::ResolveSpellCastTarget(int32 SpellId, int32 SelectedGuid, int32& OutTarget, bool bAllowFreeAim, bool* bUsedSelection) const
 {
 	OutTarget = 0;
+	if (bUsedSelection) *bUsedSelection = false;
 	if (!Session || !SpellId) return false;
 	auto* Dat = GetGameInstance() ? GetGameInstance()->GetSubsystem<UACEDatSubsystem>() : nullptr;
 	uint32 Flags = 0, Type = 0;
@@ -1338,6 +1424,7 @@ bool UACEClientSubsystem::ResolveSpellCastTarget(int32 SpellId, int32 SelectedGu
 	if (ACESpellTargeting::IsCompatible(Type, Session->GetPlayerGuid(), SelectedGuid, Object))
 	{
 		OutTarget = SelectedGuid;
+		if (bUsedSelection) *bUsedSelection = true;
 		return true;
 	}
 	// VR projectile aim is independent of selection. Invalid selections cannot
@@ -1355,7 +1442,8 @@ bool UACEClientSubsystem::SendCastSpell(int32 SpellId, int32 CasterItemGuid)
 	const auto Sel = Session->GetSelectedObject();
 	const int32 PlayerGuid = Session->GetPlayerGuid();
 	int32 Target = 0;
-	if (!ResolveSpellCastTarget(SpellId, Sel.bValid ? Sel.Guid : 0, Target)) return false;
+	bool bUsedSelection = false;
+	if (!ResolveSpellCastTarget(SpellId, Sel.bValid ? Sel.Guid : 0, Target, false, &bUsedSelection)) return false;
 	if (auto* Controller = GetWorld() ? Cast<AACEPlayerController>(GetWorld()->GetFirstPlayerController()) : nullptr)
 		Controller->PrepareManualCombat();
 
@@ -1381,6 +1469,15 @@ bool UACEClientSubsystem::SendCastSpell(int32 SpellId, int32 CasterItemGuid)
 	}
 
 	Session->SendCastSpell(SpellId, Target);
+	// ClientMagicSystem::ObjectCompatibleWithSpell emits this notice only on the selected-target path.
+	if (bUsedSelection)
+	{
+		FString Name;
+		uint32 Icon = 0;
+		auto* Dat = GetGameInstance()->GetSubsystem<UACEDatSubsystem>();
+		if (Dat && Dat->TryGetSpellInfo(SpellId, Name, Icon))
+			ReceiveChatMessage(TEXT("Casting ") + Name, FString(), ACEChatMessageType::ChatError);
+	}
 	return true;
 }
 
@@ -1410,6 +1507,12 @@ int32 UACEClientSubsystem::GetActiveSpellBar() const
 int32 UACEClientSubsystem::GetShortcutObject(int32 SlotIndex) const
 {
 	return Session ? Session->GetShortcutObject(SlotIndex) : 0;
+}
+
+int32 UACEClientSubsystem::GetCarriedShortcutObject(int32 SlotIndex) const
+{
+	const int32 Guid = GetShortcutObject(SlotIndex);
+	return Guid && Session->GetShortcutAccess(Guid) == FACESession::EShortcutAccess::Carried ? Guid : 0;
 }
 
 FACEPlayerVitals UACEClientSubsystem::GetPlayerVitals() const

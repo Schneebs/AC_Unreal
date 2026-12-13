@@ -33,6 +33,7 @@ class ACECLIENT_API AACEPlayerController : public APlayerController
 {
 	GENERATED_BODY()
 	friend class FACEPerformanceScene;
+	friend class FACEDecalCombatSceneTest;
 	friend class FACEFrontendFrameLimitTest;
 	friend class FACERemoteTurnTargetsTest;
 	friend class FACEWaspNetworkLagTest;
@@ -253,6 +254,7 @@ public:
 
 public:
     void OpenClientHelp();
+	FIntRect GetWorldViewPixels() const;
     bool CloseClientHelp();
     void PollClientUtilityKeys();
     class UACEUIGameplayBinder* GetActionDeckBinder() const { return DatGameplayBinder; }
@@ -500,7 +502,6 @@ protected:
 	bool bHaveCameraSlopePosition = false;
 	void ApplyRetailCameraFov();
 	void UpdateDesktopWorldView(bool bDesktop);
-	FIntRect GetWorldViewPixels() const;
 	bool IsInWorldView(float X, float Y) const;
 	bool bWorldViewInset = false;
 	FPerPlayerSplitscreenData PreviousSinglePlayerLayout;

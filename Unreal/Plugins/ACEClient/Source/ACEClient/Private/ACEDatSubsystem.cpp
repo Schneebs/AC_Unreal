@@ -129,6 +129,8 @@ namespace
 	}
 	TAutoConsoleVariable<int32> CVarSkipUnusedPortalCamera(TEXT("ace.Render.SkipUnusedPortalCamera"),1,
 		TEXT("Avoid terrain uniform updates for an unused outdoor portal camera. Set 0 for profiling."));
+	TAutoConsoleVariable<int32> CVarBatchScenerySections(TEXT("ace.Render.BatchScenerySections"),1,
+		TEXT("Combine opaque scenery sections using the same material. Set before loading the scene."));
 	enum class EACEAceMaterialKind : uint8
 	{
 		Opaque,
@@ -2975,6 +2977,7 @@ UMaterialInterface* UACEDatSubsystem::EnsureAceLandLookOutMaterialBase()
 void UACEDatSubsystem::SetSkyAnimationTime(double Seconds)
 {
 	// One shared uniform update, independent of the number of terrain tiles.
+	if (!LandCloudMask || LandCloudMotion.A <= 0.f) return;
 	if (auto* World = GetWorld())
 		if (auto* Collection = RuntimeFogCollection())
 			if (auto* Instance = World->GetParameterCollectionInstance(Collection))
@@ -2984,7 +2987,7 @@ void UACEDatSubsystem::SetSkyAnimationTime(double Seconds)
 					const double Offset = FMath::Fmod(Seconds * Velocity, 1.);
 					return float(Offset < 0. ? Offset + 1. : Offset);
 				};
-				Instance->SetVectorParameterValue(TEXT("CloudOffset"),FLinearColor(Wrap(LandCloudMotion.G),Wrap(LandCloudMotion.B),0,0));
+				Instance->SetVectorParameterValue(TEXT("CloudOffset"),FLinearColor(Wrap(LandCloudVelocity.X),Wrap(LandCloudVelocity.Y),0,0));
 			}
 }
 
@@ -2999,23 +3002,26 @@ void UACEDatSubsystem::RegisterLandSky(UMaterialInstanceDynamic* Material)
 
 void UACEDatSubsystem::SetLandSky(UTexture2D* Mask,const FLinearColor& Motion,const FLinearColor& Tint)
 {
+	// Wind drives the shared clock offset. Terrain materials only consume
+	// the projection scale and opacity, regardless of how many tiles are loaded.
+	LandCloudVelocity = FVector2f(Motion.G,Motion.B);
 	const bool MaskChanged = LandCloudMask != Mask;
 	// Cloud opacity drifts with the sky palette. Coalesce sub-byte changes,
 	// but always clear/restart shadows immediately and retain the last applied
 	// value so accumulated drift and newly registered terrain stay consistent.
-	const bool MotionChanged = MaskChanged || LandCloudMotion.R != Motion.R || LandCloudMotion.G != Motion.G || LandCloudMotion.B != Motion.B ||
+	const bool MotionChanged = MaskChanged || LandCloudMotion.R != Motion.R ||
 		(LandCloudMotion.A <= 0.f) != (Motion.A <= 0.f) || FMath::Abs(LandCloudMotion.A - Motion.A) >= 1.f / 255.f;
 	const bool TintChanged = !LandSkyTint.Equals(Tint,.008f);
 	if (!MaskChanged && !MotionChanged && !TintChanged) return;
 	if (MaskChanged) LandCloudMask = Mask;
-	if (MotionChanged) LandCloudMotion = Motion;
+	if (MotionChanged) LandCloudMotion = FLinearColor(Motion.R,0,0,Motion.A);
 	if (TintChanged) LandSkyTint = Tint;
 	for (auto It=LandSkyInstances.CreateIterator(); It; ++It)
 	{
 		auto* Mid=It->Get();
 		if (!Mid) { It.RemoveCurrent(); continue; }
 		if (MaskChanged) Mid->SetTextureParameterValue(TEXT("CloudMask"),Mask);
-		if (MotionChanged) Mid->SetVectorParameterValue(TEXT("CloudMotion"),Motion);
+		if (MotionChanged) Mid->SetVectorParameterValue(TEXT("CloudMotion"),LandCloudMotion);
 		if (TintChanged) Mid->SetVectorParameterValue(TEXT("LandSkyTint"),Tint);
 	}
 }
@@ -4508,7 +4514,7 @@ UMaterialInterface* UACEDatSubsystem::GetOrCreateParticleMaterial(uint32 Surface
 	return MID;
 }
 
-UMaterialInstanceDynamic* UACEDatSubsystem::CreateSkyParticleMaterial(UMaterialInterface* Source, UObject* Outer)
+UMaterialInstanceDynamic* UACEDatSubsystem::CreateSkyParticleMaterial(UMaterialInterface* Source, UObject* Outer, bool bAfterPass)
 {
 	if (!Source || !TextureResolver) return nullptr;
 	for (const auto& Pair : SurfaceMaterials)
@@ -4516,13 +4522,23 @@ UMaterialInstanceDynamic* UACEDatSubsystem::CreateSkyParticleMaterial(UMaterialI
 		if ((Pair.Key>>32)!=4 || Pair.Value.Material.Get()!=Source) continue;
 		FACEDatDecodedSurface Surface;
 		if (!TextureResolver->ResolveSurface(uint32(Pair.Key),Surface)) return nullptr;
-		auto* Texture=TextureResolver->GetOrCreateSkyUTexture(uint32(Pair.Key),this,false);
+		UTexture* Texture=nullptr;
+		if (Surface.bIsSolid)
+			Source->GetTextureParameterValue(TEXT("ACETexture"),Texture);
+		else
+			Texture=TextureResolver->GetOrCreateSkyUTexture(uint32(Pair.Key),this,false);
 		if (!Texture) return nullptr;
 		const bool Additive=Surface.bAdditive && !(Surface.bClipMap && Surface.bSurfaceTranslucent);
-		auto* Mid=UMaterialInstanceDynamic::Create(Additive ? EnsureAceSkyAdditiveMaterialBase() : EnsureAceSkyTranslucentMaterialBase(),Outer);
+		// GameSky draws children of the after-sky cell over the landscape, including
+		// the kilometer-wide, untextured double flash in the storm script.
+		auto* Base=bAfterPass
+			? (Additive ? EnsureAceWeatherAdditiveMaterialBase() : EnsureAceWeatherTranslucentMaterialBase())
+			: (Additive ? EnsureAceSkyAdditiveMaterialBase() : EnsureAceSkyTranslucentMaterialBase());
+		if (!Base) return nullptr;
+		auto* Mid=UMaterialInstanceDynamic::Create(Base,Outer);
 		Mid->CopyMaterialUniformParameters(Source);
 		Mid->SetTextureParameterValue(TEXT("ACETexture"),Texture);
-		Mid->SetScalarParameterValue(TEXT("SkyCardEdgeFade"),Additive ? 1.f : 0.f);
+		Mid->SetScalarParameterValue(TEXT("SkyCardEdgeFade"),Additive && !Surface.bIsSolid ? 1.f : 0.f);
 		Mid->SetScalarParameterValue(TEXT("SkyAlphaTestReference"),Surface.bClipMap && !Surface.bSurfaceTranslucent ? Surface.AlphaTestReference : 0.f);
 		return Mid;
 	}
@@ -4545,7 +4561,9 @@ UMaterialInterface* UACEDatSubsystem::GetOrCreateResolvedMaterial(
 	// heuristics for floors; using it for a newly created corpse made the same
 	// translucent body become opaque when its PhysicsDesc translucency was zero.
 
-	uint64 Key = HashCombine(GetTypeHash(SurfaceId), GetTypeHash(PartIndex));
+	// Mirrored limbs can use exactly the same dyed image. PartIndex selects
+	// the remaps below; neither the limb number nor the mesh DID changes the pixels.
+	uint64 Key = GetTypeHash(SurfaceId);
 	Key = HashCombine(Key, GetTypeHash(PartPaletteId));
 	Key = HashCombine(Key, GetTypeHash(WrapAxes));
 	Key = HashCombine(Key, GetTypeHash(Appearance.PaletteBaseId));
@@ -4566,15 +4584,6 @@ UMaterialInterface* UACEDatSubsystem::GetOrCreateResolvedMaterial(
 		Key = HashCombine(Key, GetTypeHash(Sp.SubPaletteId));
 		Key = HashCombine(Key, GetTypeHash(Sp.Offset));
 		Key = HashCombine(Key, GetTypeHash(Sp.NumColors));
-	}
-	// Biology vs headwear depends on AnimPartChanges for this part — must be in the key.
-	for (const FACEObjDescAnimPartChange& Ap : Appearance.AnimPartChanges)
-	{
-		if (static_cast<int32>(Ap.PartIndex) != PartIndex)
-		{
-			continue;
-		}
-		Key = HashCombine(Key, GetTypeHash(Ap.PartId));
 	}
 
 	ResolvedCacheLastUse.Add(Key, ++ResolvedCacheClock);
@@ -5508,13 +5517,22 @@ UStaticMesh* UACEDatSubsystem::GetOrCreateSetupStaticMesh(uint32 SetupId, float 
 	UVs.SetNumChannels(1);
 
 	SlotMats.Reserve(Flat.Num());
-
+	TMap<UMaterialInterface*, FPolygonGroupID> OpaqueGroups;
 	for (const FFlatSection& Sec : Flat)
 	{
-		const FPolygonGroupID GroupId = MeshDesc.CreatePolygonGroup();
-		const FName SlotName(*FString::Printf(TEXT("ACE_%d"), SlotMats.Num()));
-		MaterialSlotNames[GroupId] = SlotName;
-		SlotMats.Add(Sec.Mat);
+		// Setup parts already have their bind transforms baked in. Matching opaque
+		// materials (including the same doorway clip MID) can use one draw section.
+		// Preserve independent translucent ordering and the authored physics mesh.
+		const bool Batch = (bOutdoorScenery || bStencilHoleClip) && !bPhysicsCollisionOnly && !bParticleGfx
+			&& CVarBatchScenerySections.GetValueOnGameThread() && !IsTranslucentBlendMode(Sec.Mat->GetBlendMode());
+		const auto* Existing = Batch ? OpaqueGroups.Find(Sec.Mat) : nullptr;
+		const FPolygonGroupID GroupId = Existing ? *Existing : MeshDesc.CreatePolygonGroup();
+		if (!Existing)
+		{
+			MaterialSlotNames[GroupId] = FName(*FString::Printf(TEXT("ACE_%d"), SlotMats.Num()));
+			SlotMats.Add(Sec.Mat);
+			if (Batch) OpaqueGroups.Add(Sec.Mat, GroupId);
+		}
 
 		TMap<int32, FVertexID> VertMap;
 		VertMap.Reserve(Sec.Verts.Num());
@@ -5893,12 +5911,12 @@ bool UACEDatSubsystem::PrefetchPortalSpaceSetup(int32 SetupId, float WorldScale)
 
 bool UACEDatSubsystem::ApplySetupToProceduralMesh(UProceduralMeshComponent* ProcMesh, int32 SetupId, float WorldScale, bool bEnableCollision, int32 PlacementId, bool bForceDrawCollision, bool bIndoorStairCollision, bool bOutdoorLit, bool bReverseFaces)
 {
-	return ApplySetupToProceduralMeshInternal(ProcMesh, SetupId, WorldScale, bEnableCollision, PlacementId, /*bParticleSafe*/ false, bForceDrawCollision, bIndoorStairCollision, bOutdoorLit, bReverseFaces);
+	return ApplySetupToProceduralMeshInternal(ProcMesh, SetupId, WorldScale, bEnableCollision, PlacementId, EMeshUsage::Object, bForceDrawCollision, bIndoorStairCollision, bOutdoorLit, bReverseFaces);
 }
 
-bool UACEDatSubsystem::ApplyParticleGfxToProceduralMesh(UProceduralMeshComponent* ProcMesh, int32 GfxObjId, float WorldScale, bool bEnableCollision)
+bool UACEDatSubsystem::ApplyParticleGfxToProceduralMesh(UProceduralMeshComponent* ProcMesh, int32 GfxObjId, float WorldScale, bool bEnableCollision, bool bSkyAfterPass)
 {
-	return ApplySetupToProceduralMeshInternal(ProcMesh, GfxObjId, WorldScale, bEnableCollision, /*PlacementId*/ 0, /*bParticleSafe*/ true, false, false);
+	return ApplySetupToProceduralMeshInternal(ProcMesh, GfxObjId, WorldScale, bEnableCollision, 0, bSkyAfterPass ? EMeshUsage::SkyAfterPassParticle : EMeshUsage::Particle);
 }
 
 void UACEDatSubsystem::HideNonOpaqueProcMeshSections(UProceduralMeshComponent* ProcMesh)
@@ -5923,8 +5941,9 @@ void UACEDatSubsystem::HideNonOpaqueProcMeshSections(UProceduralMeshComponent* P
 	}
 }
 
-bool UACEDatSubsystem::ApplySetupToProceduralMeshInternal(UProceduralMeshComponent* ProcMesh, int32 SetupId, float WorldScale, bool bEnableCollision, int32 PlacementId, bool bParticleSafe, bool bForceDrawCollision, bool bIndoorStairCollision, bool bOutdoorLit, bool bReverseFaces)
+bool UACEDatSubsystem::ApplySetupToProceduralMeshInternal(UProceduralMeshComponent* ProcMesh, int32 SetupId, float WorldScale, bool bEnableCollision, int32 PlacementId, EMeshUsage Usage, bool bForceDrawCollision, bool bIndoorStairCollision, bool bOutdoorLit, bool bReverseFaces)
 {
+	const bool bParticleSafe = Usage != EMeshUsage::Object;
 	if (!IsValid(ProcMesh) || SetupId == 0)
 	{
 		return false;
@@ -6025,7 +6044,8 @@ bool UACEDatSubsystem::ApplySetupToProceduralMeshInternal(UProceduralMeshCompone
 
 			// Preserve authored mesh dimensions. Emitter scale is a multiplier, not
 			// a target bounding-box size (normalizing cubes also shrank wand particles).
-			if (bParticleSafe && Verts.Num() > 0)
+			// The after-pass deliberately draws a camera-enclosing cube for lightning.
+			if (Usage == EMeshUsage::Particle && Verts.Num() > 0)
 			{
 				FBox Box(ForceInit);
 				for (const FVector& V : Verts)
@@ -10141,7 +10161,7 @@ bool UACEDatSubsystem::EnsureSpellComponentTableLoaded()
 		Info.Type = Cur.ReadU32(bOk);
 		Cur.ReadU32(bOk); // Gesture
 		Cur.ReadF32(bOk); // Time
-		Cur.ReadObfuscatedString(bOk); // spell word Text
+		Info.SpellWord = Cur.ReadObfuscatedString(bOk);
 		Cur.AlignBoundary();
 		Cur.ReadF32(bOk); // CDM
 		if (!bOk)
@@ -10375,7 +10395,7 @@ bool UACEDatSubsystem::EnsureSkillTableLoaded()
 			Cur.AlignBoundary();
 			Entry.IconDid = Cur.ReadU32(bOk);
 			Entry.TrainedCost = Cur.ReadU32(bOk); // TrainedCost
-			Cur.ReadU32(bOk); // SpecializedCost
+			Entry.SpecializedCost = Cur.ReadU32(bOk);
 			Cur.ReadU32(bOk); // Category
 			Cur.ReadU32(bOk); // ChargenUse
 			Entry.MinLevel = Cur.ReadU32(bOk); // MinLevel (1 = usable untrained)

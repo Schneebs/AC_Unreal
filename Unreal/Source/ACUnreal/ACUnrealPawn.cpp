@@ -85,10 +85,7 @@ AACUnrealPawn::AACUnrealPawn()
 	FollowCamera->PostProcessSettings.MotionBlurAmount = 0.f;
 	FollowCamera->PostProcessSettings.bOverride_MotionBlurMax = true;
 	FollowCamera->PostProcessSettings.MotionBlurMax = 0.f;
-	// Engine OpenWorld PPV enables Lumen. Camera weight 1 must pin GI/reflections off
-	// or DefaultLit LScape gets a sky mirror and never shows sun CSM.
-	FollowCamera->PostProcessSettings.bOverride_DynamicGlobalIlluminationMethod = true;
-	FollowCamera->PostProcessSettings.DynamicGlobalIlluminationMethod = EDynamicGlobalIlluminationMethod::None;
+	// GI follows the graphics preference. Preserve the DAT surface reflections.
 	FollowCamera->PostProcessSettings.bOverride_ReflectionMethod = true;
 	FollowCamera->PostProcessSettings.ReflectionMethod = EReflectionMethod::None;
 	FollowCamera->PostProcessSettings.bOverride_bMegaLights = true;

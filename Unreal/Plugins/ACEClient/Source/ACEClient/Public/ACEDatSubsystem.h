@@ -183,7 +183,7 @@ public:
 	 * Particle GfxObjs: same as ApplySetupToProceduralMesh but never falls back to
 	 * VertexColor/WorldGrid (those paint solid white planes under FX).
 	 */
-	bool ApplyParticleGfxToProceduralMesh(UProceduralMeshComponent* ProcMesh, int32 GfxObjId, float WorldScale = 1.f, bool bEnableCollision = false);
+	bool ApplyParticleGfxToProceduralMesh(UProceduralMeshComponent* ProcMesh, int32 GfxObjId, float WorldScale = 1.f, bool bEnableCollision = false, bool bSkyAfterPass = false);
 
 	/**
 	 * Hide translucent/additive sections. Mixed-blend ProceduralMeshComponents skip the
@@ -548,7 +548,7 @@ public:
 	 */
 	UMaterialInterface* GetOrCreateParticleMaterial(uint32 SurfaceId);
 	/** Celestial particle cards use the sky's clamp sampler and unmipped texture. */
-	UMaterialInstanceDynamic* CreateSkyParticleMaterial(UMaterialInterface* Source, UObject* Outer);
+	UMaterialInstanceDynamic* CreateSkyParticleMaterial(UMaterialInterface* Source, UObject* Outer, bool bAfterPass = false);
 	/**
 	 * UV-textured material for a GfxObj surface, with ObjDesc TextureChanges/SubPalettes applied.
 	 * Prefer this over vertex-color fallback so clothing/armor keep proper surface detail.
@@ -676,7 +676,8 @@ public:
 	void InstallCellDatBackgroundLoadResult(TUniquePtr<FACEDatDatabase>&& Cell, int32 Generation);
 
 private:
-	bool ApplySetupToProceduralMeshInternal(UProceduralMeshComponent* ProcMesh, int32 SetupId, float WorldScale, bool bEnableCollision, int32 PlacementId, bool bParticleSafe, bool bForceDrawCollision = false, bool bIndoorStairCollision = false, bool bOutdoorLit = false, bool bReverseFaces = false);
+	enum class EMeshUsage : uint8 { Object, Particle, SkyAfterPassParticle };
+	bool ApplySetupToProceduralMeshInternal(UProceduralMeshComponent* ProcMesh, int32 SetupId, float WorldScale, bool bEnableCollision, int32 PlacementId, EMeshUsage Usage, bool bForceDrawCollision = false, bool bIndoorStairCollision = false, bool bOutdoorLit = false, bool bReverseFaces = false);
 
 	/**
 	 * Landblock-local Unreal XY triangles for building footprints.
@@ -776,6 +777,7 @@ private:
 	friend class FACELandblockInfoTest;
 	friend class FACERetailSpellLevelTest;
 	friend class FACERetailSpellComponentsTest;
+	friend struct FACEDecalHost;
 	friend class FACERetailStatsTest;
 	friend class FACEPrivateStatParityTest;
 	// Entries cannot move with TMap growth while a renderer is consuming their parts.
@@ -872,6 +874,7 @@ private:
 		float BaseRange = 0.f, RangeMod = 0.f;
 		double Duration = 0.0;
 		uint32 TrainedCost = 0;
+		uint32 SpecializedCost = 0;
 		/** SkillTable only: 1 = usable untrained, 2 = needs trained. */
 		uint32 MinLevel = 0;
 		uint32 FormulaW = 0, FormulaX = 0, FormulaY = 0, FormulaZ = 0;
@@ -941,6 +944,7 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UTexture2D> LandCloudMask;
 	FLinearColor LandCloudMotion = FLinearColor::Transparent;
+	FVector2f LandCloudVelocity = FVector2f::ZeroVector;
 	FLinearColor LandSkyTint = FLinearColor::White;
 
 	UPROPERTY(Transient)
