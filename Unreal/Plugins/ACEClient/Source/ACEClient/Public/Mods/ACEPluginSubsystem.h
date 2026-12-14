@@ -36,6 +36,10 @@ struct FACEPluginMarker
     FVector IconScale=FVector::OneVector,AnchorOffset=FVector::ZeroVector;
     float OrbitRadius=0,OrbitPeriod=0,Phase=0;
     bool FaceCamera=true;
+    bool AtCoordinates=false;
+    FVector WorldPosition=FVector::ZeroVector;
+    FRotator Orientation=FRotator::ZeroRotator;
+    FString Label;
 };
 namespace ACEPluginChatLimits
 {
@@ -567,6 +571,7 @@ private:
     double NextPluginMarkerDraw=0;
     UPROPERTY(Transient) TObjectPtr<class UProceduralMeshComponent> PluginMarkerMesh;
     UPROPERTY(Transient) TObjectPtr<AActor> PluginMarkerActor;
+    TMap<FString,TWeakObjectPtr<class UTextRenderComponent>> CoordinateLabels;
     void UpdateItemToolsCharacter();
     TSharedPtr<FJsonObject> ItemToolsSnapshot(FACEClientPlugin* Policy = nullptr);
     bool ExecuteItemTools(FACEClientPlugin& Plugin, const TSharedPtr<FJsonObject>& Intent);

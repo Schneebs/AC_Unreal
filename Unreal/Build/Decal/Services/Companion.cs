@@ -347,7 +347,30 @@ internal static class Companion
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ACUnreal","Decal");
         DirectoryPath=Path.Combine(root,name)+Path.DirectorySeparatorChar;
         Directory.CreateDirectory(DirectoryPath);
+        if(name=="TreeStats")
+        {
+            // The VVS view opens its toolbar artwork relative to Extension.Path.
+            var icon=new FileInfo(Path.Combine(source,"icon.bmp"));
+            string destination=Path.Combine(DirectoryPath,"icon.bmp");
+            if(icon.Exists && icon.Length<=1048576 && !File.Exists(destination))
+            {
+                try{icon.CopyTo(destination);}
+                catch(IOException) when(File.Exists(destination)){}
+            }
+        }
         if(name=="VirindiWindowTool")Directory.CreateDirectory(Path.Combine(DirectoryPath,"Decal Plugins","Virindi Window Tool"));
+        if(name=="Integrator2Client")
+        {
+            var own=Legacy.Registry.Add("{7882AE88-CB68-4C98-BB94-90204C2D2156}");
+            own["Path"]=own["ProfilePath"]=DirectoryPath;
+            Legacy.Integrator.PrepareProfile(DirectoryPath);
+            // The signature belongs to this exact installed version. The
+            // original plugin reads it from its writable profile at startup.
+            const string signature="Integrator2Client.signature.txt";
+            var installed=new FileInfo(Path.Combine(source,signature));
+            if(installed.Exists && installed.Length<=65536)
+                installed.CopyTo(Path.Combine(DirectoryPath,signature),true);
+        }
         if(!Service.Headless&&(name=="MagTools"||name=="MagFilter"))
         {
             var magName=name=="MagTools"?"Mag-Tools":"Mag-Filter";

@@ -97,7 +97,7 @@ namespace ACERetailChat
     // outside the client's current object list. NPC names are plain text.
     inline FString Speech(const FString& Text, const FString& Sender, uint32 Id, bool Self, bool Direct)
     {
-        if (Self && !Direct) return FString::Printf(TEXT("You say, \"%s\""), *Text);
+        if (Self) return FString::Printf(TEXT("You %s, \"%s\""), Direct ? TEXT("think") : TEXT("say"), *Text);
         const FString Name = Id >= 0x50000001u && Id <= 0x6fffffffu ? TellLink(Id, Sender) : Sender;
         return FString::Printf(TEXT("%s %s, \"%s\""), *Name, Direct ? TEXT("tells you") : TEXT("says"), *Text);
     }

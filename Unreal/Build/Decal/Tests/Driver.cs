@@ -76,6 +76,19 @@ class Driver
                     Console.WriteLine("Verified "+line);
                     continue;
                 }
+                if(line=="CHECKTREESTATS")
+                {
+                    var plugin=Array.Find(AppDomain.CurrentDomain.GetAssemblies(),a=>a.GetName().Name=="TreeStats");
+                    var character=plugin.GetType("TreeStats.Character",true);
+                    character.GetMethod("GetCharacterInfo",BindingFlags.NonPublic|BindingFlags.Static).Invoke(null,null);
+                    if(string.IsNullOrEmpty((string)character.GetField("lastMessage").GetValue(null)))
+                        throw new Exception("TreeStats failed to serialize the character.");
+                    var log=(string)plugin.GetType("TreeStats.Logging").GetProperty("messagesFile").GetValue(null,null);
+                    var report=Array.FindLast(File.ReadAllLines(log),entry=>entry.Contains("] {\""));
+                    if(report==null)throw new Exception("Missing offline TreeStats report.");
+                    Console.WriteLine("TREESTATS\t"+report.Substring(report.IndexOf("] {",StringComparison.Ordinal)+2));
+                    continue;
+                }
                 if(line=="CHECKVGIDATA")
                 {
                     var assembly=Array.Find(AppDomain.CurrentDomain.GetAssemblies(),a=>a.GetName().Name=="VirindiGlobalInventory");
@@ -793,6 +806,11 @@ class Driver
             };
         }
         var host = Assembly.LoadFrom(Path.GetFullPath(args[0])).GetType("DecalHost", true);
+        if(probe && args.Length==4 && args[3]=="Integrator2Client.PluginCore")
+            host.Assembly.GetType("Legacy.Integrator",true).GetField("Resolver",BindingFlags.Static|BindingFlags.NonPublic)
+                .SetValue(null,new Func<string,System.Net.IPAddress[]>(delegate(string name) {
+                    throw new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.HostNotFound);
+                }));
         if(Environment.GetEnvironmentVariable("AC_TEST_SHARED_REPLIES")=="1")
             Console.SetIn((TextReader)Activator.CreateInstance(host.Assembly.GetType("DecalPipeInput",true),
                 BindingFlags.Instance|BindingFlags.NonPublic,null,new object[]{Console.In},null));

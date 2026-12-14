@@ -2283,7 +2283,8 @@ void UACEPluginSubsystem::ObserveMetaChat(const FString& Text,const FString& Sen
     FString Line=Text;
     // Decal chat conditions see the rendered line, including the speaker.
     // Channel messages are already formatted by the session decoder.
-    if(Type==ACEChatMessageType::Tell)Line=FString::Printf(TEXT("%s tells you, \"%s\""),Sender.IsEmpty()?TEXT("Someone"):*Sender,*Text);
+    if((Type==ACEChatMessageType::Tell || Type==ACEChatMessageType::AdminTell) && !Sender.IsEmpty())
+        Line=FString::Printf(TEXT("%s tells you, \"%s\""),*Sender,*Text);
     else if(Type==ACEChatMessageType::Speech&&!Sender.IsEmpty())Line=Sender.Equals(TEXT("You"),ESearchCase::IgnoreCase)?FString::Printf(TEXT("You say, \"%s\""),*Text):FString::Printf(TEXT("%s says, \"%s\""),*Sender,*Text);
     else if(Type==ACEChatMessageType::Emote&&!Sender.IsEmpty())Line=Sender+TEXT(" ")+Text;
     auto E=MakeShared<FJsonObject>();E->SetNumberField(TEXT("serial"),++MetaChatSerial);E->SetStringField(TEXT("text"),Line.Left(4096));E->SetNumberField(TEXT("color"),Type);E->SetStringField(TEXT("sender"),Sender);

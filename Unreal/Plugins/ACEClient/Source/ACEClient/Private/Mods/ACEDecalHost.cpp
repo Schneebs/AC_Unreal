@@ -413,6 +413,7 @@ struct FACEDecalHost
     TMap<int32,FACEPosition> SentPositions;
     TSet<int32> Reappraised;
     FString LastState,LastSkills,LastAuras;
+    uint64 LastAllegianceRevision=0;
     TArray<int32> LastSpellbook;
     int32 ReportedGroundContainer=0;
     int32 LastCell=0;
@@ -763,7 +764,12 @@ struct FACEDecalHost
             if(auto Session=C.GetSession())
             {
                 CastingSession=Session;
-                if(WantsWire)WireHandle=Session->OnWorldMessage.AddRaw(this,&FACEDecalHost::QueueWire);
+                if(WantsWire)
+                {
+                    WireHandle=Session->OnWorldMessage.AddRaw(this,&FACEDecalHost::QueueWire);
+                    const auto& AllegianceMessage=Session->GetLastAllegianceMessage();
+                    if(!AllegianceMessage.IsEmpty())QueueWire(true,AllegianceMessage);
+                }
                 DeathHandle=Session->OnPlayerDeath.AddRaw(this,&FACEDecalHost::OnPlayerDeath);
                 HealthHandle=Session->OnObjectHealth.AddRaw(this,&FACEDecalHost::OnHealth);
                 SpellHandle=Session->OnSpellCastRequested.AddRaw(this,&FACEDecalHost::OnCast);
@@ -827,8 +833,22 @@ struct FACEDecalHost
             if(Race.IsEmpty()&&V.HeritageGroup>=0&&V.HeritageGroup<UE_ARRAY_COUNT(Races))Race=Races[V.HeritageGroup];
             if(Gender.IsEmpty())Gender=V.Gender==1?TEXT("Male"):V.Gender==2?TEXT("Female"):TEXT("");
             Skills+=FString::Printf(TEXT("POPULATION\t%d\n"),C.GetSession()->GetServerPopulation());
+            const auto& Allegiance=C.GetSession()->GetAllegiance();
+            const uint64 AllegianceRevision=C.GetSession()->GetAllegianceProfileRevision();
+            if(FirstCharacterSnapshot||LastAllegianceRevision!=AllegianceRevision)
+            {
+                Pending+=FString::Printf(TEXT("ALLEGIANCE\t%d"),Allegiance.TotalMembers);
+                auto Member=[this](TCHAR Role,const FACEAllegianceMember& M)
+                {
+                    if(M.Guid)Pending+=FString::Printf(TEXT("\t%c:%d:%d:%d:%d:%s"),Role,M.Guid,M.HeritageGroup,M.Gender,M.Rank,*FBase64::Encode(M.Name));
+                };
+                Member('M',Allegiance.Monarch);Member('P',Allegiance.Patron);
+                for(const auto& Vassal:Allegiance.Vassals)Member('V',Vassal);
+                Pending+=TEXT("\n");
+                LastAllegianceRevision=AllegianceRevision;
+            }
             Skills+=FString::Printf(TEXT("CHARINFO\t%u\t%d\t%d\t%d\t%d\t%s\t%s\t%d\t%lld\t%d"),
-                uint32(V.StatQualityInts.FindRef(98)),int32(100LL*Burden/Capacity),Burden,V.NumDeaths,V.StatQualityInts.FindRef(35),
+                uint32(V.StatQualityInts.FindRef(98)),int32(100LL*Burden/Capacity),Burden,V.NumDeaths,Allegiance.bValid?Allegiance.TotalVassals:V.StatQualityInts.FindRef(35),
                 *FBase64::Encode(Gender),*FBase64::Encode(Race),V.AvailableSkillCredits,V.AvailableExperience,FMath::RoundToInt(100*(1-Vitae)));
             // Decal's AugmentationArray contains the property IDs that are owned.
             for(int32 Id:{218,219,220,221,222,223,224,225,226,227,228,229,230,231,232,233,234,235,236,237,238,240,241,242,243,244,245,246,294,295,296,297,298,299,300,301,302,309,310,326,328,329,330,331,332,333,334,335,336,337,338,339,340,341,342,343,344,365})
@@ -1724,7 +1744,7 @@ bool UACEPluginSubsystem::TickDecalHost(float)
                 }
                 continue;
             }
-            if(Line.StartsWith(TEXT("MARK\t"))||Line.StartsWith(TEXT("UNMARK\t"))||Line.StartsWith(TEXT("ICONMARK\t")))
+            if(Line.StartsWith(TEXT("MARK\t"))||Line.StartsWith(TEXT("UNMARK\t"))||Line.StartsWith(TEXT("ICONMARK\t"))||Line.StartsWith(TEXT("COORDMARK\t")))
             {
                 TArray<FString> Parts;
                 Line.ParseIntoArray(Parts,TEXT("\t"),false);
@@ -1733,6 +1753,27 @@ bool UACEPluginSubsystem::TickDecalHost(float)
                     Player!=Bridge->Player||!LexTryParseString(Handle,*Parts[2])||Handle<=0)continue;
                 if(Parts[0]==TEXT("UNMARK")){Bridge->Markers.Remove(Handle);continue;}
                 FACEPluginMarker Marker;
+                if(Parts[0]==TEXT("COORDMARK"))
+                {
+                    if(Parts.Num()!=16||(!Bridge->Markers.Contains(Handle)&&Bridge->Markers.Num()>=128))continue;
+                    Marker.Shape=Parts[3];
+                    if(Marker.Shape!=TEXT("VerticalArrow")&&Marker.Shape!=TEXT("Cube")&&Marker.Shape!=TEXT("Ring")&&Marker.Shape!=TEXT("Text"))continue;
+                    double V[9];bool Valid=true;
+                    for(int32 I=0;I<9;++I)Valid&=LexTryParseString(V[I],*Parts[I+4])&&FMath::IsFinite(V[I]);
+                    int32 Color,Mode;
+                    if(!Valid||!LexTryParseString(Color,*Parts[13])||!LexTryParseString(Mode,*Parts[14])||Mode<0||Mode>2||
+                        Parts[15].Len()>1024||(Parts[15]!=TEXT("-")&&!FBase64::Decode(Parts[15],Marker.Label)))continue;
+                    if(FMath::Abs(V[0])>103||FMath::Abs(V[1])>103||FMath::Abs(V[2])>10000||
+                        FMath::Abs(V[3])>103||FMath::Abs(V[4])>103||FMath::Abs(V[5])>10000)continue;
+                    Marker.AtCoordinates=true;Marker.Map=false;Marker.FaceCamera=Mode==2;
+                    Marker.WorldPosition=FACEPosition::AceVectorToUnreal({(V[1]+101.95)*240.,(V[0]+101.95)*240.,V[2]},100);
+                    const FVector Direction=FACEPosition::AceVectorToUnreal({(V[4]-V[1])*240.,(V[3]-V[0])*240.,Mode==1?V[5]-V[2]:0.});
+                    Marker.Orientation=Direction.Rotation();
+                    Marker.IconScale={FMath::Clamp(V[6],0.01,240.),FMath::Clamp(V[7],0.01,240.),FMath::Clamp(V[8],0.01,240.)};
+                    Marker.Scale=float(Marker.IconScale.Z);
+                    Marker.Color=FLinearColor::FromSRGBColor(FColor(uint32(Color)));
+                    Bridge->Markers.Add(Handle,MoveTemp(Marker));continue;
+                }
                 if(Parts[0]==TEXT("ICONMARK"))
                 {
                     if(Parts.Num()!=16||(!Bridge->Markers.Contains(Handle)&&Bridge->Markers.Num()>=128)||
@@ -2019,6 +2060,23 @@ bool FACEMagCompatibilityTest::RunTest(const FString&)
         W.WriteString16L(TEXT("Hello"));W.WriteString16L(TEXT("Scout"));W.WriteUInt32(Id);W.WriteUInt32(70);W.WriteInt32(ACEChatMessageType::Tell);W.WriteUInt32(0);
         CheckPacket(W,(Id==0x50000001u?Link:FString(TEXT("Scout")))+TEXT(" tells you, \"Hello\""));
     }
+    auto DirectTell=[&](uint32 From,uint32 To,const TCHAR* Name)
+    {
+        FACEBinaryWriter W;
+        W.WriteUInt32(ACEOpcode::GameEvent);W.WriteUInt32(70);W.WriteUInt32(1);W.WriteUInt32(ACEGameEvent::Tell);
+        W.WriteString16L(TEXT("buffs"));W.WriteString16L(Name);W.WriteUInt32(From);W.WriteUInt32(To);
+        W.WriteUInt32(ACEChatMessageType::Tell);W.WriteUInt32(0);
+        return W;
+    };
+    auto AdminTell=DirectTell(0x50000002,70,TEXT("+Guide^"));
+    CheckPacket(AdminTell,TEXT("<Tell:IIDString:1342177282:+Guide>+Guide<\\Tell> tells you, \"buffs\""));
+    auto Thought=DirectTell(70,70,TEXT("Zulu"));
+    CheckPacket(Thought,TEXT("You think, \"buffs\""));
+    auto OtherRecipient=DirectTell(0x50000001,0x50000002,TEXT("Scout"));
+    MT->Pending.Reset();
+    S->HandleGameMessage(OtherRecipient.GetData());
+    TestFalse(TEXT("Another player's direct tell does not reach Decal"),MT->Pending.Contains(TEXT("CHATQUERY\t")));
+    TestEqual(TEXT("A thought or another recipient's tell cannot redirect reply"),S->GetLastTellSenderName(),FString(TEXT("+Guide")));
     FACEBinaryWriter Channel;Channel.WriteUInt32(ACEOpcode::GameEvent);Channel.WriteUInt32(70);Channel.WriteUInt32(2);Channel.WriteUInt32(ACEGameEvent::ChannelBroadcast);
     Channel.WriteUInt32(ACEChatChannel::Fellow);Channel.WriteString16L(TEXT("Master Arbitrator"));Channel.WriteString16L(TEXT("Your fellowship is ready."));
     CheckPacket(Channel,TEXT("[Fellowship] <Tell:IIDString:0:Master Arbitrator>Master Arbitrator<\\Tell> says, \"Your fellowship is ready.\""));
@@ -2150,9 +2208,20 @@ bool FACEDecalCombatSceneTest::RunTest(const FString&)
         Other.WantsWire=true;
         FACEBinaryWriter ServerInfo;ServerInfo.WriteUInt32(ACEOpcode::ServerName);ServerInfo.WriteInt32(1234);ServerInfo.WriteInt32(-1);ServerInfo.WriteString16L(TEXT("TestWorld"));
         Session->ReceiveGameMessage(ServerInfo.GetData(),FPlatformTime::Seconds());
+        FACEBinaryWriter AllegiancePacket;
+        AllegiancePacket.WriteUInt32(ACEOpcode::GameEvent);AllegiancePacket.WriteUInt32(43);
+        AllegiancePacket.WriteUInt32(1);AllegiancePacket.WriteUInt32(ACEGameEvent::AllegianceUpdate);
+        // Empty version-zero hierarchy, received before the plugin subscribed.
+        for(int32 Index=0;Index<4;++Index)AllegiancePacket.WriteUInt32(0);
+        Session->ReceiveGameMessage(AllegiancePacket.GetData(),FPlatformTime::Seconds());
+        Session->DispatchReadyGameEvent();
+        TestTrue(TEXT("Session retains the accepted allegiance packet"),Session->GetLastAllegianceMessage()==AllegiancePacket.GetData());
         Session->PlayerVitals.EffectiveAllegianceRank=7;
         Session->CharacterOptions1=0x80010000u;
         Other.Update(*Client,*Plugins);
+        Other.DrainWire();
+        TestTrue(TEXT("Late plugin receives the original allegiance event"),Other.Pending.Contains(
+            TEXT("WIRE\t1\t1\t")+FBase64::Encode(AllegiancePacket.GetData())+TEXT("\n")));
         TArray<FString> CharacterFields;Other.LastState.ParseIntoArray(CharacterFields,TEXT("\t"),false);
         TestTrue(TEXT("Non-vTank snapshots include rank and the unsigned option word"),CharacterFields.IsValidIndex(39)&&
             CharacterFields[37]==TEXT("7")&&CharacterFields[38]==TEXT("2147549184")&&CharacterFields[39]==TEXT("0"));

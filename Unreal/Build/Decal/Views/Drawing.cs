@@ -56,6 +56,39 @@ namespace VirindiViewService
         }
         public void DrawTexture(DxTexture image,Rectangle destination){DrawTexture(image,new Rectangle(0,0,image.Width,image.Height),destination);}
         public void DrawTexture(DxTexture image,Rectangle source,Rectangle destination){image.ResolveImages();Canvas.DrawImage(image.Bitmap,destination,source,GraphicsUnit.Pixel);}
+        public void DrawTextureWithTransform(DxTexture image,Microsoft.DirectX.Matrix transform,int tint)
+        {DrawTextureWithTransform(image,new Rectangle(0,0,image.Width,image.Height),transform,tint);}
+        public void DrawTextureWithTransform(DxTexture image,Rectangle source,Microsoft.DirectX.Matrix transform,int tint)
+        {
+            var state=Canvas.Save();
+            try
+            {
+                using(var affine=new Matrix(transform.M11,transform.M12,transform.M21,transform.M22,transform.M41,transform.M42))
+                    Canvas.MultiplyTransform(affine);
+                DrawTextureTinted(image,source,new Rectangle(Point.Empty,source.Size),tint);
+            }
+            finally{Canvas.Restore(state);}
+        }
+        public void DrawLines(Microsoft.DirectX.Vector2[] starts,Microsoft.DirectX.Vector2[] ends,Microsoft.DirectX.Matrix transform,Color[] colors,float width)
+        {
+            if(starts.Length==0)return;
+            if(ends.Length!=starts.Length || colors.Length!=starts.Length)throw new ArgumentException("Each line needs two endpoints and a color.");
+            var from=Microsoft.DirectX.Vector2.TransformCoordinate(starts,transform);
+            var to=Microsoft.DirectX.Vector2.TransformCoordinate(ends,transform);
+            // D3D9's transformed line vertices use integer pixel centers.
+            var offset=Canvas.PixelOffsetMode;
+            try
+            {
+                Canvas.PixelOffsetMode=PixelOffsetMode.None;
+                using(var pen=new Pen(Color.White,width))
+                    for(int i=0;i<starts.Length;i++)
+                    {
+                        pen.Color=colors[i];
+                        Canvas.DrawLine(pen,from[i].X,from[i].Y,to[i].X,to[i].Y);
+                    }
+            }
+            finally{Canvas.PixelOffsetMode=offset;}
+        }
         public void DrawTextureTinted(DxTexture image,Rectangle source,Rectangle destination,int tint)
         {
             image.ResolveImages();

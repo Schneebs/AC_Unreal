@@ -361,6 +361,7 @@ internal static class Snapshot
                 }
                 break;
             case "CHARINFO":player.Details(f);break;
+            case "ALLEGIANCE":player.ReadAllegiance(f);break;
             case "POPULATION":player.ServerPopulation=int.Parse(f[1]);break;
             case "ATTRIBUTE":
                 var attribute=(CharFilterAttributeType)int.Parse(f[1]);

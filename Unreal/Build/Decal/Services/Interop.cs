@@ -41,7 +41,7 @@ namespace Decal.Interop.Core
 namespace Decal.Interop.Filters
 {
     public enum eSkillID {}
-    public enum eTrainingType {Unusable,Untrained,Trained,Specialized}
+    public enum eTrainingType {eTrainUnusable,eTrainUntrained,eTrainTrained,eTrainSpecialized}
     public interface ISkillInfo {int Base {get;} int Buffed {get;} string Name {get;} eTrainingType Training {get;}}
     public interface ICharacterStats {SkillInfo get_Skill(eSkillID id);}
     public class SkillInfo : ISkillInfo
@@ -52,7 +52,12 @@ namespace Decal.Interop.Filters
     public class CharacterStats : ICharacterStats
     {
         internal readonly Dictionary<int,SkillInfo> Skills=new Dictionary<int,SkillInfo>();
-        public SkillInfo get_Skill(eSkillID id){SkillInfo info;return Skills.TryGetValue((int)id,out info)?info:new SkillInfo();}
+        public SkillInfo get_Skill(eSkillID id)
+        {
+            if(Skills.TryGetValue((int)id,out var info))return info;
+            var files=(Decal.Filters.FileService)Decal.Adapter.CoreManager.Current.FileService;
+            return new SkillInfo {Name=files.SkillTable.GetById((int)id)?.Name??""};
+        }
     }
 }
 namespace Decal.Adapter.Wrappers

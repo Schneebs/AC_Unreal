@@ -11,6 +11,16 @@ class HudsDrawingChecks
     static void Require(bool value,string message){if(!value)throw new Exception(message);}
     [STAThread] static int Main()
     {
+        using(var source=new DxTexture(new Size(4,2)))
+        using(var target=new DxTexture(new Size(20,20)))
+        {
+            source.Fill(new Rectangle(2,0,2,2),Color.White);
+            var transform=Microsoft.DirectX.Matrix.Translation(5,3,0);
+            target.DrawTextureWithTransform(source,new Rectangle(2,0,2,2),transform,Color.Red.ToArgb());
+            Require(Pixels(target).GetPixel(5,3).R>240&&Pixels(target).GetPixel(0,0).A==0,"Transformed tile lost its origin or crop");
+            target.DrawLines(new[]{new Microsoft.DirectX.Vector2(0,4)},new[]{new Microsoft.DirectX.Vector2(6,4)},transform,new[]{Color.Lime},1);
+            Require(Pixels(target).GetPixel(8,7).G>240,"Transformed map line missed its endpoints");
+        }
         // Transparent color keys, non-square copies and clipping must survive
         // the same calls made by the original HSM/status HUDs.
         using(var source=new Bitmap(4,2))using(var target=new DxTexture(new Size(12,8)))

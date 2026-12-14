@@ -1,5 +1,6 @@
 #include "Mods/ACEDecalSurface.h"
 #if PLATFORM_WINDOWS
+#include "Widgets/Text/SRichTextBlock.h"
 #include "Mods/ACEPluginStyle.h"
 #include "Mods/ACEDecalSkin.h"
 #include "Mods/ACEDecalBar.h"
@@ -644,7 +645,15 @@ private:
                 auto Entry=Line->AsObject();if(!Entry)continue;
                 const int32 Code=Num(Entry,TEXT("color"));
                 const auto Ink=FLinearColor::FromSRGBColor(FColor(uint32(Code)));
-                Chat->AddSlot()[SNew(STextBlock).Font(Font(R)).ColorAndOpacity(Ink).AutoWrapText(true).Text(FText::FromString(Str(Entry,TEXT("text"))))];
+                FString Markup;
+                if(Entry->TryGetStringField(TEXT("markup"),Markup)&&!Markup.IsEmpty())
+                {
+                    const FTextBlockStyle RowStyle=FTextBlockStyle().SetFont(Font(R)).SetColorAndOpacity(Ink);
+                    Chat->AddSlot()[SNew(SRichTextBlock).TextStyle(&RowStyle).AutoWrapText(true).Text(FText::FromString(Markup))
+                        +SRichTextBlock::HyperlinkDecorator(TEXT("vvs"),FSlateHyperlinkRun::FOnClick::CreateLambda([Send](const FSlateHyperlinkRun::FMetadata& Data)
+                        {if(const FString* Target=Data.Find(TEXT("href")))Send(TEXT("link\t")+*Target);}))];
+                }
+                else Chat->AddSlot()[SNew(STextBlock).Font(Font(R)).ColorAndOpacity(Ink).AutoWrapText(true).Text(FText::FromString(Str(Entry,TEXT("text"))))];
             }
             Chat->ScrollToEnd();return Chat;
         }

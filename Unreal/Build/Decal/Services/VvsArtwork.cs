@@ -59,7 +59,7 @@ internal static class VvsArtwork
         var border=id!=0?Raw(id):Border(name,library);
         var output=new Bitmap(source);
         for(int y=0;y<source.Height;y++)for(int x=0;x<source.Width;x++)
-            if(source.GetPixel(x,y).ToArgb()==-1)output.SetPixel(x,y,border!=null?border.GetPixel(x*border.Width/source.Width,y*border.Height/source.Height):image.HasBorderTint?image.Tint:Color.Black);
+            if(source.GetPixel(x,y).ToArgb()==-1)output.SetPixel(x,y,image.NoBorder?Color.Transparent:border!=null?border.GetPixel(x*border.Width/source.Width,y*border.Height/source.Height):image.HasBorderTint?image.Tint:Color.Black);
         return output;
     }
 }

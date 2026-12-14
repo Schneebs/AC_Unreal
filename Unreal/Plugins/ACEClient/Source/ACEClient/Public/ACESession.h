@@ -661,6 +661,8 @@ public:
 	/** Fellowship / allegiance / friends (DAT Social panel). */
 	const FACEFellowshipInfo& GetFellowship() const { return Fellowship; }
 	const FACEAllegianceInfo& GetAllegiance() const { return Allegiance; }
+	const TArray<uint8>& GetLastAllegianceMessage() const { return LastAllegianceMessage; }
+	uint64 GetAllegianceProfileRevision() const { return AllegianceProfileRevision; }
 	const TArray<FACEFriendInfo>& GetFriends() const { return Friends; }
 	/** Contract tracker rows; names/details come from the DAT ContractTable. */
 	const TArray<FACEContractEntry>& GetContracts() const { return Contracts; }
@@ -953,7 +955,7 @@ private:
 	void HandleFellowshipQuitEvent(FACEBinaryReader& Reader);
 	void HandleFellowshipDismissEvent(FACEBinaryReader& Reader);
 	void HandleFellowshipDisband(FACEBinaryReader& Reader);
-	void HandleAllegianceUpdate(FACEBinaryReader& Reader);
+	bool HandleAllegianceUpdate(FACEBinaryReader& Reader);
 	void HandleAllegianceInfoResponse(FACEBinaryReader& Reader);
 	void HandleAllegianceLoginNotification(FACEBinaryReader& Reader);
 	void HandleFriendsListUpdate(FACEBinaryReader& Reader);
@@ -1374,6 +1376,8 @@ private:
 	FACEFellowshipInfo Fellowship;
 	bool bFellowshipUpdatesRequested = false;
 	FACEAllegianceInfo Allegiance;
+	TArray<uint8> LastAllegianceMessage;
+	uint64 AllegianceProfileRevision = 0;
 	TArray<FACEFriendInfo> Friends;
 	TArray<FACEContractEntry> Contracts;
 	TArray<FACESquelchEntry> Squelches;

@@ -11,6 +11,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACERetailNetworkTest, "ACE.RetailParity.Networ
 bool FACERetailNetworkTest::RunTest(const FString& Parameters)
 {
     FACESession ChatSession;
+    ChatSession.PlayerGuid = 0x50000001;
     {
         FACESession Actions;Actions.PlayerGuid=1;
         FACEWorldObject Remote;Remote.Guid=2;Remote.bHasPhysicsTimestamps=true;

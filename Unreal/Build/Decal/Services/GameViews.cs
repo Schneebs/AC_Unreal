@@ -49,7 +49,7 @@ internal sealed class GameViews
     {
         if(image==null)return "-";
         return icons.GetValue(image,entry=>{
-            if(entry.HasBorderTint||entry.Highlight!=ACImage.eACIconHighlight.None)
+            if(entry.NoBorder||entry.HasBorderTint||entry.Highlight!=ACImage.eACIconHighlight.None)
                 using(var bitmap=VvsArtwork.Decorated(entry,settings.Library))
                     if(bitmap!=null){var decorated=new ACImage(bitmap);try{return PluginToolbar.ViewArt(decorated);}finally{decorated.Bitmap.Dispose();}}
             return PluginToolbar.ViewArt(entry);
@@ -94,10 +94,10 @@ internal sealed class GameViews
             }
             return;
         }
-        if(c is HudChatbox chat)
+        if(c is HudConsole chat)
         {
             skin.TextStyle(row,"ViewText","ConsoleTextFontFace","ConsoleTextFontSize");
-            row["kind"]="chat";row["lines"]=chat.Lines.Select(line=>new {text=Text(line.Item1),color=line.Item2}).ToArray();rows.Add(row);return;
+            row["kind"]="chat";row["lines"]=chat.Lines.Select(line=>new {text=line.Text,markup=line.Markup,color=line.Color}).ToArray();rows.Add(row);return;
         }
         if(c is HudFixedLayout)
         {
@@ -357,6 +357,9 @@ internal sealed class GameViews
         int n=f.Length==5 && int.TryParse(f[4],out var number)?number:-1;
         switch(f[3])
         {
+            case "link":
+                if(c is HudConsole console && f.Length==5 && f[4].Length<=22000)console.ClickLink(DecalHost.Decode(f[4]));
+                break;
             case "blur":c.Focus(false);break;
             case "pointer":
                 if(f.Length!=9||!int.TryParse(f[5],out var px)||!int.TryParse(f[6],out var py)||!int.TryParse(f[8],out var wheel))break;

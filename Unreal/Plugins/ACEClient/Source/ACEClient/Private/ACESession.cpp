@@ -295,6 +295,7 @@ void FACESession::Disconnect()
 	CharacterTitleIds.Reset();
 	Fellowship = FACEFellowshipInfo();
 	Allegiance = FACEAllegianceInfo();
+	LastAllegianceMessage.Reset();
 	Friends.Reset();
 	Squelches.Reset(); GlobalSquelchMask=0;
 	Contracts.Reset();
@@ -480,6 +481,7 @@ void FACESession::ClearWorldState()
 	CharacterTitleIds.Reset();
 	Fellowship = FACEFellowshipInfo();
 	Allegiance = FACEAllegianceInfo();
+	LastAllegianceMessage.Reset();
 	Friends.Reset();
 	Squelches.Reset(); GlobalSquelchMask=0;
 	Contracts.Reset();
@@ -3276,7 +3278,12 @@ void FACESession::HandleGameEvent(FACEBinaryReader& Reader, double ReceivedAt)
 	case ACEGameEvent::FellowshipFellowStatsDone:
 		break;
 	case ACEGameEvent::AllegianceUpdate:
-		HandleAllegianceUpdate(Reader);
+		if (HandleAllegianceUpdate(Reader))
+		{
+			// Late-starting EchoFilter subscribers need the original header and hierarchy.
+			LastAllegianceMessage.Reset(Reader.GetLength());
+			LastAllegianceMessage.Append(Reader.GetData(), Reader.GetLength());
+		}
 		break;
 	case ACEGameEvent::AllegianceLoginNotification:
 		HandleAllegianceLoginNotification(Reader);
@@ -3621,21 +3628,21 @@ void FACESession::HandleTell(FACEBinaryReader& Reader)
 	// GameEvent Tell: message, senderName, senderId, targetId, chatType, pad.
 	const FString Text = Reader.ReadString16L();
 	FString Sender = Reader.ReadString16L();
-	int32 SenderId = 0;
-	if (Reader.CanRead(4))
-	{
-		SenderId = static_cast<int32>(Reader.ReadUInt32());
-	}
-	if (Reader.CanRead(4))
-	{
-		Reader.ReadUInt32(); // targetId
-	}
+	if (!Reader.CanRead(8) || !PlayerGuid) return;
+	const int32 SenderId = Reader.ReadInt32();
+	const int32 TargetId = Reader.ReadInt32();
 	const int32 Type = Reader.CanRead(4)
 		? static_cast<int32>(Reader.ReadUInt32())
 		: ACEChatMessageType::Tell;
 	if (Reader.CanRead(4))
 	{
 		Reader.ReadUInt32();
+	}
+	if (SenderId == TargetId)
+	{
+		// HearDirectSpeech presents self-tells as thoughts, without a reply target.
+		EmitChatMessage(ACERetailChat::Speech(Text, Sender, SenderId, true, true), FString(), Type);
+		return;
 	}
 	// NPC dialogue must not replace the last player teller (retail IID range).
 	const bool SpeakerOlthoi = Sender.EndsWith(TEXT("&"));
@@ -3648,6 +3655,7 @@ void FACESession::HandleTell(FACEBinaryReader& Reader)
 		EmitChatMessage(Sender+TEXT(" ")+ACEOlthoi::ForeignSpeech(SpeakerOlthoi),FString(),Type);
 		return;
 	}
+	if (TargetId != PlayerGuid) return;
 	if ((Type == ACEChatMessageType::Tell || Type == ACEChatMessageType::AdminTell)
 		&& static_cast<uint32>(SenderId) >= 0x50000001u
 		&& static_cast<uint32>(SenderId) <= 0x6FFFFFFFu && SenderId != PlayerGuid)

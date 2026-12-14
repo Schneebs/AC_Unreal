@@ -16,14 +16,44 @@ $driver=Join-Path $work Driver.exe
 if($LASTEXITCODE){throw 'Test driver compilation failed.'}
 Copy-Item -LiteralPath ($bridge+'.config') -Destination ($driver+'.config')
 function Encode([string]$Value){[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Value))}
+function Get-TreeStatsAllegiancePacket {
+    $stream=[IO.MemoryStream]::new()
+    $writer=[IO.BinaryWriter]::new($stream)
+    function Write-Text([string]$value){
+        $bytes=[Text.Encoding]::ASCII.GetBytes($value)
+        $writer.Write([uint16]$bytes.Length)
+        $writer.Write($bytes)
+        while($stream.Position % 4){$writer.Write([byte]0)}
+    }
+    try{
+        foreach($word in 0xF7B0,43,1,0x20,3,37,1){$writer.Write([int]$word)}
+        $writer.Write([uint16]4);$writer.Write([uint16]11) # member count and hierarchy version
+        $writer.Write([uint16]0);$writer.Write([uint16]16) # empty officer table
+        $writer.Write([byte[]]::new(20)) # officer titles and broadcast counters
+        Write-Text '';Write-Text ''
+        $writer.Write([byte[]]::new(36)) # chat room and bind point
+        Write-Text 'Probe Allegiance'
+        $writer.Write([byte[]]::new(12)) # last naming time, lock and approved vassal
+        foreach($row in @(@(0,66,9,'Probe Monarch'),@(66,67,7,'Probe Patron'),@(67,43,4,'Alice'),@(43,68,3,'Probe Vassal'))){
+            if($row[0]){$writer.Write([int]$row[0])}
+            foreach($word in $row[1],0,0,9){$writer.Write([int]$word)}
+            $writer.Write([byte]2);$writer.Write([byte]1);$writer.Write([uint16]$row[2])
+            $writer.Write([byte[]]::new(16))
+            Write-Text $row[3]
+        }
+        [Convert]::ToBase64String($stream.ToArray())
+    }finally{$writer.Dispose();$stream.Dispose()}
+}
 . (Join-Path $PSScriptRoot MagChatFilterCases.ps1)
 $state="STATE`t2095644713`t31`t90`t12`t45`t0`t1`t200`t500`t500`t400`t400`t350`t350`t500`t400`t350`t250`t250`t250`t250`t250`t250`t200`t200`t200`t200`t200`t200"
 $entries=@{SSSort='SSSort.PluginCore';VirindiSense='VirindiSense.PluginCore';VirindiReporter='VirindiReporter.PluginCore';VCS5='VCS5.PluginCore';Radar='Commander.Radar.PluginCore';SkunkVision_CSharp='SkunkVision_CSharp.Plugin'}
 $bars=@()
 $entries['VirindiItemTool']='VirindiItemTool.PluginCore'
+$entries['Integrator2Client']='Integrator2Client.PluginCore'
 $entries['VirindiHotkeySystem']='VirindiHotkeySystem.PluginCore'
 $entries['VirindiGlobalInventory']='VirindiGlobalInventory.PluginCore'
 $entries['MagTools']='MagTools.PluginCore'
+$entries['TreeStats']='TreeStats.PluginCore'
 $clicks=@{}
 if($ReplayToolbar){
     foreach($line in Get-Content -LiteralPath (Join-Path $root 'registered-clicks.txt')){
@@ -39,17 +69,29 @@ foreach($path in $PluginDll){
     $filterDecisions=@{}
     $events=@(
         'ENDREG'
-        if($name -in 'SSSort','VirindiGlobalInventory','MagTools'){Get-Content (Join-Path $root tables.txt)}
+        if($name -in 'SSSort','VirindiGlobalInventory','MagTools','Integrator2Client','TreeStats'){Get-Content (Join-Path $root tables.txt)}
         "BEGIN`t43`tQWxpY2U=`tVGVzdA=="
         "$state`t5100000000`t0`t100"
-        if($name -eq 'VirindiGlobalInventory'){
+        if($name -in 'VirindiGlobalInventory','TreeStats'){
             "CHARINFO`t1700000000`t84`t25200`t3`t7`t$(Encode 'Male')`t$(Encode 'Aluvian')`t12`t5000000000`t5`t230"
             foreach($id in 1..6){"ATTRIBUTE`t$id`t200`t250`t100`t12345"}
             "SKILL`t33`t2`t350`t300`t$(Encode 'Life Magic')`t20`t54321`t10"
             "VITALDETAIL`t2`t450`t500`t500`t100`t4321"
         }
+        if($name -eq 'TreeStats'){
+            # Login property maps with zero integers and one character name, as read by the beta.
+            $properties=[Convert]::FromHexString('9100000000000000000000000000000001000000010000000500416C69636500')
+            "PROPERTIES`t$([Convert]::ToBase64String($properties))"
+            "VITALDETAIL`t4`t400`t400`t400`t100`t4321"
+            "VITALDETAIL`t6`t350`t350`t350`t100`t4321"
+            "ALLEGIANCE`t37`tM:66:1:2:9:$(Encode 'Probe Monarch')`tP:67:2:1:7:$(Encode 'Probe Patron')`tV:68:3:2:3:$(Encode 'Probe Vassal')"
+        }
         "OBJECT`t43`tQWxpY2U=`t24`t0`t0`t-21.5`t-1.8`t31`t90`t12`t218103808`t1"
         'ENTER'
+        if($name -eq 'TreeStats'){
+            'WIREON'
+            "WIRE`t1`t1`t$(Get-TreeStatsAllegiancePacket)"
+        }
         'TICK'
         if($ReplayToolbar){
             if($clicks[$name] -notmatch '^OPEN\t[1-9][0-9]*$'){throw "Missing Slate click for $name"}
@@ -59,6 +101,12 @@ foreach($path in $PluginDll){
         'VERIFYBAR'
         'VIEWS'
         switch($name){
+            'TreeStats' {
+                "UI`tclick`tbtnAddCharacter"
+                "UI`tclick`tbtnRemoveCharacter"
+                'CHECKTREESTATS'
+            }
+            'Integrator2Client' {'CHECK'}
             'MagTools' {
                 'CHECK'
                 "MAGTEST`tsettingsimport"
@@ -218,6 +266,8 @@ foreach($path in $PluginDll){
         if(!$captured -or !$expanded){throw "Missing original or expanded Virindi Sense detection list. See $log"}
     }
     $expected=switch($name){
+        'TreeStats' {'Now tracking Test-Alice\.'}
+        'Integrator2Client' {'^VIEW Virindi Integrator2 - (Connecting|Disconnected) tabs=4$'}
         'MagTools' {'^VIEW Mag-Tools tabs=[1-9][0-9]*$'}
         'VirindiGlobalInventory' {'^VIEW Virindi Global Inventory tabs=[1-9]$'}
         'VirindiHotkeySystem' {"^KEYSET\t$([regex]::Escape($parts[1]))\t66$"}
@@ -233,6 +283,21 @@ foreach($path in $PluginDll){
     }
     if($name -eq 'VirindiGlobalInventory' -and ($result -notcontains 'VGI original character snapshot verified' -or
         $result -notcontains 'ROW verified Probe Sword')){throw "GlobalInventory did not track character/item data. See $log"}
+    if($name -eq 'TreeStats'){
+        $json=$result -cmatch '^TREESTATS\t'
+        if($json.Count -ne 1 -or !($result -match 'No longer tracking Test-Alice\.')){throw "Missing TreeStats report or control event. See $log"}
+        $stats=($json[0] -split "`t",2)[1] | ConvertFrom-Json
+        if($stats.name -cne 'Alice' -or $stats.server -cne 'Test' -or $stats.total_xp -ne 5100000000 -or
+            $stats.attribs.strength.base -ne 200 -or $stats.vitals.health.base -ne 450 -or
+            $stats.skills.life_magic.base -ne 300 -or $stats.skills.life_magic.training -cne 'Trained' -or
+            $stats.skills.arcane_lore.training -cne 'Unusable'){
+            throw "Incorrect TreeStats character report. See $log"
+        }
+        if($stats.monarch.name -cne 'Probe Monarch' -or $stats.monarch.followers -ne 37 -or
+             $stats.patron.name -cne 'Probe Patron' -or $stats.vassals[0].name -cne 'Probe Vassal'){
+            throw "Incorrect TreeStats allegiance data. See $log"
+        }
+    }
     if($name -eq 'VCS5'){
         foreach($decision in "CHATWANT","CHATRESULT`t301`t1`t0","CHATRESULT`t302`t0`t0","CHATRESULT`t303`t1`t0"){
             if($result -cnotcontains $decision){throw "Missing original VCS5 decision $decision. See $log"}
@@ -265,7 +330,10 @@ foreach($path in $PluginDll){
     $record=$result | Where-Object {$_ -match '^BAR\t[1-9][0-9]*\t'} | Select-Object -First 1
     if(!$record){throw "Missing toolbar registration from $name"}
     $art=($record -split "`t",4)[3]
-    if($name -in 'Radar','VirindiHotkeySystem'){
+    if($name -eq 'Integrator2Client' -and ($art -ne '9255' -or $result -match 'no such table|Unhandled Exception')){
+        throw "Integrator failed to initialize its private profile or toolbar icon. See $log"
+    }
+    if($name -in 'Radar','VirindiHotkeySystem' -or ($name -eq 'TreeStats' -and $art.StartsWith('@'))){
         if(!$art.StartsWith('@') -or [Convert]::FromBase64String($art.Substring(1)).Length -ne 4096){throw "Missing original $name bitmap"}
     }elseif($art -notmatch '^[1-9][0-9]*$'){throw "Missing original portal icon for $name"}
     $bars+="$name`t$record"

@@ -4258,7 +4258,7 @@ void UACEGameHUDWidget::HandleChatMessage(const FString& Text, const FString& Se
 		}
 	}
 
-	if (ChatType == ACEChatMessageType::Tell || ChatType == ACEChatMessageType::OutgoingTell)
+	if (ChatType == ACEChatMessageType::Tell || ChatType == ACEChatMessageType::AdminTell || ChatType == ACEChatMessageType::OutgoingTell)
 	{
 		AppendChatLine(FString::Printf(TEXT("%s tells you, \"%s\""), *Sender, *Text), Color);
 		return;

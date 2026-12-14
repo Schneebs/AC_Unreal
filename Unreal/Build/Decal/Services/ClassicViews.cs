@@ -176,6 +176,7 @@ namespace Decal.Adapter.Wrappers
         }
         public int Minimum {get{return slider.Min;}set{slider.Min=value;}}
         public int Maximum {get{return slider.Max;}set{slider.Max=value;}}
+        public int Position {get{return slider.Position;}set{slider.Position=value;}}
         // The spelling is part of the original SDK.
         public int SliderPostition {get{return slider.Position;}set{slider.Position=value;}}
         public event EventHandler<IndexChangeEventArgs> Change;

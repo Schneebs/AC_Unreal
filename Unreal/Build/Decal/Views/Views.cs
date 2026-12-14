@@ -95,6 +95,8 @@ namespace VirindiViewService
         public ACImage(Bitmap image) { Bitmap = new Bitmap(image); }
         public ACImage(Color color) { Bitmap = new Bitmap(1,1); Bitmap.SetPixel(0,0,color); }
         public ACImage(int id, eACImageDrawOptions options) : this(id) {Options=options;}
+        public ACImage(int id,bool noBorder,eACImageDrawOptions options):this(id|0x06000000,options){NoBorder=noBorder;}
+        internal bool NoBorder;
         public ACImage(int id,Color tint,eACImageDrawOptions options):this(id,options){Tint=tint;HasBorderTint=true;}
         public ACImage(int id,eACIconHighlight highlight,eACImageDrawOptions options):this(id,options){Highlight=highlight;}
         [System.Runtime.InteropServices.DllImport("user32.dll",EntryPoint="LoadImageW")]

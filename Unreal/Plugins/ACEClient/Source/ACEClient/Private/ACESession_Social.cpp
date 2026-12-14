@@ -425,16 +425,18 @@ void FACESession::HandleAllegianceLoginNotification(FACEBinaryReader& Reader)
 	if (bChanged) OnAllegianceChanged.Broadcast();
 }
 
-void FACESession::HandleAllegianceUpdate(FACEBinaryReader& Reader)
+bool FACESession::HandleAllegianceUpdate(FACEBinaryReader& Reader)
 {
 	CursorAllegianceUntil=0.;
-	if (!Reader.CanRead(4)) return;
+	if (!Reader.CanRead(4)) return false;
 	const int32 Rank = Reader.ReadInt32();
 	FACEAllegianceInfo Parsed;
-	if (!ReadAllegianceProfile(Reader, PlayerGuid, Parsed)) return;
+	if (!ReadAllegianceProfile(Reader, PlayerGuid, Parsed)) return false;
 	if (!Parsed.Self.Guid) Parsed.Rank = Rank;
 	Allegiance = MoveTemp(Parsed);
+	++AllegianceProfileRevision;
 	OnAllegianceChanged.Broadcast();
+	return true;
 }
 
 bool FACESession::ReadAllegianceProfile(FACEBinaryReader& Reader, int32 TargetGuid, FACEAllegianceInfo& Out)

@@ -443,6 +443,16 @@ namespace VirindiViewService.Controls
         public void ClearRows(){List.Items.Clear();foreach(var row in rows)foreach(var cell in row.Cells)cell.Dispose();rows.Clear();}
         public void ClearColumnsAndRows(){ClearRows();columns.Clear();List.Columns.Clear();}
     }
+    // The optional Awesomium browser backend is absent in the in-game renderer.
+    // Retail plugins query IsAvailable before showing their embedded-browser UI.
+    public class HudBrowser : HudControl
+    {
+        public static bool IsAvailable {get{return false;}}
+        public delegate void delTC();
+        public event delTC TitleChanged {add{} remove{}}
+        public HudBrowser(int width,int height):base(new Panel {Size=new Size(width,height)}){}
+        public void Navigate(string url){}
+    }
     public class HudConsole : HudControl
     {
         public enum eACTextColor { Default=0,Green0=0,Green1=1,White2=2,Yellow3=3,DkYellow4=4,Purple5=5,Red6=6,Blue7=7,LtRed8=8,LtRed9=9,Yellow10=10,DkYellow11=11,Gray12=12,Teal13=13,LtBlue14=14,Red15=15,Green16=16,Blue17=17,Orange18=18,Yellow19=19,Green20=20,Red21=21,LtRed22=22,Green23=23,Green24=24,Green25=25,ErrorRed26=26,LtBlue27=27,LtBlue28=28,LtBlue29=29,LinkGreen=99 }
@@ -450,10 +460,43 @@ namespace VirindiViewService.Controls
         public delegate void delString(HudConsole sender,string value);
         public static event delString LinkClicked;
         public void ActivateLink(string value){LinkClicked?.Invoke(this,value);}
+        static readonly System.Text.RegularExpressions.Regex Tell=new System.Text.RegularExpressions.Regex(
+            @"<Tell:IIDString:[0-9]*:([^>]*)>([^<]*)<\\Tell>");
+        internal sealed class ConsoleLine
+        {
+            internal string Text,Markup;
+            internal int Color;
+            internal readonly List<string> Targets=new List<string>();
+        }
+        internal readonly List<ConsoleLine> Lines=new List<ConsoleLine>();
+        internal void ClickLink(string target)
+        {if(Lines.Any(line=>line.Targets.Contains(target)))ActivateLink(target);}
+        public void WriteLineTellParsed(string text,eConsoleColorClass kind)
+        {
+            text=text??"";
+            if(text.Length>4096)text=text.Substring(0,4096);
+            var line=new ConsoleLine{Text=text,Color=HudChatbox.ColorFor(kind)};
+            if(text.Contains("<Tell:IIDString:"))
+            {
+                var markup=new System.Text.StringBuilder();
+                int at=0;
+                foreach(System.Text.RegularExpressions.Match link in Tell.Matches(text))
+                {
+                    string target=link.Groups[1].Value;
+                    markup.Append(System.Security.SecurityElement.Escape(text.Substring(at,link.Index-at)))
+                        .Append("<a id=\"vvs\" href=\"").Append(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(target)))
+                        .Append("\">").Append(System.Security.SecurityElement.Escape(link.Groups[2].Value)).Append("</>");
+                    line.Targets.Add(target);at=link.Index+link.Length;
+                }
+                if(at!=0)line.Markup=markup.Append(System.Security.SecurityElement.Escape(text.Substring(at))).ToString();
+            }
+            Lines.Add(line);
+            if(Lines.Count>500)Lines.RemoveAt(0);
+            Invalidate();
+        }
     }
     public class HudChatbox : HudConsole
     {
-        internal readonly List<Tuple<string,int>> Lines=new List<Tuple<string,int>>();
         static readonly List<HudChatbox> All=new List<HudChatbox>();
         readonly HashSet<eConsoleColorClass> filters=new HashSet<eConsoleColorClass>();
         bool all=true;
@@ -465,7 +508,7 @@ namespace VirindiViewService.Controls
         {foreach(var view in All.ToArray())view.Append(text,(int)color,kind);}
         internal static void Receive(string text,int color,eConsoleColorClass kind){foreach(var view in All.ToArray())view.Append(text,color,kind);}
         void Append(string text,int color,eConsoleColorClass kind)
-        {if(!all&&!filters.Contains(kind))return;Lines.Add(Tuple.Create(text,ColorFor(kind)));if(Lines.Count>500)Lines.RemoveAt(0);Invalidate();}
+        {if(all||filters.Contains(kind))WriteLineTellParsed(text,kind);}
         internal static int ColorFor(eConsoleColorClass kind)
         {
             switch(kind)

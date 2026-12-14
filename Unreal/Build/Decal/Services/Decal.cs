@@ -227,6 +227,7 @@ namespace Decal.Adapter.Wrappers
     public class IndexedCollection<T,K,V> : IEnumerable<V> where V:new()
     {
         internal readonly Dictionary<K,V> Values=new Dictionary<K,V>();
+        public int Count {get{return Values.Count;}}
         public V this[K key] {get{V v;return Values.TryGetValue(key,out v)?v:new V();}}
         public IEnumerator<V> GetEnumerator(){return Values.Values.GetEnumerator();}
         IEnumerator IEnumerable.GetEnumerator(){return GetEnumerator();}

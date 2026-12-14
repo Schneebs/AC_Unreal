@@ -6412,10 +6412,9 @@ void UACEUIGameplayBinder::HandleChatMessage(const FString& Text, const FString&
 	{
 		Line = Sender.IsEmpty() ? Text : FString::Printf(TEXT("%s, \"%s\""), *Sender, *Text);
 	}
-	else if (ChatType == ACEChatMessageType::Tell)
+	else if (ChatType == ACEChatMessageType::Tell || ChatType == ACEChatMessageType::AdminTell)
 	{
-		Line = FString::Printf(TEXT("%s tells you, \"%s\""),
-			Sender.IsEmpty() ? TEXT("Someone") : *Sender, *Text);
+		Line = Sender.IsEmpty() ? Text : FString::Printf(TEXT("%s tells you, \"%s\""), *Sender, *Text);
 	}
 	else if (ChatType == ACEChatMessageType::Emote)
 	{

@@ -191,10 +191,14 @@ The following original Windows DLLs have offline toolbar and interaction coverag
 - **Decal Hotkey System** SDK registrations feed the in-game binding service.
   Plugins receive the assigned key, modifier state and consumable hotkey event.
   The native DHS editor still requires the retail Decal Core, hooks and InjectService.
-- **Integrator2 Beta** still requires authenticated vTank route, target and spell
-  services between helpers and additional VVS rendering calls. The local trust
-  check runs the installed vTank verifier on the vendor signing table and the
-  original Integrator DLL.
+- **TreeStats** opens from the plugin bar. The original 1.2.1 and 1.2.3
+  DLLs can add and remove tracked characters and build their reports from the
+  character's attributes, vitals, skills and allegiance.
+- **Virindi Integrator2 Beta** opens its original four-tab panel from the plugin
+  bar on Windows. Install its matching SQLite provider beside the DLL and keep
+  Virindi Tank installed. Integrator uses a private settings database and can
+  open while its server is unreachable. Authenticated route, target and spell
+  calls to the running vTank instance still require a cross-host bridge.
 - **Virindi Automatic Updates Filter** has offline coverage for its original
   status HUD, manifest reader and rejection of an invalid archive signature.
   Its VVS bootstrap and signed package installation are still outside the
@@ -251,7 +255,7 @@ ghosting and click-through. HUD render targets preserve alpha and clipping,
 and cached textures refresh when asynchronously requested DAT artwork arrives.
 Status icons use retail's white border mask for highlights and color borders.
 Object-anchored HUD icons are rendered in the world with their original artwork.
-Integrator 2 uses additional missing APIs. Some available window properties,
+Some available window properties,
 including `ForcedZOrder`, `UserMinimizable`, and `UserAlphaChangeable`, are not
 carried through to the in-game view protocol. Full VVS support must implement
 these behaviors and verify the original DLLs, not just satisfy their signatures.

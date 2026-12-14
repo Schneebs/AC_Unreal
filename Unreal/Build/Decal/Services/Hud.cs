@@ -216,7 +216,11 @@ namespace Decal.Adapter.Wrappers
     {
         static int serial;
         readonly int handle=++serial;
-        readonly int player,color;
+        readonly int player;
+        int color;
+        string coordinateShape,label;
+        float latitude,longitude,altitude,lookLat,lookLon,lookAlt;
+        bool tilt;
         int target,icon,overlay;
         string iconFile,encodedArt;
         float scaleX=1,scaleY=1,scaleZ=1,anchorX,anchorY,anchorZ,orbitRadius,orbitPeriod,phase;
@@ -225,6 +229,14 @@ namespace Decal.Adapter.Wrappers
         float height,period;
         internal D3DObj(int target=0,int color=0)
         {this.target=target;this.color=color;player=CoreManager.Current.CharacterFilter.Id;}
+        internal D3DObj(float lat,float lon,float alt,string shape,int color,string text=null):this(0,color)
+        {
+            latitude=lookLat=lat;longitude=lookLon=lon;altitude=lookAlt=alt;
+            coordinateShape=shape;label=text??"";Visible=true;
+        }
+        public int Color {set{color=value;Publish();}}
+        public void OrientToCoords(float lat,float lon,float alt,bool verticalTilt)
+        {lookLat=lat;lookLon=lon;lookAlt=alt;tilt=verticalTilt;billboard=false;Publish();}
         public float Size {get;private set;}=1;
         public float ScaleX {set{scaleX=value;Publish();}}
         public float ScaleY {set{scaleY=value;Publish();}}
@@ -244,7 +256,16 @@ namespace Decal.Adapter.Wrappers
         public bool Visible {set{if(value==visible)return;visible=value;if(value)Publish();else Remove();}}
         void Publish()
         {
-            if(disposed||!visible||target==0||player==0)return;
+            if(disposed||!visible||player==0)return;
+            if(coordinateShape!=null)
+            {
+                DecalHost.Output.WriteLine(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "COORDMARK\t{0}\t{1}\t{2}\t{3:R}\t{4:R}\t{5:R}\t{6:R}\t{7:R}\t{8:R}\t{9:R}\t{10:R}\t{11:R}\t{12}\t{13}\t{14}",
+                    player,handle,coordinateShape,latitude,longitude,altitude,lookLat,lookLon,lookAlt,scaleX,scaleY,scaleZ,color,
+                    billboard?2:tilt?1:0,label.Length==0?"-":Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(label.Substring(0,Math.Min(128,label.Length))))));
+                return;
+            }
+            if(target==0)return;
             if(icon!=0||!String.IsNullOrEmpty(iconFile))
             {
                 string art=icon.ToString();
@@ -257,7 +278,7 @@ namespace Decal.Adapter.Wrappers
             DecalHost.Output.WriteLine(String.Format(System.Globalization.CultureInfo.InvariantCulture,
                 "MARK\t{0}\t{1}\t{2}\t{3}\t{4}\t{5}\t{6}\t{7}",player,handle,target,color,Size,height,period,auto?1:0));
         }
-        void Remove(){if(!disposed&&target!=0&&player!=0)DecalHost.Output.WriteLine("UNMARK\t"+player+"\t"+handle);}
+        void Remove(){if(!disposed&&(target!=0||coordinateShape!=null)&&player!=0)DecalHost.Output.WriteLine("UNMARK\t"+player+"\t"+handle);}
         public override void Dispose(){if(visible)Remove();disposed=true;}
     }
     public class D3DService
@@ -275,6 +296,12 @@ namespace Decal.Adapter.Wrappers
             return marker;
         }
         public D3DObj MarkCoordsWithShape(float x,float y,float z,D3DShape shape,int color)
-        {Companion.Unsupported("3D markers");return new D3DObj();}
+        {
+            if(shape==D3DShape.VerticalArrow||shape==D3DShape.Ring||shape==D3DShape.Cube)
+                return new D3DObj(x,y,z,shape.ToString(),color);
+            Companion.Unsupported("3D shape "+shape);return new D3DObj();
+        }
+        public D3DObj MarkCoordsWith3DText(float lat,float lon,float alt,string text,string font,int options)
+        {return new D3DObj(lat,lon,alt,"Text",-1,text);}
     }
 }

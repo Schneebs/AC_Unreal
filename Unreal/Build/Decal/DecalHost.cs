@@ -125,6 +125,7 @@ internal static class DecalHost
                 }
             }
             bool itemTool=name=="VirindiItemTool" && module.GetType("VirindiItemTool.PluginCore")!=null;
+            bool integrator=name=="Integrator2Client" && module.GetType("Integrator2Client.PluginCore")!=null;
             bool huds=name=="VirindiHUDs" && module.GetType("VirindiHUDs.PluginCore")!=null;
             bool mag=name=="MagTools" && module.GetType("MagTools.PluginCore")!=null;
             bool magFilter=name=="MagFilter" && module.GetType("MagFilter.FilterCore")?.BaseType?.FullName=="Decal.Adapter.FilterBase";
@@ -133,8 +134,10 @@ internal static class DecalHost
                 supported=supported.Concat(new[]{"Newtonsoft.Json"}).ToArray();
             if(huds)services=services.Concat(new[]{"uTank2","VirindiItemTool"}).ToArray();
             if(mag)services=services.Concat(new[]{"uTank2","VirindiItemTool","VTClassic"}).ToArray();
-            var libraries=itemTool?new[]{"VTClassic","uTank2"}:lootLibrary&&name=="VTClassic"?new[]{"uTank2"}:new string[0];
-            if(itemTool)services=services.Concat(new[]{"Decal.Interop.Inject"}).ToArray();
+            var libraries=itemTool?new[]{"VTClassic","uTank2"}:integrator||(lootLibrary&&name=="VTClassic")?new[]{"uTank2"}:new string[0];
+            // Plugins using classic controls share the same managed ILayer
+            // contract. Validate their actual Inject members below.
+            if(!extended)services=services.Concat(new[]{"Decal.Interop.Inject"}).ToArray();
             var missing = module.AssemblyReferences.Select(r => r.Name).Except(supported.Concat(services).Concat(libraries).Concat(runtimes.Select(r=>r.Name))).ToArray();
             if (missing.Length > 0)
             {
@@ -148,6 +151,8 @@ internal static class DecalHost
             }
             foreach(var method in module.GetMemberReferences().OfType<Mono.Cecil.MethodReference>())
             {
+                if(integrator && method.FullName=="System.Net.IPAddress[] System.Net.Dns::GetHostAddresses(System.String)")
+                    method.DeclaringType=new Mono.Cecil.TypeReference("Legacy","Integrator",module,adapter);
                 if((mag || thwarg) && method.FullName=="System.Diagnostics.FileVersionInfo System.Diagnostics.FileVersionInfo::GetVersionInfo(System.String)")
                 {method.DeclaringType=new Mono.Cecil.TypeReference("Legacy","Folders",module,adapter);method.Name="Version";}
                 if(method.FullName=="System.String System.Environment::GetFolderPath(System.Environment/SpecialFolder)")
@@ -394,8 +399,7 @@ internal static class DecalHost
         AppDomain.CurrentDomain.AssemblyResolve += (sender, args) =>
             args.Name==contract.FullName ? contract : args.Name==views.FullName ? views : args.Name==hotkeys.FullName ? hotkeys : null;
         using(var metadata=Mono.Cecil.ModuleDefinition.ReadModule(new MemoryStream(boundImage,false)))
-            if(metadata.Assembly.Name.Name=="VirindiItemTool")
-                (itemToolLibraries??ItemToolLibraries.Read(path)).Install();
+            (pluginLibraries??PluginLibraries.Read(path,metadata.Assembly.Name.Name))?.Install();
         var assembly = Assembly.Load(boundImage);
         if(assembly.GetName().Name=="VirindiWindowTool" || assembly.GetName().Name=="ThwargFilter")InstallWindowToolAdapter();
         if(assembly.GetName().Name==SharedPlugins.Huds||assembly.GetName().Name==SharedPlugins.Mag)SharedPlugins.InstallDiscovery();
@@ -571,7 +575,7 @@ internal static class DecalHost
     }
 
     static bool preparedTankLooter;
-    static ItemToolLibraries itemToolLibraries;
+    static PluginLibraries pluginLibraries;
     internal static byte[] PreparePlugin(string path,string expected,out string fingerprint)
     {
         if(!IsLocalDll(path))throw new NotSupportedException("Choose the full path to a local plugin DLL.");
@@ -586,16 +590,16 @@ internal static class DecalHost
             if(image.Length!=length)throw new EndOfStreamException("The DLL could not be read completely.");
         }
         var bound=BindAdapter(image);
-        itemToolLibraries=null;preparedTankLooter=false;
+        pluginLibraries=null;preparedTankLooter=false;
         using(var meta=Mono.Cecil.ModuleDefinition.ReadModule(new MemoryStream(image,false)))
         {
-            if(meta.Assembly.Name.Name=="VirindiItemTool")itemToolLibraries=ItemToolLibraries.Read(file);
+            pluginLibraries=PluginLibraries.Read(file,meta.Assembly.Name.Name);
             if(meta.Assembly.Name.Name=="uTank2"){Legacy.TankLooter.Prepare(file);preparedTankLooter=true;}
         }
         using(var sha=SHA256.Create())
         {
             fingerprint=BitConverter.ToString(sha.ComputeHash(image)).Replace("-","");
-            string libraries=itemToolLibraries?.Description??(preparedTankLooter?Legacy.TankLooter.Fingerprint:null);
+            string libraries=pluginLibraries?.Description??(preparedTankLooter?Legacy.TankLooter.Fingerprint:null);
             if(libraries!=null)
                 fingerprint=BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(fingerprint+"\n"+libraries))).Replace("-","");
         }
