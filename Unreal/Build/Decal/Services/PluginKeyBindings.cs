@@ -13,11 +13,12 @@ internal sealed class PluginKeyBindings : IDisposable,IMessageFilter
     readonly string ownerName;
     readonly Dictionary<int,VHotkeyInfo> owned=new Dictionary<int,VHotkeyInfo>();
     readonly Dictionary<string,RemoteKey> remote=new Dictionary<string,RemoteKey>();
+    readonly HashSet<object> addedToEditor=new HashSet<object>();
     int next;
     readonly VHotkeySystem local=VHotkeySystem.Instance;
     readonly object editor;
     readonly Type keyType;
-    readonly MethodInfo add,remove;
+    readonly MethodInfo find,add,remove;
     readonly PropertyInfo virtualKey,altState,controlState,shiftState;
     readonly Timer timer;
 
@@ -44,9 +45,10 @@ internal sealed class PluginKeyBindings : IDisposable,IMessageFilter
         controlState=keyType.GetProperty("ControlState");
         shiftState=keyType.GetProperty("ShiftState");
         editor=type.GetProperty("InstanceReal").GetValue(null,null);
+        find=type.GetMethod("GetHotkeyByName",new[]{typeof(string),typeof(string)});
         add=type.GetMethod("AddHotkey",new[]{keyType});
         remove=type.GetMethod("RemoveHotkey",new[]{keyType});
-        if(editor==null || add==null || remove==null || virtualKey==null || altState==null || controlState==null || shiftState==null)
+        if(editor==null || find==null || add==null || remove==null || virtualKey==null || altState==null || controlState==null || shiftState==null)
             throw new NotSupportedException("Incompatible Virindi Hotkey System binding service.");
         timer=new Timer {Interval=250};
         timer.Tick+=(s,e)=>PublishChanges();
@@ -71,7 +73,7 @@ internal sealed class PluginKeyBindings : IDisposable,IMessageFilter
         {
             if(owned.Count>=128)return;
             owned.Add(++next,key);
-            string group=Decal.Adapter.CoreManager.Current.HotkeySystem.GroupFor(key);
+            string group=key.AssemblyName;
             DecalHost.Output.WriteLine("KEYADD\t"+next+"\t"+Encode(String.IsNullOrEmpty(group)?ownerName:group)+"\t"+Encode(key.HotkeyName)+"\t"+
                 Encode(key.Description)+"\t"+(int)key.DefaultShortcut+"\t"+(key.Enabled?"1":"0"));
             return;
@@ -94,14 +96,23 @@ internal sealed class PluginKeyBindings : IDisposable,IMessageFilter
         if(fields[0]=="UNBIND" && remote.TryGetValue(token,out var old))
         {
             remote.Remove(token);
-            remove.Invoke(editor,new[]{old.Key});
+            if(!remote.Values.Any(entry=>ReferenceEquals(entry.Key,old.Key)) && addedToEditor.Remove(old.Key))
+                remove.Invoke(editor,new[]{old.Key});
+            return;
         }
         if(fields[0]!="BIND" || fields.Length!=7 || remote.ContainsKey(token) || remote.Count>=512)return;
-        var shortcut=(Keys)int.Parse(fields[5]);
-        var instance=Activator.CreateInstance(keyType,DecalHost.Decode(fields[2]),fields[6]=="1",
-            DecalHost.Decode(fields[3]),DecalHost.Decode(fields[4]),(int)(shortcut&Keys.KeyCode),
-            (shortcut&Keys.Alt)!=0,(shortcut&Keys.Control)!=0,(shortcut&Keys.Shift)!=0);
-        add.Invoke(editor,new[]{instance});
+        string group=DecalHost.Decode(fields[2]),name=DecalHost.Decode(fields[3]);
+        // The original editor has one entry per group and name. Old and new
+        // registration tokens can overlap during a refresh or plugin restart.
+        var instance=find.Invoke(editor,new[]{group,name});
+        if(instance==null)
+        {
+            var shortcut=(Keys)int.Parse(fields[5]);
+            instance=Activator.CreateInstance(keyType,group,fields[6]=="1",name,DecalHost.Decode(fields[4]),
+                (int)(shortcut&Keys.KeyCode),(shortcut&Keys.Alt)!=0,(shortcut&Keys.Control)!=0,(shortcut&Keys.Shift)!=0);
+            add.Invoke(editor,new[]{instance});
+            addedToEditor.Add(instance);
+        }
         remote.Add(token,new RemoteKey {Key=instance});
         PublishChanges();
     }
@@ -125,6 +136,13 @@ internal sealed class PluginKeyBindings : IDisposable,IMessageFilter
     public void Dispose()
     {
         local.RegistrationChanged-=Registration;
-        if(timer!=null){Application.RemoveMessageFilter(this);timer.Dispose();}
+        if(timer!=null)
+        {
+            Application.RemoveMessageFilter(this);
+            timer.Dispose();
+            foreach(var key in addedToEditor)remove.Invoke(editor,new[]{key});
+            addedToEditor.Clear();
+            remote.Clear();
+        }
     }
 }

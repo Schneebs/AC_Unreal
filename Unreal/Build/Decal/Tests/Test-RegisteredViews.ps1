@@ -195,6 +195,10 @@ foreach($path in $PluginDll){
                 $parts=$binding -split "`t"
                 $keyName=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($parts[3]))
                 $binding
+                if(!$ReplayToolbar){
+                    $binding # replay the same token
+                    $binding.Replace("123.7","124.8") # replacement arrives before the old token drops
+                }
                 'TICK'
                 "UI`tselect`tlstKeys`t$keyName"
                 "UI`tclick`tcmdUnsetKey"
@@ -203,6 +207,20 @@ foreach($path in $PluginDll){
                 "UI`tclick`tcmdSetKey"
                 "UI`tkey`tlstKeys`t66"
                 'TICK'
+                if(!$ReplayToolbar){
+                    "UNBIND`t123.7"
+                    "CHECKEDITORKEY`tProbe plugin`tProbe binding`t66"
+                    "BIND`t125.9`t$(Encode 'Another plugin')`t$($parts[3])`t$($parts[4])`t67`t1"
+                    "UNBIND`t124.8"
+                    "CHECKEDITORKEY`tProbe plugin`tProbe binding`t-1"
+                    "CHECKEDITORKEY`tAnother plugin`tProbe binding`t67"
+                    $binding
+                    "CHECKEDITORKEY`tProbe plugin`tProbe binding`t66"
+                    "SEEDEDITORKEY`tEditor owner`tOwned binding`t68"
+                    "BIND`t126.1`t$(Encode 'Editor owner')`t$(Encode 'Owned binding')`t$($parts[4])`t65`t1"
+                    "UNBIND`t126.1"
+                    "CHECKEDITORKEY`tEditor owner`tOwned binding`t68"
+                }
             }
             'VirindiItemTool' {
                 "UI`ttab`tNotebook1`t1"
@@ -374,6 +392,12 @@ foreach($path in $PluginDll){
         }
         Write-Host "Verified $($filterDecisions.Count) chat and status decisions through the 29 original filter controls."
         if(!($result -match '^MAGFPS\t35\t')){throw "Missing original MaxFPS setting. See $log"}
+    }
+    if(!$ReplayToolbar -and $name -eq 'VirindiHotkeySystem'){
+        if ($result -notcontains "KEYSET`t124.8`t66" -or $result -notcontains "KEYSET`t126.1`t68" -or
+            @($result -ceq "KEYSET`t123.7`t65").Count -ne 1 -or @($result -cmatch '^EDITOR KEY verified ').Count -ne 5){
+            throw "Duplicate registration, remap, or key ownership check failed. See $log"
+        }
     }
     if($ReplayToolbar -and $name -eq 'VirindiHotkeySystem'){
         $returned=$result | Where-Object {$_ -match $expected} | Select-Object -Last 1

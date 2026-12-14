@@ -659,6 +659,28 @@ class Driver
                     if(activeForm.Controls.Count==0)throw new Exception("The plugin window is empty.");
                     continue;
                 }
+                if(line.StartsWith("SEEDEDITORKEY\t") || line.StartsWith("CHECKEDITORKEY\t"))
+                {
+                    var parts=line.Split('\t');
+                    var original=AppDomain.CurrentDomain.GetAssemblies().Single(a=>a.GetType("VirindiHotkeySystem.PluginCore")!=null);
+                    var type=original.GetType("VirindiHotkeySystem.VHotkeySystem",true);
+                    var editor=type.GetProperty("InstanceReal").GetValue(null,null);
+                    var keyType=original.GetType("VirindiHotkeySystem.VHotkeyInfo",true);
+                    int expected=int.Parse(parts[3]);
+                    if(parts[0]=="SEEDEDITORKEY")
+                    {
+                        var seed=Activator.CreateInstance(keyType,parts[1],true,parts[2],"Editor-owned binding",expected,false,false,false);
+                        type.GetMethod("AddHotkey").Invoke(editor,new[]{seed});
+                    }
+                    else
+                    {
+                        var key=type.GetMethod("GetHotkeyByName",new[]{typeof(string),typeof(string)}).Invoke(editor,new[]{parts[1],parts[2]});
+                        int actual=key==null?-1:(int)keyType.GetProperty("VirtualKey").GetValue(key,null);
+                        if(actual!=expected)throw new Exception("Expected "+parts[1]+"/"+parts[2]+" to have key "+expected+", got "+actual);
+                        Console.WriteLine("EDITOR KEY verified "+parts[1]+"/"+parts[2]+" "+actual);
+                    }
+                    continue;
+                }
                 if(line.StartsWith("CHECKCHORD\t"))
                 {
                     var parts=line.Split('\t');

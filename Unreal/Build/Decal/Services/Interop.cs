@@ -82,12 +82,6 @@ namespace Decal.Adapter.Wrappers
         readonly Dictionary<Tuple<string,string>,VirindiHotkeySystem.VHotkeyInfo> keys=new Dictionary<Tuple<string,string>,VirindiHotkeySystem.VHotkeyInfo>();
         public event EventHandler<HotkeyEventArgs> Hotkey;
         public bool Exists(string title){return keys.Keys.Any(k=>k.Item2==title);}
-        internal string GroupFor(VirindiHotkeySystem.VHotkeyInfo binding)
-        {
-            foreach(var entry in keys)
-                if(entry.Value==binding)return entry.Key.Item1;
-            return null;
-        }
         public void Dispose()
         {
             foreach(var key in keys.Values)VirindiHotkeySystem.VHotkeySystem.Instance.RemoveHotkey(key);

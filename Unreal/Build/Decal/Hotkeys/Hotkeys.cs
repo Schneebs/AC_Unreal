@@ -9,6 +9,7 @@ namespace VirindiHotkeySystem
     {
         public sealed class cEatableFiredEventArgs : EventArgs { public bool Eat; }
         public event EventHandler<cEatableFiredEventArgs> Fired2;
+        public string AssemblyName {get;}
         public string HotkeyName {get;}
         public string Description {get;}
         public Keys Shortcut {get;private set;}
@@ -19,6 +20,7 @@ namespace VirindiHotkeySystem
         public bool Enabled {get;}
         public VHotkeyInfo(string assembly,bool enabled,string name,string description,int key,bool alt,bool control,bool shift)
         {
+            AssemblyName=assembly;
             HotkeyName=name;
             Description=description;
             Enabled=enabled;
