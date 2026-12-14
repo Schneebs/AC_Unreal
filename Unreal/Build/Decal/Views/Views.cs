@@ -21,6 +21,10 @@ namespace VirindiViewService
     public class HudViewDrawStyle
     {
         internal Func<IDictionary<string,object>> SavedValues;
+        internal Action<IRenderTarget,string,Rectangle> PaintFill;
+        public Color GetColor(string name){return GetVal<Color>(name);}
+        public void FloodFill(IRenderTarget target,string name,Rectangle bounds)
+        {if(bounds.Width>0&&bounds.Height>0)PaintFill?.Invoke(target,name,bounds);}
         public T GetVal<T>(string name)
         {
             object value;
@@ -67,6 +71,7 @@ namespace VirindiViewService
         public static Action<string> Output;
         public static Assembly Plugin;
         internal static Func<HudView,IDictionary<string,object>> ThemeValues;
+        internal static Action<HudView,IRenderTarget,string,Rectangle> ThemeFill;
         internal static Func<HudView,Size> SavedClientSize;
         public static string PluginFile;
         public static bool Headless;
@@ -137,7 +142,7 @@ namespace VirindiViewService
         public static implicit operator ACImage(int id) { return new ACImage(id); }
     }
 
-    public class ControlGroup
+    public class ControlGroup : IDisposable
     {
         private readonly Dictionary<string,HudControl> names = new Dictionary<string,HudControl>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<HudControl,List<HudControl>> children = new Dictionary<HudControl,List<HudControl>>();
@@ -160,6 +165,7 @@ namespace VirindiViewService
             c.Parent = parent;
             if(c is HudImageStack stack)stack.RegisterLayers(this);
             c.Theme.SavedValues=()=>View?.Theme.SavedValues?.Invoke();
+            c.Theme.PaintFill=(target,name,bounds)=>View?.Theme.PaintFill?.Invoke(target,name,bounds);
             if (!String.IsNullOrEmpty(c.Name)) names[c.Name] = c;
             if (parent == null) return;
             if (!children.ContainsKey(parent)) children[parent] = new List<HudControl>();
@@ -178,6 +184,12 @@ namespace VirindiViewService
             ordered.Insert(index,child);
         }
         public int Count { get { return names.Count; } }
+        public void Dispose()
+        {
+            root?.Dispose();
+            foreach(var control in names.Values.ToArray())control.Dispose();
+            names.Clear();children.Clear();root=null;Attached=null;View=null;
+        }
     }
 
     public class ViewProperties : IDisposable
@@ -206,7 +218,7 @@ namespace VirindiViewService
             if (Window == null) return;
             var view=(HudView)this;
             foreach(var button in view.WindowButtons.ToArray())button.Dispose();
-            view.Controls.HeadControl?.Dispose();
+            view.Controls.Dispose();
             Window.Dispose();
             Window = null;
             ((HudView)this).Unregister();
@@ -221,6 +233,7 @@ namespace VirindiViewService
         public HudViewDrawStyle Theme { get; }=new HudViewDrawStyle();
         public string WindowKey { get; private set; }
         private bool visible;
+        public event EventHandler VisibleChanged;
         internal int Activation;
         public static HudControl FocusControl { get; set; }
         public ControlGroup Controls { get; private set; }
@@ -262,9 +275,10 @@ namespace VirindiViewService
             get { return visible; }
             set
             {
-                visible = value;
+                bool changed=visible!=value;
+                visible=value;
                 if(value)++Activation;
-
+                if(changed)VisibleChanged?.Invoke(this,null);
             }
         }
         public Size ClientArea { get { return Window.ClientSize; } set { Window.ClientSize = value; } }
@@ -291,6 +305,7 @@ namespace VirindiViewService
             Title = p.Title; Width = p.Width; Height = p.Height;
             WindowKey=key;
             Theme.SavedValues=()=>Service.ThemeValues?.Invoke(this);
+            Theme.PaintFill=(target,name,bounds)=>Service.ThemeFill?.Invoke(this,target,name,bounds);
             ShowInBar = p.ShowInBar; Icon = p.Icon;
             Window = new Form { Text=Title, FormBorderStyle=FormBorderStyle.None, AutoScroll=false, ClientSize=new Size(Math.Max(Width,1),Math.Max(Height,1)), AutoScaleMode=AutoScaleMode.None };
             group.View=this;

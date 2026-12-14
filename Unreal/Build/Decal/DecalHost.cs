@@ -212,6 +212,31 @@ internal static class DecalHost
             adapter.Attributes = 0;
             adapter.PublicKeyToken = new byte[0];
             if(magFilter || mag || thwarg)Legacy.MagClient.Bind(module,magFilter,thwarg);
+            if(name=="ChaosHelper")
+            {
+                // Reload authored layouts and configs from the installation. Save this client's preferences privately.
+                foreach(var method in module.GetTypes().SelectMany(t=>t.Methods).Where(m=>m.HasBody))
+                foreach(var instruction in method.Body.Instructions)
+                    if((instruction.Operand as Mono.Cecil.MethodReference)?.FullName=="System.String System.Reflection.Assembly::get_Location()" &&
+                       (instruction.Previous?.Operand as Mono.Cecil.MethodReference)?.FullName=="System.Reflection.Assembly System.Reflection.Assembly::GetExecutingAssembly()")
+                    {
+                        instruction.OpCode=Mono.Cecil.Cil.OpCodes.Call;
+                        bool readsLayout=method.DeclaringType.FullName=="ChaosHelper.Util" &&
+                            (method.Name=="GetConfig"||method.Name=="GetListofConfigs"||method.Name=="LoadLayout");
+                        instruction.Operand=module.ImportReference(typeof(Legacy.Folders).GetMethod(readsLayout?"InstalledLocation":"PluginLocation"));
+                    }
+                // The original caller falls through to the host chat parser, which routes plugin and game commands.
+                var dispatch=module.GetType("ChaosHelper.PluginCore")?.Methods.FirstOrDefault(m=>m.HasBody &&
+                    m.FullName=="System.Boolean ChaosHelper.PluginCore::Decal_DispatchOnChatCommand(System.String)" &&
+                    m.Body.Instructions.Any(i=>(i.Operand as Mono.Cecil.MethodReference)?.FullName=="System.Int32 ChaosHelper.PluginCore::DispatchOnChatCommand(System.IntPtr&,System.Int32)"));
+                if(dispatch!=null)
+                {
+                    dispatch.Body=new Mono.Cecil.Cil.MethodBody(dispatch);
+                    var il=dispatch.Body.GetILProcessor();
+                    il.Emit(Mono.Cecil.Cil.OpCodes.Ldc_I4_0);
+                    il.Emit(Mono.Cecil.Cil.OpCodes.Ret);
+                }
+            }
             if(name=="uTank2")
             {
                 // The user has enabled this plugin. Expose its original relay to
@@ -265,6 +290,7 @@ internal static class DecalHost
                 BindTankCombat(module,"System.Boolean f9::d()","Cancel");
                 BindTankPosition(module,"fu","d fu::b(Decal.Adapter.Wrappers.HooksWrapper)");
                 BindTankPosition(module,"f9","uTank2.sCoord f9::a(System.Int32,Decal.Adapter.Wrappers.HooksWrapper)");
+                BindTankDoorState(module);
                 // This retail helper obtains base/buffed skill through acclient's native
                 // character object. Supply the same value from our character snapshot.
                 var reader=module.GetType("f9")?.Methods.FirstOrDefault(m=>m.FullName=="System.Int32 f9::b(System.Int32,System.Boolean)");
@@ -322,6 +348,31 @@ internal static class DecalHost
         code.Emit(Mono.Cecil.Cil.OpCodes.Ret);
         code.Append(allow);
         code.Emit(Mono.Cecil.Cil.OpCodes.Ret);
+    }
+
+    static void BindTankDoorState(Mono.Cecil.ModuleDefinition module)
+    {
+        // fu refreshes its cached open flag from CPhysicsObj's Ethereal bit before using a door.
+        var method=module.GetType("fu")?.Methods.FirstOrDefault(m=>m.FullName=="System.Void fu::a(Decal.Adapter.Wrappers.HooksWrapper)" && m.HasBody);
+        if(method==null)return;
+        var ops=method.Body.Instructions;
+        if(!ops.Any(i=>(i.Operand as Mono.Cecil.MethodReference)?.FullName==
+            "System.IntPtr Decal.Adapter.Wrappers.HooksWrapper::PhysicsObject(System.Int32)"))return;
+        var id=ops.Where(i=>i.OpCode==Mono.Cecil.Cil.OpCodes.Ldfld)
+            .Select(i=>(Mono.Cecil.FieldReference)i.Operand)
+            .FirstOrDefault(f=>f.DeclaringType==method.DeclaringType && f.FieldType.MetadataType==Mono.Cecil.MetadataType.Int32);
+        var open=ops.Where(i=>i.OpCode==Mono.Cecil.Cil.OpCodes.Stfld)
+            .Select(i=>(Mono.Cecil.FieldReference)i.Operand)
+            .FirstOrDefault(f=>f.DeclaringType==method.DeclaringType && f.FieldType.MetadataType==Mono.Cecil.MetadataType.Boolean);
+        if(id==null||open==null)return;
+        method.Body=new Mono.Cecil.Cil.MethodBody(method);
+        var il=method.Body.GetILProcessor();
+        il.Emit(Mono.Cecil.Cil.OpCodes.Ldarg_0);
+        il.Emit(Mono.Cecil.Cil.OpCodes.Ldfld,id);
+        il.Emit(Mono.Cecil.Cil.OpCodes.Ldarg_0);
+        il.Emit(Mono.Cecil.Cil.OpCodes.Ldflda,open);
+        il.Emit(Mono.Cecil.Cil.OpCodes.Call,module.ImportReference(typeof(Legacy.PlayerStats).GetMethod("ReadDoorOpen")));
+        il.Emit(Mono.Cecil.Cil.OpCodes.Ret);
     }
 
     static void BindTankCombat(Mono.Cecil.ModuleDefinition module,string signature,string action)
@@ -479,7 +530,7 @@ internal static class DecalHost
         if(selectorFilter)Companion.Frame=core.Render;
         var player = core.CharacterFilter;
         bool hudStopped=false;
-        using(var shared=new SharedPlugins(assembly))
+        using(var shared=new SharedPlugins(plugin))
         try
         {
             plugin.Start(Companion.DirectoryPath ?? Path.GetDirectoryName(path) + Path.DirectorySeparatorChar);
@@ -489,7 +540,7 @@ internal static class DecalHost
             bool keyEditor=types[0].FullName=="VirindiHotkeySystem.PluginCore" && name=="VirindiHotkeySystem";
             if(!selectorFilter && (Snapshot.TracksWorld || Snapshot.TracksFellows || readsTrade))Output.WriteLine("WIREWANT");
             if(!selectorFilter && (readsChat || core.HasChatListeners))Output.WriteLine("CHATWANT");
-            Output.WriteLine(entry!=null?"READY\t"+name:types[0].FullName=="SSSort.PluginCore"?"READY\tSSSort":
+            Output.WriteLine(entry!=null?"READY\t"+name:name=="ChaosHelper"&&types[0].FullName=="ChaosHelper.PluginCore"?"READY\tChaosHelper":types[0].FullName=="SSSort.PluginCore"?"READY\tSSSort":
                 name=="VirindiItemTool"&&types[0].FullName=="VirindiItemTool.PluginCore"?"READY\tVIT":name=="VirindiWindowTool"?"READY\tVWT":name==SharedPlugins.Huds?"READY\tHUDS":name==SharedPlugins.Mag?"READY\tMAG":keyEditor?"READY\tKEYS":hasServices?"READY\tWORLD":"READY");
             using(var bindings=new PluginKeyBindings(assembly,keyEditor))
             using(var toolbar=new PluginToolbar())

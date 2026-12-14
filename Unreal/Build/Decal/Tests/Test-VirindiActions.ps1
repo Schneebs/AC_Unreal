@@ -494,6 +494,33 @@ $toolEvents=@(
     'UI','click','GoBuy' -join [char]9
     'TICK';'VIEWS';'CHECK';'LOGOFF'
 )
+$doorEvents=@(
+    Get-Content (Join-Path $root tables.txt)
+    $begin;$state;$player
+    # Start the plugin next to an open, appraised, usable door. Only bit 4 changes.
+    'OBJECT',78,(Field 'Door'),26,0,0,-21.5,-1.8,31,91,12,218103811,2095644713,218103826,32,'DESC',16,0,4096,'PHYSICS',5 -join [char]9
+    'IDENT',78,'B3',0 -join [char]9
+    'ENTER'
+    'COMMAND',(Field '/vt opt set OpenDoors true') -join [char]9
+    'COMMAND',(Field '/vt opt set EnableNav true') -join [char]9
+    'CHECKDOOR','open','bootstrap' -join [char]9
+    'WIREON'
+    'PHYSICS',78,1 -join [char]9
+    'CHECKDOOR','closed' -join [char]9
+    'PHYSICS',78,5 -join [char]9
+    'CHECKDOOR','open' -join [char]9
+    'CHECKDOOR','open' -join [char]9
+    'PHYSICS',78,1 -join [char]9
+    'CHECKDOOR','closed','use' -join [char]9
+    'PHYSICS',78,5 -join [char]9
+    # The original handler also sees ACE's On movement message for this use.
+    'WIRE',1,1,[Convert]::ToBase64String([Convert]::FromHexString('4CF700004E000000000001000100000000003D00020000000B000000')) -join [char]9
+    'CHECKDOOR','open' -join [char]9
+    'LOGOFF'
+)
+$doorRun=Probe 'door' $Tank $doorEvents
+if(@($doorRun -eq "ACTION`t43`tUSE`t78`t0").Count -ne 1){throw "Expected one use from vTank's door rule. See $work"}
+Write-Host "Original vTank used the closed door once and skipped the open door on repeated checks."
 $toolRun=Probe 'itemtool' $ItemTool $toolEvents 'VirindiItemTool.PluginCore'
 if($toolRun -notcontains ('ACTION',43,'MOVE',52,44 -join [char]9)){throw "The Item Tool Give tab did not request the selected transfer. See $work"}
 if($toolRun -notcontains ('ACTION',43,'BUY',55,0,'200:1' -join [char]9)){throw "The Item Tool Buy tab did not request one unit of the selected stock. See $work"}

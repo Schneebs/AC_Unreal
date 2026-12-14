@@ -1,7 +1,7 @@
-# AC:Unreal / AC:VR v181
+# AC:Unreal / AC:VR v182
 
-Windows, PC VR, Linux, Quest and Android share version **2026.12.14.181**.
+Windows, PC VR, Linux, Quest and Android share version **2026.12.14.182**.
 
-- On Windows, **TreeStats** opens from the Decal plugin bar. Its original character tracking controls work with AC:Unreal, and reports include attributes, vitals, skill training and allegiance.
-- **Virindi Integrator2 Beta** opens its original four-tab panel and uses its own settings database. Keep Virindi Tank installed and the matching SQLite provider beside Integrator2. Online vTank route, target and spell sharing is still incomplete.
-- **Chat** now distinguishes tells from admins and tells to yourself using the retail format. Decal plugins receive the corresponding chat text and channels.
+- On Windows, **ChaosHelper** opens from the Decal plugin bar. Load your existing layouts and config files, open a tab as a separate panel, and use command buttons and custom toggles. AC:Unreal saves its preferences separately from retail.
+- **Virindi Tank** reads the open state of doors, so it can continue through an open door without repeatedly closing and reopening it.
+- **VT MiniRemote** updates its checkboxes when you change settings or start and stop the macro in the main vTank window.

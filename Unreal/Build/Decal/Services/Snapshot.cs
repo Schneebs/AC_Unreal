@@ -160,6 +160,7 @@ internal static class Snapshot
         return new MessageStruct {Fields={
             ["flags1"]=flags,["name"]=o.Name,["type"]=o.Values((LongValueKey)218103808),["icon"]=o.Icon,
             ["category"]=o.Values((LongValueKey)218103834),["behavior"]=o.Behavior,
+            ["unknown10"]=o.Values((LongValueKey)218103826), // PublicWeenieDesc::item_useable in the Decal message schema
             ["itemSlots"]=o.Values((LongValueKey)218103812),["packSlots"]=o.Values((LongValueKey)218103813),
             ["stack"]=o.Values(LongValueKey.StackCount),["stackLimit"]=o.Values(LongValueKey.StackMax),
             ["container"]=o.Container,["equipper"]=o.Values(LongValueKey.Wielder),
@@ -171,7 +172,7 @@ internal static class Snapshot
     {
         var game=Game(o);
         var position=Position(o);
-        Incoming(new Message {Type=0xf745,Fields={["object"]=o.Id,["game"]=game,["model"]=o.Model,["physics"]=new MessageStruct {Fields={["flags"]=o.PhysicsDataFlags,["position"]=position}}}});
+        Incoming(new Message {Type=0xf745,Fields={["object"]=o.Id,["game"]=game,["model"]=o.Model,["physics"]=new MessageStruct {Fields={["flags"]=o.PhysicsDataFlags,["unknown"]=o.PhysicsState??0,["position"]=position}}}});
     }
     static readonly string[] CreatureProfile={"flags1","health","healthMax","strength","endurance","quickness","coordination","focus","self","stamina","mana","staminaMax","manaMax","attrHighlight","attrColor"};
     static readonly string[] WeaponProfile={"weapType","weapSpeed","weapSkill","weapDamage","weapVariance","weapModifier","weapPower","weapAttack"};
@@ -484,6 +485,10 @@ internal static class Snapshot
                     Incoming(quote);quote=null;stock.Clear();core.WorldFilter.VendorReady();
                 }
                 break;
+            case "PHYSICS":
+                var physicsObject=core.WorldFilter[int.Parse(f[1])];
+                if(physicsObject!=null)physicsObject.PhysicsState=int.Parse(f[2]);
+                break;
             case "POSITION":
                 var moving=core.WorldFilter[int.Parse(f[1])];
                 if(moving!=null)
@@ -505,10 +510,11 @@ internal static class Snapshot
                     if(f[i]=="DESC" && i+3<f.Length)
                     {
                         o.GameDataFlags1=int.Parse(f[i+1]);o.PhysicsDataFlags=int.Parse(f[i+2]);o.Behavior=int.Parse(f[i+3]);
-                        if(i+5<f.Length && f[i+4]=="MODEL")o.Model=MessageWire.ReadType("ModelData",Convert.FromBase64String(f[i+5]));
-                        break;
+                        i+=2;
                     }
-                    o.Data[int.Parse(f[i])]=int.Parse(f[i+1]);
+                    else if(f[i]=="MODEL")o.Model=MessageWire.ReadType("ModelData",Convert.FromBase64String(f[i+1]));
+                    else if(f[i]=="PHYSICS")o.PhysicsState=int.Parse(f[i+1]);
+                    else o.Data[int.Parse(f[i])]=int.Parse(f[i+1]);
                 }
                 if(f[0]=="STOCK")
                 {

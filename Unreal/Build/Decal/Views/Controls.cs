@@ -29,7 +29,7 @@ namespace VirindiViewService.Controls
         public bool IsExtendedKey {get;internal set;}
         public ushort RepeatCount {get;internal set;}
     }
-    public class HudControl : IDisposable
+    public partial class HudControl : IDisposable
     {
         static int nextViewControl;
         internal readonly int ViewControlId=++nextViewControl;
@@ -53,6 +53,12 @@ namespace VirindiViewService.Controls
         }
         internal Control Widget;
         internal HudControl Parent;
+        bool itemOwned;
+        internal void AttachAsItem()
+        {
+            if(itemOwned||Parent!=null||Widget.IsDisposed)throw new ArgumentException("The control is already in use.");
+            itemOwned=true;
+        }
         internal Action Updated;
         internal bool Dirty=true;
         bool onScreen;
@@ -61,7 +67,7 @@ namespace VirindiViewService.Controls
         public bool OnScreenNow {get{return onScreen;}}
         public bool ViewVisible {get{return Group?.View?.Visible??true;}}
         public event EventHandler DrawStateChange,GotFocus;
-        public string InternalName {get{return Name;}set{Name=value;}}
+        public string InternalName {get{return Name;}set{Name=value;Widget.Name=value;}}
         internal void Displayed(bool value)
         {var bounds=ClipRegion;if(value==onScreen&&(!value||bounds==displayedBounds))return;onScreen=value;displayedBounds=bounds;drawStatePending=true;}
         internal void NotifyDrawState(){if(!drawStatePending)return;drawStatePending=false;DrawStateChange?.Invoke(this,EventArgs.Empty);}
@@ -91,7 +97,7 @@ namespace VirindiViewService.Controls
         public Rectangle SavedViewRect { get { var form=Widget.FindForm(); return form==null?Widget.Bounds:form.RectangleToClient(Widget.RectangleToScreen(Widget.ClientRectangle)); } }
         public bool HasFocus {get {return HudView.FocusControl==this;}}
         private bool visible=true;
-        public bool Visible {get {return visible;} set {visible=value;Widget.Visible=value;}}
+        public virtual bool Visible {get {return visible;} set {visible=value;Widget.Visible=value;}}
         public event EventHandler<ControlKeyEventArgs> KeyEvent;
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         static extern uint MapVirtualKeyW(uint code,uint mapType);
@@ -108,6 +114,11 @@ namespace VirindiViewService.Controls
         public event EventHandler ThemeChanged;
         public HudViewDrawStyle Theme {get;}=new HudViewDrawStyle();
         public event EventHandler<ControlMouseEventArgs> MouseEvent;
+        internal readonly bool CustomDraw;
+        public HudControl():this(new Panel()){CustomDraw=true;}
+        public virtual bool CanDraw {get;set;}=true;
+        public event EventHandler DrawBegun;
+        public virtual void DrawNow(DxTexture target){DrawBegun?.Invoke(this,null);}
         protected HudControl(Control widget)
         {
             Widget=widget;
@@ -131,8 +142,9 @@ namespace VirindiViewService.Controls
             if(value){if(HudView.FocusControl==this)return;HudView.FocusControl?.Focus(false);HudView.FocusControl=this;GotFocus?.Invoke(this,EventArgs.Empty);}
             else if(HudView.FocusControl==this){HudView.FocusControl=null;LostFocus?.Invoke(this,EventArgs.Empty);}
         }
-        public void MouseDown(Point point){Pointer(ControlMouseEventArgs.MouseEventType.MouseDown,point,point,ControlMouseEventArgs.MouseButton.Left,0);}
-        public void MouseUp(Point point,Point initial){Pointer(ControlMouseEventArgs.MouseEventType.MouseUp,point,initial,ControlMouseEventArgs.MouseButton.Left,0);if(ClipRegion.Contains(point))Pointer(ControlMouseEventArgs.MouseEventType.MouseHit,point,initial,ControlMouseEventArgs.MouseButton.Left,0);}
+        public virtual void MouseMove(Point point){Pointer(ControlMouseEventArgs.MouseEventType.MouseMove,point,point,ControlMouseEventArgs.MouseButton.None,0);}
+        public virtual void MouseDown(Point point){Pointer(ControlMouseEventArgs.MouseEventType.MouseDown,point,point,ControlMouseEventArgs.MouseButton.Left,0);}
+        public virtual void MouseUp(Point point,Point initial){Pointer(ControlMouseEventArgs.MouseEventType.MouseUp,point,initial,ControlMouseEventArgs.MouseButton.Left,0);if(ClipRegion.Contains(point))Pointer(ControlMouseEventArgs.MouseEventType.MouseHit,point,initial,ControlMouseEventArgs.MouseButton.Left,0);}
         internal void Pointer(ControlMouseEventArgs.MouseEventType type,Point point,Point initial,ControlMouseEventArgs.MouseButton button,int wheel)
         {
             if(type==ControlMouseEventArgs.MouseEventType.MouseDown)Focus(true);
@@ -140,7 +152,7 @@ namespace VirindiViewService.Controls
             if(type==ControlMouseEventArgs.MouseEventType.MouseHit)Hit?.Invoke(this,EventArgs.Empty);
         }
         public void Invalidate(){Dirty=true;Widget.Invalidate(); Updated?.Invoke();}
-        public virtual void Dispose(){if(Widget.IsDisposed)return;foreach(var child in Group?.ChildrenOf(this).ToArray()??new HudControl[0])child.Dispose();Focus(false);Displayed(false);NotifyDrawState();Group?.Remove(this);Widget.Dispose();}
+        public virtual void Dispose(){if(Widget.IsDisposed)return;target?.Dispose();foreach(var child in Group?.ChildrenOf(this).ToArray()??new HudControl[0])child.Dispose();Focus(false);Displayed(false);NotifyDrawState();Group?.Remove(this);Widget.Dispose();}
         internal virtual string Caption {get{return Widget.Text;}}
     }
 
@@ -327,11 +339,12 @@ namespace VirindiViewService.Controls
             Tabs.TabPages.Add(page);
         }
         public string GetTabName(int index){return Tabs.TabPages[index].Text;}
+        public int TabCount {get{return pages.Count;}}
         public void AddTab(HudControl control,string label){Group?.Register(control,this);Add(label,control);}
     }
     public class HudCombo : HudControl
     {
-        private readonly List<HudStaticText> items=new List<HudStaticText>();
+        private readonly List<KeyValuePair<HudControl,object>> items=new List<KeyValuePair<HudControl,object>>();
         private ComboBox Box {get{return (ComboBox)Widget;}}
         public event EventHandler Change;
         internal void Choose(int index){if(index>=0 && index<Count){Current=index;Change?.Invoke(this,EventArgs.Empty);}}
@@ -339,18 +352,24 @@ namespace VirindiViewService.Controls
         { Group=group;Box.SelectionChangeCommitted+=(s,e)=>Change?.Invoke(this,e); }
         public int Current {get{return Box.SelectedIndex;}set{if(value>=-1&&value<Count)Box.SelectedIndex=value;}}
         public int Count {get{return items.Count;}}
-        public HudControl this[int index] {get{return items[index];}}
+        public HudControl this[int index] {get{return items[index].Key;}}
         public void AddItem(string text,object data){InsertItem(Count,text,data);}
+        public void AddItem(HudControl control,object data){InsertItem(Count,control,data);}
         public void InsertItem(int pos,string text,object data)
+        {InsertItem(pos,new HudStaticText {Text=text},data);}
+        public void InsertItem(int pos,HudControl item,object data)
         {
-            var item=new HudStaticText {Text=text};
-            items.Insert(pos,item);
-            Box.Items.Insert(pos,text??"");
+            if(item==null)throw new ArgumentNullException(nameof(item));
+            if(pos<0||pos>Count)throw new ArgumentOutOfRangeException(nameof(pos));
+            item.AttachAsItem();
+            items.Insert(pos,new KeyValuePair<HudControl,object>(item,data));
+            Box.Items.Insert(pos,item.Caption??"");
             if(Count==1)Box.SelectedIndex=0;
-            item.Updated=()=>{int i=items.IndexOf(item);if(i>=0)Box.Items[i]=item.Text;};
+            item.Updated=()=>{int i=items.FindIndex(pair=>pair.Key==item);if(i>=0)Box.Items[i]=item.Caption??"";};
         }
-        public void DeleteItem(int index){items[index].Dispose();items.RemoveAt(index);Box.Items.RemoveAt(index);}
-        public void Clear(){foreach(var item in items)item.Dispose();items.Clear();Box.Items.Clear();}
+        public void DeleteItem(int index){items[index].Key.Updated=null;items[index].Key.Dispose();items.RemoveAt(index);Box.Items.RemoveAt(index);}
+        public void Clear(){foreach(var item in items){item.Key.Updated=null;item.Key.Dispose();}items.Clear();Box.Items.Clear();}
+        public override void Dispose(){if(!Widget.IsDisposed)Clear();base.Dispose();}
     }
     public class LinearPositionControl : HudControl
     {
@@ -379,7 +398,23 @@ namespace VirindiViewService.Controls
         public class HudListRowAccessor
         {
             internal HudControl[] Cells;
-            public HudControl this[int index] {get{return Cells[index];}}
+            internal ListViewItem ListItem;
+            public HudControl this[int index]
+            {
+                get{return Cells[index];}
+                set
+                {
+                    if(value==null)throw new ArgumentNullException(nameof(value));
+                    var old=Cells[index];
+                    if(old==value)return;
+                    value.AttachAsItem();
+                    if(old!=null){old.Updated=null;old.Dispose();}
+                    Cells[index]=value;
+                    var sub=ListItem.SubItems[index];
+                    value.Updated=()=>{sub.Text=value.Caption;sub.ForeColor=value.Widget.ForeColor;};
+                    value.Updated();
+                }
+            }
         }
         private readonly List<Type> columns=new List<Type>();
         private readonly List<HudListRowAccessor> rows=new List<HudListRowAccessor>();
@@ -427,14 +462,12 @@ namespace VirindiViewService.Controls
         public HudListRowAccessor InsertRow(int row)
         {
             var entry=new HudListRowAccessor {Cells=new HudControl[ColumnCount]};
-            var item=new ListViewItem {UseItemStyleForSubItems=false};
+            var item=entry.ListItem=new ListViewItem {UseItemStyleForSubItems=false};
             for(int i=0;i<ColumnCount;i++)
             {
                 Type t=columns[i];
-                var cell=entry.Cells[i]=(HudControl)Activator.CreateInstance(t);
-                var sub=i==0?item.SubItems[0]:item.SubItems.Add("");
-                cell.Updated=()=>{sub.Text=cell.Caption;sub.ForeColor=cell.Widget.ForeColor;};
-                cell.Updated();
+                if(i>0)item.SubItems.Add("");
+                entry[i]=(HudControl)Activator.CreateInstance(t);
             }
             rows.Insert(row,entry);List.Items.Insert(row,item);
             return entry;
@@ -442,6 +475,7 @@ namespace VirindiViewService.Controls
         public void RemoveRow(int index){foreach(var cell in rows[index].Cells)cell.Dispose();List.Items.RemoveAt(index);rows.RemoveAt(index);}
         public void ClearRows(){List.Items.Clear();foreach(var row in rows)foreach(var cell in row.Cells)cell.Dispose();rows.Clear();}
         public void ClearColumnsAndRows(){ClearRows();columns.Clear();List.Columns.Clear();}
+        public override void Dispose(){if(!Widget.IsDisposed)ClearRows();base.Dispose();}
     }
     // The optional Awesomium browser backend is absent in the in-game renderer.
     // Retail plugins query IsAvailable before showing their embedded-browser UI.

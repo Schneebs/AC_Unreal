@@ -1255,7 +1255,7 @@ bool UACEUIGameplayBinder::TryDispatchChatCommand(const FString& Message, UEdita
 	}
 	Cmd=ACEClientChatCommands::CanonicalName(Cmd);
     if (Cmd == TEXT("vt") || Cmd == TEXT("goarrow") || Cmd == TEXT("sort") || Cmd == TEXT("sssort")
-        || Cmd == TEXT("mt") || Cmd == TEXT("mf") || Cmd == TEXT("vit"))
+        || Cmd == TEXT("mt") || Cmd == TEXT("mf") || Cmd == TEXT("vit") || Cmd == TEXT("ch"))
     {
         auto* Host = Client->GetGameInstance()->GetSubsystem<UACEPluginSubsystem>();
         if (Host && Host->DispatchLegacyCommand(Cmd, Args))

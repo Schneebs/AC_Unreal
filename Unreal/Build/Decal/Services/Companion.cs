@@ -35,6 +35,10 @@ namespace Legacy
     }
     public static class Folders
     {
+        public static string PluginLocation(Assembly assembly)
+        {return assembly==Service.Plugin?Path.Combine(Companion.DirectoryPath,Path.GetFileName(Service.PluginFile)):assembly.Location;}
+        public static string InstalledLocation(Assembly assembly)
+        {return assembly==Service.Plugin?Service.PluginFile:assembly.Location;}
         public static System.Diagnostics.FileVersionInfo Version(string path) {return System.Diagnostics.FileVersionInfo.GetVersionInfo(string.IsNullOrEmpty(path)?Service.PluginFile:path);}
         public static string GetFolderPath(Environment.SpecialFolder folder) { return Companion.DirectoryPath; }
     }
@@ -347,6 +351,23 @@ internal static class Companion
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ACUnreal","Decal");
         DirectoryPath=Path.Combine(root,name)+Path.DirectorySeparatorChar;
         Directory.CreateDirectory(DirectoryPath);
+        if(name=="ChaosHelper")
+        {
+            Directory.CreateDirectory(Path.Combine(DirectoryPath,"Asheron's Call"));
+            var file=new FileInfo(Path.Combine(source,"chaoshelper.ini"));
+            string destination=Path.Combine(DirectoryPath,file.Name);
+            if(file.Exists&&!File.Exists(destination))
+            {
+                string staging=Path.Combine(DirectoryPath,Guid.NewGuid().ToString("N")+".tmp");
+                try
+                {
+                    file.CopyTo(staging);
+                    try{File.Move(staging,destination);}
+                    catch(IOException) when(File.Exists(destination)){}
+                }
+                finally{File.Delete(staging);}
+            }
+        }
         if(name=="TreeStats")
         {
             // The VVS view opens its toolbar artwork relative to Extension.Path.

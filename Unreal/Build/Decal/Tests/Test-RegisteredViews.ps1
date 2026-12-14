@@ -54,6 +54,7 @@ $entries['VirindiHotkeySystem']='VirindiHotkeySystem.PluginCore'
 $entries['VirindiGlobalInventory']='VirindiGlobalInventory.PluginCore'
 $entries['MagTools']='MagTools.PluginCore'
 $entries['TreeStats']='TreeStats.PluginCore'
+$entries['ChaosHelper']='ChaosHelper.PluginCore'
 $clicks=@{}
 if($ReplayToolbar){
     foreach($line in Get-Content -LiteralPath (Join-Path $root 'registered-clicks.txt')){
@@ -66,6 +67,10 @@ foreach($path in $PluginDll){
     $name=[IO.Path]::GetFileNameWithoutExtension($file)
     if(!$entries.ContainsKey($name)){throw "No original interaction test for $name"}
     $hash=(Get-FileHash -LiteralPath $file).Hash
+    if($name -eq 'ChaosHelper'){
+        $retailIni=Join-Path (Split-Path $file) 'chaoshelper.ini'
+        $iniHash=(Get-FileHash -LiteralPath $retailIni).Hash
+    }
     $filterDecisions=@{}
     $events=@(
         'ENDREG'
@@ -101,6 +106,30 @@ foreach($path in $PluginDll){
         'VERIFYBAR'
         'VIEWS'
         switch($name){
+            'ChaosHelper' {
+                "UI`tchoice-name`tConfigFiles`tchaoshelper_config.txt"
+                "UI`trow`tPopoutList`tPorts"
+                "UI`tselect`tPopoutList`tPorts`t1"
+                'VIEWS'
+                "UI`tclick`tPorts_Button_01"
+                if([Reflection.AssemblyName]::GetAssemblyName($file).Version -ge [Version]'2.2.6.0'){
+                    "UI`ttab`tnbMain`t1"
+                    'VIEWS'
+                    "UI`tpointer-center`tEmotes_ToggleButton_07"
+                    "UI`tpointer-center`tEmotes_ToggleButton_07"
+                }
+                "COMMAND`t$(Encode '/ch setprofile chaoshelper_config.txt')"
+                'CHECKBAR'
+                'VERIFYBAR'
+                'VIEWS'
+                "UI`trow`tPopoutList`tPorts"
+                "UI`tedit`tChatCommand`t/a"
+                "UI`tclick`tChatCommandSet"
+                'CHECKBAR'
+                'VERIFYBAR'
+                'VIEWS'
+                "UI`tclick`tSaveIni"
+            }
             'TreeStats' {
                 "UI`tclick`tbtnAddCharacter"
                 "UI`tclick`tbtnRemoveCharacter"
@@ -266,6 +295,7 @@ foreach($path in $PluginDll){
         if(!$captured -or !$expanded){throw "Missing original or expanded Virindi Sense detection list. See $log"}
     }
     $expected=switch($name){
+        'ChaosHelper' {"^ACTION\t43\tCHATCOMMAND\t0\t0\t$(Encode '/f !portal')$"}
         'TreeStats' {'Now tracking Test-Alice\.'}
         'Integrator2Client' {'^VIEW Virindi Integrator2 - (Connecting|Disconnected) tabs=4$'}
         'MagTools' {'^VIEW Mag-Tools tabs=[1-9][0-9]*$'}
@@ -280,6 +310,28 @@ foreach($path in $PluginDll){
     if($exit -or $result -notcontains 'BAR OPEN verified' -or !($result -match $expected) -or
        ($result -match 'Missing(Method|Field)|TypeLoadException|InvalidCastException') -or (Get-FileHash -LiteralPath $file).Hash -ne $hash){
         throw "$name failed. See $log"
+    }
+    if($name -eq 'ChaosHelper'){
+        $saved=Get-Content -LiteralPath (Join-Path $work 'ChaosHelper/chaoshelper.ini')
+        if($saved -notcontains 'sendchatcommand:/a' -or (Get-FileHash -LiteralPath $retailIni).Hash -ne $iniHash -or
+            ($result -match '^BAR\t').Count -lt 2){throw "Profile reload or isolated settings save failed. See $log"}
+    }
+    if($name -eq 'ChaosHelper' -and [Reflection.AssemblyName]::GetAssemblyName($file).Version -ge [Version]'2.2.6.0'){
+        foreach($command in '/say *kneel*','/say *nod*'){
+            if($result -notcontains "ACTION`t43`tCHATCOMMAND`t0`t0`t$(Encode $command)"){throw "Missing toggle action $command. See $log"}
+        }
+        $parts=@{}
+        $frames=@(foreach($line in $result){
+            $f=$line -split "`t",3
+            if($f[0] -eq 'VIEWPART'){$parts[$f[1]]+=$f[2]}
+            if($f[0] -ne 'VIEWSHOW'){continue}
+            $frame=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($parts[$f[1]]))|ConvertFrom-Json
+            $parts.Remove($f[1])
+            $frame.controls | Where-Object { $_.name -eq 'Emotes_ToggleButton_07' -and $_.kind -eq 'canvas' } | ForEach-Object pixels
+        })
+        if($frames.Count -lt 5 -or !$frames[0] -or $frames[0] -ceq $frames[2] -or $frames[0] -cne $frames[-1]){
+            throw "The custom toggle did not repaint and return to its original appearance. See $log"
+        }
     }
     if($name -eq 'VirindiGlobalInventory' -and ($result -notcontains 'VGI original character snapshot verified' -or
         $result -notcontains 'ROW verified Probe Sword')){throw "GlobalInventory did not track character/item data. See $log"}
@@ -333,7 +385,7 @@ foreach($path in $PluginDll){
     if($name -eq 'Integrator2Client' -and ($art -ne '9255' -or $result -match 'no such table|Unhandled Exception')){
         throw "Integrator failed to initialize its private profile or toolbar icon. See $log"
     }
-    if($name -in 'Radar','VirindiHotkeySystem' -or ($name -eq 'TreeStats' -and $art.StartsWith('@'))){
+    if($name -in 'Radar','VirindiHotkeySystem' -or ($name -in 'TreeStats','ChaosHelper' -and $art.StartsWith('@'))){
         if(!$art.StartsWith('@') -or [Convert]::FromBase64String($art.Substring(1)).Length -ne 4096){throw "Missing original $name bitmap"}
     }elseif($art -notmatch '^[1-9][0-9]*$'){throw "Missing original portal icon for $name"}
     $bars+="$name`t$record"

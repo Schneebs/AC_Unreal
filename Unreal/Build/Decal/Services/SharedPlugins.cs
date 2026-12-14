@@ -17,6 +17,8 @@ internal sealed partial class SharedPlugins : IDisposable
     readonly string role;
     readonly JavaScriptSerializer json=new JavaScriptSerializer {MaxJsonLength=128*1024};
     object tank;
+    readonly object plugin;
+    readonly List<KeyValuePair<EventInfo,Delegate>> tankEvents=new List<KeyValuePair<EventInfo,Delegate>>();
     long epoch;
     string last;
     long next;
@@ -25,12 +27,38 @@ internal sealed partial class SharedPlugins : IDisposable
     internal static readonly string[] Settings={"EnableBuffing","EnableCombat","EnableNav","EnableLooting","EnableMeta","FollowAroundCorners","TargetLock"};
     internal readonly Dictionary<string,Dictionary<string,object>> State=new Dictionary<string,Dictionary<string,object>>();
 
-    internal SharedPlugins(Assembly plugin)
+    internal SharedPlugins(object pluginInstance)
     {
-        assembly=plugin;role=plugin.GetName().Name;Current=this;
+        plugin=pluginInstance;assembly=plugin.GetType().Assembly;role=assembly.GetName().Name;Current=this;
         Companion.Frame+=Tick;
+        if(role==Huds||role==Mag)CoreManager.Current.CharacterFilter.LoginComplete+=CharacterReady;
+        if(role==Tank)
+        {
+            foreach(string name in new[]{"ProfileChanged","MacroStateChanged"})
+            {
+                var changed=plugin.GetType().GetEvent(name);
+                if(changed==null)continue;
+                var handler=Delegate.CreateDelegate(changed.EventHandlerType,this,nameof(TankChanged));
+                changed.AddEventHandler(plugin,handler);
+                tankEvents.Add(new KeyValuePair<EventInfo,Delegate>(changed,handler));
+            }
+        }
     }
-    public void Dispose(){Companion.Frame-=Tick;ClearQueries();ClearProfiles();if(Current==this)Current=null;}
+    // Read after the original plugin has finished handling the change on its STA.
+    void TankChanged(){next=0;}
+    void CharacterReady(object sender,EventArgs args)
+    {
+        // HUDs creates its saved views on Login, before Read can expose the
+        // character's state. The broker only sends a snapshot when it changes.
+        if(Read(Tank)!=null)uTank2.PluginCore.PC.Refresh();
+        if(Read(Items)!=null)VirindiItemTool.PluginCore.Refresh();
+    }
+    public void Dispose()
+    {
+        foreach(var entry in tankEvents)entry.Key.RemoveEventHandler(plugin,entry.Value);
+        CoreManager.Current.CharacterFilter.LoginComplete-=CharacterReady;
+        Companion.Frame-=Tick;ClearQueries();ClearProfiles();if(Current==this)Current=null;
+    }
     internal static void InstallDiscovery()
     {
         // Original HUDs checks loaded assembly identities before using its peers.

@@ -113,6 +113,33 @@ class SharedDriver
     static Dictionary<string,object>[] Controls(Dictionary<string,object> view)
     {return view==null?new Dictionary<string,object>[0]:((IEnumerable)view["controls"]).Cast<Dictionary<string,object>>().ToArray();}
     static bool Setting(string key){return States.ContainsKey("uTank2")&&States["uTank2"].ContainsKey("settings")&&(bool)((Dictionary<string,object>)States["uTank2"]["settings"])[key];}
+    const string MainWindow="Virindi Tank v.1.0.0.0", RemoteWindow="VT MiniRemote";
+    static bool Shows(Peer peer,string title,string caption,bool value)
+    {
+        return Controls(View(peer,title)).Any(c=>(string)c["kind"]=="check"&&(string)c["text"]==caption&&(bool)c["on"]==value);
+    }
+    static void VerifyCheckbox(Peer tank,Peer hud,string setting,string mainCaption,string remoteCaption)
+    {
+        Func<bool> read=()=>setting==null?(bool)States["uTank2"]["macro"]:Setting(setting);
+        bool initial=read();
+        Action<bool> waitForBoth=value=>Wait(()=>read()==value&&Shows(tank,MainWindow,mainCaption,value)&&Shows(hud,RemoteWindow,remoteCaption,value),
+            "both windows show "+mainCaption+"="+value);
+        waitForBoth(initial);
+        var view=View(tank,MainWindow);
+        var control=Controls(view).Single(c=>(string)c["text"]==mainCaption&&(string)c["kind"]=="check");
+        tank.Send("INPUT\t"+view["id"]+"\t"+control["id"]+"\tclick");
+        waitForBoth(!initial);
+        if(setting=="EnableCombat")SaveRemoteFrame(hud,!initial);
+        Click(hud,remoteCaption);
+        waitForBoth(initial);
+        if(setting=="EnableCombat")SaveRemoteFrame(hud,initial);
+        Console.WriteLine("Verified both windows and the live setting: "+mainCaption);
+    }
+    static void SaveRemoteFrame(Peer hud,bool combat)
+    {
+        string path=Path.Combine(Path.GetDirectoryName(hud.Process.StartInfo.FileName),"MiniRemote-combat-"+(combat?"on":"off")+".json");
+        File.WriteAllText(path,Json.Serialize(View(hud,RemoteWindow)));
+    }
     static void Click(Peer hud,string text)
     {
         var view=View(hud,"VT MiniRemote");var control=Controls(view).Single(c=>(string)c["text"]==text);
@@ -124,7 +151,7 @@ class SharedDriver
         var v=View(hud,"VT MiniRemote");var c=Controls(v).Single(r=>Convert.ToInt32(r["x"])==x&&Convert.ToInt32(r["y"])==y);
         hud.Send("INPUT\t"+v["id"]+"\t"+c["id"]+"\tclick");
     }
-    static void Initialize(Peer peer,string tables,bool registered)
+    static void Initialize(Peer peer,string tables,bool registered,string beforeEnter=null)
     {
         if(registered)peer.Send("ENDREG");
         // DATPATH must precede table loading, as it does in the native broker.
@@ -134,6 +161,7 @@ class SharedDriver
         peer.Send("BEGIN\t43\tQWxpY2U=\tVGVzdA==");
         peer.Send("STATE\t2095644713\t31\t90\t12\t45\t0\t1\t200\t500\t500\t400\t400\t350\t350\t500\t400\t350\t250\t250\t250\t250\t250\t250\t200\t200\t200\t200\t200\t200");
         peer.Send("OBJECT\t43\tQWxpY2U=\t24\t0\t0\t-21.5\t-1.8\t31\t90\t12\t218103808\t1");
+        if(beforeEnter!=null)peer.Send(beforeEnter);
         peer.Send("ENTER");peer.Send("TICK");
     }
     static int Main(string[] args)
@@ -171,6 +199,18 @@ class SharedDriver
             Click(hud,"CF");Wait(()=>tank.Log.Any(s=>s.StartsWith("TEXT\t")&&Decode(s.Substring(5)).Contains("Force buff canceled")),"Cancel Force Buff");
             bool locked=Setting("TargetLock");ClickAt(hud,46,0);Wait(()=>Setting("TargetLock")!=locked,"target lock");
             ClickAt(hud,62,0);Refresh(tank);Wait(()=>View(tank,"Virindi Tank v.1.0.0.0")!=null,"MiniRemote opens original main vTank view");
+            VerifyCheckbox(tank,hud,"EnableBuffing","Enable Buffing","Buff");
+            VerifyCheckbox(tank,hud,"EnableCombat","Enable Combat","Combat");
+            var main=View(tank,MainWindow);
+            var combat=Controls(main).Single(c=>(string)c["name"]=="cEnableCombat");
+            string clickCombat="INPUT\t"+main["id"]+"\t"+combat["id"]+"\tclick";
+            int published=tank.Log.Count(s=>s.StartsWith("SHAREDSTATE\tuTank2\t"));
+            tank.Send(clickCombat+Environment.NewLine+clickCombat);
+            Wait(()=>tank.Log.Count(s=>s.StartsWith("SHAREDSTATE\tuTank2\t"))>=published+2,"two consecutive main-window changes reach the shared service");
+            VerifyCheckbox(tank,hud,"EnableNav","Enable Navigation","Navigate");
+            VerifyCheckbox(tank,hud,"EnableLooting","Enable Looting","Loot");
+            VerifyCheckbox(tank,hud,"EnableMeta","Enable Meta","Meta");
+            VerifyCheckbox(tank,hud,null,"Run Macro","On");
             hud.Send("OBJECT\t44\tQm9i\t24\t0\t0\t-21.5\t-1.8\t35\t90\t12\t218103808\t1");
             hud.Send("STATE\t2095644713\t31\t90\t12\t45\t44\t1\t200\t500\t500\t400\t400\t350\t350\t500\t400\t350\t250\t250\t250\t250\t250\t250\t200\t200\t200\t200\t200\t200");
             int callStart=hud.Log.Count;Click(hud,"FC");
@@ -293,6 +333,12 @@ class SharedDriver
             }
             Refresh(hud);Thread.Sleep(100);Pump();Click(hud,"On");Wait(()=>(bool)States["uTank2"]["macro"],"remote controls reconnected provider");
             Click(hud,"On");Wait(()=>!(bool)States["uTank2"]["macro"],"stop reconnected provider");
+            tank.Send("COMMAND\t"+Encode("/vt opt set enablecombat true"));
+            Wait(()=>Setting("EnableCombat"),"combat enabled for HUD login");
+            hud.Send("SHAREDSESSION\t2");hud.Send("LOGOFF");Refresh(hud);
+            Wait(()=>View(hud,RemoteWindow)==null,"close previous character's MiniRemote");
+            Initialize(hud,args[4],false,"SHAREDSTATE\tuTank2\t"+tank.Process.Id+"\t"+Encode(Json.Serialize(States["uTank2"])));
+            Wait(()=>Shows(hud,RemoteWindow,"Combat",true),"restore open MiniRemote when vTank state arrives during login");
             if(Peers.SelectMany(p=>p.Log).Any(s=>s.Contains("MissingMethodException")||s.Contains("TypeLoadException")||s.Contains("NullReferenceException")))throw new Exception("Original plugin runtime error; inspect logs");
             Console.WriteLine("PASS: original HUDs + Item Tool services, MiniRemote bar/persistence, live vTank settings/macro/buff/follow/target lock, late provider and reconnect.");
             return 0;

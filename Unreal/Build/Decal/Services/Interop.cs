@@ -205,6 +205,13 @@ namespace Legacy
 
     public static class PlayerStats
     {
+        public static void ReadDoorOpen(int id,ref bool open)
+        {
+            var obj=Decal.Adapter.CoreManager.Current.WorldFilter[id];
+            // The original reader leaves the cached value alone when the physics object is absent.
+            if(obj?.PhysicsState is int state)open=(state&4)!=0;
+        }
+
         public static bool Position(int id,out float x,out float y,out float z,out int cell)
         {
             var core=Decal.Adapter.CoreManager.Current;

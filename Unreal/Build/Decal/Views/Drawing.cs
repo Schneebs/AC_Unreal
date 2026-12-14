@@ -8,7 +8,20 @@ using System.Windows.Forms;
 namespace VirindiViewService
 {
     // Straight-alpha render targets remain in the helper; the game uploads UI pixels.
-    public sealed class DxTexture : IDisposable
+    public interface IRenderTarget
+    {
+        void Fill(Rectangle rect,Color color);
+        void PushClipRect(Rectangle rect);
+        void PopClipRect();
+        void DrawPortalImage(int id,Rectangle destination);
+        void DrawImage(Bitmap image,Rectangle destination,Color colorKey);
+        void BeginRender();
+        void EndRender();
+        void BeginText(string face,float size,int weight,bool italic,int shadowsize,int shadowalpha);
+        void EndText();
+        void WriteText(string text,Color color,Color shadow,WriteTextFormats flags,Rectangle rect);
+    }
+    public sealed class DxTexture : IRenderTarget, IDisposable
     {
         internal Bitmap Bitmap;
         internal Graphics Canvas;
@@ -182,25 +195,34 @@ namespace VirindiViewService.Controls
         public event delDraw Draw;
         public bool LeaveSurfaceInBeginRender {get;set;}
         public Rectangle DrawCommandRegion {get;private set;}
+        public HudEmulator():base(new Panel()){}
+        public override void DrawNow(DxTexture target)
+        {
+            base.DrawNow(target);
+            DrawCommandRegion=renderBounds;
+            Draw?.Invoke(this,target,renderBounds,(texture,region)=>texture.Clear(region));
+        }
+    }
+    public partial class HudControl
+    {
         DxTexture target;
+        internal Rectangle renderBounds;
         int portalRevision=-1;
         internal int Revision;
-        public HudEmulator():base(new Panel()){}
         internal Bitmap Render(Rectangle bounds)
         {
             if(bounds.Width>2048||bounds.Height>2048)return null;
             if(target==null||target.Bitmap.Size!=bounds.Size){target?.Dispose();target=new DxTexture(bounds.Size);Dirty=true;}
-            if(Dirty||portalRevision!=Service.PortalRevision||DrawCommandRegion!=bounds)
+            if(Dirty||portalRevision!=Service.PortalRevision||renderBounds!=bounds)
             {
-                Dirty=false;portalRevision=Service.PortalRevision;DrawCommandRegion=bounds;
+                Dirty=false;portalRevision=Service.PortalRevision;renderBounds=bounds;
                 target.Canvas.ResetTransform();target.Clear(new Rectangle(Point.Empty,bounds.Size));target.Canvas.TranslateTransform(-bounds.X,-bounds.Y);
                 target.PushClipRect(bounds);
-                try{Draw?.Invoke(this,target,bounds,(texture,region)=>texture.Clear(region));target.EndRender();++Revision;}
+                try{DrawNow(target);target.EndRender();++Revision;}
                 finally{target.PopClipRect();}
             }
             return target.Bitmap;
         }
-        public override void Dispose(){target?.Dispose();base.Dispose();}
     }
     internal sealed class HudDrawText : HudEmulator
     {

@@ -57,6 +57,7 @@ namespace Decal.Adapter.Wrappers
         public int Behavior {get;internal set;}
         public int GameDataFlags1 {get;internal set;}
         public int PhysicsDataFlags {get;internal set;}
+        internal int? PhysicsState;
         public int LastIdTime {get;internal set;}
         internal CoordsObject Point;
         internal Vector3Object Raw;
@@ -172,6 +173,7 @@ namespace Decal.Adapter.Wrappers
             old.Name=o.Name;old.Icon=o.Icon;old.ObjectClass=o.ObjectClass;old.Container=o.Container;
             old.Raw=o.Raw;old.Point=o.Point;old.Model=o.Model;
             old.GameDataFlags1=o.GameDataFlags1;old.PhysicsDataFlags=o.PhysicsDataFlags;old.Behavior=o.Behavior;
+            if(o.PhysicsState.HasValue)old.PhysicsState=o.PhysicsState;
             // The OBJECT record omits zero-valued header fields. Drop old equipment and container ids.
             for(int key=218103808;key<=218103822;key++)old.Data.Remove(key);
             foreach(var p in o.Data)old.Data[p.Key]=p.Value;

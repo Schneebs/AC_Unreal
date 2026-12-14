@@ -404,6 +404,29 @@ class Driver
                     Console.WriteLine("Verified "+line);
                     continue;
                 }
+                if(line.StartsWith("CHECKDOOR\t"))
+                {
+                    var parts=line.Split('\t');
+                    const BindingFlags all=BindingFlags.Instance|BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
+                    var tank=AppDomain.CurrentDomain.GetAssemblies().Single(a=>a.GetName().Name=="uTank2");
+                    var services=tank.GetType("uTank2.PluginCore").GetField("dz",all).GetValue(null);
+                    var tracker=services.GetType().GetField("q",all).GetValue(services);
+                    var door=tracker.GetType().GetMethod("f",all,null,new[]{typeof(int)},null).Invoke(tracker,new object[]{78});
+                    if(door==null)throw new Exception("Door missing from vTank's world tracker.");
+                    var openFlag=door.GetType().GetField("l",all);
+                    if(parts.Length>2 && parts[2]=="bootstrap" && !(bool)openFlag.GetValue(door))
+                        throw new Exception("The original create handler missed an already open door.");
+                    var rule=tank.GetType("b7");
+                    using(var instance=(IDisposable)Activator.CreateInstance(rule,new object[]{0}))
+                    {
+                        bool eligible=(bool)rule.GetMethod("e",all,null,Type.EmptyTypes,null).Invoke(instance,null);
+                        bool open=(bool)openFlag.GetValue(door);
+                        if(eligible!=(parts[1]=="closed") || open!=(parts[1]=="open"))
+                            throw new Exception("Expected "+parts[1]+" door, got open="+open+" eligible="+eligible);
+                        if(eligible && parts.Length>2 && parts[2]=="use")rule.GetMethod("a",all,null,new[]{typeof(bool)},null).Invoke(instance,new object[]{true});
+                    }
+                    Console.WriteLine("Verified "+line);continue;
+                }
                 if(line.StartsWith("CHECKBUSY\t"))
                 {
                     var parts=line.Split('\t');
@@ -691,6 +714,15 @@ class Driver
                         if(tabs.SelectedTab!=page)GameAction(tabs,"tab\t"+tabs.TabPages.IndexOf(page),c);
                     }
                     if(f[1]=="edit")GameAction(c,"edit\t"+Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(f[3])));
+                    else if(f[1]=="pointer-center")
+                    {
+                        var view=activeView??toolbarView;
+                        var control=view.GetType().GetProperty("Item").GetValue(view,new object[]{f[2]});
+                        var region=(System.Drawing.Rectangle)control.GetType().GetProperty("ClipRegion").GetValue(control,null);
+                        string coords="\t"+(region.Left+region.Width/2)+"\t"+(region.Top+region.Height/2)+"\t1\t0";
+                        GameAction(c,"pointer\tdown"+coords);
+                        GameAction(c,"pointer\tup"+coords);
+                    }
                     else if(f[1]=="key")
                     {
                         string prefix="INPUT\t"+toolbarView.GetType().GetProperty("ToolbarId").GetValue(toolbarView,null)+"\t0\tkey\t";

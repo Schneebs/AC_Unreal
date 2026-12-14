@@ -921,6 +921,7 @@ TSharedRef<SWidget> MakeWidget(TSharedRef<FACEDecalSurface> Surface,FInput Input
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Slate/WidgetRenderer.h"
+#include "Widgets/SInvalidationPanel.h"
 #include "ACEDatSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "UI/ACEUIResourceResolver.h"
@@ -1398,6 +1399,18 @@ bool FACEDecalHudsTest::RunTest(const FString&)
                 TestTrue(Caption+TEXT(" dispatches original control"),Inputs.Contains(FString::Printf(TEXT("%d\tclick"),Id)));
             }
             FFileHelper::SaveStringArrayToFile(Inputs,*(Dir/TEXT("MiniRemote-native-clicks.txt")));
+            auto Cached=SNew(SInvalidationPanel)[Panel];
+            TArray<FColor> Marks[3];
+            for(int32 Index=0;Index<3;++Index)
+            {
+                const TCHAR* File=Index==1?TEXT("MiniRemote-combat-on.json"):TEXT("MiniRemote-combat-off.json");
+                if(!TestTrue(TEXT("Apply the original MiniRemote checkbox frame"),FFileHelper::LoadFileToString(Json,*(Dir/File))&&Surface->Apply(FBase64::Encode(Json))))return false;
+                for(int32 Draw=0;Draw<3;++Draw)Renderer.DrawWidget(Target,Cached,Surface->Size,.02f);
+                if(!TestTrue(TEXT("Read the open MiniRemote after the setting changes"),Target->GameThread_GetRenderTargetResource()->ReadPixels(Pixels)))return false;
+                for(int32 Y=32;Y<45;++Y)Marks[Index].Append(&Pixels[Y*78],13);
+            }
+            TestTrue(TEXT("Combat checkbox changes on screen"),Marks[0]!=Marks[1]);
+            TestTrue(TEXT("Combat checkbox returns to its original appearance"),Marks[0]==Marks[2]);
         }
     }
     return true;

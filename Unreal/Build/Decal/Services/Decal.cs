@@ -380,7 +380,8 @@ namespace Decal.Adapter.Wrappers
             if(string.IsNullOrWhiteSpace(line)||line.Length>1024||line.Any(char.IsControl))return;
             string command=line.Trim();
             if(core.Command(command))return;
-            if((VirindiViewService.Service.Plugin?.GetName().Name=="uTank2"||VirindiViewService.Service.Plugin?.GetName().Name=="MagTools")&&core.CharacterFilter.InWorld&&
+            var pluginName=VirindiViewService.Service.Plugin?.GetName().Name;
+            if((pluginName=="uTank2"||pluginName=="MagTools"||pluginName=="ChaosHelper")&&core.CharacterFilter.InWorld&&
                 (command.StartsWith("/")||command.StartsWith("@")))
             {
                 string[] words=command.Substring(1).Split(new[]{' '},3,StringSplitOptions.RemoveEmptyEntries);

@@ -244,7 +244,11 @@ struct FACEDecalHost
                     Record=TEXT("SHAREDSTATE\t")+Role+TEXT("\t")+FString::FromInt(Source->ProcessId)+TEXT("\t")+Source->SharedState+TEXT("\n");break;
                 }
             }
-            if(SharedSent.FindRef(Role)!=Record){SharedSent.Add(Role,Record);Pending+=Record;}
+            if(SharedSent.FindRef(Role)!=Record)
+            {
+                SharedSent.Add(Role,Record);Pending+=Record;
+                NextViews=0; // Ask for the view after its shared-state callback runs.
+            }
         }
     }
     void ReceiveShared(const FString& Line,const TMap<FString,TSharedPtr<FACEDecalHost>>& Hosts)
@@ -409,7 +413,8 @@ struct FACEDecalHost
     bool LoadingTables=false,Entering=false;
     double NextObjects=0,NextSkills=0,ActionWindow=0;
     int32 Actions=0,HealthQueries=0;
-    TMap<int32,uint32> Sent;
+    struct FSentObject { uint32 HeaderHash; int32 PhysicsState; };
+    TMap<int32,FSentObject> Sent;
     TMap<int32,FACEPosition> SentPositions;
     TSet<int32> Reappraised;
     FString LastState,LastSkills,LastAuras;
@@ -419,7 +424,15 @@ struct FACEDecalHost
     int32 LastCell=0;
     bool InPortal=false;
     TWeakPtr<FACESession> CastingSession;
-    FDelegateHandle SpellHandle, HealthHandle, ContentsHandle, CloseHandle, DeathHandle;
+    FDelegateHandle SpellHandle, HealthHandle, ContentsHandle, CloseHandle, DeathHandle, PhysicsStateHandle;
+
+    void OnPhysicsState(int32 Guid,int32 State)
+    {
+        auto* Last=Sent.Find(Guid);
+        if(!Last || Last->PhysicsState==State)return;
+        Last->PhysicsState=State;
+        Pending+=FString::Printf(TEXT("PHYSICS\t%d\t%d\n"),Guid,State);
+    }
 
     void OnPlayerDeath(const FString& Message)
     {
@@ -444,6 +457,7 @@ struct FACEDecalHost
         {
             Session->OnSpellCastRequested.Remove(SpellHandle);
             Session->OnObjectHealth.Remove(HealthHandle);
+            Session->OnPhysicsStateUpdate.Remove(PhysicsStateHandle);
             Session->OnContainerContentsReceived.Remove(ContentsHandle);
             Session->OnCloseGroundContainer.Remove(CloseHandle);
             Session->OnPlayerDeath.Remove(DeathHandle);
@@ -573,8 +587,12 @@ struct FACEDecalHost
         Pending+=FString::Printf(TEXT("\t218103834\t%d\t19\t%d\t5\t%d\t131\t%d\t218103826\t%d\tDESC\t%d\t%d\t%d"),
             O.ItemType,O.Value,O.Burden,O.MaterialType,O.ItemUseable,int32(O.CreateFlags1),int32(O.PhysicsDataFlags),int32(O.ObjectDescriptionFlags));
         if(Stock)Pending+=FString::Printf(TEXT("\t%d"),O.VendorQuantityAvailable);
-        else if(!O.Appearance.DecalModelData.IsEmpty())
-            Pending+=TEXT("\tMODEL\t")+FBase64::Encode(O.Appearance.DecalModelData);
+        else
+        {
+            if(!O.Appearance.DecalModelData.IsEmpty())
+                Pending+=TEXT("\tMODEL\t")+FBase64::Encode(O.Appearance.DecalModelData);
+            Pending+=FString::Printf(TEXT("\tPHYSICS\t%d"),O.PhysicsState);
+        }
         Pending+=TEXT("\n");
     }
 
@@ -696,14 +714,15 @@ struct FACEDecalHost
             Hash=HashCombineFast(Hash,HashCombineFast(O.CreateFlags1,HashCombineFast(O.PhysicsDataFlags,O.ObjectDescriptionFlags)));
             Hash=HashCombineFast(Hash,FCrc::MemCrc32(O.Appearance.DecalModelData.GetData(),O.Appearance.DecalModelData.Num()));
 
-            const uint32* Prev=Sent.Find(O.Guid);
+            const FSentObject* Prev=Sent.Find(O.Guid);
             const bool SendAssessment=!Prev||Reappraised.Remove(O.Guid)>0;
-            if(!SendAssessment && *Prev==Hash)
+            if(!SendAssessment && Prev->HeaderHash==Hash)
             {
+                if(Prev->PhysicsState!=O.PhysicsState)OnPhysicsState(O.Guid,O.PhysicsState);
                 UpdatePose(O.Guid,P);
                 continue;
             }
-            Sent.Add(O.Guid,Hash);
+            Sent.Add(O.Guid,FSentObject{Hash,O.PhysicsState});
             SentPositions.Add(O.Guid,P);
             Meta[3]=P.CellId;
             AppendObjectRecord(O,Class,Meta,P);
@@ -772,6 +791,7 @@ struct FACEDecalHost
                 }
                 DeathHandle=Session->OnPlayerDeath.AddRaw(this,&FACEDecalHost::OnPlayerDeath);
                 HealthHandle=Session->OnObjectHealth.AddRaw(this,&FACEDecalHost::OnHealth);
+                PhysicsStateHandle=Session->OnPhysicsStateUpdate.AddRaw(this,&FACEDecalHost::OnPhysicsState);
                 SpellHandle=Session->OnSpellCastRequested.AddRaw(this,&FACEDecalHost::OnCast);
                 ContentsHandle=Session->OnContainerContentsReceived.AddRaw(this,&FACEDecalHost::OnContents);
                 CloseHandle=Session->OnCloseGroundContainer.AddRaw(this,&FACEDecalHost::OnGroundClosed);
@@ -1078,7 +1098,7 @@ struct FACEDecalHost
             for(TCHAR Ch:Text)if(FChar::IsControl(Ch))return;
             C.SendChatMessage(Text);return;
         }
-        if((Command==TEXT("vt")||Command==TEXT("mt")||IsSelectorFilter())&&Op==TEXT("CHATCOMMAND")&&Fields.Num()==6&&Id==0&&Target==0)
+        if((Command==TEXT("vt")||Command==TEXT("mt")||Command==TEXT("ch")||IsSelectorFilter())&&Op==TEXT("CHATCOMMAND")&&Fields.Num()==6&&Id==0&&Target==0)
         {
             FString Text;
             if(Fields[5].Len()>5500||!FBase64::Decode(Fields[5],Text)||Text.Len()>1024||
@@ -1810,7 +1830,7 @@ bool UACEPluginSubsystem::TickDecalHost(float)
                     Bridge->Fingerprint=Fields[2];
                 continue;
             }
-            if(!Bridge->Ready&&(Line==TEXT("READY")||Line==TEXT("READY\tVWT")||Line==TEXT("READY\tuTank2")||Line==TEXT("READY\tGoArrow")||Line==TEXT("READY\tSSSort")||Line==TEXT("READY\tVIT")||Line==TEXT("READY\tHUDS")||Line==TEXT("READY\tMAG")||Line==TEXT("READY\tMagFilter")||Line==TEXT("READY\tThwargFilter")||Line==TEXT("READY\tKEYS")||Line==TEXT("READY\tWORLD")))
+            if(!Bridge->Ready&&(Line==TEXT("READY")||Line==TEXT("READY\tVWT")||Line==TEXT("READY\tuTank2")||Line==TEXT("READY\tGoArrow")||Line==TEXT("READY\tSSSort")||Line==TEXT("READY\tVIT")||Line==TEXT("READY\tHUDS")||Line==TEXT("READY\tMAG")||Line==TEXT("READY\tMagFilter")||Line==TEXT("READY\tThwargFilter")||Line==TEXT("READY\tKEYS")||Line==TEXT("READY\tWORLD")||Line==TEXT("READY\tChaosHelper")))
             {
                 Bridge->Ready=true;
                 Bridge->Pending+=TEXT("CHATMODE\n");
@@ -1818,6 +1838,7 @@ bool UACEPluginSubsystem::TickDecalHost(float)
                 if(Line==TEXT("READY\tMagFilter"))Bridge->Command=TEXT("mf");
                 if(Line==TEXT("READY\tThwargFilter"))Bridge->Command=TEXT("tf");
                 if(Line==TEXT("READY\tVWT"))Bridge->Command=TEXT("vwt");
+                if(Line==TEXT("READY\tChaosHelper"))Bridge->Command=TEXT("ch");
                 Bridge->KeyEditor=Line==TEXT("READY\tKEYS");
                 Bridge->SharedConsumer=Line==TEXT("READY\tHUDS")||Line==TEXT("READY\tMAG");
                 Bridge->SharedRole=Line==TEXT("READY\tuTank2")?TEXT("uTank2"):Line==TEXT("READY\tVIT")?TEXT("VirindiItemTool"):TEXT("");
@@ -2522,6 +2543,18 @@ bool FACEDecalCombatSceneTest::RunTest(const FString&)
     Session->CachedC2SPackets.Reset();
     MetaCommand(TEXT("/mp"),44);MetaCommand(TEXT("/mp\n/s unintended"));MetaCommand(TEXT("plain text"));
     TestTrue(TEXT("Wrong character and malformed commands produce no packets"),Session->CachedC2SPackets.IsEmpty());
+    {
+        TGuardValue<FString> ChaosCommand(Host.Command,TEXT("ch"));
+        Host.Actions=0;
+        MetaCommand(TEXT("/f !portal"));
+        if(!TestEqual(TEXT("ChaosHelper portal button sends one chat packet"),Session->CachedC2SPackets.Num(),1))return false;
+        FACEBinaryReader Packet(Session->CachedC2SPackets.CreateConstIterator().Value().Payload);
+        Packet.Skip(24);
+        TestEqual(TEXT("ChaosHelper chat action"),Packet.ReadUInt32(),uint32(ACEGameAction::ChatChannel));
+        TestEqual(TEXT("ChaosHelper fellowship recipient"),Packet.ReadUInt32(),uint32(ACEChatChannel::Fellow));
+        TestEqual(TEXT("ChaosHelper button text"),Packet.ReadString16L(),FString(TEXT("!portal")));
+        Session->CachedC2SPackets.Reset();
+    }
     FACEWorldObject Arantah;
     Arantah.Guid=int32(0x81023257u);Arantah.Name=TEXT("Hea Arantah");Arantah.WeenieClassId=10978;
     Arantah.ItemType=ACEItemType::Creature;Arantah.bHasPosition=true;Arantah.Position=Monster.Position;
@@ -2535,7 +2568,25 @@ bool FACEDecalCombatSceneTest::RunTest(const FString&)
     Host.Pending.Reset();Host.Objects(*Client,*Plugins,Approached);
     TestTrue(TEXT("Server removal of the gift reaches the meta inventory tracker"),
         Host.Pending.Contains(FString::Printf(TEXT("REMOVE\t%d\n"),Figurine.Guid)));
+    FACEWorldObject Door;
+    Door.Guid=78;Door.Name=TEXT("Door");Door.ObjectDescriptionFlags=ACEObjectDescFlag::Door;
+    Door.PhysicsState=ACEPhysicsState::Ethereal;Door.bHasPhysicsTimestamps=true;
+    Session->WorldObjects.Add(Door.Guid,Door);
+    Host.Pending.Reset();Host.Objects(*Client,*Plugins,Approached);
+    TestTrue(TEXT("Late-started host receives an already open door"),Host.Pending.Contains(TEXT("\tPHYSICS\t4\n")));
+    auto SetDoorState=[&](uint16 Stamp,int32 State)
+    {
+        FACEBinaryWriter Data;Data.WriteInt32(Door.Guid);Data.WriteInt32(State);
+        Data.WriteUInt16(0);Data.WriteUInt16(Stamp);
+        FACEBinaryReader Input(Data.GetData());Session->HandleSetState(Input);
+    };
+    Host.Pending.Reset();SetDoorState(1,0);
+    TestEqual(TEXT("Server close immediately reaches the host"),Host.Pending,FString(TEXT("PHYSICS\t78\t0\n")));
+    Host.Pending.Reset();SetDoorState(2,ACEPhysicsState::Ethereal);SetDoorState(1,0);
+    Host.Objects(*Client,*Plugins,Approached);
+    TestEqual(TEXT("Stale closes and periodic refresh do not repeat or reverse the open"),Host.Pending,FString(TEXT("PHYSICS\t78\t4\n")));
     Host.Detach();Host.Pending.Reset();Session->OnObjectHealth.Broadcast(75,1.f);
+    SetDoorState(3,0);
     TestTrue(TEXT("Detached host receives no stale replies"),Host.Pending.IsEmpty());
     return true;
 }

@@ -20,7 +20,7 @@ internal sealed class GameViews
     readonly Dictionary<int,Dictionary<int,HudControl>> active=new Dictionary<int,Dictionary<int,HudControl>>();
     readonly ConditionalWeakTable<ACImage,string> icons=new ConditionalWeakTable<ACImage,string>();
     sealed class PaintCache {internal int Revision=-1;internal string Pixels;internal byte[] LastRaster;}
-    readonly ConditionalWeakTable<HudEmulator,PaintCache> drawings=new ConditionalWeakTable<HudEmulator,PaintCache>();
+    readonly ConditionalWeakTable<HudControl,PaintCache> drawings=new ConditionalWeakTable<HudControl,PaintCache>();
     readonly Dictionary<int,Point> pressed=new Dictionary<int,Point>();
 
     readonly SavedVvsSkins settings;
@@ -41,6 +41,7 @@ internal sealed class GameViews
     {
         this.settings=settings;
         Service.ThemeValues=view=>Theme(view).Values;
+        Service.ThemeFill=(view,target,name,rect)=>Theme(view).Paint(target,name,rect);
         Service.SavedClientSize=view=>settings.ReadSize(Service.Plugin.GetName().Name+":"+view.WindowKey);
         Service.PortalBitmap=id=>VvsArtwork.Raw(id)??HudRenderTarget.PortalBitmap(id);
     }
@@ -83,13 +84,13 @@ internal sealed class GameViews
         };
         if(clip!=r)row["clip"]=new[]{clip.X,clip.Y,clip.Width,clip.Height};
         Appearance(c,row);
-        if(c is HudEmulator drawing)
+        if(c is HudEmulator || c.CustomDraw)
         {
-            var bitmap=drawing.Render(r);
+            var bitmap=c.CanDraw?c.Render(r):null;
             if(bitmap!=null)
             {
-                var cached=drawings.GetOrCreateValue(drawing);
-                if(cached.Revision!=drawing.Revision){cached.Pixels=DrawingPixels(bitmap,cached);cached.Revision=drawing.Revision;}
+                var cached=drawings.GetOrCreateValue(c);
+                if(cached.Revision!=c.Revision){cached.Pixels=DrawingPixels(bitmap,cached);cached.Revision=c.Revision;}
                 row["kind"]="canvas";row["pixels"]=cached.Pixels;row["bw"]=bitmap.Width;row["bh"]=bitmap.Height;rows.Add(row);
             }
             return;
@@ -369,6 +370,15 @@ internal sealed class GameViews
                 var button=f[7]=="2"?ControlMouseEventArgs.MouseButton.Right:f[7]=="1"?ControlMouseEventArgs.MouseButton.Left:ControlMouseEventArgs.MouseButton.None;
                 var kind=f[4]=="down"?ControlMouseEventArgs.MouseEventType.MouseDown:f[4]=="up"?ControlMouseEventArgs.MouseEventType.MouseUp:
                     f[4]=="wheel"?ControlMouseEventArgs.MouseEventType.MouseWheel:ControlMouseEventArgs.MouseEventType.MouseMove;
+                if(c.CustomDraw)
+                {
+                    if(kind==ControlMouseEventArgs.MouseEventType.MouseMove){c.MouseMove(point);break;}
+                    if(button==ControlMouseEventArgs.MouseButton.Left)
+                    {
+                        if(kind==ControlMouseEventArgs.MouseEventType.MouseDown){c.MouseDown(point);break;}
+                        if(kind==ControlMouseEventArgs.MouseEventType.MouseUp&&pressed.Remove(key)){c.MouseUp(point,initial);break;}
+                    }
+                }
                 c.Pointer(kind,point,initial,button,wheel);
                 if(f[4]=="up")
                 {if(pressed.Remove(key)&&c.ClipRegion.Contains(point))c.Pointer(ControlMouseEventArgs.MouseEventType.MouseHit,point,initial,button,0);}
