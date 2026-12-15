@@ -96,6 +96,17 @@ internal sealed partial class SharedPlugins
                     }
                 }
                 else if(op=="UnloadLootProfile")RemoveProfile(key);
+                else if(op=="MonsterDamageType")
+                {
+                    var item=coreType.GetMethod("FWorldTracker_GetWithID").Invoke(core,new object[]{Convert.ToInt32(request["id"])});
+                    response["element"]=item==null?(int)uTank2.eDamageElement.Auto:
+                        Convert.ToInt32(coreType.GetMethod("FMonsterList_QueryFinalDamageType").Invoke(core,new[]{item}));
+                }
+                else if(op=="AutoDamageElements")
+                {
+                    var elements=(System.Collections.IEnumerable)coreType.GetMethod("FGameInfo_QueryAutoDamageElementList").Invoke(core,new[]{request["name"]});
+                    response["elements"]=elements.Cast<object>().Select(Convert.ToInt32).ToArray();
+                }
                 else if(op=="Classify"||op=="ProfileClassify")
                 {
                     int id=Convert.ToInt32(request["id"]);
@@ -160,6 +171,7 @@ internal sealed partial class SharedPlugins
 
 namespace uTank2
 {
+    public enum eDamageElement {Pierce,Bludgeon,Slash,Acid,Lightning,Cold,Fire,Harm,Auto,Void,DrainAuto,Prismatic,Random,Fists,LISTEDTYPES_END,None=98,Physical,PrismaticDatabaseEntryOld,PAuto}
     public enum eLootAction {NoLoot,Keep,Salvage,Sell,Read,User1,User2,User3,User4,User5,KeepUpTo,ManaStone,ManaTank}
     public partial class PluginCore
     {
@@ -201,6 +213,19 @@ namespace uTank2
             Companion.Frame+=poll;CoreManager.Current.IDQueue.AddToQueue(obj);poll();
         }
         public LootPlugins.GameItemInfo FWorldTracker_GetWithID(int id){return CoreManager.Current.WorldFilter[id]==null?null:new LootPlugins.GameItemInfo(id,false);}
+        public eDamageElement FMonsterList_QueryFinalDamageType(LootPlugins.GameItemInfo item)
+        {
+            var service=SharedPlugins.Current;
+            if(item==null||service?.Read(SharedPlugins.Tank)==null)return eDamageElement.Auto;
+            return (eDamageElement)Convert.ToInt32(service.Query(SharedPlugins.Tank,"MonsterDamageType","id",item.Id)["element"]);
+        }
+        public System.Collections.ObjectModel.ReadOnlyCollection<eDamageElement> FGameInfo_QueryAutoDamageElementList(string name)
+        {
+            var service=SharedPlugins.Current;
+            if(service?.Read(SharedPlugins.Tank)==null)return Array.AsReadOnly(Array.Empty<eDamageElement>());
+            var values=(System.Collections.IEnumerable)service.Query(SharedPlugins.Tank,"AutoDamageElements","name",name)["elements"];
+            return Array.AsReadOnly(values.Cast<object>().Select(v=>(eDamageElement)Convert.ToInt32(v)).ToArray());
+        }
         public LootPlugins.GameItemInfo FWorldTracker_GetWithVendorObjectTemplateID(int id){return CoreManager.Current.WorldFilter.OpenVendor?[id]==null?null:new LootPlugins.GameItemInfo(id,true);}
     }
 }

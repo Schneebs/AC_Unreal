@@ -50,9 +50,8 @@ bool FACEPluginWindowTest::RunTest(const FString&)
     {
         AddWarning(TEXT("Desktop plugin window regression skipped in forced mobile mode."));return true;
     }
-    auto* MobileDefaults=GetMutableDefault<UACEMobileSettings>();
-    const bool WasMobileEnabled=MobileDefaults->bEnabled;MobileDefaults->bEnabled=false;
-    ON_SCOPE_EXIT {MobileDefaults->bEnabled=WasMobileEnabled;};
+    auto* MobileDefaults=GetMutableDefault<UACEMobilePlatformSettings>();
+    TGuardValue<bool> MobileModeGuard(MobileDefaults->bEnabled, false);
 
     const auto Values=UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
     auto* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Values);

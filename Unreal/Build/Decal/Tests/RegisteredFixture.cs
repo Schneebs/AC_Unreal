@@ -1,6 +1,7 @@
 using System;
 using Microsoft.Win32;
 using Decal.Adapter;
+using Decal.Adapter.Wrappers;
 using VirindiViewService;
 using VirindiViewService.HudBar;
 
@@ -8,6 +9,36 @@ public class OtherEntry : PluginBase
 {
     protected override void Startup() { throw new Exception("Wrong registered class"); }
     protected override void Shutdown() {}
+}
+
+public class RegisteredFilter : FilterBase
+{
+    protected override void Shutdown() {}
+    protected override void Startup()
+    {
+        ServerDispatch+=(sender,e)=>{if(e.Message.Type==0x12345678)Core.Actions.AddChatText("registered filter received packet",3);};
+        Core.RegionChange3D+=(sender,e)=>{if(e.Rect==Core.Actions.Region3D && e.Rect.Width==1100)Core.Actions.AddChatText("filter viewport",3);};
+        var player=Core.CharacterFilter;
+        player.ActionComplete+=(sender,e)=>Core.Actions.AddChatText("action complete",3);
+        player.ChangeExperience+=(sender,e)=>Core.Actions.AddChatText(e.Type+" XP "+e.Amount,3);
+        player.ChangeShortcut+=(sender,e)=>Core.Actions.AddChatText(e.Type+" shortcut "+e.Slot+" "+e.ObjectId+" now "+player.Shortcut(e.Slot),3);
+        player.ChangePlayer+=(sender,e)=>Core.Actions.AddChatText("changed "+e.Type+" "+e.Stat,3);
+        player.LoginComplete+=(sender,e)=>{
+            if(player.LoginStatus==3 && player.ClassTemplate=="Warrior" && player.IsSpellKnown(27) && !player.IsSpellKnown(28) &&
+                player.Shortcut(0)==-123 && player.Shortcut(18)==0 && Host.Actions.SkillTotalXP[SkillType.BaseLifeMagic]==54321 &&
+                player.EffectiveAttribute[CharFilterAttributeType.Strength]==220 && player.EffectiveSkill[CharFilterSkillType.LifeMagic]==350 &&
+                Host.Actions.SkillClicks[SkillType.BaseLifeMagic]==20 && Host.Actions.AttributeClicks[AttributeType.BaseStrength]==10 &&
+                Host.Actions.VitalClicks[VitalType.BaseHealth]==75)
+                Core.Actions.AddChatText("filter login snapshot",3);
+            using(var items=Core.WorldFilter.GetAll())
+            {
+                items.SetFilter(new ByContainerFilter(43));
+                items.SetFilter(new ByObjectClassFilter(ObjectClass.MeleeWeapon));
+                if(items.Count==1 && items.First.Id==51 && items.First.ObjectClass.ToString()=="MeleeWeapon")
+                    Core.Actions.AddChatText("filter inventory selection",3);
+            }
+        };
+    }
 }
 
 public class RegisteredEntry : PluginBase

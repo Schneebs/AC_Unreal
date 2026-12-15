@@ -1,4 +1,5 @@
 #include "Personal/PersonalFarTerrainSubsystem.h"
+#include "ACEGameEngine.h"
 #include "Personal/PersonalFarTerrain.h"
 #include "Personal/PersonalFarScenery.h"
 #include "Personal/PersonalFarTerrainMesh.h"
@@ -47,12 +48,7 @@ void UPersonalFarTerrainSubsystem::Deinitialize()
 	{
 		World->GetTimerManager().ClearTimer(UpdateTimer);
 	}
-	if (ShellActor)
-	{
-		ShellActor->Destroy();
-	}
-	ShellActor = nullptr;
-	ShellMesh = nullptr;
+	ReleaseTerrain();
 	Super::Deinitialize();
 }
 
@@ -75,27 +71,29 @@ void UPersonalFarTerrainSubsystem::SetShown(bool bShown)
 	}
 }
 
+void UPersonalFarTerrainSubsystem::ReleaseTerrain()
+{
+	if (ShellActor) ShellActor->Destroy();
+	ShellActor = nullptr;
+	ShellMesh = nullptr;
+	ShellMaterial = nullptr;
+	ColorTexture = nullptr;
+	DetailTexture = nullptr;
+	DetailMaterial = nullptr;
+	Detail.Reset();
+	DetailTiles = {};
+	DetailCenter.Reset();
+	BuiltDetailCenter.Reset();
+	BuiltRadius = 0;
+	Bake.Reset();
+	PendingBake = {};
+	bDetailBusy = bBuilding = bBakeRequested = false;
+}
+
 bool UPersonalFarTerrainSubsystem::EnsureBake(const FString& DatDirectory)
 {
 	const uint64 CurrentKey = ACELegionsSky::ActiveEnvironment()->TerrainCacheKey(1);
-	if (ArtworkKey && ArtworkKey != CurrentKey)
-	{
-		if (ShellActor) ShellActor->Destroy();
-		ShellActor = nullptr;
-		ShellMesh = nullptr;
-		ShellMaterial = nullptr;
-		ColorTexture = nullptr;
-		DetailTexture = nullptr;
-		DetailMaterial = nullptr;
-		Detail.Reset();
-		DetailTiles = {};
-		DetailCenter.Reset();
-		BuiltDetailCenter.Reset();
-		BuiltRadius = 0;
-		Bake.Reset();
-		PendingBake = {};
-		bDetailBusy = bBuilding = bBakeRequested = false;
-	}
+	if (ArtworkKey && ArtworkKey != CurrentKey) ReleaseTerrain();
 	ArtworkKey = CurrentKey;
 	if (Bake)
 	{
@@ -341,6 +339,11 @@ void UPersonalFarTerrainSubsystem::ApplyDetail(FIntPoint Center, const TSharedRe
 
 void UPersonalFarTerrainSubsystem::Update()
 {
+	if (ACEBackgroundActivity::IsWorldViewHidden(GetWorld()))
+	{
+		if (bBakeRequested) ReleaseTerrain();
+		return;
+	}
 	if (CVarFarTerrainFreeze.GetValueOnGameThread() != 0)
 	{
 		return;
@@ -408,7 +411,7 @@ void UPersonalFarTerrainSubsystem::Update()
 	// recentering. Keep its ground native too, rather than starting the morph at R.
 	const int32 SceneryRadius = PersonalFarScenery::IsOn()
 		? PersonalFarScenery::NativeTerrainRing(PersonalFarScenery::Radius(), Radius) : 0;
-	const int32 FogRings = PersonalFog::TextureRings(); // personal: fog-distance
+	const int32 FogRings = PersonalFog::TextureRings(Dat->IsWorldDistanceFogEnabled() ? PersonalFog::MaxLandblocks() : PersonalFog::NoLimit);
 	const bool bChanged = SceneryRadius != RequestedSceneryRadius || Center != BuiltCenter || Radius != BuiltRadius || Holes.Num() != BuiltHoles.Num() || !Holes.Includes(BuiltHoles)
 		|| WantDetail != BuiltDetailCenter || FogRings != RequestedFogRings; // personal: fog-distance
 	if (bChanged && !bBuilding)

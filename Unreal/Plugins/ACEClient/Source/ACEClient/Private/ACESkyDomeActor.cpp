@@ -1,4 +1,5 @@
 #include "ACESkyDomeActor.h"
+#include "ACEGameEngine.h"
 #include "Sky/ACELegionsSkyRenderer.h"
 #include "Sky/ACESkyMotion.h"
 #include "ACERuntimeOptions.h"
@@ -9,6 +10,7 @@
 #include "ACEProfiling.h"
 #include "ACEDatSubsystem.h"
 #include "ACEClientSubsystem.h"
+#include "ACEPlayerController.h"
 #include "ACESession.h"
 #include "ACEScriptComponent.h"
 #include "ACETypes.h"
@@ -906,7 +908,7 @@ void AACESkyDomeActor::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	// A disconnected account must not keep displaying the previous server's rain.
 	// Wait for the new connection's authenticated clock before choosing a day group.
-	if (ClientSubsystem && !ClientSubsystem->HasGameTime())
+	if (ACEBackgroundActivity::IsWorldViewHidden(GetWorld()) || (ClientSubsystem && !ClientSubsystem->HasGameTime()))
 	{
 		if (bBuilt) ClearSky();
 		return;
@@ -992,7 +994,7 @@ AACESkyDomeActor::FSampleTime AACESkyDomeActor::SampleSkySlots(float DayFraction
 	return Sample;
 }
 
-bool AACESkyDomeActor::UpdateImportedSky(const FSampleTime& Sample, bool bEnabled)
+bool AACESkyDomeActor::UpdateImportedSky(const FSampleTime& Sample, bool bEnabled, bool FogOverride)
 {
 	ImportedDayBackdropWeight = 0.f;
 	if (!bEnabled || !DatSubsystem)
@@ -1060,8 +1062,6 @@ bool AACESkyDomeActor::UpdateImportedSky(const FSampleTime& Sample, bool bEnable
 		Frame.Seconds = ClientSubsystem && ClientSubsystem->HasGameTime()
 			? ClientSubsystem->GetGameTimeTicks() : GetWorld()->GetTimeSeconds();
 		float WindOpacity = -1.f;
-		const auto Session = ClientSubsystem ? ClientSubsystem->GetSession() : nullptr;
-		const bool FogOverride = Session && Session->HasEnvironmentFogOverride();
 		bool SuppressStormSheet = false;
 		Frame.bClearForecast = ActiveGroup.DayName == TEXT("Clear") || ActiveGroup.DayName == TEXT("Sunny");
 		if (ActiveGroup.TimesOfDay.IsValidIndex(A) && ActiveGroup.TimesOfDay.IsValidIndex(B))
@@ -1105,7 +1105,9 @@ bool AACESkyDomeActor::UpdateImportedSky(const FSampleTime& Sample, bool bEnable
 				continue;
 			if (RainCurtain)
 			{
-				if (bWeatherEnabled) Frame.Rain=FMath::Max(Frame.Rain,Opacity);
+				// This samples the forecast for the AC2 palette. The weather checkbox
+				// gates drawing the rain curtain independently of world fog and light.
+				Frame.Rain=FMath::Max(Frame.Rain,Opacity);
 			}
 			else if (CloudDeck)
 			{
@@ -1152,8 +1154,14 @@ bool AACESkyDomeActor::UpdateImportedSky(const FSampleTime& Sample, bool bEnable
 
 void AACESkyDomeActor::UpdateSky(float DayFraction, float DeltaSeconds, bool bUseImported)
 {
+	const auto* PC = Cast<AACEPlayerController>(GetWorld()->GetFirstPlayerController());
+	const bool bDistanceFog = !(ClientSubsystem && ClientSubsystem->IsCharacterOptionSet(0x30))
+		&& !(PC && PC->IsCameraMapView());
+	if (DatSubsystem && bDriveWorldFog) DatSubsystem->SetWorldDistanceFogEnabled(bDistanceFog);
+	const auto Session = ClientSubsystem ? ClientSubsystem->GetSession() : nullptr;
+	const bool FogOverride = bDistanceFog && Session && Session->HasEnvironmentFogOverride();
 	const FSampleTime Sample = SampleSkySlots(DayFraction);
-	const bool UseImported=UpdateImportedSky(Sample, bUseImported && !ACERuntimeOptions::ClassicRendering());
+	const bool UseImported=UpdateImportedSky(Sample, bUseImported && !ACERuntimeOptions::ClassicRendering(), FogOverride);
 	const double SkySeconds = ClientSubsystem && ClientSubsystem->HasGameTime()
 		? ClientSubsystem->GetGameTimeTicks() : GetWorld()->GetTimeSeconds();
 	if (WeatherScripts && ClientSubsystem && ClientSubsystem->HasGameTime())
@@ -1162,7 +1170,7 @@ void AACESkyDomeActor::UpdateSky(float DayFraction, float DeltaSeconds, bool bUs
 	const bool bHaveTod = Sample.KeyA != INDEX_NONE;
 	// GameSky::Draw renders the DAT sky objects over the clear color. The
 	// feathered fog rim belongs to the extended landscape presentation.
-	const bool ShowHorizon = bHaveTod && bDriveWorldFog && !ACERuntimeOptions::ClassicRendering();
+	const bool ShowHorizon = bHaveTod && bDriveWorldFog && bDistanceFog && !ACERuntimeOptions::ClassicRendering();
 	if (HorizonMesh && HorizonMesh->IsVisible() != ShowHorizon)
 		HorizonMesh->SetVisibility(ShowHorizon);
 
@@ -1201,12 +1209,11 @@ void AACESkyDomeActor::UpdateSky(float DayFraction, float DeltaSeconds, bool bUs
 	}
 	if (DatSubsystem && UseImported) DatSubsystem->SetSkyAnimationTime(SkySeconds);
 
-	const auto Session = ClientSubsystem ? ClientSubsystem->GetSession() : nullptr;
-	const bool FogOverride = Session && Session->HasEnvironmentFogOverride();
+	const bool AllowWeather = IsWeatherEnabled();
 	for (FSkySlot& Slot : Slots)
 	{
 		const FCelestialState& State = Slot.State;
-		const bool WeatherAllowed=bWeatherEnabled || !(Slot.bWeather || Slot.bAfterPass);
+		const bool WeatherAllowed=Slot.WeatherAllowsDraw(AllowWeather, bPlayerIsOutside);
 
 		float Opacity = 1.f;
 		if (State.Transparent >= 0.f)
@@ -1350,19 +1357,26 @@ void AACESkyDomeActor::InvalidateAndRebuild()
 	TryBuild();
 }
 
-void AACESkyDomeActor::SetWeatherEnabled(bool bEnabled)
+bool AACESkyDomeActor::IsWeatherEnabled() const
 {
-	if (bWeatherEnabled == bEnabled)
+	return bWeatherEnabled && !(ClientSubsystem && ClientSubsystem->IsCharacterOptionSet(0x04));
+}
+
+void AACESkyDomeActor::SetWeatherEnabled(bool bEnabled, bool bPlayerOutside)
+{
+	if (bWeatherEnabled == bEnabled && bPlayerIsOutside == bPlayerOutside)
 	{
 		return;
 	}
 	bWeatherEnabled = bEnabled;
+	bPlayerIsOutside = bPlayerOutside;
 	LastImportedTime = -1.f;
-	if (!bWeatherEnabled)
+	const bool AllowWeather = IsWeatherEnabled();
+	if (!AllowWeather || !bPlayerIsOutside)
 	{
 		for (FSkySlot& Slot : Slots)
 		{
-			if (!Slot.bWeather && !Slot.bAfterPass)
+			if (Slot.WeatherAllowsDraw(AllowWeather, bPlayerIsOutside))
 			{
 				continue;
 			}

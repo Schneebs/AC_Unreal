@@ -23,7 +23,7 @@ void UACEMobileSettings::ApplyTextureBudget()
 
 bool UACEMobileSettings::IsEnabled()
 {
-    return GetDefault<UACEMobileSettings>()->bEnabled || FParse::Param(FCommandLine::Get(),TEXT("ACEMobile"));
+    return GetDefault<UACEMobilePlatformSettings>()->bEnabled || FParse::Param(FCommandLine::Get(),TEXT("ACEMobile"));
 }
 
 bool UACEMobileSettings::UsesLowData(ENetworkConnectionType Network) const

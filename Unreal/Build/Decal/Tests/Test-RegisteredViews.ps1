@@ -54,6 +54,8 @@ $entries['VirindiHotkeySystem']='VirindiHotkeySystem.PluginCore'
 $entries['VirindiGlobalInventory']='VirindiGlobalInventory.PluginCore'
 $entries['MagTools']='MagTools.PluginCore'
 $entries['TreeStats']='TreeStats.PluginCore'
+$entries['TargetHUD']='TargetHUD.PluginCore'
+$entries['ACPlus']='ACPlus.PluginCore'
 $entries['ChaosHelper']='ChaosHelper.PluginCore'
 $clicks=@{}
 if($ReplayToolbar){
@@ -74,7 +76,7 @@ foreach($path in $PluginDll){
     $filterDecisions=@{}
     $events=@(
         'ENDREG'
-        if($name -in 'SSSort','VirindiGlobalInventory','MagTools','Integrator2Client','TreeStats'){Get-Content (Join-Path $root tables.txt)}
+        if($name -in 'SSSort','VirindiGlobalInventory','MagTools','Integrator2Client','TreeStats','ACPlus'){Get-Content (Join-Path $root tables.txt)}
         "BEGIN`t43`tQWxpY2U=`tVGVzdA=="
         "$state`t5100000000`t0`t100"
         if($name -in 'VirindiGlobalInventory','TreeStats'){
@@ -98,12 +100,20 @@ foreach($path in $PluginDll){
             "WIRE`t1`t1`t$(Get-TreeStatsAllegiancePacket)"
         }
         'TICK'
-        if($ReplayToolbar){
+        if($name -eq 'ACPlus'){
+            "COMMAND`t$(Encode '/ac+')"
+            "CHECKACPLUS`topen`t0"
+            "OPEN`t-1"
+            "CHECKACPLUS`tclosed`t0"
+            "$state`t5100001234`t0`t100"
+            if($ReplayToolbar){$clicks[$name]}else{"OPEN`t-1"}
+            "CHECKACPLUS`topen`t1234"
+        }elseif($ReplayToolbar){
             if($clicks[$name] -notmatch '^OPEN\t[1-9][0-9]*$'){throw "Missing Slate click for $name"}
             'HIDEBAR'
             $clicks[$name]
         }else{'CHECKBAR'}
-        'VERIFYBAR'
+        if($name -ne 'ACPlus'){'VERIFYBAR'}
         'VIEWS'
         switch($name){
             'ChaosHelper' {
@@ -133,11 +143,28 @@ foreach($path in $PluginDll){
             'TreeStats' {
                 "UI`tclick`tbtnAddCharacter"
                 "UI`tclick`tbtnRemoveCharacter"
+                "COMMAND`t$(Encode '/treestats add')"
+                "COMMAND`t$(Encode '/treestats rem')"
                 'CHECKTREESTATS'
             }
             'Integrator2Client' {'CHECK'}
+            'TargetHUD' {
+                "COMMAND`t$(Encode '/thud reload')"
+                "OBJECT`t78`t$(Encode 'Probe Mosswart')`t5`t0`t0`t-21.5`t-1.8`t31`t90`t12`t218103808`t1"
+                $selected=$state.Split("`t");$selected[6]='78';$selected -join "`t"
+                'CHECKTARGETHUD'
+            }
             'MagTools' {
                 'CHECK'
+                "OBJECT`t52`t$(Encode 'Probe Sword')`t1`t43`t0`t0`t0`t0`t0`t0`t218103817`t0`t218103818`t43`t218103819`t1048576"
+                "OBJECT`t53`t$(Encode 'Pack Item')`t1`t43`t0`t0`t0`t0`t0`t0`t218103817`t0`t218103810`t43"
+                "MAGTEST`texport`tstart"
+                "IDENT`t52`tI10`t1048576"
+                "MAGTEST`texport`tworn"
+                "OBJECT`t52`t$(Encode 'Probe Sword')`t1`t43`t0`t0`t0`t0`t0`t0`t218103817`t1`t218103810`t43"
+                "IDENT`t52`tI10`t1048576"
+                "MAGTEST`texport`tstart"
+                "MAGTEST`texport`tempty"
                 "MAGTEST`tsettingsimport"
                 "MAGTEST`tchatsize"
                 "MAGTEST`twindow"
@@ -313,8 +340,10 @@ foreach($path in $PluginDll){
         if(!$captured -or !$expanded){throw "Missing original or expanded Virindi Sense detection list. See $log"}
     }
     $expected=switch($name){
+        'ACPlus' {'^Verified AC\+ open with 1234 earned XP$'}
         'ChaosHelper' {"^ACTION\t43\tCHATCOMMAND\t0\t0\t$(Encode '/f !portal')$"}
         'TreeStats' {'Now tracking Test-Alice\.'}
+        'TargetHUD' {'^Verified TargetHUD monster selection and debuff database$'}
         'Integrator2Client' {'^VIEW Virindi Integrator2 - (Connecting|Disconnected) tabs=4$'}
         'MagTools' {'^VIEW Mag-Tools tabs=[1-9][0-9]*$'}
         'VirindiGlobalInventory' {'^VIEW Virindi Global Inventory tabs=[1-9]$'}
@@ -325,7 +354,7 @@ foreach($path in $PluginDll){
         'VirindiReporter' {"You've made 1,234 XP"}
         default {'^ROW verified Probe Mosswart$'}
     }
-    if($exit -or $result -notcontains 'BAR OPEN verified' -or !($result -match $expected) -or
+    if($exit -or ($name -ne 'ACPlus' -and $result -notcontains 'BAR OPEN verified') -or !($result -match $expected) -or
        ($result -match 'Missing(Method|Field)|TypeLoadException|InvalidCastException') -or (Get-FileHash -LiteralPath $file).Hash -ne $hash){
         throw "$name failed. See $log"
     }
@@ -355,7 +384,8 @@ foreach($path in $PluginDll){
         $result -notcontains 'ROW verified Probe Sword')){throw "GlobalInventory did not track character/item data. See $log"}
     if($name -eq 'TreeStats'){
         $json=$result -cmatch '^TREESTATS\t'
-        if($json.Count -ne 1 -or !($result -match 'No longer tracking Test-Alice\.')){throw "Missing TreeStats report or control event. See $log"}
+        if($json.Count -ne 1 -or @($result -match 'No longer tracking Test-Alice\.').Count -ne 2 -or
+            @($result -match 'Now tracking Test-Alice\.').Count -ne 2 -or $result -notcontains "READY`tTreeStats"){throw "Missing TreeStats report, control or command event. See $log"}
         $stats=($json[0] -split "`t",2)[1] | ConvertFrom-Json
         if($stats.name -cne 'Alice' -or $stats.server -cne 'Test' -or $stats.total_xp -ne 5100000000 -or
             $stats.attribs.strength.base -ne 200 -or $stats.vitals.health.base -ne 450 -or
@@ -378,6 +408,8 @@ foreach($path in $PluginDll){
         }
     }
     if($name -eq 'MagTools'){
+        if($result -notcontains 'Verified Mag equipment export worn' -or $result -notcontains 'Verified Mag equipment export empty' -or
+            $result -notcontains "ACTION`t43`tID`t52`t0"){throw "Equipment export or appraisal failed. See $log"}
         if($result -notcontains 'Original MagTools scoped viewport input verified'){throw "No game-window input verification. See $log"}
         if($result -notcontains 'Isolated Mag retail settings and profile import verified'){throw "No profile import verification. See $log"}
         foreach($action in @('CHATSIZE 1 0','CHATSIZE 0 0','CAST 27 77','FELLOWRECRUIT 77 0','SELECT 51 0','USE 51 0','GIVE 51 75','DROP 51 0','FACE 90000 0','MODE 2 0',
@@ -403,7 +435,11 @@ foreach($path in $PluginDll){
         $returned=$result | Where-Object {$_ -match $expected} | Select-Object -Last 1
         $returned | Set-Content -LiteralPath (Join-Path $root 'edited-key.txt') -Encoding utf8NoBOM
     }
-    $record=$result | Where-Object {$_ -match '^BAR\t[1-9][0-9]*\t'} | Select-Object -First 1
+    $barPattern=if($name -eq 'ACPlus'){'^BAR\t-1\t'}else{'^BAR\t[1-9][0-9]*\t'}
+    $record=$result | Where-Object {$_ -match $barPattern} | Select-Object -First 1
+    if($name -eq 'ACPlus' -and ($record -cne "BAR`t-1`t$(Encode 'AC+')`t100690410" -or $result -notcontains "READY`tACPlus" -or $result -notcontains 'LOGOFFCOMPLETE')){
+        throw "Missing AC+ command registration, original HUD bar icon, or logoff acknowledgement. See $log"
+    }
     if(!$record){throw "Missing toolbar registration from $name"}
     $art=($record -split "`t",4)[3]
     if($name -eq 'Integrator2Client' -and ($art -ne '9255' -or $result -match 'no such table|Unhandled Exception')){

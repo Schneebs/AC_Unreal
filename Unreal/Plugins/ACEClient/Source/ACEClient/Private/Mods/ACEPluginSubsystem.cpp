@@ -13,9 +13,15 @@
 #include "ACEClientSubsystem.h"
 #include "ACEDatSubsystem.h"
 #include "ACEPlayerController.h"
+#include "ACEInputBindings.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/Text/STextBlock.h"
 #include "ACESession.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
+#include "RenderTargetPool.h"
+#include "RenderingThread.h"
 #include "GameFramework/Pawn.h"
 #include "Interfaces/IPluginManager.h"
 #include "Misc/FileHelper.h"
@@ -770,7 +776,7 @@ void UACEPluginSubsystem::Stop(const FString& Id, const FString& Reason, bool Pr
         P->ChatFilters.Reset();
         P->ChatInbox.Empty();P->ChatInboxBytes=0;P->ChatInboxDropped=0;
         const bool OwnsPolicy=P->IsPolicy()&&(P->Running||PolicyPlugin()==P);
-        if(OwnsPolicy){RestoreWorldRendering();bTrackRouteMovement=false;RouteMovementSamples.Reset();bRouteMovementOverflow=false;
+        if(OwnsPolicy){bTrackRouteMovement=false;RouteMovementSamples.Reset();bRouteMovementOverflow=false;
             FollowMovementSamples.Reset();FollowMovementTarget=0;bFollowMovementOverflow=false;}
         if(P->Companion){StopCompanion(*P,Reason);return;}
         if(P->HasPresentation()){FlushPluginState(*P);P->Terrain={};P->Markers.Reset();P->WorldPlates.Reset();++P->WorldPlateRevision;P->PanelRows.Reset();P->PluginEvents.Reset();++P->PanelRevision;}
@@ -1602,25 +1608,76 @@ void UACEPluginSubsystem::UpdateBuffDispatch()
 }
 void UACEPluginSubsystem::RestoreWorldRendering()
 {
-    if(auto* Viewport=SuspendedWorldViewport.Get())Viewport->bDisableWorldRendering=PreviousWorldRenderingDisabled;
+    if(auto* Viewport=SuspendedWorldViewport.Get())
+    {
+        if(HiddenWorldNotice)Viewport->RemoveViewportWidgetContent(HiddenWorldNotice.ToSharedRef());
+        Viewport->bDisableWorldRendering=PreviousWorldRenderingDisabled;
+    }
+    HiddenWorldNotice.Reset();
+    HiddenWorldLabel.Reset();
     SuspendedWorldViewport.Reset();
+}
+void UACEPluginSubsystem::ToggleWorldView()
+{
+    if(IsWorldViewHidden()){RestoreWorldRendering();return;}
+    auto* GI=GetGameInstance();
+    auto* Viewport=GI->GetGameViewportClient();
+    auto* PC=Cast<AACEPlayerController>(GI->GetFirstLocalPlayerController());
+    auto* Client=GI->GetSubsystem<UACEClientSubsystem>();
+    if(!Viewport||!PC||PC->IsVRActive()||PC->IsMobileActive()||!Client||Client->GetSessionState()!=EACESessionState::InWorld)return;
+
+    SuspendedWorldViewport=Viewport;
+    PreviousWorldRenderingDisabled=Viewport->bDisableWorldRendering;
+    Viewport->bDisableWorldRendering=true;
+    HiddenWorldNotice=SNew(SBox).Visibility(EVisibility::SelfHitTestInvisible).HAlign(HAlign_Center).VAlign(VAlign_Center)
+    [
+        SNew(SButton).IsFocusable(false).ContentPadding(FMargin(14,7))
+        .OnClicked_Lambda([Weak=TWeakObjectPtr<UACEPluginSubsystem>(this)]()
+        {if(auto* Host=Weak.Get())Host->RestoreWorldRendering();return FReply::Handled();})
+        [SAssignNew(HiddenWorldLabel,STextBlock)]
+    ];
+    Viewport->AddViewportWidgetContent(HiddenWorldNotice.ToSharedRef(),1);
+    HiddenBindingRevision=ACEInputBindings::LiveRevision()-1;
+    UpdateWorldRendering();
+    // Keep targets warm for a quick peek. In standalone the pool belongs to
+    // this game, while editor viewports can still be rendering other worlds.
+    if(!GIsEditor&&Viewport->Viewport)
+    {
+        FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
+            [Weak=TWeakObjectPtr<UACEPluginSubsystem>(this),Notice=TWeakPtr<SWidget>(HiddenWorldNotice)](float)
+            {
+                auto* Host=Weak.Get();
+                if(Host&&Host->IsWorldViewHidden()&&Host->HiddenWorldNotice==Notice.Pin())
+                {
+                    ENQUEUE_RENDER_COMMAND(ACEReleaseHiddenWorldTargets)([](FRHICommandListImmediate&)
+                    {
+                        GRenderTargetPool.FreeUnusedResources();
+                        // The skipped 3D renderer no longer drains deferred pool releases.
+                        GRenderTargetPool.TickPoolElements();
+                    });
+                }
+                return false;
+            }),2.f);
+    }
 }
 void UACEPluginSubsystem::UpdateWorldRendering()
 {
-    auto* GI=GetGameInstance();auto* Viewport=GI->GetGameViewportClient();
-    auto* PC=Cast<AACEPlayerController>(GI->GetFirstLocalPlayerController());
+    if(!HiddenWorldNotice)return;
+    auto* GI=GetGameInstance();
+    auto* Viewport=SuspendedWorldViewport.Get();
     auto* Client=GI->GetSubsystem<UACEClientSubsystem>();
-    const auto UCM=PolicyPlugin();bool Requested=false;
-    if(UCM&&UCM->Enabled&&UCM->Running)UCM->Profile->TryGetBoolField(TEXT("suspend_world_rendering"),Requested);
-    const bool Suspend=Requested&&Viewport&&PC&&!PC->IsVRActive()&&Client&&Client->GetSessionState()==EACESessionState::InWorld;
-    if(!Suspend||SuspendedWorldViewport.Get()!=Viewport)RestoreWorldRendering();
-    if(Suspend)
+    auto* PC=Cast<AACEPlayerController>(GI->GetFirstLocalPlayerController());
+    if(!Viewport||Viewport!=GI->GetGameViewportClient()||!PC||PC->IsVRActive()||PC->IsMobileActive()||!Client||Client->GetSessionState()!=EACESessionState::InWorld)
     {
-        if(!SuspendedWorldViewport.IsValid())
-        {SuspendedWorldViewport=Viewport;PreviousWorldRenderingDisabled=Viewport->bDisableWorldRendering;}
-        // Skip only the world draw. Slate, world ticks, collision and networking
-        // continue at their normal cadence; never pause or throttle the game.
-        Viewport->bDisableWorldRendering=true;
+        RestoreWorldRendering();
+        return;
+    }
+    if(HiddenBindingRevision!=ACEInputBindings::LiveRevision())
+    {
+        HiddenBindingRevision=ACEInputBindings::LiveRevision();
+        const FString Key=ACEInputBindings::LiveBindingLabel(ACEInputBindings::Action(TEXT("ToggleWorldView")));
+        HiddenWorldLabel->SetText(FText::FromString(Key.IsEmpty()?TEXT("World hidden. Click to show it.")
+            :FString::Printf(TEXT("World hidden. Press %s or click to show it."),*Key)));
     }
 }
 bool UACEPluginSubsystem::InventoryInteractionPending() const

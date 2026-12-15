@@ -7,11 +7,18 @@ using Decal.Adapter;
 namespace Decal.Adapter.Wrappers
 {
     public enum WorldChangeType {SizeChange,StorageChange,IdentReceived,VendorIdentReceived,ManaChange}
-    public enum ObjectClass {Unknown=0,Monster=5,Player=24}
-    public enum LongValueKey {Type=218103808,Icon,Container,StackCount=218103814,StackMax,Wielder=218103818}
-    public enum DoubleValueKey {}
+    public enum ObjectClass
+    {
+        Unknown, MeleeWeapon, Armor, Clothing, Jewelry, Monster, Food, Money, Misc, MissileWeapon, Container,
+        Gem, SpellComponent, Key, Portal, TradeNote, ManaStone, Plant, BaseCooking, BaseAlchemy, BaseFletching,
+        CraftedCooking, CraftedAlchemy, CraftedFletching, Player, Vendor, Door, Corpse, Lifestone, HealingKit,
+        Lockpick, WandStaffOrb, Bundle, Book, Journal, Sign, Housing, Npc, Foci, Salvage, Ust, Services,
+        Scroll, NumObjectClasses
+    }
+    public enum LongValueKey {EquippedSlots=10,CurrentMana=107,MaximumMana=108,Type=218103808,Icon,Container,StackCount=218103814,StackMax,SlotLegacy=218103817,Wielder,WieldingSlot,IconOutline=218103824,MissileType,UsageMask,CreateFlags1=218103832,CreateFlags2,Category,Behavior,SpellCount=218103838,Unknown10=218103843,PhysicsDataFlags=218103847,ActiveSpellCount,Slot=231735296}
+    public enum DoubleValueKey {ApproachDistance=167772168,SalvageWorkmanship}
     public enum BoolValueKey {}
-    public enum StringValueKey {Name=1}
+    public enum StringValueKey {Name=1,SecondaryName=184549376}
     public class CoordsObject
     {
         public double NorthSouth {get;}
@@ -29,6 +36,8 @@ namespace Decal.Adapter.Wrappers
     }
     public class Vector3Object
     {
+        public Vector3Object(){}
+        public Vector3Object(double x,double y,double z){X=x;Y=y;Z=z;}
         public double X {get;internal set;}
         public double Y {get;internal set;}
         public double Z {get;internal set;}
@@ -62,12 +71,32 @@ namespace Decal.Adapter.Wrappers
         internal CoordsObject Point;
         internal Vector3Object Raw;
         internal readonly Dictionary<int,int> Data=new Dictionary<int,int>();
+        internal Dictionary<int,int> AppraisedInts;
+        internal double? UseRadius,Workmanship;
+        internal double CooldownDuration;
+        internal int PetOwner;
+        internal string PluralName;
+        internal void ApplyPlacement()
+        {
+            // OBJECT always includes SlotLegacy, even when the pack index is zero.
+            if(!Data.TryGetValue((int)LongValueKey.SlotLegacy,out var index))return;
+            AppraisedInts?.Remove((int)LongValueKey.EquippedSlots);
+            bool worn=Values(LongValueKey.Wielder)!=0;
+            if(worn && Exists(LongValueKey.WieldingSlot,out var slots))Data[(int)LongValueKey.EquippedSlots]=slots;
+            else Data.Remove((int)LongValueKey.EquippedSlots);
+            if(!worn && Container!=0)Data[(int)LongValueKey.Slot]=index;
+            else Data.Remove((int)LongValueKey.Slot);
+        }
         internal readonly Dictionary<int,double> Doubles=new Dictionary<int,double>();
         internal readonly Dictionary<int,bool> Bools=new Dictionary<int,bool>();
         public List<int> BoolKeys {get{return Bools.Keys.ToList();}}
-        public List<int> DoubleKeys {get{return Doubles.Keys.ToList();}}
-        public List<int> LongKeys {get{return Data.Keys.ToList();}}
-        public List<int> StringKeys {get{return Strings.Keys.Union(new[]{(int)StringValueKey.Name}).ToList();}}
+        public List<int> DoubleKeys {get{
+            var keys=Doubles.Keys.ToList();
+            if(UseRadius.HasValue)keys.Add((int)DoubleValueKey.ApproachDistance);
+            if(Workmanship.HasValue)keys.Add((int)DoubleValueKey.SalvageWorkmanship);
+            return keys;}}
+        public List<int> LongKeys {get{return AppraisedInts==null?Data.Keys.ToList():Data.Keys.Union(AppraisedInts.Keys).ToList();}}
+        public List<int> StringKeys {get{return Strings.Keys.Union(PluralName==null?new[]{1}:new[]{1,(int)StringValueKey.SecondaryName}).ToList();}}
         public bool Values(BoolValueKey key,bool fallback){return Bools.TryGetValue((int)key,out var result)?result:fallback;}
         internal MessageStruct Model=new MessageStruct {Fields={["eleven"]=(byte)0x11}};
         internal readonly Dictionary<int,string> Strings=new Dictionary<int,string>();
@@ -79,14 +108,34 @@ namespace Decal.Adapter.Wrappers
         public int Spell(int index){return Spells[index];}
         public CoordsObject Coordinates(){return Point;}
         public Vector3Object RawCoordinates(){return Raw;}
-        public bool Exists(LongValueKey key,out int value){return Data.TryGetValue((int)key,out value);}
-        public bool Exists(LongValueKey key){return Data.ContainsKey((int)key);}
+        public bool Exists(LongValueKey key,out int value)
+        {
+            if(AppraisedInts!=null&&AppraisedInts.TryGetValue((int)key,out value))return true;
+            return Data.TryGetValue((int)key,out value);
+        }
+        public bool Exists(LongValueKey key){return Exists(key,out var value);}
+        public bool Exists(DoubleValueKey key,out double value)
+        {
+            if(key==DoubleValueKey.ApproachDistance&&UseRadius.HasValue){value=UseRadius.Value;return true;}
+            if(key==DoubleValueKey.SalvageWorkmanship&&Workmanship.HasValue){value=Workmanship.Value;return true;}
+            return Doubles.TryGetValue((int)key,out value);
+        }
+        public bool Exists(DoubleValueKey key){return Exists(key,out var value);}
+        public bool Exists(BoolValueKey key,out bool value){return Bools.TryGetValue((int)key,out value);}
+        public bool Exists(BoolValueKey key){return Exists(key,out var value);}
+        public bool Exists(StringValueKey key,out string value)
+        {
+            if(key==StringValueKey.Name){value=Name;return true;}
+            if(key==StringValueKey.SecondaryName&&PluralName!=null){value=PluralName;return true;}
+            return Strings.TryGetValue((int)key,out value);
+        }
+        public bool Exists(StringValueKey key){return Exists(key,out var value);}
         public int Values(LongValueKey key,int fallback){int value;return Exists(key,out value)?value:fallback;}
-        public int Values(LongValueKey key){return Values(key,0);}
+        public int Values(LongValueKey key){return Values(key,key==LongValueKey.Slot?-1:0);}
         public string Values(StringValueKey key,string fallback)
-        {string value;return key==StringValueKey.Name?Name:Strings.TryGetValue((int)key,out value)?value:fallback;}
+        {return Exists(key,out var value)?value:fallback;}
         public double Values(DoubleValueKey key,double fallback)
-        {double value;return Doubles.TryGetValue((int)key,out value)?value:fallback;}
+        {return Exists(key,out var value)?value:fallback;}
         public double Values(DoubleValueKey key){return Values(key,0);}
         public bool Values(BoolValueKey key){return Values(key,false);}
         public string Values(StringValueKey key){return Values(key,string.Empty);}
@@ -94,15 +143,44 @@ namespace Decal.Adapter.Wrappers
     public class ChangeObjectEventArgs : EventArgs {public WorldObject Changed {get;internal set;}public WorldChangeType Change {get;internal set;}}
     public class CreateObjectEventArgs : EventArgs {public WorldObject New {get;internal set;}}
     public class ReleaseObjectEventArgs : EventArgs {public WorldObject Released {get;internal set;}}
+    public abstract class WorldObjectCollectionFilter {}
+    public class ByContainerFilter : WorldObjectCollectionFilter
+    {
+        public int Container {get;set;}
+        public ByContainerFilter(){}
+        public ByContainerFilter(int container){Container=container;}
+    }
+    public class ByObjectClassFilter : WorldObjectCollectionFilter
+    {
+        public ObjectClass ObjectClass {get;set;}
+        public ByObjectClassFilter(){}
+        public ByObjectClassFilter(ObjectClass objectClass){ObjectClass=objectClass;}
+    }
     public class WorldObjectCollection : DisposableByRefObject,IEnumerable<WorldObject>
     {
-        private readonly List<WorldObject> items;
+        readonly List<WorldObject> all;
+        List<WorldObject> items;
+        int? container;
+        ObjectClass? objectClass;
         int cursor=-1;
         public WorldObject Current {get{return cursor>=0&&cursor<items.Count?items[cursor]:null;}}
         public bool MoveNext(){return ++cursor<items.Count;}
         public void Reset(){cursor=-1;}
-        internal WorldObjectCollection(IEnumerable<WorldObject> objects){items=objects.ToList();}
+        internal WorldObjectCollection(IEnumerable<WorldObject> objects){items=all=objects.ToList();}
+        public void SetFilter(WorldObjectCollectionFilter filter)
+        {
+            if(filter==null)return;
+            if(filter is ByContainerFilter byContainer)container=byContainer.Container;
+            else if(filter is ByObjectClassFilter byClass)objectClass=byClass.ObjectClass;
+            else throw new NotSupportedException("Unsupported world object collection filter "+filter.GetType().Name);
+            items=all.Where(o=>(!container.HasValue||o.Container==container.Value)&&(!objectClass.HasValue||o.ObjectClass==objectClass.Value)).ToList();
+            Reset();
+        }
         public int Count {get{return items.Count;}}
+        public int Quantity {get{
+            int quantity=0;
+            foreach(var item in items)quantity+=Math.Max(1,item.Values(LongValueKey.StackCount));
+            return quantity;}}
         public WorldObject First {get{return items.FirstOrDefault();}}
         public IEnumerator<WorldObject> GetEnumerator(){return items.GetEnumerator();}
         IEnumerator IEnumerable.GetEnumerator(){return GetEnumerator();}
@@ -156,11 +234,21 @@ namespace Decal.Adapter.Wrappers
             return Math.Sqrt(x*x+y*y+z*z);
         }
         public double Distance(int id1,int id2){return Distance(id1,id2,true);}
+        static bool ManaDiffers(WorldObject old,LongValueKey key,int value)
+        {return !old.Exists(key,out var previous)||previous!=value;}
+        internal void SetMana(WorldObject item,LongValueKey key,int value)
+        {
+            bool changed=ManaDiffers(item,key,value);
+            item.AppraisedInts?.Remove((int)key);
+            item.Data[(int)key]=value;
+            if(changed)ChangeObject?.Invoke(this,new ChangeObjectEventArgs {Changed=item,Change=WorldChangeType.ManaChange});
+        }
         internal void Update(WorldObject o)
         {
-            var old=this[o.Id];
+            var old=this[o.Id]??OpenVendor?[o.Id];
             if(old==null)
             {
+                o.ApplyPlacement();
                 Objects.Add(o.Id,o);
                 CreateObject?.Invoke(this,new CreateObjectEventArgs {New=o});
                 return;
@@ -169,24 +257,39 @@ namespace Decal.Adapter.Wrappers
             // across position, pack and stack updates.
             bool moved=!old.SamePlacement(o);
             bool resized=old.Values(LongValueKey.StackCount)!=o.Values(LongValueKey.StackCount);
+            bool manaChanged=(o.Exists(LongValueKey.CurrentMana,out var mana)&&ManaDiffers(old,LongValueKey.CurrentMana,mana))||
+                (o.Exists(LongValueKey.MaximumMana,out var maximum)&&ManaDiffers(old,LongValueKey.MaximumMana,maximum));
             bool positionChanged=old.Raw!=o.Raw||old.Values((LongValueKey)218103811)!=o.Values((LongValueKey)218103811);
             old.Name=o.Name;old.Icon=o.Icon;old.ObjectClass=o.ObjectClass;old.Container=o.Container;
             old.Raw=o.Raw;old.Point=o.Point;old.Model=o.Model;
             old.GameDataFlags1=o.GameDataFlags1;old.PhysicsDataFlags=o.PhysicsDataFlags;old.Behavior=o.Behavior;
             if(o.PhysicsState.HasValue)old.PhysicsState=o.PhysicsState;
-            // The OBJECT record omits zero-valued header fields. Drop old equipment and container ids.
-            for(int key=218103808;key<=218103822;key++)old.Data.Remove(key);
+            old.UseRadius=o.UseRadius;old.Workmanship=o.Workmanship;old.PluralName=o.PluralName;
+            old.CooldownDuration=o.CooldownDuration;old.PetOwner=o.PetOwner;
+            // An unrelated header refresh preserves identification. A changed header quality supersedes an older appraisal.
+            if(old.AppraisedInts!=null)
+            {
+                foreach(var p in old.Data)
+                    if(!o.Data.ContainsKey(p.Key))old.AppraisedInts.Remove(p.Key);
+                foreach(var p in o.Data)
+                    if(!old.Data.TryGetValue(p.Key,out var previous)||p.Value!=previous)old.AppraisedInts.Remove(p.Key);
+            }
+            old.Data.Clear();
             foreach(var p in o.Data)old.Data[p.Key]=p.Value;
+            old.ApplyPlacement();
+            if(!Objects.ContainsKey(o.Id)){Objects.Add(o.Id,old);CreateObject?.Invoke(this,new CreateObjectEventArgs {New=old});}
             if(moved||resized)ChangeObject?.Invoke(this,new ChangeObjectEventArgs {Changed=old,
                 Change=moved?WorldChangeType.StorageChange:WorldChangeType.SizeChange});
             if(positionChanged)Moved(old);
+            if(manaChanged)ChangeObject?.Invoke(this,new ChangeObjectEventArgs {Changed=old,Change=WorldChangeType.ManaChange});
         }
-        internal void Identified(WorldObject o)
+        internal void Identified(WorldObject o,int? receivedSeconds)
         {
+            o.ApplyPlacement();
             CoreManager.Current.IDQueue.DeleteAction(o.Id);
             o.HasIdData=true;
-            o.LastIdTime=Environment.TickCount;
-            ChangeObject?.Invoke(this,new ChangeObjectEventArgs {Changed=o,Change=WorldChangeType.IdentReceived});
+            o.LastIdTime=receivedSeconds??(int)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            ChangeObject?.Invoke(this,new ChangeObjectEventArgs {Changed=o,Change=OpenVendor?[o.Id]==o?WorldChangeType.VendorIdentReceived:WorldChangeType.IdentReceived});
         }
         internal void Remove(int id)
         {
@@ -208,7 +311,7 @@ namespace Decal.Filters
             return id>=0&&id<Names.Length?new ComponentType {Id=id,Name=Names[id]}:null;
         }
     }
-    public class Component : Entry {public ComponentType Type {get;internal set;} public string Word {get;internal set;}}
+    public class Component : Entry {public ComponentType Type {get;internal set;} public string Word {get;internal set;} public int IconId {get;internal set;}}
     public class Material : Entry {}
     public class Species : Entry {}
     public class Skill : Entry
@@ -230,6 +333,8 @@ namespace Decal.Filters
     {
         public int IndexFromId(int id){return Rows.FindIndex(r=>r.Id==id);}
         public T GetById(int id){return Rows.FirstOrDefault(r=>r.Id==id);}
+        public int IndexFromName(string name)=>Rows.FindIndex(r=>String.Equals(r.Name,name,StringComparison.CurrentCultureIgnoreCase));
+        public T GetByName(string name){int i=IndexFromName(name);return i<0?null:Rows[i];}
     }
     public class SpellSchool : Entry
     {

@@ -22,6 +22,7 @@ struct FACEDecalSurface
     uint32 Activation=0;
     bool Resizable=true;
     bool Ghosted=false,ClickThrough=false;
+    float Opacity=1.f;
     uint32 GhostRevision=0;
     FString ButtonsWire;
     bool Apply(const FString& Encoded);

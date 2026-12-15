@@ -95,6 +95,16 @@ internal static class Snapshot
         if(!liveWire || bytes.Length<4)return;
         bool inbound=f[1]=="1";
         var message=MessageWire.Read(bytes,inbound);
+        if(inbound && message.Type==0x2ce)
+        {
+            var item=CoreManager.Current.WorldFilter[message.Value<int>("object")];
+            int key=message.Value<int>("key"),value=message.Value<int>("value");
+            if(item!=null && key==18)item.Data[(int)LongValueKey.IconOutline]=value;
+            if(item!=null && (key==107||key==108))
+                CoreManager.Current.WorldFilter.SetMana(item,(LongValueKey)key,value);
+        }
+        if(inbound && message.Type==0xf7b0 && message.Value<int>("event")==0x1c7)
+            CoreManager.Current.CharacterFilter.Used();
         if(inbound)CoreManager.Current.WorldFilter.Trade(message);
         if(inbound && TracksFellows)Fellowship(message);
         if(!TracksWorld)return;
@@ -152,21 +162,37 @@ internal static class Snapshot
         foreach(var assessment in initialAssessments.Values)Incoming(assessment);
         initialAssessments.Clear();
     }
+    static readonly (int Key,int Flag,string Field)[] GameInts={
+        (218103812,2,"itemSlots"),(218103813,4,"packSlots"),(19,8,"value"),(218103843,0x10,"unknown10"),
+        (218103820,0x40,"monarch"),(218103824,0x80,"iconHighlight"),(218103825,0x100,"ammunition"),
+        (218103823,0x200,"wieldType"),(92,0x400,"uses"),(91,0x800,"usesLimit"),
+        (218103814,0x1000,"stack"),(218103815,0x2000,"stackLimit"),(218103822,0x10000,"equipPossible"),
+        (218103821,0x40000,"coverage"),(218103826,0x80000,"usableOn"),(95,0x100000,"unknown100000"),
+        (5,0x200000,"burden"),(218103816,0x400000,"spell"),(133,0x800000,"unknown800000"),
+        (218103827,0x2000000,"owner"),(218103846,0x8000000,"unknown8000000"),(218103828,0x10000000,"hookableOn"),
+        (131,unchecked((int)0x80000000),"material")};
     static MessageStruct Game(WorldObject o)
     {
-        int flags=o.GameDataFlags1;
+        // Placement can change after CreateObject (equip, stow, drop).
+        int flags=o.GameDataFlags1&~0x2c000;
         if(o.Values(LongValueKey.Wielder)!=0)flags|=0x8000;
         else if(o.Container!=0)flags|=0x4000;
-        return new MessageStruct {Fields={
-            ["flags1"]=flags,["name"]=o.Name,["type"]=o.Values((LongValueKey)218103808),["icon"]=o.Icon,
+        if(o.Values(LongValueKey.WieldingSlot)!=0)flags|=0x20000;
+        var game=new MessageStruct {Fields={
+            ["name"]=o.Name,["namePlural"]=o.PluralName??"",["type"]=o.Type,["icon"]=o.Icon&0xffffff,
             ["category"]=o.Values((LongValueKey)218103834),["behavior"]=o.Behavior,
-            ["unknown10"]=o.Values((LongValueKey)218103826), // PublicWeenieDesc::item_useable in the Decal message schema
-            ["itemSlots"]=o.Values((LongValueKey)218103812),["packSlots"]=o.Values((LongValueKey)218103813),
-            ["stack"]=o.Values(LongValueKey.StackCount),["stackLimit"]=o.Values(LongValueKey.StackMax),
-            ["container"]=o.Container,["equipper"]=o.Values(LongValueKey.Wielder),
-            ["equipPossible"]=o.Values((LongValueKey)218103822),["equipActual"]=o.Values((LongValueKey)218103819),
-            ["value"]=o.Values((LongValueKey)19),["burden"]=o.Values((LongValueKey)5),["material"]=o.Values((LongValueKey)131),
-            ["spell"]=o.Values((LongValueKey)218103816),["monarch"]=o.Values((LongValueKey)218103820)}};
+            ["container"]=(flags&0x4000)!=0?o.Container:0,["equipper"]=o.Values(LongValueKey.Wielder),
+            ["equipActual"]=o.Values(LongValueKey.WieldingSlot),["approachDistance"]=o.UseRadius??0,["workmanship"]=o.Workmanship??0,
+            ["iconOverlay"]=o.Values((LongValueKey)218103849)&0xffffff,["iconUnderlay"]=o.Values((LongValueKey)218103850)&0xffffff,
+            ["flags2"]=o.Values(LongValueKey.CreateFlags2),["cooldownId"]=o.Values((LongValueKey)280),["cooldown_unk5"]=o.PetOwner}};
+        foreach(var p in GameInts)
+            if(o.Data.TryGetValue(p.Key,out var value)){flags|=p.Flag;game.Fields[p.Field]=value;}
+        game.Fields["flags1"]=flags;
+        uint hooks=unchecked((uint)o.Values((LongValueKey)218103829));
+        game.Fields["hookTypeUnknown"]=(ushort)hooks;game.Fields["hookType"]=(ushort)(hooks>>16);
+        ulong cooldown=unchecked((ulong)BitConverter.DoubleToInt64Bits(o.CooldownDuration));
+        game.Fields["cooldown_unk2"]=(uint)cooldown;game.Fields["cooldown_unk3"]=(ushort)(cooldown>>32);game.Fields["cooldown_unk4"]=(ushort)(cooldown>>48);
+        return game;
     }
     static void CreateObject(WorldObject o)
     {
@@ -195,7 +221,7 @@ internal static class Snapshot
                 case 'I':
                     // Decal's synthesized header/weapon keys are not retail integer qualities.
                     if(key>=218103808)continue;
-                    value=item.Data[key];break;
+                    value=int.Parse(fields[i+1],CultureInfo.InvariantCulture);break;
                 case 'B':value=item.Bools[key]?1:0;break;
                 case 'D':value=item.Doubles[key];break;
                 case 'S':value=item.Strings[key];break;
@@ -362,22 +388,39 @@ internal static class Snapshot
                 }
                 break;
             case "CHARINFO":player.Details(f);break;
+            case "CHARCLASS":player.ClassTemplate=DecalHost.Decode(f[1]);break;
+            case "SHORTCUTS":player.ReadShortcuts(f.Skip(1).Select(int.Parse).ToArray());break;
             case "ALLEGIANCE":player.ReadAllegiance(f);break;
             case "POPULATION":player.ServerPopulation=int.Parse(f[1]);break;
             case "ATTRIBUTE":
                 var attribute=(CharFilterAttributeType)int.Parse(f[1]);
-                player.Attributes.Values[attribute]=new AttributeInfoWrapper {Base=int.Parse(f[2]),Buffed=int.Parse(f[3]),Creation=int.Parse(f[4]),Exp=int.Parse(f[5]),Name=attribute.ToString()};
+                var nextAttribute=new AttributeInfoWrapper {Base=int.Parse(f[2]),Buffed=int.Parse(f[3]),Creation=int.Parse(f[4]),Exp=int.Parse(f[5]),Name=attribute.ToString()};
+                player.Attributes.Values.TryGetValue(attribute,out var oldAttribute);
+                player.Attributes.Values[attribute]=nextAttribute;
+                player.EffectiveAttribute.Values[attribute]=nextAttribute.Buffed;
+                if(f.Length>6)hooks.AttributeClicks.Values[(int)attribute]=hooks.AttributeClicks.Values[(int)attribute+6]=int.Parse(f[6]);
+                if(oldAttribute!=null && (oldAttribute.Base!=nextAttribute.Base || oldAttribute.Buffed!=nextAttribute.Buffed ||
+                    oldAttribute.Creation!=nextAttribute.Creation || oldAttribute.Exp!=nextAttribute.Exp))
+                    player.Modified(PlayerModifyEventType.Attribute,(int)attribute);
                 break;
             case "VITALDETAIL":
                 var vital=(CharFilterVitalType)int.Parse(f[1]);
-                player.Vitals.Values[vital]=new SkillInfoWrapper {Base=int.Parse(f[2]),Current=int.Parse(f[3]),Buffed=int.Parse(f[4]),Increment=int.Parse(f[5]),XP=int.Parse(f[6]),Name=vital.ToString()};
+                var nextVital=new SkillInfoWrapper {Base=int.Parse(f[2]),Current=int.Parse(f[3]),Buffed=int.Parse(f[4]),Increment=int.Parse(f[5]),XP=int.Parse(f[6]),Name=vital.ToString()};
+                player.Vitals.Values.TryGetValue(vital,out var oldVital);
+                player.Vitals.Values[vital]=nextVital;
+                hooks.VitalClicks.Values[(int)vital]=hooks.VitalClicks.Values[(int)vital-1]=hooks.VitalClicks.Values[6+(int)vital/2]=nextVital.Increment;
+                if(oldVital!=null && (oldVital.Base!=nextVital.Base || oldVital.Current!=nextVital.Current || oldVital.Buffed!=nextVital.Buffed ||
+                    oldVital.Increment!=nextVital.Increment || oldVital.XP!=nextVital.XP))player.Modified(PlayerModifyEventType.Vital,(int)vital);
                 break;
             case "SKILL":
                 int id=int.Parse(f[1]),training=int.Parse(f[2]),current=int.Parse(f[3]);
                 string name=DecalHost.Decode(f[5]);
                 hooks.Skill.Values[id]=current;
                 hooks.SkillTrainLevel.Values[id]=training;
-                player.Skills.Values[(CharFilterSkillType)id]=new SkillInfoWrapper {Buffed=current,Current=current,Base=int.Parse(f[4]),Training=(TrainingType)training,Name=name,Increment=f.Length>6?int.Parse(f[6]):0,XP=f.Length>7?int.Parse(f[7]):0};
+                var nextSkill=new SkillInfoWrapper {Buffed=current,Current=current,Base=int.Parse(f[4]),Training=(TrainingType)training,Name=name,Increment=f.Length>6?int.Parse(f[6]):0,XP=f.Length>7?int.Parse(f[7]):0};
+                player.Skills.Values.TryGetValue((CharFilterSkillType)id,out var oldSkill);
+                player.Skills.Values[(CharFilterSkillType)id]=nextSkill;
+                player.EffectiveSkill.Values[(CharFilterSkillType)id]=current;
                 player.Underlying.Skills[id]=new Decal.Interop.Filters.SkillInfo {
                     Base=int.Parse(f[4]),Buffed=current,Name=name,Training=(Decal.Interop.Filters.eTrainingType)training };
                 var skills=((Decal.Filters.FileService)core.FileService).SkillTable;
@@ -393,6 +436,18 @@ internal static class Snapshot
                         if(entered)Incoming(new Message {Type=0x2dd,Fields={["key"]=id,["value"]=detail}});
                     }
                 }
+                hooks.SkillTotalXP.Values[id]=nextSkill.XP;
+                hooks.SkillClicks.Values[id]=nextSkill.Increment;
+                // Retail's first defined base index is BaseMeleeDefense (56).
+                if(id>=6)
+                {
+                    hooks.Skill.Values[id+50]=nextSkill.Base;
+                    hooks.SkillTrainLevel.Values[id+50]=training;
+                    hooks.SkillTotalXP.Values[id+50]=nextSkill.XP;
+                    hooks.SkillClicks.Values[id+50]=nextSkill.Increment;
+                }
+                if(oldSkill!=null && (oldSkill.Current!=current || oldSkill.Base!=nextSkill.Base || oldSkill.Training!=nextSkill.Training ||
+                    oldSkill.XP!=nextSkill.XP || oldSkill.Increment!=nextSkill.Increment))player.Modified(PlayerModifyEventType.Skill,id);
                 break;
             case "BOOK":
                 var book=f.Skip(1).Select(int.Parse).Distinct().ToArray();
@@ -437,13 +492,17 @@ internal static class Snapshot
             case "IDENT":
                 var item=core.WorldFilter[int.Parse(f[1])]??core.WorldFilter.OpenVendor?[int.Parse(f[1])];
                 if(item==null)break;
+                int? appraisalTime=null;
                 item.Spells.Clear();item.ActiveSpells.Clear();item.Strings.Clear();item.Doubles.Clear();item.Bools.Clear();
+                item.Data.Remove((int)LongValueKey.CurrentMana);item.Data.Remove((int)LongValueKey.MaximumMana);
+                if(item.AppraisedInts==null)item.AppraisedInts=new Dictionary<int,int>();else item.AppraisedInts.Clear();
                 for(int i=2;i+1<f.Length;i+=2)
                 {
                     int key=int.Parse(f[i].Substring(1));
                     switch(f[i][0])
                     {
-                        case 'I':item.Data[key]=int.Parse(f[i+1]);break;
+                        case 'T':appraisalTime=int.Parse(f[i+1]);break;
+                        case 'I':item.AppraisedInts[key]=int.Parse(f[i+1]);break;
                         case 'D':item.Doubles[key]=Number(f[i+1]);break;
                         case 'S':item.Strings[key]=DecalHost.Decode(f[i+1]);break;
                         case 'P':item.Spells.Add(int.Parse(f[i+1]));break;
@@ -462,7 +521,9 @@ internal static class Snapshot
                             break;
                     }
                 }
-                core.WorldFilter.Identified(item);
+                item.AppraisedInts[(int)LongValueKey.SpellCount]=item.SpellCount;
+                item.AppraisedInts[(int)LongValueKey.ActiveSpellCount]=item.ActiveSpellCount;
+                core.WorldFilter.Identified(item,appraisalTime);
                 if(TracksWorld)Assessment(item,f);
                 break;
             case "VENDOR":
@@ -481,7 +542,8 @@ internal static class Snapshot
                 if(quote!=null)
                 {
                     quote.Fields["itemCount"]=stock.Count;quote.Fields["items"]=Sequence(stock);
-                    core.WorldFilter.OpenVendor=new Vendor(vendorObjects) {MerchantId=hooks.VendorId,Categories=quote.Value<int>("buyCategories"),MaxValue=quote.Value<int>("buyValue"),BuyRate=quote.Value<float>("buyRate"),SellRate=quote.Value<float>("sellRate")};
+                    var merchandise=vendorObjects.Select(stockItem=>core.WorldFilter[stockItem.Id]??stockItem);
+                    core.WorldFilter.OpenVendor=new Vendor(merchandise) {MerchantId=hooks.VendorId,Categories=quote.Value<int>("buyCategories"),MaxValue=quote.Value<int>("buyValue"),BuyRate=quote.Value<float>("buyRate"),SellRate=quote.Value<float>("sellRate")};
                     Incoming(quote);quote=null;stock.Clear();core.WorldFilter.VendorReady();
                 }
                 break;
@@ -510,8 +572,16 @@ internal static class Snapshot
                     if(f[i]=="DESC" && i+3<f.Length)
                     {
                         o.GameDataFlags1=int.Parse(f[i+1]);o.PhysicsDataFlags=int.Parse(f[i+2]);o.Behavior=int.Parse(f[i+3]);
+                        o.Data[(int)LongValueKey.CreateFlags1]=o.GameDataFlags1;
+                        o.Data[(int)LongValueKey.PhysicsDataFlags]=o.PhysicsDataFlags;
+                        o.Data[(int)LongValueKey.Behavior]=o.Behavior;
                         i+=2;
                     }
+                    else if(f[i]=="RADIUS")o.UseRadius=Number(f[i+1]);
+                    else if(f[i]=="WORK")o.Workmanship=Number(f[i+1]);
+                    else if(f[i]=="PLURAL")o.PluralName=DecalHost.Decode(f[i+1]);
+                    else if(f[i]=="COOLDOWN")o.CooldownDuration=Number(f[i+1]);
+                    else if(f[i]=="PETOWNER")o.PetOwner=int.Parse(f[i+1]);
                     else if(f[i]=="MODEL")o.Model=MessageWire.ReadType("ModelData",Convert.FromBase64String(f[i+1]));
                     else if(f[i]=="PHYSICS")o.PhysicsState=int.Parse(f[i+1]);
                     else o.Data[int.Parse(f[i])]=int.Parse(f[i+1]);
@@ -527,6 +597,7 @@ internal static class Snapshot
                 bool moved=!create&&!existing.SamePlacement(o);
                 bool positionChanged=!create && (existing.Raw!=o.Raw||existing.Values((LongValueKey)218103811)!=o.Values((LongValueKey)218103811));
                 bool resized=!create&&existing.Values(LongValueKey.StackCount)!=o.Values(LongValueKey.StackCount);
+                bool outlineChanged=!create&&existing.Values(LongValueKey.IconOutline)!=o.Values(LongValueKey.IconOutline);
                 core.WorldFilter.Update(o);
                 if(TracksWorld&&entered)
                 {
@@ -544,6 +615,7 @@ internal static class Snapshot
                             Incoming(move);
                         }
                         if(resized)Incoming(new Message {Type=0x197,Fields={["item"]=o.Id,["count"]=o.Values(LongValueKey.StackCount),["value"]=o.Values((LongValueKey)19)}});
+                        if(outlineChanged)Incoming(new Message {Type=0x2ce,Fields={["object"]=o.Id,["key"]=18,["value"]=o.Values(LongValueKey.IconOutline)}});
                     }
                 }
                 break;

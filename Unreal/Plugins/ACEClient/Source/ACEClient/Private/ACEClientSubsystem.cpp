@@ -1,4 +1,5 @@
 #include "ACEClientSubsystem.h"
+#include "ACEGameEngine.h"
 #include "ACERetailChat.h"
 #include "ACECameraSettings.h"
 #include "ACECharacterOptions.h"
@@ -357,7 +358,8 @@ void UACEClientSubsystem::Tick(float DeltaTime)
 	UWorld* World=GetWorld();
 	const auto* PC=World?Cast<AACEPlayerController>(World->GetFirstPlayerController()):nullptr;
 	const bool bGameplay=CVarACEFrameHitches.GetValueOnGameThread()!=0 && FApp::HasFocus()
-		&& Session && Session->GetState()==EACESessionState::InWorld && PC && !PC->IsWorldTransitionActive();
+		&& Session && Session->GetState()==EACESessionState::InWorld && PC && !PC->IsWorldTransitionActive()
+		&& !ACEBackgroundActivity::IsWorldViewHidden(World);
 	if(FrameReportGate.Update(Now,FrameMs,bGameplay))
 		for(const FString& Line:ACEFrameDiagnostics::Describe(World,FrameMs))
 			UE_LOG(LogTemp,Display,TEXT("ACE slow frame: %s"),*Line);

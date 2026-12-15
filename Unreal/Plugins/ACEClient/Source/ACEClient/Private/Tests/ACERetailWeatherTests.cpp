@@ -361,9 +361,11 @@ bool FACERetailWeatherTest::RunTest(const FString& Parameters)
         Dat->SetWorldDistanceFog(0.f,400.f,FLinearColor::Blue,1.f);
         const auto BlueFog=Read()[270*640+320];
         TestTrue(TEXT("A collection update changes an existing rendered material"),BlueFog.B>.9f && BlueFog.R<.01f && BlueFog.G<.01f);
-        Dat->SetWorldDistanceFog(0.f,400.f,FLinearColor::Blue,0.f);
-        TestTrue(TEXT("Shared fog can be disabled without changing local masks"),Read()[270*640+320].Equals(ForegroundOnly[270*640+320],.002f));
+        Dat->SetWorldDistanceFogEnabled(false);
         Dat->SetWorldDistanceFog(0.f,400.f,FLinearColor::Red,1.f);
+        TestTrue(TEXT("Shared fog can be disabled without changing local masks"),Read()[270*640+320].Equals(ForegroundOnly[270*640+320],.002f));
+        Dat->SetWorldDistanceFogEnabled(true);
+        TestTrue(TEXT("Restoring fog draws the latest forecast on an existing material"),Read()[270*640+320].Equals(RedFog,.002f));
         ForegroundMaterial->SetScalarParameterValue(TEXT("FogAmount"),0.f);
         TestTrue(TEXT("An interior or preview opt-out stays unfogged"),Read()[270*640+320].Equals(ForegroundOnly[270*640+320],.002f));
         Dat->SetWorldDistanceFog(20000.f,90000.f,FLinearColor(.55f,.62f,.78f,1.f),1.f);
@@ -601,6 +603,13 @@ bool FACERetailWeatherTest::RunTest(const FString& Parameters)
         Sky->UpdateFog(A,B,.5f);
         TestEqual(TEXT("Classic fog bypasses the one-block enhanced fog cap"), Scalar(TEXT("FogEnd")), 120000.f);
         TestEqual(TEXT("Classic preserves the authored near distance"), Scalar(TEXT("FogStart")), 1000.f);
+        FACEDatSkyTimeOfDay NoFogKey;
+        NoFogKey.WorldFog = 0;
+        Dat->SetWorldDistanceFogEnabled(false);
+        Sky->UpdateFog(NoFogKey,NoFogKey,0.f);
+        TestEqual(TEXT("A Classic interval with no fog keys honors disabled fog"), Scalar(TEXT("FogAmount")), 0.f);
+        Dat->SetWorldDistanceFogEnabled(true);
+        TestEqual(TEXT("Restoring Classic fog retains its last authored distance"), Scalar(TEXT("FogEnd")), 120000.f);
         ACERuntimeOptions::ToggleClassicRendering();
         Sky->UpdateFog(A,B,.5f);
         TestEqual(TEXT("Enhanced fog cap returns on toggle"), Scalar(TEXT("FogEnd")), 19200.f);

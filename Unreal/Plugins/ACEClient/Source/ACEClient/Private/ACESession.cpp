@@ -2262,7 +2262,7 @@ void FACESession::UpsertWorldObject(const FACEWorldObject& Object, bool bForceRe
 		{
 			Merged.IconOverlayId = Existing->IconOverlayId;
 		}
-		if (Merged.UiEffects == 0 && Existing->UiEffects != 0)
+		if (!(Merged.CreateFlags1 & 0x80) && Merged.UiEffects == 0 && Existing->UiEffects != 0)
 		{
 			Merged.UiEffects = Existing->UiEffects;
 		}
@@ -6725,6 +6725,7 @@ void FACESession::HandleIdentifyObjectResponse(FACEBinaryReader& Reader)
 		return;
 	}
 	FACEAppraisalInfo Info;
+	Info.ReceivedUnixSeconds = FDateTime::UtcNow().ToUnixTimestamp();
 	Info.ObjectGuid = static_cast<int32>(Reader.ReadUInt32());
 	if (Info.ObjectGuid==CursorAppraisalGuid) { CursorAppraisalGuid=0; CursorAppraisalUntil=0.; }
 	const uint32 Flags = Reader.ReadUInt32();
@@ -7325,6 +7326,13 @@ void FACESession::HandleApproachVendor(FACEBinaryReader& Reader)
 		Obj.MaxStructure = Decoded.MaxStructure;
 		Obj.ItemUseable = Decoded.ItemUseable;
 		Obj.TargetType = Decoded.TargetType;
+		Obj.UseRadius = Decoded.UseRadius;
+		Obj.AmmoType = Decoded.AmmoType;
+		Obj.CombatUse = Decoded.CombatUse;
+		Obj.SpellDID = Decoded.SpellDID;
+		Obj.MonarchGuid = Decoded.MonarchGuid;
+		Obj.RadarBlipColor = Decoded.RadarBlipColor;
+		Obj.RadarBehavior = Decoded.RadarBehavior;
 		Obj.MaterialType = Decoded.MaterialType;
 		Obj.SalvageWorkmanship = Decoded.SalvageWorkmanship;
 		Obj.ValidLocations = static_cast<int64>(Decoded.ValidLocations);

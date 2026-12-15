@@ -23,7 +23,7 @@ namespace ACELegionsSky { struct FBackdrop; }
  * Properties (retail SkyObject):
  *   0x1  After-pass (drawn after world when weather is on)
  *   0x2  Skip in the before-pass while a server fog override is active
- *   0x4  Weather — outdoor-only; camera-follow; Z forced to -120 AC unless 0x8
+ *   0x4  Suppressed by the weather option; Z forced to -120 AC unless 0x8
  *   0x8  With 0x4: do not force weather Z
  *
  * Per frame: CalcPresentDayGroup → GetSky-equivalent CelestialPosition state →
@@ -89,12 +89,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ACE", meta = (ClampMin = "0.5", ClampMax = "20"))
 	float AmbLightIntensityScale = 2.5f;
 
-	/** Outdoor weather gate (TerrainPresenter / portal). After-pass + Properties&4 respect this. */
+	/** The landscape can be seen through a doorway. Only the after-pass requires an outdoor player cell. */
 	UFUNCTION(BlueprintCallable, Category = "ACE")
-	void SetWeatherEnabled(bool bEnabled);
+	void SetWeatherEnabled(bool bEnabled, bool bPlayerOutside = true);
 
 	UFUNCTION(BlueprintPure, Category = "ACE")
-	bool IsWeatherEnabled() const { return bWeatherEnabled; }
+	bool IsWeatherEnabled() const;
 
 	/** Drop PES/meshes and rebuild from current PortalYearTicks (portal / landblock change). */
 	void InvalidateAndRebuild();
@@ -134,6 +134,11 @@ protected:
 
 		bool bAfterPass = false;
 		bool bWeather = false;
+		bool WeatherAllowsDraw(bool bEnabled, bool bOutside) const
+		{
+			if (bAfterPass) return bEnabled && bOutside;
+			return !bWeather || bEnabled;
+		}
 		bool bForceWeatherZ = false;
 		/** Local bearing of the AC1 sun or moon card. */
 		FVector LocalBodyDirection = FVector::ZeroVector;
@@ -222,7 +227,7 @@ protected:
 	void UpdateColorFill(const FLinearColor& Color);
 	FLinearColor LastFillColor = FLinearColor::Transparent;
 	void ResetImportedSky();
-	bool UpdateImportedSky(const FSampleTime& Sample, bool bEnabled);
+	bool UpdateImportedSky(const FSampleTime& Sample, bool bEnabled, bool FogOverride);
 	float ImportedPaletteTime(float DayFraction) const;
 	// Night end, daylight start, daylight end, night start from the AC1 star field.
 	FVector4f Twilight = FVector4f(.16f,.27f,.84f,.96f);
@@ -242,6 +247,7 @@ protected:
 	bool bBuilt = false;
 	bool bBuiltClassic = false;
 	bool bWeatherEnabled = true;
+	bool bPlayerIsOutside = true;
 	float RetryAccumulator = 0.f;
 	float FogUpdateAccumulator = 0.f;
 	float LastFogDayFraction = -1.f;

@@ -186,7 +186,7 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 	auto* Owner = World->SpawnActor<AACESkyDomeActor>();
 	auto UpdateImportedSky = [Owner](float Time, bool Enabled)
 	{
-		return Owner->UpdateImportedSky(Owner->SampleSkySlots(Time), Enabled);
+		return Owner->UpdateImportedSky(Owner->SampleSkySlots(Time), Enabled, false);
 	};
 	auto* Settings=CreateWidget<UACEVideoSettingsWidget>(World,UACEVideoSettingsWidget::StaticClass());
 	if (!TestNotNull(TEXT("Graphics options"),Settings)) return false;
@@ -683,6 +683,15 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 		SetEnvironment(3);
 		Owner->UpdateSky(.5f,0,WithAC2);
 		TestFalse(TEXT("A server fog override hides the flagged clouds and their replacement"),VisibleClouds());
+		{
+			TGuardValue<EACESessionState> InWorld(Session->State, EACESessionState::InWorld);
+			Owner->ClientSubsystem->SendSetSingleCharacterOption(0x30, true);
+			Owner->UpdateSky(.5f,0,WithAC2);
+			TestTrue(TEXT("Disabling distance fog reveals the flagged sky during the same server override"),VisibleClouds());
+			Owner->ClientSubsystem->SendSetSingleCharacterOption(0x30, false);
+			Owner->UpdateSky(.5f,0,WithAC2);
+			TestFalse(TEXT("Restoring distance fog resumes the active server override"),VisibleClouds());
+		}
 		if (Forecast.Day == 39757)
 			TestTrue(TEXT("Rain still falls under a server fog override"),Owner->Slots.ContainsByPredicate([](const auto& S)
 			{ return S.bWeather && S.Mesh && S.Mesh->IsVisible(); }));
@@ -813,6 +822,30 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 	if (!Owner->TryBuild()) return false;
 	Owner->UpdateSky(.5f,0,true);
 	TestTrue(TEXT("Hybrid rain keeps the imported storm clouds"),RenderedCloudOpacity(Owner)>0.f);
+	{
+		TGuardValue<EACESessionState> InWorld(Session->State, EACESessionState::InWorld);
+		const auto StormFog = Owner->ImportedSky->FogColor;
+		const auto StormHaze = Owner->ImportedSky->SkyFogColor;
+		const auto StormRange = Owner->ImportedSky->FogMax;
+		if (!TestNotNull(TEXT("Enhanced sky owns a horizon mesh"), Owner->HorizonMesh.Get())) return false;
+		auto HasRain = [&]() { return Owner->Slots.ContainsByPredicate([](const auto& Slot)
+			{ return Slot.bWeather && Slot.Mesh && Slot.Mesh->IsVisible(); }); };
+		TestTrue(TEXT("Imported sky starts with visible DAT precipitation"), HasRain());
+		Owner->ClientSubsystem->SendSetSingleCharacterOption(0x04, true);
+		Owner->UpdateSky(.5f, 0, true);
+		TestFalse(TEXT("Weather checkbox removes precipitation from the imported sky"), HasRain());
+		TestTrue(TEXT("The imported storm retains its fog, sky palette and cloud deck"),
+			Owner->ImportedSky->FogColor.Equals(StormFog) && Owner->ImportedSky->SkyFogColor.Equals(StormHaze)
+			&& Owner->ImportedSky->FogMax == StormRange && RenderedCloudOpacity(Owner) > 0.f);
+		Owner->ClientSubsystem->SendSetSingleCharacterOption(0x30, true);
+		Owner->UpdateSky(.5f, 0, true);
+		TestFalse(TEXT("Distance fog checkbox hides the enhanced fog horizon"), Owner->HorizonMesh->IsVisible());
+		TestTrue(TEXT("The imported sky retains its authored haze when world fog is off"), Owner->ImportedSky->SkyFogColor.Equals(StormHaze));
+		Owner->ClientSubsystem->SendSetSingleCharacterOption(0x30, false);
+		Owner->ClientSubsystem->SendSetSingleCharacterOption(0x04, false);
+		Owner->UpdateSky(.5f, 0, true);
+		TestTrue(TEXT("Restoring both options brings back precipitation and horizon"), HasRain() && Owner->HorizonMesh->IsVisible());
+	}
 	TArray<FColor> HybridStorm;
 	if (!ReadView(HybridStorm)) return false;
 	SaveView(HybridStorm,TEXT("hybrid-storm.png"));
@@ -1298,6 +1331,12 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 		const int32 SceneryRings = FParse::Param(FCommandLine::Get(),TEXT("CompareFarScenery")) ? PersonalFarScenery::LastRing : 0;
 		PersonalFarTerrainMesh::Build(*Far->Bake,Center,FarRadius,Holes,LocalRadius,100,*Landscape,nullptr,SceneryRings);
 		Far->ApplyMesh(Landscape,FarRadius,MoveTemp(Holes),100,{});
+#if WITH_EDITOR
+		// The summit introduces the far terrain's material permutation. Compare
+		// the actual terrain shader even when it was absent from the shader cache.
+		if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+#endif
+		FlushRenderingCommands();
 		const auto* Region = Owner->DatSubsystem->GetRegionSkyInfo();
 		int32 Storm = 39755;
 		while (Storm < 40255 && Owner->PickDayGroup(*Region,Storm*7620.0-3600.0+3810.0) != 3) ++Storm;

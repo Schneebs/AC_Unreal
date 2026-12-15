@@ -104,7 +104,14 @@ namespace Decal.Adapter
     public class ChatParserInterceptEventArgs : EatableEventArgs {public string Text {get;internal set;}}
     public class ChatClickInterceptEventArgs : ChatParserInterceptEventArgs {public int Id {get;internal set;}}
     public class WindowMessageEventArgs : EatableEventArgs {public short Msg {get;internal set;} public int WParam {get;internal set;} public int LParam {get;internal set;}}
-    public class RegionChange3DEventArgs : EventArgs {}
+    public class RegionChange3DEventArgs : EventArgs
+    {
+        public System.Drawing.Rectangle Rect {get;internal set;}
+        public int Left=>Rect.Left;
+        public int Top=>Rect.Top;
+        public int Right=>Rect.Right;
+        public int Bottom=>Rect.Bottom;
+    }
     public class ItemDestroyedEventArgs : EventArgs {public int ItemGuid {get;internal set;}}
     public class ContainerOpenedEventArgs : EventArgs {public int ItemGuid {get;internal set;}}
     public class ItemSelectedEventArgs : EventArgs {public int ItemGuid {get;internal set;}}
@@ -113,7 +120,12 @@ namespace Decal.Adapter
         protected event EventHandler<ChatParserInterceptEventArgs> CommandLineText {add{Core.CommandLineText+=value;}remove{Core.CommandLineText-=value;}}
         protected event EventHandler<WindowMessageEventArgs> WindowMessage {add{Core.WindowMessage+=value;}remove{Core.WindowMessage-=value;}}
         protected event EventHandler<RegionChange3DEventArgs> RegionChange3D;
-        internal void Resized(){RegionChange3D?.Invoke(this,new RegionChange3DEventArgs());}
+        internal void Resized()
+        {
+            var args=new RegionChange3DEventArgs {Rect=DesktopContext.World};
+            Core.RegionChanged(args);
+            RegionChange3D?.Invoke(this,args);
+        }
     }
     public abstract partial class PluginBase
     {
@@ -132,8 +144,11 @@ namespace Decal.Adapter
         public HotkeySystem HotkeySystem {get;}=new HotkeySystem();
         public D3DService D3DService {get;}=new D3DService();
         public event EventHandler<ChatParserInterceptEventArgs> CommandLineText;
+        internal bool HasCommandListener=>CommandLineText!=null;
         public event EventHandler<ChatClickInterceptEventArgs> ChatNameClicked;
         public event EventHandler<WindowMessageEventArgs> WindowMessage;
+        public event EventHandler<RegionChange3DEventArgs> RegionChange3D;
+        internal void RegionChanged(RegionChange3DEventArgs args){RegionChange3D?.Invoke(this,args);}
         public event EventHandler<ItemDestroyedEventArgs> ItemDestroyed;
         public event EventHandler<ContainerOpenedEventArgs> ContainerOpened;
         public event EventHandler<ItemSelectedEventArgs> ItemSelected;
@@ -185,9 +200,29 @@ namespace Decal.Adapter.Wrappers
     public enum CharFilterSkillType {Axe=1,Bow=2,Crossbow=3,Dagger=4,Mace=5,MeleeDefense=6,MissileDefense=7,Spear=9,Staff=10,Sword=11,ThrownWeapons=12,Unarmed=13,ArcaneLore=14,MagicDefense=15,ManaConversion=16,ItemTinkering=18,AssessPerson=19,Deception=20,Healing=21,Jump=22,Lockpick=23,Run=24,AssessCreature=27,WeaponTinkering=28,ArmorTinkering=29,MagicItemTinkering=30,CreatureEnchantment=31,ItemEnchantment=32,LifeMagic=33,WarMagic=34,Leadership=35,Loyalty=36,Fletching=37,Alchemy=38,Cooking=39,Salvaging=40,TwoHandedCombat=41,Gearcraft=42,VoidMagic=43,HeavyWeapons=44,LightWeapons=45,FinesseWeapons=46,MissileWeapons=47,Shield=48,DualWield=49,Recklessness=50,SneakAttack=51,DirtyFighting=52,Summoning=54}
     public enum CharFilterAttributeType {Strength=1,Endurance,Quickness,Coordination,Focus,Self}
     public enum CharFilterVitalType {Health=2,Stamina=4,Mana=6}
-    public enum VitalType {MaximumHealth=1,CurrentHealth,MaximumStamina,CurrentStamina,MaximumMana,CurrentMana}
-    public enum AttributeType {}
-    public enum SkillType {}
+    public enum VitalType {MaximumHealth=1,CurrentHealth,MaximumStamina,CurrentStamina,MaximumMana,CurrentMana,BaseHealth,BaseStamina,BaseMana}
+    public enum AttributeType
+    {
+        CurrentStrength=1,CurrentEndurance,CurrentQuickness,CurrentCoordination,CurrentFocus,CurrentSelf,
+        BaseStrength,BaseEndurance,BaseQuickness,BaseCoordination,BaseFocus,BaseSelf
+    }
+    public enum SkillType
+    {
+        CurrentMeleeDefense=6,CurrentMissileDefense,CurrentArcaneLore=14,CurrentMagicDefense,CurrentManaConversion,
+        CurrentItemTinkering=18,CurrentAssessPerson,CurrentDeception,CurrentHealing,CurrentJump,CurrentLockpick,CurrentRun,
+        CurrentAssessCreature=27,CurrentWeaponTinkering,CurrentArmorTinkering,CurrentMagicItemTinkering,CurrentCreatureEnchantment,
+        CurrentItemEnchantment,CurrentLifeMagic,CurrentWarMagic,CurrentLeadership,CurrentLoyalty,CurrentFletchingSkill,
+        CurrentAlchemySkill,CurrentCookingSkill,CurrentSkillSalvaging,CurrentTwoHandedCombat,CurrentGearcraft,CurrentVoidMagic,
+        CurrentHeavyWeapons,CurrentLightWeapons,CurrentFinesseWeapons,CurrentMissileWeapons,CurrentShield,CurrentDualWield,
+        CurrentRecklessness,CurrentSneakAttack,CurrentDirtyFighting,CurrentSummoning=54,
+        BaseMeleeDefense=56,BaseMissileDefense,BaseArcaneLore=64,BaseMagicDefense,BaseManaConversion,
+        BaseItemTinkering=68,BaseAssessPerson,BaseDeception,BaseHealing,BaseJump,BaseLockpick,BaseRun,
+        BaseAssessCreature=77,BaseWeaponTinkering,BaseArmorTinkering,BaseMagicItemTinkering,BaseCreatureEnchantment,
+        BaseItemEnchantment,BaseLifeMagic,BaseWarMagic,BaseLeadership,BaseLoyalty,BaseFletchingSkill,
+        BaseAlchemySkill,BaseCookingSkill,BaseSkillSalvaging,BaseTwoHandedCombat,BaseGearcraft,BaseVoidMagic,
+        BaseHeavyWeapons,BaseLightWeapons,BaseFinesseWeapons,BaseMissileWeapons,BaseShield,BaseDualWield,
+        BaseRecklessness,BaseSneakAttack,BaseDirtyFighting,BaseSummoning=104
+    }
     public enum CombatState {Peace=1,Melee=2,Missile=4,Magic=8}
     public enum TrainingType {Unusable,Untrained,Trained,Specialized}
     public enum PortalEventType {EnterPortal,ExitPortal}
@@ -197,7 +232,24 @@ namespace Decal.Adapter.Wrappers
     public class ChangeFellowshipEventArgs : EventArgs {public int Id {get;internal set;} public FellowshipEventType Type {get;internal set;}}
     public class SpellCastEventArgs : EventArgs {public int SpellId {get;internal set;} public int TargetId {get;internal set;}}
     public class ChangeVitalEventArgs : EventArgs {public CharFilterVitalType Type {get;internal set;}}
-    public class ChangeExperienceEventArgs : EventArgs {}
+    public enum PlayerXPEventType {Total,Unassigned}
+    public enum PlayerModifyEventType {Skill,Attribute,Vital,Statistic,Allegiance,Augmentation}
+    public class ChangeExperienceEventArgs : EventArgs
+    {
+        public PlayerXPEventType Type {get;internal set;}
+        public int Amount {get;internal set;}
+    }
+    public class ChangePlayerEventArgs : EventArgs
+    {
+        public PlayerModifyEventType Type {get;internal set;}
+        public int Stat {get;internal set;}
+    }
+    public class ChangeShortcutEventArgs : EventArgs
+    {
+        public AddRemoveEventType Type {get;internal set;}
+        public int Slot {get;internal set;}
+        public int ObjectId {get;internal set;}
+    }
     public class DeathEventArgs : EventArgs {public string Text {get;internal set;}}
     public partial class SkillInfoWrapper
     {
@@ -241,9 +293,43 @@ namespace Decal.Adapter.Wrappers
     {
         public int Age {get;internal set;}
         public int Level {get;internal set;}
-        long totalXP;
-        public long TotalXP {get{return totalXP;}internal set{if(totalXP==value)return;totalXP=value;ChangeExperience?.Invoke(this,new ChangeExperienceEventArgs());}}
+        long? totalXP,unassignedXP;
+        public long TotalXP {get=>totalXP??0;internal set=>SetExperience(ref totalXP,value,PlayerXPEventType.Total);}
+        public long UnassignedXP {get=>unassignedXP??0;internal set=>SetExperience(ref unassignedXP,value,PlayerXPEventType.Unassigned);}
+        void SetExperience(ref long? stored,long value,PlayerXPEventType type)
+        {
+            var previous=stored;
+            stored=value;
+            if(previous.HasValue && previous!=value && InWorld)
+                ChangeExperience?.Invoke(this,new ChangeExperienceEventArgs {Type=type,Amount=unchecked((int)(value-previous.Value))});
+        }
         public event EventHandler<ChangeExperienceEventArgs> ChangeExperience;
+        public event EventHandler<ChangeShortcutEventArgs> ChangeShortcut;
+        public event EventHandler<ChangePlayerEventArgs> ChangePlayer;
+        public event EventHandler ActionComplete;
+        internal void Used(){ActionComplete?.Invoke(this,EventArgs.Empty);}
+        internal void Modified(PlayerModifyEventType type,int stat)
+        {
+            if(InWorld)ChangePlayer?.Invoke(this,new ChangePlayerEventArgs {Type=type,Stat=stat});
+        }
+        int[] shortcuts;
+        public int Shortcut(int slot)=>shortcuts!=null && slot>=0 && slot<shortcuts.Length?shortcuts[slot]:0;
+        internal void ReadShortcuts(int[] next)
+        {
+            var previous=shortcuts;
+            shortcuts=next;
+            if(previous==null || !InWorld)return;
+            for(int slot=0;slot<Math.Max(previous.Length,next.Length);++slot)
+            {
+                int before=slot<previous.Length?previous[slot]:0,after=Shortcut(slot);
+                if(before==after)continue;
+                if(before!=0)ChangeShortcut?.Invoke(this,new ChangeShortcutEventArgs {Slot=slot,ObjectId=before,Type=AddRemoveEventType.Delete});
+                if(after!=0)ChangeShortcut?.Invoke(this,new ChangeShortcutEventArgs {Slot=slot,ObjectId=after,Type=AddRemoveEventType.Add});
+            }
+        }
+        public bool IsSpellKnown(int spell)=>Known.Contains(spell);
+        public string ClassTemplate {get;internal set;}="";
+        public int LoginStatus=>InWorld?3:Id!=0?2:0;
         public long XPToNextLevel {get;internal set;}
         internal long? Luminance;
         public int Rank {get;internal set;}
@@ -297,6 +383,7 @@ namespace Decal.Adapter.Wrappers
     }
     public class NetServiceHost
     {
+        public HooksWrapper Actions=>CoreManager.Current.Actions;
         public DecalWrapper Decal {get{return CoreManager.Current.Decal;}}
     }
     public partial class PluginHost
@@ -315,12 +402,17 @@ namespace Decal.Adapter.Wrappers
             ChatState=false;
             vendorBuy.Clear();vendorSell.Clear();
             LocationX=LocationY=LocationZ=Heading=0;
-            Vital.Values.Clear();Attribute.Values.Clear();Skill.Values.Clear();SkillTrainLevel.Values.Clear();
+            Vital.Values.Clear();Attribute.Values.Clear();Skill.Values.Clear();SkillTrainLevel.Values.Clear();SkillTotalXP.Values.Clear();
+            AttributeClicks.Values.Clear();VitalClicks.Values.Clear();SkillClicks.Values.Clear();
         }
         public HookIndexer<VitalType> Vital {get;}=new HookIndexer<VitalType>();
         public HookIndexer<AttributeType> Attribute {get;}=new HookIndexer<AttributeType>();
         public HookIndexer<SkillType> Skill {get;}=new HookIndexer<SkillType>();
         public HookIndexer<SkillType> SkillTrainLevel {get;}=new HookIndexer<SkillType>();
+        public HookIndexer<SkillType> SkillTotalXP {get;}=new HookIndexer<SkillType>();
+        public HookIndexer<AttributeType> AttributeClicks {get;}=new HookIndexer<AttributeType>();
+        public HookIndexer<VitalType> VitalClicks {get;}=new HookIndexer<VitalType>();
+        public HookIndexer<SkillType> SkillClicks {get;}=new HookIndexer<SkillType>();
         public int CurrentSelection {get;internal set;}
         public int BusyState {get;internal set;}
         public int BusyStateId {get;internal set;}
@@ -363,13 +455,20 @@ namespace Decal.Adapter.Wrappers
         public int MaxSelectedStackCount {get{return CoreManager.Current.WorldFilter[CurrentSelection]?.Values((LongValueKey)218103814,1)??0;}}
         public CombatState CombatMode {get;internal set;}=CombatState.Peace;
         public bool IsValidObject(int id){return CoreManager.Current.WorldFilter[id]!=null;}
-        public void SelectItem(int id){Companion.Request("SELECT",id);}
+        public void SelectItem(int id)
+        {
+            var core=CoreManager.Current;
+            if(!core.CharacterFilter.InWorld)return;
+            Companion.Request("SELECT",id);
+            if(id==0||id==core.CharacterFilter.Id||IsValidObject(id))core.Selection(id);
+        }
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public void RequestId(int id){CoreManager.Current.IDQueue.AddForCaller(id,System.Reflection.Assembly.GetCallingAssembly(),DateTime.MaxValue);}
         public void UseItem(int id,int state){UseItem(id,state,0);}
         public void UseItem(int id,int state,int method)
         {
-            Companion.Request(state==0?"USE":"ACTIVATE",id,state==0?0:method);
+            if(state==0)Companion.Request("USE",id);
+            else Companion.Request("ACTIVATE",id,method!=0?method:CurrentSelection);
         }
         public void ApplyItem(int item,int target){Companion.Request("APPLY",item,target);}
         public void CastSpell(int spell,int target){Companion.Request("CAST",spell,target);}

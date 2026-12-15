@@ -1254,11 +1254,9 @@ bool UACEUIGameplayBinder::TryDispatchChatCommand(const FString& Message, UEdita
 		return false;
 	}
 	Cmd=ACEClientChatCommands::CanonicalName(Cmd);
-    if (Cmd == TEXT("vt") || Cmd == TEXT("goarrow") || Cmd == TEXT("sort") || Cmd == TEXT("sssort")
-        || Cmd == TEXT("mt") || Cmd == TEXT("mf") || Cmd == TEXT("vit") || Cmd == TEXT("ch"))
+    if (auto* Host = Client->GetGameInstance() ? Client->GetGameInstance()->GetSubsystem<UACEPluginSubsystem>() : nullptr)
     {
-        auto* Host = Client->GetGameInstance()->GetSubsystem<UACEPluginSubsystem>();
-        if (Host && Host->DispatchLegacyCommand(Cmd, Args))
+        if (Host->DispatchLegacyCommand(Cmd, Args))
         {
             if (!Host->Notice.IsEmpty()) AppendLocalChatLine(Host->Notice, ACEChatMessageType::System);
             return true;

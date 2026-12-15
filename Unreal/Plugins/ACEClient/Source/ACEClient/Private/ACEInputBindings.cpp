@@ -80,6 +80,7 @@ const TArray<FAction>& Actions()
    {EKeys::Add,TEXT("Zoom camera in"),TEXT("Camera"),{FInputChord(EKeys::Subtract),FInputChord(EKeys::MouseScrollUp)}},
    {EKeys::Subtract,TEXT("Zoom camera out"),TEXT("Camera"),{FInputChord(EKeys::Add),FInputChord(EKeys::MouseScrollDown)}},
    {Action(TEXT("ToggleClassicRendering")),TEXT("Toggle classic rendering"),TEXT("Camera"),{FInputChord(EKeys::V,false,false,true,false)}},
+   {Action(TEXT("ToggleWorldView")),TEXT("Show / hide 3D world"),TEXT("Camera"),{FInputChord(EKeys::H,false,false,true,false)}},
    {EKeys::NumPadZero,TEXT("Reset camera"),TEXT("Camera"),{FInputChord(EKeys::NumPadZero)}},
    {EKeys::NumPadFive,TEXT("First person camera"),TEXT("Camera"),{FInputChord(EKeys::Decimal)}},
    {EKeys::NumPadThree,TEXT("Overhead camera"),TEXT("Camera"),{FInputChord(EKeys::NumPadFive)}},
@@ -407,6 +408,19 @@ bool IsEditing(){return bEditing;}
 FString GetKeymapFileName(){Load();return bEditing?DraftFileName:LiveFileName;}
 void SetKeymapFileName(const FString& Name){if(bEditing&&!Name.IsEmpty())DraftFileName=FPaths::GetCleanFilename(Name);}
 FInputChord Get(FKey Key,int32 Slot){Load();const auto* B=(bEditing?Draft:Live).Find(Key);return B&&B->IsValidIndex(Slot)?static_cast<const FInputChord&>((*B)[Slot]):FInputChord();}
+FString LiveBindingLabel(FKey ActionKey)
+{
+ Load();
+ if(const auto* Bindings=Live.Find(ActionKey))
+  for(const auto& Binding:*Bindings)
+   if(Binding.Key.IsValid())
+   {
+    FString Label;
+    for(FKey Modifier:Binding.ControllerModifiers)Label+=Modifier.GetDisplayName().ToString()+TEXT("+");
+    return Label+Binding.GetInputText().ToString();
+   }
+ return {};
+}
 FKey LiveKeyboardKey(FKey ActionKey)
 {
  Load();

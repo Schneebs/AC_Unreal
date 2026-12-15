@@ -630,7 +630,9 @@ void UACEPluginSubsystem::DrawPluginMarkers()
         }
         const float MarkerScale=M.Scale*(M.AutoScale?FMath::Clamp(float(Center.Size()/1000.),1.f,4.f):1.f);
         if(M.BouncePeriod>0)Center.Z+=M.BounceHeight*50.f*(1.-FMath::Cos(Now*2.*PI/M.BouncePeriod));
-        auto Tri=[&](FVector2D A,FVector2D B,FVector2D D){int Base=Vertices.Num();for(auto V:{A,B,D}){Vertices.Add(Center+(Right*V.X+FVector::UpVector*V.Y)*MarkerScale);Normals.Add(FVector::ForwardVector);Colors.Add(M.Color);}Indices.Append({Base,Base+1,Base+2,Base+2,Base+1,Base});};
+        const FVector MarkerRight=FMath::IsNearlyZero(M.SpinPeriod)?Right:
+            Right.RotateAngleAxis(360.*FMath::Fmod(Now,double(M.SpinPeriod))/M.SpinPeriod,FVector::UpVector);
+        auto Tri=[&](FVector2D A,FVector2D B,FVector2D D){int Base=Vertices.Num();for(auto V:{A,B,D}){Vertices.Add(Center+(MarkerRight*V.X+FVector::UpVector*V.Y)*MarkerScale);Normals.Add(FVector::ForwardVector);Colors.Add(M.Color);}Indices.Append({Base,Base+1,Base+2,Base+2,Base+1,Base});};
         auto Rect=[&](float L,float B,float R,float T){Tri({L,B},{R,B},{R,T});Tri({L,B},{R,T},{L,T});};
         if(M.Shape==TEXT("!")){Rect(-4,0,4,24);Rect(-4,-12,4,-5);}
         else if(M.Shape==TEXT("arrow")||M.Shape==TEXT("VerticalArrow")){Rect(-4,0,4,22);Tri({-14,0},{14,0},{0,-16});}

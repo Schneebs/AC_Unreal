@@ -121,6 +121,7 @@ public:
    }
   }
   auto Run=MakeShared<FACEPerformanceScene>();Run->World=World;Run->Scene=Scene;
+  FParse::Value(FCommandLine::Get(),TEXT("ACEPerfWorldView="),Run->WorldViewMode);
   const bool bColdAppearances = Outfits.Num() == 32 && FParse::Param(FCommandLine::Get(),TEXT("ACEPerfColdAppearances"));
   if (bColdAppearances)
    Run->ColdFrameHandle = FCoreDelegates::OnEndFrame.AddSP(Run, &FACEPerformanceScene::RecordColdFrame);
@@ -505,6 +506,9 @@ private:
   for(const auto& Line:ACEFrameDiagnostics::Describe(World.Get(),0))UE_LOG(LogTemp,Display,TEXT("ACE PerfScene diagnostics %s: %s"),Phase,*Line);
  }
  TWeakObjectPtr<UWorld> World;
+ FString WorldViewMode;
+ bool bWorldViewApplied=false;
+ bool bOriginalWorldDisabled=false;
  TWeakObjectPtr<ACameraActor> Camera;
  FVector CameraOrigin=FVector::ZeroVector;
  FRotator DoorwayRotation=FRotator::ZeroRotator;
@@ -800,6 +804,17 @@ private:
   if(PreviousFrame==GFrameCounter)return true;
   PreviousFrame=GFrameCounter;
   const double Now=FPlatformTime::Seconds(),Elapsed=Now-StartTime;
+  if(!bWorldViewApplied && !WorldViewMode.IsEmpty() && Elapsed>=15)
+  {
+   // Warm with the world visible first. Compare the former viewport-only switch
+   // and the player-facing toggle against the same policy and resident scene.
+   auto* GI=World->GetGameInstance();
+   bOriginalWorldDisabled=GI->GetGameViewportClient()->bDisableWorldRendering;
+   if(WorldViewMode==TEXT("draw-only"))GI->GetGameViewportClient()->bDisableWorldRendering=true;
+   else if(WorldViewMode==TEXT("hidden"))GI->GetSubsystem<UACEPluginSubsystem>()->ToggleWorldView();
+   bWorldViewApplied=true;
+   UE_LOG(LogTemp,Display,TEXT("ACE PerfScene world view %s: viewport disabled=%d"),*WorldViewMode,GI->GetGameViewportClient()->bDisableWorldRendering);
+  }
   // The fixture runs in the core ticker after world ticking. Measuring from
   // one callback to the next combines last frame's volley creation with this
   // frame's component ticks. Use engine frame boundaries instead, so a burst
@@ -1047,6 +1062,28 @@ private:
    Comparison+=TEXT("]");FFileHelper::SaveStringToFile(Comparison,*(Directory/TEXT("crowd-comparison.json")));
   }
   UE_LOG(LogTemp,Display,TEXT("ACE PerfScene result %s"),*Summary);
+  if(bWorldViewApplied)
+  {
+   auto* GI=World->GetGameInstance();
+   if(WorldViewMode==TEXT("draw-only"))GI->GetGameViewportClient()->bDisableWorldRendering=bOriginalWorldDisabled;
+   else if(auto* Host=GI->GetSubsystem<UACEPluginSubsystem>();WorldViewMode==TEXT("hidden")&&Host->IsWorldViewHidden())Host->ToggleWorldView();
+   bWorldViewApplied=false;
+   WorldViewMode.Reset();
+   if(FParse::Param(FCommandLine::Get(),TEXT("ACEPerfQuit")))
+   {
+    FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([RestoredWorld=World](float)
+    {
+     if(auto* W=RestoredWorld.Get())
+     {
+      auto* Viewport=W->GetGameInstance()->GetGameViewportClient();
+      UE_LOG(LogTemp,Display,TEXT("ACE PerfScene restored view: viewport disabled=%d, primitives=%u"),Viewport->bDisableWorldRendering,uint32(GNumPrimitivesDrawnRHI[0]));
+      GEngine->Exec(W,TEXT("Quit"));
+     }
+     return false;
+    }),2.f);
+    return false;
+   }
+  }
   if (bCompareTreeArt)
   {
    const bool bShowingTrees = (ACELegionsSky::ActiveEnvironment()->Enabled & ACELegionsSky::Trees) != 0;

@@ -30,7 +30,7 @@ struct FACEPluginRouteSegment { FVector Start,End; FLinearColor Color; float Thi
 struct FACEPluginMarker
 {
     int32 Id=0; FString Shape; FLinearColor Color; bool World=true, Map=true;
-    float Scale=1.f, BounceHeight=0.f, BouncePeriod=0.f;
+    float Scale=1.f, BounceHeight=0.f, BouncePeriod=0.f, SpinPeriod=0.f;
     bool AutoScale=false;
     FString Icon,Overlay,InstanceKey;
     FVector IconScale=FVector::OneVector,AnchorOffset=FVector::ZeroVector;
@@ -297,6 +297,8 @@ public:
     void ForwardDecalChat(const FString& Line, int32 Color);
 #endif
     FString GetProfileFolder() const;
+    void ToggleWorldView();
+    bool IsWorldViewHidden() const { return SuspendedWorldViewport.IsValid(); }
     bool SetProfileFolder(const FString& Folder);
     TArray<FString> GetProfileFiles(const FString& Extension) const;
     bool SelectProfileFile(const FString& Filename);
@@ -607,6 +609,9 @@ private:
     void RestoreWorldRendering();
     TWeakObjectPtr<UGameViewportClient> SuspendedWorldViewport;
     bool PreviousWorldRenderingDisabled=false;
+    TSharedPtr<SWidget> HiddenWorldNotice;
+    TSharedPtr<class STextBlock> HiddenWorldLabel;
+    uint32 HiddenBindingRevision=0;
     bool Tick(float DeltaTime);
     void TickIdleEquipmentMana();
     void Execute(FACEClientPlugin& Plugin, const TSharedPtr<FJsonObject>& Intent);

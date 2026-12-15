@@ -61,6 +61,7 @@ ACECLIENT_API void Commit();
 ACECLIENT_API void Reload();
 ACECLIENT_API FInputChord Get(FKey DefaultKey, int32 Slot);
 ACECLIENT_API FKey LiveKeyboardKey(FKey ActionKey);
+ACECLIENT_API FString LiveBindingLabel(FKey ActionKey);
 ACECLIENT_API uint32 LiveRevision();
 ACECLIENT_API FString RetailActionName(FKey ActionKey);
 ACECLIENT_API TArray<FKey> GetControllerModifiers(FKey ActionKey, int32 Slot);

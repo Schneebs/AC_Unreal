@@ -118,9 +118,9 @@ namespace PersonalFarWindows
 	bool LogRooms();
 
 	/** Door panels and far rooms are made out to this ring: where far scenery draws buildings. */
-	inline int32 OuterRing(float FogEndCm, float WorldScale)
+	inline int32 OuterRing(float FogEndCm, float WorldScale, bool bDistanceFogEnabled = true)
 	{
-		const int32 Fog = PersonalFarScenery::FogRing(FogEndCm, 192.f * WorldScale);
+		const int32 Fog = PersonalFarScenery::FogRing(FogEndCm, 192.f * WorldScale, bDistanceFogEnabled);
 		const int32 ExteriorRing = FMath::Min(PersonalFarScenery::Radius(), PersonalFarScenery::InteriorRings);
 		return PersonalFarScenery::HideWithFog() ? FMath::Min(Fog, ExteriorRing) : ExteriorRing;
 	}

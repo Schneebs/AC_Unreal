@@ -1,4 +1,5 @@
 #include "ACEDatSubsystem.h"
+#include "ACEGameEngine.h"
 #include "Sky/ACELegionsEnvironment.h"
 #include "Sky/ACELegionsTreeFit.h"
 #include "ACERuntimeOptions.h"
@@ -1677,6 +1678,16 @@ FString UACEDatSubsystem::DescribeResourceUsage() const
 void UACEDatSubsystem::TrimMemoryCaches()
 {
 	ACE_PROFILE_SCOPE(DatMaintenance);
+    if (ACEBackgroundActivity::IsWorldViewHidden(GetWorld()))
+    {
+        // Retire cache-owned references through the same eviction paths used while touring.
+        TrimTextureResolverCaches(256, 96, 96ll << 20);
+        TrimSetupMeshCache(128);
+        TrimSetupStaticMeshCache(128);
+        TrimResolvedTextureCache(128);
+        if (Builder) Builder->TrimGfxCache(64);
+        return;
+    }
 #if PLATFORM_ANDROID
 	TrimTextureResolverCaches(512, 256, 192ll << 20);
 	TrimSetupMeshCache(512);
@@ -8188,7 +8199,7 @@ void UACEDatSubsystem::ApplyDistanceFogToMaterialInstance(UMaterialInterface* In
 		}
 		Mic->SetScalarParameterValueEditorOnly(TEXT("FogStart"), WorldFogStartCm);
 		Mic->SetScalarParameterValueEditorOnly(TEXT("FogEnd"), WorldFogEndCm);
-		Mic->SetScalarParameterValueEditorOnly(TEXT("FogAmount"), WorldFogAmount);
+		Mic->SetScalarParameterValueEditorOnly(TEXT("FogAmount"), bWorldDistanceFogEnabled ? WorldFogAmount : 0.f);
 		Mic->SetVectorParameterValueEditorOnly(TEXT("FogColor"), WorldFogColor);
 		return;
 	}
@@ -8202,7 +8213,7 @@ void UACEDatSubsystem::ApplyDistanceFogToMaterialInstance(UMaterialInterface* In
 		}
 		Mid->SetScalarParameterValue(TEXT("FogStart"), WorldFogStartCm);
 		Mid->SetScalarParameterValue(TEXT("FogEnd"), WorldFogEndCm);
-		Mid->SetScalarParameterValue(TEXT("FogAmount"), WorldFogAmount);
+		Mid->SetScalarParameterValue(TEXT("FogAmount"), bWorldDistanceFogEnabled ? WorldFogAmount : 0.f);
 		Mid->SetVectorParameterValue(TEXT("FogColor"), WorldFogColor);
 	}
 }
@@ -8272,16 +8283,28 @@ void UACEDatSubsystem::SetWorldDistanceFog(float StartCm, float EndCm, const FLi
 	WorldFogEndCm = NewEnd;
 	WorldFogAmount = NewAmount;
 	WorldFogColor = Color;
+	if (bWorldDistanceFogEnabled) PublishWorldDistanceFog();
+}
+
+void UACEDatSubsystem::SetWorldDistanceFogEnabled(bool bEnabled)
+{
+	if (bWorldDistanceFogEnabled == bEnabled) return;
+	bWorldDistanceFogEnabled = bEnabled;
+	PublishWorldDistanceFog();
+}
+
+void UACEDatSubsystem::PublishWorldDistanceFog()
+{
 	if (UWorld* World = GetWorld())
 	{
 		if (auto* Collection = GetRuntimeFogCollection())
 		{
 			if (auto* Instance = World->GetParameterCollectionInstance(Collection))
 			{
-				Instance->SetScalarParameterValue(TEXT("FogStart"), NewStart);
-				Instance->SetScalarParameterValue(TEXT("FogEnd"), NewEnd);
-				Instance->SetScalarParameterValue(TEXT("FogAmount"), NewAmount);
-				Instance->SetVectorParameterValue(TEXT("FogColor"), Color);
+				Instance->SetScalarParameterValue(TEXT("FogStart"), WorldFogStartCm);
+				Instance->SetScalarParameterValue(TEXT("FogEnd"), WorldFogEndCm);
+				Instance->SetScalarParameterValue(TEXT("FogAmount"), bWorldDistanceFogEnabled ? WorldFogAmount : 0.f);
+				Instance->SetVectorParameterValue(TEXT("FogColor"), WorldFogColor);
 			}
 		}
 	}

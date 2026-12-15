@@ -19,13 +19,20 @@ struct FACETouchControl
     UPROPERTY(Config) bool bVisible = true;
 };
 
-/** Phone configuration is deliberately separate from desktop and Quest settings. */
+/** The phone project selects its interface independently of saved touch preferences. */
+UCLASS(Config=Game, DefaultConfig)
+class ACECLIENT_API UACEMobilePlatformSettings : public UObject
+{
+    GENERATED_BODY()
+public:
+    UPROPERTY(Config) bool bEnabled = false;
+};
+
 UCLASS(Config=ACEMobile)
 class ACECLIENT_API UACEMobileSettings : public UObject
 {
     GENERATED_BODY()
 public:
-    UPROPERTY(Config) bool bEnabled = false;
     UPROPERTY(Config) EACELowDataMode LowDataMode = EACELowDataMode::Off;
     UPROPERTY(Config) TArray<FACETouchControl> Controls;
     UPROPERTY(Config) float LookSensitivity = .22f;

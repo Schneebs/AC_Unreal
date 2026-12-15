@@ -2010,7 +2010,7 @@ void UACEPluginSubsystem::DrawRoute()
     TRACE_CPUPROFILER_EVENT_SCOPE(ACEPluginRoute);
     auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();auto P=PolicyPlugin();bool Show=true;
     if(P)P->Profile->TryGetBoolField(TEXT("route_preview"),Show);
-    if(!P||!P->Enabled||!Show||C->GetSessionState()!=EACESessionState::InWorld)
+    if(IsWorldViewHidden()||!P||!P->Enabled||!Show||C->GetSessionState()!=EACESessionState::InWorld)
     {if(RouteMesh&&RouteMesh->GetNumSections())RouteMesh->ClearAllMeshSections();RouteSegments.Reset();RouteRebuiltAt=0;return;}
     const TArray<TSharedPtr<FJsonValue>>* Points=nullptr;
     if(!(RuntimeRoute?RuntimeRoute:P->Profile)->TryGetArrayField(TEXT("route"),Points)||Points->IsEmpty())

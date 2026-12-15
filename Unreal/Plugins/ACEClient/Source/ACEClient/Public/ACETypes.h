@@ -1708,6 +1708,7 @@ USTRUCT(BlueprintType)
 struct ACECLIENT_API FACEAppraisalInfo
 {
 	GENERATED_BODY()
+	int64 ReceivedUnixSeconds = 0;
 	uint32 CreatureProfileFlags = 0;
 	/** Public descriptor flags used by retail item examination (e.g. Healer). */
 	int32 ObjectDescriptionFlags = 0;

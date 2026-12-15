@@ -18,6 +18,9 @@ namespace VirindiHotkeySystem
         public Keys DefaultShortcut {get;}
         public void SetShortcut(Keys value){Shortcut=value;}
         public bool Enabled {get;}
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        public VHotkeyInfo(string name,string description,int key,bool alt,bool control,bool shift)
+            :this(System.Reflection.Assembly.GetCallingAssembly().GetName().Name,true,name,description,key,alt,control,shift){}
         public VHotkeyInfo(string assembly,bool enabled,string name,string description,int key,bool alt,bool control,bool shift)
         {
             AssemblyName=assembly;

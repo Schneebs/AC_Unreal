@@ -310,6 +310,8 @@ public:
 		const FLinearColor& LandAmbient, const FLinearColor& ObjectAmbient);
 	float GetWorldEmissiveScale() const { return WorldEmissiveScale; } // personal: far-terrain
 	float GetWorldFogEndCm() const { return WorldFogEndCm; } // personal: far-scenery
+	bool IsWorldDistanceFogEnabled() const { return bWorldDistanceFogEnabled; }
+	void SetWorldDistanceFogEnabled(bool bEnabled);
 	void RegisterLandSky(UMaterialInstanceDynamic* Material);
 	void SetLandSky(UTexture2D* Mask, const FLinearColor& Motion, const FLinearColor& AmbientTint);
 	void SetSkyAnimationTime(double Seconds);
@@ -1069,10 +1071,12 @@ private:
 	float WorldFogStartCm = 20000.f;
 	float WorldFogEndCm = 90000.f;
 	float WorldFogAmount = 1.f;
+	bool bWorldDistanceFogEnabled = true;
 	FLinearColor WorldFogColor = FLinearColor(0.55f, 0.62f, 0.78f);
 	void ApplyDistanceFogToMid(UMaterialInstanceDynamic* Mid) const;
 	void ApplyDistanceFogToMaterialInstance(UMaterialInterface* Inst) const;
 	void ApplyWorldDistanceFogToLandscapes() const;
+	void PublishWorldDistanceFog();
 
 	TMap<uint32, TWeakObjectPtr<UTexture2D>> LandTextureCache;
 

@@ -73,7 +73,7 @@ class SharedDriver
                 if(f[0]=="SHAREDSTATE"&&f.Length==3)
                 {
                     States[f[1]]=Json.Deserialize<Dictionary<string,object>>(Decode(f[2]));
-                    foreach(var hud in Peers.Where(p=>p.Role=="VirindiHUDs"||p.Role=="MagTools"))hud.Send("SHAREDSTATE\t"+f[1]+"\t"+peer.Process.Id+"\t"+f[2]);
+                    foreach(var hud in Peers.Where(p=>p.Role=="VirindiHUDs"||p.Role=="MagTools"||p.Role=="TargetHUD"))hud.Send("SHAREDSTATE\t"+f[1]+"\t"+peer.Process.Id+"\t"+f[2]);
                 }
                 if(f[0]=="SHAREDCALL"&&f.Length==4)
                 {
@@ -182,6 +182,15 @@ class SharedDriver
             var tank=new Peer(args[0],args[1],args[2],"uTank2",null);
             Initialize(tank,args[4],false);
             Wait(()=>States.ContainsKey("uTank2")&&States["uTank2"].ContainsKey("settings"),"live vTank service");
+            if(args.Length>8&&!String.IsNullOrEmpty(args[8]))
+            {
+                var target=new Peer(args[0],args[1],args[8],"TargetHUD","TargetHUD.PluginCore");
+                Initialize(target,args[4],true,"SHAREDSTATE\tuTank2\t"+tank.Process.Id+"\t"+Encode(Json.Serialize(States["uTank2"])));
+                string monster="OBJECT\t78\t"+Encode("Mudlurk Mosswart")+"\t5\t0\t0\t-21.5\t-1.8\t31\t90\t12\t218103808\t1";
+                tank.Send(monster);target.Send(monster);
+                target.Send("CHECKTARGETELEMENT");
+                Wait(()=>target.Log.Any(s=>s.StartsWith("TargetHUD element ")),"original TargetHUD queries original vTank");
+            }
             Refresh(hud);Thread.Sleep(100);Pump();
             foreach(var pair in new[]{new[]{"Buff","EnableBuffing"},new[]{"Combat","EnableCombat"},new[]{"Navigate","EnableNav"},new[]{"Loot","EnableLooting"},new[]{"Meta","EnableMeta"},new[]{"C","FollowAroundCorners"}})
             {

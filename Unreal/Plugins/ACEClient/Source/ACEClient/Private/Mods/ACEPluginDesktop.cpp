@@ -217,11 +217,24 @@ namespace
                 SetVisibility(EVisibility::SelfHitTestInvisible);
                 // Status HUD values change intermittently. Reuse the frame and controls'
                 // cached Slate paint between updates, including their hit-test geometry.
-                Body=SNew(SInvalidationPanel)[Args._Skin->Frame(Body,Retail.ToSharedRef(),Args._ViewResizable,Locked)];
+                Body=SAssignNew(DecalFrameCache,SInvalidationPanel)[Args._Skin->Frame(Body,Retail.ToSharedRef(),Args._ViewResizable,Locked)];
             }
 #endif
             ChildSlot[Body];
         }
+#if PLATFORM_WINDOWS
+        virtual void OnFocusChanging(const FWeakWidgetPath& Previous, const FWidgetPath& Next, const FFocusEvent& Event) override
+        {
+            SCompoundWidget::OnFocusChanging(Previous,Next,Event);
+            if(DecalFrameCache)
+            {
+                // A hosted Slate menu paints over the viewport. While it has focus,
+                // use the viewport's hit-test grid so rows outside this frame receive clicks.
+                const bool InMenu=Next.ContainsWidget(this)&&FSlateApplication::Get().FindMenuInWidgetPath(Next).IsValid();
+                DecalFrameCache->SetCanCache(!InMenu);
+            }
+        }
+#endif
         virtual void Tick(const FGeometry& G,double Time,float Delta) override
         {
             SCompoundWidget::Tick(G,Time,Delta);
@@ -279,6 +292,9 @@ namespace
                 })[Caption(TEXT("◢"))];
         }
         TSharedPtr<FACEPluginStyle> Retail;
+#if PLATFORM_WINDOWS
+        TSharedPtr<SInvalidationPanel> DecalFrameCache;
+#endif
         TWeakObjectPtr<UACEPluginSubsystem> Host;FString Id;
         float LastOpacity=-1;bool LastHidden=false;
         bool ArtworkReady=false;
@@ -424,6 +440,7 @@ void SACEPluginDesktop::SyncDecalSurfaces()
             {Existing->GhostRevision=Surface->GhostRevision;Host->SetPluginWindowPinned(Id,Surface->Ghosted);}
             if(Existing->Surface.Pin()==Surface&&Existing->SkinRevision==Surface->SkinRevision)
             {
+                if(Existing->Widget->GetRenderOpacity()!=Surface->Opacity)Existing->Widget->SetRenderOpacity(Surface->Opacity);
                 if(Existing->BitmapHud&&(Existing->Size!=Surface->Size||Existing->HudOrigin!=Surface->Position))
                 {
                     Existing->Position+=Surface->Position-Existing->HudOrigin;
@@ -490,6 +507,7 @@ void SACEPluginDesktop::SyncDecalSurfaces()
             .Raise([this,Id]{Raise(Id);}).Close([Send]{Send(0,TEXT("close"));})
             [ACEDecalSurface::MakeWidget(Surface.ToSharedRef(),Send,FACEPluginStyle::Use(Host.Get(),Id))]);
         W.Widget->SetVisibility(TAttribute<EVisibility>::CreateLambda([H=Host,Id,Surface]{return Surface->ClickThrough&&H.IsValid()&&H->IsPluginWindowChromeHidden(Id)?EVisibility::HitTestInvisible:EVisibility::Visible;}));
+        W.Widget->SetRenderOpacity(Surface->Opacity);
         Canvas->AddSlot().Expose(W.Slot).Alignment(FVector2D::ZeroVector).ZOrder(++TopOrder)[W.Widget.ToSharedRef()];
         Layout(W);Windows.Add(Id,W);
     }

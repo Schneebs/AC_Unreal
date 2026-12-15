@@ -890,6 +890,29 @@ bool FACEUIInteractionParityTest::RunTest(const FString&)
     Binder->HandleOptionsNamedClick(TEXT("ResetButton"));TestEqual(TEXT("Reset restores saved checkbox state"),Binder->OptionsDraft1,Original);
     Binder->TryHandleOptionsListClick(FVector2D(CharacterList->GetScreenOrigin())+FVector2D(12,24));
     Binder->HandleOptionsNamedClick(TEXT("ApplyButton"));TestEqual(TEXT("Apply saves the chosen checkbox"),Session.CharacterOptions1,Original^0x80u);
+    const uint32 SavedWeatherOptions = Session.CharacterOptions1, SavedFogOptions = Session.CharacterOptions2;
+    for (int32 Pass = 0; Pass < 2; ++Pass)
+    {
+        for (int32 Option : {0x04, 0x30, 0x05})
+        {
+            Binder->OptionsScrollOffset = 0;
+            Binder->RefreshOptionsOverlays();
+            for (int32 I = 0; !Binder->OptionRowOptions.Contains(Option) && I < Binder->GetOptionsRowCount(); ++I)
+            {
+                ++Binder->OptionsScrollOffset;
+                Binder->RefreshOptionsOverlays();
+            }
+            const int32 Row = Binder->OptionRowOptions.Find(Option);
+            if (!TestTrue(TEXT("Character display checkbox is reachable"), Row != INDEX_NONE)) return false;
+            const FVector2D Point = FVector2D(CharacterList->GetScreenOrigin()) + FVector2D(12, 16 * Row + 8);
+            TestTrue(TEXT("Character display checkbox accepts the click"), Binder->TryHandleOptionsListClick(Point));
+        }
+        Binder->HandleOptionsNamedClick(TEXT("ApplyButton"));
+        TestEqual(TEXT("Apply changes only the retail weather bit in options 1"), Session.CharacterOptions1,
+            Pass == 0 ? SavedWeatherOptions ^ 0x10000u : SavedWeatherOptions);
+        TestEqual(TEXT("Apply changes only fog and daylight in options 2"), Session.CharacterOptions2,
+            Pass == 0 ? SavedFogOptions ^ 0x200001u : SavedFogOptions);
+    }
     Binder->SyncOptionsPanelTab(TEXT("ChatPage"));Binder->HandleOptionsNamedClick(TEXT("DefaultButton"));
     TestEqual(TEXT("Chat defaults leave character options alone"),Session.CharacterOptions1,Original^0x80u);
 

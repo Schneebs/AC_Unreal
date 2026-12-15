@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Misc/App.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/Paths.h"
 #include "Misc/CommandLine.h"
@@ -23,6 +24,7 @@
 #include "ACEDatSubsystem.h"
 #include "ACESession.h"
 #include "ACEInputBindings.h"
+#include "ACEGameEngine.h"
 #include "ACEOpcodes.h"
 #include "Protocol/ACEIsaac.h"
 #include "Protocol/ACEBinaryReader.h"
@@ -48,6 +50,7 @@
 #include "Widgets/Input/SInputKeySelector.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/SOverlay.h"
+#include "Widgets/Text/STextBlock.h"
 #include "Slate/WidgetRenderer.h"
 #include "Input/HittestGrid.h"
 #include "RenderingThread.h"
@@ -277,6 +280,64 @@ bool FACEActionDeckTest::RunTest(const FString&)
     PRAGMA_DISABLE_DEPRECATION_WARNINGS
     Viewport->SetViewportOverlayWidget(Window,ViewportContent);
     PRAGMA_ENABLE_DEPRECATION_WARNINGS
+    {
+        const FKey WorldView=ACEInputBindings::Action(TEXT("ToggleWorldView"));
+        if(auto UCM=Host->Find(TEXT("ucm")))
+        {
+            TGuardValue<bool> Enabled(UCM->Enabled,true), Running(UCM->Running,true);
+            TGuardValue<TSharedPtr<FJsonObject>> Profile(UCM->Profile,MakeShared<FJsonObject>());
+            UCM->Profile->SetBoolField(TEXT("suspend_world_rendering"),true);
+            Host->UpdateWorldRendering();
+            TestFalse(TEXT("A legacy UCM profile cannot hide the world"),Host->IsWorldViewHidden()||Viewport->bDisableWorldRendering);
+        }
+        const FInputChord Original=ACEInputBindings::Get(WorldView,0);
+        TestTrue(TEXT("Alt+H is the default world view binding"),Original==FInputChord(EKeys::H,false,false,true,false));
+        ACEInputBindings::BeginEdit();ACEInputBindings::Set(WorldView,0,FInputChord(EKeys::Pause));ACEInputBindings::Commit();
+        auto PressToggle=[&]{PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Pause,IE_Pressed,1.f));};
+        PressToggle();
+        TestTrue(TEXT("Remapped hotkey hides the world with UCM disabled"),Host->IsWorldViewHidden()&&Viewport->bDisableWorldRendering);
+        TestTrue(TEXT("Restore notice displays the committed key"),Host->HiddenWorldLabel&&Host->HiddenWorldLabel->GetText().ToString().Contains(EKeys::Pause.GetDisplayName().ToString()));
+        TestTrue(TEXT("Visual subsystems see the local world's hidden state"),ACEBackgroundActivity::IsWorldViewHidden(W));
+#if PLATFORM_WINDOWS
+        if(FParse::Param(FCommandLine::Get(),TEXT("TestDecalTransport")))
+        {
+            TGuardValue<FString> PlayerName(S.WorldObjects.FindChecked(S.PlayerGuid).Name,TEXT("World view fixture"));
+            const FString Id=TEXT("chatfixture");
+            const FString Dll=FPaths::ConvertRelativePathToFull(FPaths::ProjectDir()/TEXT("../TestOutput/Decal/ChatFixture.dll"));
+            Host->ToggleDecalHost(Id,Dll);
+            ON_SCOPE_EXIT{if(Host->HasDecalHost(Id))Host->ToggleDecalHost(Id,Dll);};
+            const double Deadline=FPlatformTime::Seconds()+10.;
+            bool Sent=false,Received=false;
+            while(Host->HasDecalHost(Id)&&FPlatformTime::Seconds()<Deadline&&!Received)
+            {
+                Host->TickDecalHost(0);
+                if(!Sent&&Host->Notice==TEXT("Managed Decal plugin running."))
+                {
+                    Host->ForwardDecalChat(TEXT("Hidden world fixture"),3);
+                    Sent=true;
+                }
+                Received=C->GetChatHistory().ContainsByPredicate([](const auto& Msg){return Msg.Text.Contains(TEXT("3:Hidden world fixture"));});
+                if(!Received)FPlatformProcess::Sleep(.01f);
+            }
+            TestTrue(TEXT("The SDK plugin receives and answers a chat event with the world hidden"),Received&&Host->IsWorldViewHidden());
+        }
+#endif
+        if(!GEngine->IsStereoscopic3D()&&FApp::CanEverRender())
+        {
+            TestEqual(TEXT("Hidden play has a 20 FPS ceiling"),ACEFrontendFrameRate::GetLimit(*GEngine,144,true),20.f);
+            TestEqual(TEXT("A lower user limit survives hidden play"),ACEFrontendFrameRate::GetLimit(*GEngine,12,true),12.f);
+        }
+        ACEInputBindings::BeginEdit();ACEInputBindings::Set(WorldView,0,FInputChord());ACEInputBindings::Commit();
+        Host->UpdateWorldRendering();
+        TestTrue(TEXT("Clearing the key offers mouse recovery"),Host->HiddenWorldLabel&&Host->HiddenWorldLabel->GetText().ToString()==TEXT("World hidden. Click to show it."));
+        if(Host->HiddenWorldNotice)
+        {
+            auto Button=StaticCastSharedRef<SButton>(Host->HiddenWorldNotice->GetChildren()->GetChildAt(0));
+            Button->SimulateClick();
+        }
+        TestFalse(TEXT("Clicking the notice restores the world"),Host->IsWorldViewHidden()||Viewport->bDisableWorldRendering);
+        ACEInputBindings::BeginEdit();ACEInputBindings::Set(WorldView,0,Original);ACEInputBindings::Commit();
+    }
     Canvas->SetOwningPlayer(PC);Canvas->SetResourceResolver(Resources);
     TestTrue(TEXT("Native canvas belongs to the fixture's local controller"),Canvas->GetOwningPlayer()==PC);
     TestTrue(TEXT("Controller resolves the fixture viewport"),PC->GetGameInstance()->GetGameViewportClient()==Viewport);

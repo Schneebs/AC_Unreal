@@ -184,7 +184,7 @@ namespace Decal.Adapter.Wrappers
             CoreManager.Current.IDQueue.ClearAll();
             if (Logoff != null) Logoff(this, new LogoffEventArgs());
             Id = 0;
-            XPToNextLevel = 0;TotalXP = 0;
+            XPToNextLevel = 0;totalXP=unassignedXP=null;shortcuts=null;ClassTemplate="";
             Age = 0;
             Rank = CharacterOptionFlags = 0;
             Luminance=null;

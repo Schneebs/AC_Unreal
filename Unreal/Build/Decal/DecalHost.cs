@@ -105,6 +105,10 @@ internal static class DecalHost
             if (adapter == null) throw new NotSupportedException("Choose a managed Decal.Adapter plugin.");
             string[] supported = { "Decal.Adapter", "mscorlib", "System", "System.Core", "System.Xml",
                 "System.Xml.Linq", "System.Drawing", "System.Windows.Forms", "Microsoft.VisualBasic", "System.Data", "System.Data.SQLite" };
+            if(module.AssemblyReferences.Any(r=>r.Name=="System.Web" && BitConverter.ToString(r.PublicKeyToken??new byte[0])=="B0-3F-5F-7F-11-D5-0A-3A"))
+                supported=supported.Concat(new[]{"System.Web"}).ToArray();
+            if(module.AssemblyReferences.Any(r=>r.Name=="System.Numerics" && BitConverter.ToString(r.PublicKeyToken??new byte[0])=="B7-7A-5C-56-19-34-E0-89"))
+                supported=supported.Concat(new[]{"System.Numerics"}).ToArray();
             string name = module.Assembly.Name.Name;
             bool extended = (name=="uTank2" || name=="GoArrow") && module.GetType(name+".PluginCore")!=null;
             string[] services = { "Decal.FileService","Decal.Interop.Filters","Decal.Interop.Core","Decal.Interop.Input","Decal.Interop.Render",
@@ -127,12 +131,14 @@ internal static class DecalHost
             bool itemTool=name=="VirindiItemTool" && module.GetType("VirindiItemTool.PluginCore")!=null;
             bool integrator=name=="Integrator2Client" && module.GetType("Integrator2Client.PluginCore")!=null;
             bool huds=name=="VirindiHUDs" && module.GetType("VirindiHUDs.PluginCore")!=null;
+            bool targetHud=name==SharedPlugins.Target && module.GetType("TargetHUD.PluginCore")!=null;
             bool mag=name=="MagTools" && module.GetType("MagTools.PluginCore")!=null;
             bool magFilter=name=="MagFilter" && module.GetType("MagFilter.FilterCore")?.BaseType?.FullName=="Decal.Adapter.FilterBase";
             bool thwarg=name=="ThwargFilter" && module.GetType("ThwargFilter.FilterCore")?.BaseType?.FullName=="Decal.Adapter.FilterBase";
             if(thwarg && module.AssemblyReferences.Any(r=>r.FullName=="Newtonsoft.Json, Version=7.0.0.0, Culture=neutral, PublicKeyToken=30ad4fe6b2a6aeed"))
                 supported=supported.Concat(new[]{"Newtonsoft.Json"}).ToArray();
             if(huds)services=services.Concat(new[]{"uTank2","VirindiItemTool"}).ToArray();
+            if(targetHud)services=services.Concat(new[]{"uTank2"}).ToArray();
             if(mag)services=services.Concat(new[]{"uTank2","VirindiItemTool","VTClassic"}).ToArray();
             var libraries=itemTool?new[]{"VTClassic","uTank2"}:integrator||(lootLibrary&&name=="VTClassic")?new[]{"uTank2"}:new string[0];
             // Plugins using classic controls share the same managed ILayer
@@ -212,7 +218,7 @@ internal static class DecalHost
             adapter.Attributes = 0;
             adapter.PublicKeyToken = new byte[0];
             if(magFilter || mag || thwarg)Legacy.MagClient.Bind(module,magFilter,thwarg);
-            if(name=="ChaosHelper")
+            if(targetHud || name=="ChaosHelper")
             {
                 // Reload authored layouts and configs from the installation. Save this client's preferences privately.
                 foreach(var method in module.GetTypes().SelectMany(t=>t.Methods).Where(m=>m.HasBody))
@@ -225,6 +231,9 @@ internal static class DecalHost
                             (method.Name=="GetConfig"||method.Name=="GetListofConfigs"||method.Name=="LoadLayout");
                         instruction.Operand=module.ImportReference(typeof(Legacy.Folders).GetMethod(readsLayout?"InstalledLocation":"PluginLocation"));
                     }
+            }
+            if(name=="ChaosHelper")
+            {
                 // The original caller falls through to the host chat parser, which routes plugin and game commands.
                 var dispatch=module.GetType("ChaosHelper.PluginCore")?.Methods.FirstOrDefault(m=>m.HasBody &&
                     m.FullName=="System.Boolean ChaosHelper.PluginCore::Decal_DispatchOnChatCommand(System.String)" &&
@@ -453,7 +462,7 @@ internal static class DecalHost
             (pluginLibraries??PluginLibraries.Read(path,metadata.Assembly.Name.Name))?.Install();
         var assembly = Assembly.Load(boundImage);
         if(assembly.GetName().Name=="VirindiWindowTool" || assembly.GetName().Name=="ThwargFilter")InstallWindowToolAdapter();
-        if(assembly.GetName().Name==SharedPlugins.Huds||assembly.GetName().Name==SharedPlugins.Mag)SharedPlugins.InstallDiscovery();
+        if(assembly.GetName().Name==SharedPlugins.Huds||assembly.GetName().Name==SharedPlugins.Mag||assembly.GetName().Name==SharedPlugins.Target)SharedPlugins.InstallDiscovery();
         foreach(var dependency in assembly.GetReferencedAssemblies().Where(r=>r.Name=="System.Data.SQLite" ||
             (assembly.GetName().Name=="ThwargFilter" && r.Name=="Newtonsoft.Json")))
         {
@@ -470,7 +479,7 @@ internal static class DecalHost
             Legacy.TankLooter.Install(assembly);
         }
         var entry=(name=="uTank2" || name=="GoArrow")?assembly.GetType(name+".PluginCore",true):null;
-        bool needsTables,hasServices,readsChat,readsTrade;
+        bool needsTables,hasServices,readsChat,readsTrade,readsActionComplete;
         using(var bytes=new MemoryStream(boundImage,false))
         using(var meta=Mono.Cecil.ModuleDefinition.ReadModule(bytes))
         {
@@ -489,6 +498,8 @@ internal static class DecalHost
                 m.Name=="add_ServerDispatch" || m.Name=="add_ClientDispatch" || m.Name=="add_MessageProcessed");
             Snapshot.TracksFellows=Snapshot.TracksWorld || events.Any(e=>e.Event=="ChangeFellowship") ||
                 members.Any(m=>m.Name=="add_ChangeFellowship");
+            readsActionComplete=events.Any(e=>e.Event=="ActionComplete") || members.Any(m=>m.Name=="add_ActionComplete" &&
+                m.DeclaringType.FullName=="Decal.Adapter.Wrappers.CharacterFilter");
             string[] tradeEvents={"EnterTrade","AcceptTrade","EndTrade","AddTradeItem","DeclineTrade","ResetTrade","FailToAddTradeItem"};
             readsTrade=events.Any(e=>tradeEvents.Contains(e.Event)) || members.Any(m=>
                 m.DeclaringType.FullName=="Decal.Adapter.Wrappers.WorldFilter" && tradeEvents.Any(n=>m.Name=="add_"+n));
@@ -501,7 +512,7 @@ internal static class DecalHost
                 m.Name!="add_Logoff" && m.Name!="remove_Logoff");
             bool usesGameActions=members.Any(m=>m.DeclaringType.FullName=="Decal.Adapter.Wrappers.HooksWrapper" &&
                 m.Name!="AddChatText" && m.Name!="AddChatTextRaw");
-            hasServices=Snapshot.TracksFellows || readsTrade || readsCharacter || usesGameActions || entry!=null || refs.Any(t=>t.Namespace.StartsWith("VirindiViewService",StringComparison.Ordinal) ||
+            hasServices=Snapshot.TracksFellows || readsTrade || readsCharacter || usesGameActions || entry!=null || refs.Any(t=>t.FullName=="Decal.Adapter.FilterBase" || t.Namespace.StartsWith("VirindiViewService",StringComparison.Ordinal) ||
                 t.Namespace.StartsWith("Decal.Interop",StringComparison.Ordinal) || t.Namespace=="Decal.Filters" ||
                 (t.Namespace=="Decal.Adapter.Wrappers" && (t.Name.StartsWith("World",StringComparison.Ordinal) || t.Name=="ViewWrapper")));
         }
@@ -519,17 +530,17 @@ internal static class DecalHost
         bool selectorFilter=(name=="MagFilter" || name=="ThwargFilter") && assembly.GetType(name+".FilterCore")?.BaseType==typeof(FilterBase);
         if(selectorFilter)entry=assembly.GetType(name+".FilterCore");
         var types = !String.IsNullOrEmpty(registeredType) ? new[]{assembly.GetType(registeredType,true)} :
-            entry!=null ? new[]{entry} : assembly.GetTypes().Where(t => !t.IsAbstract && typeof(PluginBase).IsAssignableFrom(t)).ToArray();
-        if (types.Length != 1 || types[0].IsAbstract || (!selectorFilter && !typeof(PluginBase).IsAssignableFrom(types[0])) || (entry!=null && types[0]!=entry))
-            throw new NotSupportedException("This DLL must have one supported Decal PluginBase entry point.");
+            entry!=null ? new[]{entry} : assembly.GetTypes().Where(t=>!t.IsAbstract && (typeof(PluginBase).IsAssignableFrom(t)||typeof(FilterBase).IsAssignableFrom(t))).ToArray();
+        if (types.Length != 1 || types[0].IsAbstract || (!typeof(FilterBase).IsAssignableFrom(types[0]) && !typeof(PluginBase).IsAssignableFrom(types[0])) || (entry!=null && types[0]!=entry))
+            throw new NotSupportedException("Select a registered Decal PluginBase or FilterBase entry point from this DLL.");
         var plugin = (Extension)Activator.CreateInstance(types[0]);
         var core = CoreManager.Current;
         if(name=="ThwargFilter")
             assembly.GetType("MyClasses.VCS_Connector",true).GetMethod("Initialize")
                 .Invoke(null,new object[]{new Decal.Adapter.Wrappers.PluginHost(),"ThwargFilter"});
-        if(selectorFilter)Companion.Frame=core.Render;
+        if(plugin is FilterBase)Companion.Frame=core.Render;
         var player = core.CharacterFilter;
-        bool hudStopped=false;
+        bool hudStopped=false,awaitingRestart=false;
         using(var shared=new SharedPlugins(plugin))
         try
         {
@@ -538,14 +549,15 @@ internal static class DecalHost
             if(entry!=null && !selectorFilter && VirindiViewService.Service.Views.Count==0)
                 throw new InvalidOperationException("The plugin could not initialize its main view. Check the compatibility profile log.");
             bool keyEditor=types[0].FullName=="VirindiHotkeySystem.PluginCore" && name=="VirindiHotkeySystem";
-            if(!selectorFilter && (Snapshot.TracksWorld || Snapshot.TracksFellows || readsTrade))Output.WriteLine("WIREWANT");
+            if(!selectorFilter && (Snapshot.TracksWorld || Snapshot.TracksFellows || readsTrade || readsActionComplete))Output.WriteLine("WIREWANT");
             if(!selectorFilter && (readsChat || core.HasChatListeners))Output.WriteLine("CHATWANT");
-            Output.WriteLine(entry!=null?"READY\t"+name:name=="ChaosHelper"&&types[0].FullName=="ChaosHelper.PluginCore"?"READY\tChaosHelper":types[0].FullName=="SSSort.PluginCore"?"READY\tSSSort":
-                name=="VirindiItemTool"&&types[0].FullName=="VirindiItemTool.PluginCore"?"READY\tVIT":name=="VirindiWindowTool"?"READY\tVWT":name==SharedPlugins.Huds?"READY\tHUDS":name==SharedPlugins.Mag?"READY\tMAG":keyEditor?"READY\tKEYS":hasServices?"READY\tWORLD":"READY");
+            Output.WriteLine(entry!=null?"READY\t"+name:name=="ACPlus"&&types[0].FullName=="ACPlus.PluginCore"?"READY\tACPlus":name=="TreeStats"&&types[0].FullName=="TreeStats.PluginCore"?"READY\tTreeStats":name=="ChaosHelper"&&types[0].FullName=="ChaosHelper.PluginCore"?"READY\tChaosHelper":types[0].FullName=="SSSort.PluginCore"?"READY\tSSSort":
+                name=="VirindiItemTool"&&types[0].FullName=="VirindiItemTool.PluginCore"?"READY\tVIT":name=="VirindiWindowTool"?"READY\tVWT":name==SharedPlugins.Huds?"READY\tHUDS":name==SharedPlugins.Mag?"READY\tMAG":name==SharedPlugins.Target?"READY\tTargetHUD":keyEditor?"READY\tKEYS":hasServices?"READY\tWORLD":"READY");
             using(var bindings=new PluginKeyBindings(assembly,keyEditor))
             using(var toolbar=new PluginToolbar())
             {
                 Companion.Pump(input,line => {
+                    if(awaitingRestart)return;
                     var fields = line.Split('\t');
                     if(DesktopContext.Apply(fields,plugin.Resized))return;
                     if(name=="MagTools"&&fields.Length==3&&fields[0]=="MAGCLICK")
@@ -567,7 +579,7 @@ internal static class DecalHost
                         int color=Int32.Parse(fields[2]);
                         // 0x30 is AC:Unreal's status-only notice. Retail log type 26 can reach both surfaces.
                         bool chatEaten=player.InWorld && color!=0x30 && core.Chat(text,color,Int32.Parse(fields[4]));
-                        bool statusEaten=player.InWorld && fields[3]=="1" && ((PluginBase)plugin).Status(text);
+                        bool statusEaten=player.InWorld && fields[3]=="1" && plugin is PluginBase gamePlugin && gamePlugin.Status(text);
                         Output.WriteLine("CHATRESULT\t"+fields[1]+"\t"+(chatEaten?"1":"0")+"\t"+(statusEaten?"1":"0"));return;
                     }
                     if(fields[0].StartsWith("SHARED",StringComparison.Ordinal))shared.Receive(fields);
@@ -594,6 +606,14 @@ internal static class DecalHost
                     else if (fields[0] == "LOGOFF")
                     {
                         Companion.ResetMovement();player.Leave();
+                        // AC+ unhooks its login handler after the first character. Its HUD
+                        // manager and timers are process-scoped, as in a fresh retail client.
+                        if(name=="ACPlus" && types[0].FullName=="ACPlus.PluginCore")
+                        {
+                            plugin.Stop();hudStopped=awaitingRestart=true;
+                            Output.WriteLine("LOGOFFCOMPLETE");
+                            return;
+                        }
                         // Retail unloads HUDs between characters. Its Login handler
                         // otherwise appends a second set of HUDs and subscriptions.
                         if(name==SharedPlugins.Huds&&!hudStopped){plugin.Stop();hudStopped=true;}
@@ -603,8 +623,10 @@ internal static class DecalHost
                     else if(fields[0]=="COMMAND" && fields.Length==2 && player.Id!=0)
                     {
                         string command=Decode(fields[1]);
-                        bool handled=core.Command(command);
-                        if(!handled) Display("The plugin did not handle this command.");
+                        // Eat controls forwarding. Some retail plugins execute their
+                        // own commands without setting it (including TreeStats).
+                        if(core.HasCommandListener)core.Command(command);
+                        else Display("The plugin did not register a chat command handler.");
                     }
                     else if(hasServices && player.Id!=0) Snapshot.Apply(fields);
                     shared.Tick();toolbar.Flush();

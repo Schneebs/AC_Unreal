@@ -314,6 +314,7 @@ bool FPersonalFarSceneryRulesTest::RunTest(const FString& Parameters)
 
 	// Fog rule: the measured fog ends.
 	TestEqual(TEXT("Night, fog end 400 m: ring 3 only"), FogRing(400.f, Block), 3);
+	TestEqual(TEXT("Disabled distance fog leaves the full scenery range available"), FogRing(400.f, Block, false), LastRing);
 	TestEqual(TEXT("Sunset, fog end 750 m"), FogRing(750.f, Block), 4);
 	TestEqual(TEXT("Sunset, fog end 1,050 m"), FogRing(1050.f, Block), 6);
 	TestEqual(TEXT("Rain by day, fog end 1,500 m"), FogRing(1500.f, Block), 8);

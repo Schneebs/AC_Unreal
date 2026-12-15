@@ -74,33 +74,35 @@ internal sealed class MessageWire
             default:throw new InvalidDataException("Unknown Decal primitive "+type);
         }
     }
-    void WriteValue(string type,object value)
+    // The SDK exposes the decoded wire type for both live and reconstructed messages.
+    object WriteValue(string type,object value)
     {
         switch(type)
         {
-            case "BYTE":output.Write(unchecked((byte)Bits(value)));break;
-            case "WORD":output.Write(unchecked((ushort)Bits(value)));break;
-            case "DWORD":output.Write(Bits(value));break;
-            case "QWORD":output.Write(Convert.ToInt64(value));break;
-            case "float":output.Write(Convert.ToSingle(value));break;
-            case "double":output.Write(Convert.ToDouble(value));break;
+            case "BYTE":var b=unchecked((byte)Bits(value));output.Write(b);return b;
+            case "WORD":var word=unchecked((short)Bits(value));output.Write(word);return word;
+            case "DWORD":var dword=unchecked((int)Bits(value));output.Write(dword);return dword;
+            case "QWORD":var qword=Convert.ToInt64(value);output.Write(qword);return qword;
+            case "float":var single=Convert.ToSingle(value);output.Write(single);return single;
+            case "double":var number=Convert.ToDouble(value);output.Write(number);return number;
             case "PackedDWORD":
                 uint id=Bits(value);
                 if(id>=0x8000)output.Write((ushort)(0x8000|(id>>16)));
-                output.Write((ushort)id);break;
+                output.Write((ushort)id);return (int)(id&0x7fffffff);
             case "String":
                 var bytes=ansi.GetBytes((string)value??"");
                 if(bytes.Length>short.MaxValue){output.Write((short)-1);output.Write(bytes.Length);}
                 else output.Write((short)bytes.Length);
-                output.Write(bytes);output.Write(new byte[Pad((int)stream.Position)]);break;
+                output.Write(bytes);output.Write(new byte[Pad((int)stream.Position)]);return (string)value??"";
             case "WString":
             case "PackedWORD":
                 string text=value as string??"";
                 int length=type=="WString"?text.Length:Convert.ToInt32(value);
                 if(length>=128)output.Write((byte)(128|(length>>8)));
                 output.Write((byte)length);
-                if(type=="WString")output.Write(Encoding.Unicode.GetBytes(text));
-                break;
+                if(type=="WString"){output.Write(Encoding.Unicode.GetBytes(text));return text;}
+                return length;
+            default:throw new InvalidDataException("Unknown Decal primitive "+type);
         }
     }
     static object RelativeField(MessageStruct data,string name)
@@ -131,7 +133,7 @@ internal sealed class MessageWire
                         data.Fields[name]=child;Structure(def,child);
                     }
                     else if(input!=null)data.Fields[name]=ReadValue(type);
-                    else WriteValue(type,data[name]);
+                    else data.Fields[name]=WriteValue(type,data[name]);
                     break;
                 case "maskmap":
                 case "switch":

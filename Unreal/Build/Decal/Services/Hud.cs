@@ -1,5 +1,7 @@
 using System;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -7,8 +9,9 @@ using VirindiViewService;
 
 namespace Decal.Adapter.Wrappers
 {
-    public enum FontWeight {Regular=400,Bold=700}
-    public enum WriteTextFormats {Center=1,Right=2,VerticalCenter=4,Bottom=8,SingleLine=32}
+    public enum FontWeight {DoNotCare=0,Thin=100,ExtraLight=200,UltraLight=200,Light=300,Regular=400,Normal=400,Medium=500,SemiBold=600,DemiBold=600,Bold=700,ExtraBold=800,UltraBold=800,Black=900,Heavy=900}
+    [Flags]
+    public enum WriteTextFormats {None=0,Center=1,Right=2,VerticalCenter=4,Bottom=8,WordBreak=16,SingleLine=32,ExpandTabs=64,NoClip=256,RightToLeftReading=131072}
     public class RenderServiceWrapper
     {
         public Hud CreateHud(Rectangle rect){return new Hud {Region=rect};}
@@ -22,6 +25,7 @@ namespace Decal.Adapter.Wrappers
         private Font font;
         private Rectangle region;
         public bool Lost {get;private set;}
+        public Rectangle Constraint=>new Rectangle(Point.Empty,Region.Size);
         public Rectangle Region
         {
             get{return region;}
@@ -38,7 +42,13 @@ namespace Decal.Adapter.Wrappers
                 Dirty=true;
             }
         }
-        public void BeginRender(){if(Surface==null)Region=region;}
+        public void BeginRender(){BeginRender(false);}
+        public void BeginRender(bool enableTextureFilter)
+        {
+            if(Surface==null)Region=region;
+            graphics.PixelOffsetMode=PixelOffsetMode.Half;
+            graphics.InterpolationMode=enableTextureFilter?InterpolationMode.Bilinear:InterpolationMode.NearestNeighbor;
+        }
         internal static int PaintCount;
         public void EndRender(){++PaintCount;Dirty=true;}
         public void Clear(){graphics.Clear(Color.Transparent);}
@@ -48,6 +58,7 @@ namespace Decal.Adapter.Wrappers
             graphics.FillRectangle(Brushes.Transparent,rect);graphics.CompositingMode=old;
         }
         public void Fill(Color color){graphics.Clear(color);}
+        public void Fill(Rectangle rect,int color){Fill(rect,Color.FromArgb(color));}
         public void Fill(Rectangle rect,Color color){using(var brush=new SolidBrush(color))graphics.FillRectangle(brush,rect);}
         public void BeginText(string face,int size){BeginText(face,size,FontWeight.Regular,false);}
         public void BeginText(string face,int size,FontWeight weight,bool italic)
@@ -56,6 +67,9 @@ namespace Decal.Adapter.Wrappers
             font=new Font(face,Math.Max(1,Math.Min(96,size)),((int)weight>=700?FontStyle.Bold:0)|(italic?FontStyle.Italic:0),GraphicsUnit.Pixel);
         }
         public void EndText(){font?.Dispose();font=null;}
+        public void WriteText(string text){WriteText(text,Color.Black);}
+        public void WriteText(string text,Color color){WriteText(text,color,WriteTextFormats.None,Constraint);}
+        public void WriteText(string text,int color,WriteTextFormats flags,Rectangle rect){WriteText(text,Color.FromArgb(color),flags,rect);}
         public void WriteText(string text,Color color,WriteTextFormats flags,Rectangle rect)
         {
             using(var brush=new SolidBrush(color))
@@ -65,10 +79,23 @@ namespace Decal.Adapter.Wrappers
                 if((flags&WriteTextFormats.Right)!=0)style.Alignment=StringAlignment.Far;
                 if((flags&WriteTextFormats.VerticalCenter)!=0)style.LineAlignment=StringAlignment.Center;
                 if((flags&WriteTextFormats.Bottom)!=0)style.LineAlignment=StringAlignment.Far;
+                if((flags&WriteTextFormats.WordBreak)==0||(flags&WriteTextFormats.SingleLine)!=0)style.FormatFlags|=StringFormatFlags.NoWrap;
+                if((flags&WriteTextFormats.RightToLeftReading)!=0)style.FormatFlags|=StringFormatFlags.DirectionRightToLeft;
+                if((flags&WriteTextFormats.NoClip)!=0)style.FormatFlags|=StringFormatFlags.NoClip;
                 graphics.DrawString(text,font??SystemFonts.DefaultFont,brush,rect,style);
             }
         }
-        public void DrawImage(Image image,Rectangle rect){if(image!=null)graphics.DrawImage(image,rect);}
+        public void DrawImage(Image image,Rectangle rect){DrawImage(image,rect,Color.Cyan);}
+        public void DrawImage(Image image,Rectangle rect,int colorKey){DrawImage(image,rect,Color.FromArgb(colorKey));}
+        public void DrawImage(Image image,Rectangle rect,Color colorKey)
+        {
+            if(image==null||rect.Width<=0||rect.Height<=0)return;
+            using(var attributes=new ImageAttributes())
+            {
+                attributes.SetColorKey(colorKey,colorKey);
+                graphics.DrawImage(image,rect,0,0,image.Width,image.Height,GraphicsUnit.Pixel,attributes);
+            }
+        }
         static readonly Dictionary<int,Bitmap> icons=new Dictionary<int,Bitmap>();
         static readonly HashSet<int> requested=new HashSet<int>();
         internal static Bitmap PortalBitmap(int id)
@@ -81,10 +108,37 @@ namespace Decal.Adapter.Wrappers
         }
         public void DrawPortalImage(int id,Rectangle rect)
         {
-            if(id>0&&id<=65535)id|=0x06000000;
-            if((id>>24)!=6)return;
-            if(icons.TryGetValue(id,out var icon)){DrawImage(icon,rect);return;}
-            if(requested.Count<512&&requested.Add(id))DecalHost.Output.WriteLine("GETHUDART\t"+id);
+            var image=PortalBitmap(id);
+            if(image!=null && rect.Width>0 && rect.Height>0)graphics.DrawImage(image,rect);
+        }
+        public void DrawPortalImage(int id,Rectangle source,Rectangle destination)
+        {
+            DrawPortalImage(id,255,source,destination);
+        }
+        public void DrawPortalImage(int id,int alpha,Rectangle source,Rectangle destination)
+        {
+            var image=PortalBitmap(id);
+            if(image==null || source.Width<=0 || source.Height<=0 || destination.Width<=0 || destination.Height<=0 || alpha<=0)return;
+            if(alpha>=255)
+                graphics.DrawImage(image,destination,source,GraphicsUnit.Pixel);
+            else using(var attributes=DxTexture.Tint(Color.FromArgb(alpha,Color.White)))
+                graphics.DrawImage(image,destination,source.X,source.Y,source.Width,source.Height,GraphicsUnit.Pixel,attributes);
+        }
+        public void TilePortalImage(int id,Rectangle destination)
+        {
+            var image=PortalBitmap(id);
+            if(image!=null)TilePortalImage(id,new Rectangle(Point.Empty,image.Size),destination);
+        }
+        public void TilePortalImage(int id,Rectangle source,Rectangle destination)
+        {
+            var image=PortalBitmap(id);
+            if(image==null || source.Width<=0 || source.Height<=0 || destination.Width<=0 || destination.Height<=0)return;
+            if(!new Rectangle(Point.Empty,image.Size).Contains(source))return;
+            using(var brush=new TextureBrush(image,WrapMode.Tile,source))
+            {
+                brush.TranslateTransform(destination.X,destination.Y);
+                graphics.FillRectangle(brush,destination);
+            }
         }
         internal static void ReceiveArt(string[] fields)
         {
@@ -226,7 +280,7 @@ namespace Decal.Adapter.Wrappers
         float scaleX=1,scaleY=1,scaleZ=1,anchorX,anchorY,anchorZ,orbitRadius,orbitPeriod,phase;
         bool billboard;
         bool visible,disposed,auto;
-        float height,period;
+        float height,period,spinPeriod;
         internal D3DObj(int target=0,int color=0)
         {this.target=target;this.color=color;player=CoreManager.Current.CharacterFilter.Id;}
         internal D3DObj(float lat,float lon,float alt,string shape,int color,string text=null):this(0,color)
@@ -253,7 +307,8 @@ namespace Decal.Adapter.Wrappers
         public bool Autoscale {set{auto=value;Publish();}}
         public float HBounce {set{height=value;Publish();}}
         public float PBounce {set{period=value;Publish();}}
-        public bool Visible {set{if(value==visible)return;visible=value;if(value)Publish();else Remove();}}
+        public float PSpin {set{spinPeriod=value;Publish();}}
+        public bool Visible {get=>visible&&!disposed;set{if(value==visible)return;visible=value;if(value)Publish();else Remove();}}
         void Publish()
         {
             if(disposed||!visible||player==0)return;
@@ -276,7 +331,8 @@ namespace Decal.Adapter.Wrappers
                 return;
             }
             DecalHost.Output.WriteLine(String.Format(System.Globalization.CultureInfo.InvariantCulture,
-                "MARK\t{0}\t{1}\t{2}\t{3}\t{4}\t{5}\t{6}\t{7}",player,handle,target,color,Size,height,period,auto?1:0));
+                "MARK\t{0}\t{1}\t{2}\t{3}\t{4}\t{5}\t{6}\t{7}{8}",player,handle,target,color,Size,height,period,auto?1:0,
+                spinPeriod==0?"":"\t"+spinPeriod.ToString("R",System.Globalization.CultureInfo.InvariantCulture)));
         }
         void Remove(){if(!disposed&&(target!=0||coordinateShape!=null)&&player!=0)DecalHost.Output.WriteLine("UNMARK\t"+player+"\t"+handle);}
         public override void Dispose(){if(visible)Remove();disposed=true;}

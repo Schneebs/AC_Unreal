@@ -1,7 +1,9 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Misc/CommandLine.h"
 #include "Misc/ConfigContext.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "HAL/FileManager.h"
@@ -22,10 +24,10 @@ bool FACEMobilePersistenceTest::RunTest(const FString&)
     auto* Defaults=GetMutableDefault<UACEMobileSettings>();
     TGuardValue<EACELowDataMode> RestoreDataMode(Defaults->LowDataMode, EACELowDataMode::Off);
     const auto OriginalControls=Defaults->Controls;const auto OriginalHUD=Defaults->HUDPositions;
-    const bool Enabled=Defaults->bEnabled,Left=Defaults->bLeftHanded,Pinned=Defaults->bPinnedChat;
+    const bool Left=Defaults->bLeftHanded,Pinned=Defaults->bPinnedChat;
     const float Sensitivity=Defaults->LookSensitivity,Opacity=Defaults->ControlOpacity;
     const auto Hidden=Defaults->HiddenHUDPlugins,Extra=Defaults->ExtraHUDPlugins;
-    ON_SCOPE_EXIT {Defaults->Controls=OriginalControls;Defaults->HUDPositions=OriginalHUD;Defaults->bEnabled=Enabled;Defaults->bLeftHanded=Left;Defaults->bPinnedChat=Pinned;
+    ON_SCOPE_EXIT {Defaults->Controls=OriginalControls;Defaults->HUDPositions=OriginalHUD;Defaults->bLeftHanded=Left;Defaults->bPinnedChat=Pinned;
         Defaults->LookSensitivity=Sensitivity;Defaults->ControlOpacity=Opacity;Defaults->HiddenHUDPlugins=Hidden;Defaults->ExtraHUDPlugins=Extra;};
     auto Load=[&](FConfigCacheIni& Cache,FString& File)
     {
@@ -44,6 +46,8 @@ bool FACEMobilePersistenceTest::RunTest(const FString&)
     const FVector2D Cover=ACEMobile::LogicalSize({2520,1080}),Unfolded=ACEMobile::LogicalSize({2184,1968});
     TArray<FACETouchControl> Saved;FString File;
     const FVector2D MenuDest(390,210);
+    const bool ProjectUsesTouch = GetDefault<UACEMobilePlatformSettings>()->bEnabled;
+    const bool PreviewRequested = FParse::Param(FCommandLine::Get(), TEXT("ACEMobile"));
     {
         FConfigCacheIni Cache(EConfigCacheType::DiskBacked);TGuardValue<FConfigCacheIni*> ConfigScope(GConfig,&Cache);
         if(!TestTrue(TEXT("Android config hierarchy loads"),Load(Cache,File)))return false;
@@ -97,6 +101,7 @@ bool FACEMobilePersistenceTest::RunTest(const FString&)
         Settings->HiddenHUDPlugins={TEXT("huntledger")};Settings->ExtraHUDPlugins={TEXT("supplyledger")};Settings->SaveConfig();
         FString Disk;TestTrue(TEXT("Normal SaveConfig creates a persistent file"),FFileHelper::LoadFileToString(Disk,*File));
         TestTrue(TEXT("Normal Android save writes control bindings"),Disk.Contains(TEXT("Shortcut 15"))&&Disk.Contains(TEXT("Extra13")));
+        TestFalse(TEXT("Saving touch preferences does not write the client mode"),Disk.Contains(TEXT("bEnabled=")));
         Touch->bEditing=false;
     }
     {
@@ -104,6 +109,11 @@ bool FACEMobilePersistenceTest::RunTest(const FString&)
         // the old in-memory config from making an unwritten layout look saved.
         FConfigCacheIni Cache(EConfigCacheType::DiskBacked);TGuardValue<FConfigCacheIni*> ConfigScope(GConfig,&Cache);FString ReloadFile;
         if(!TestTrue(TEXT("New session reads the generated config"),Load(Cache,ReloadFile)))return false;
+        // Older builds could save a phone-preview flag alongside the player's controls.
+        Cache.SetBool(TEXT("/Script/ACEClient.ACEMobileSettings"), TEXT("bEnabled"), !ProjectUsesTouch, ReloadFile);
+        Defaults->LoadConfig(nullptr, *ReloadFile);
+        TestEqual(TEXT("Legacy touch settings cannot change the launch mode"), UACEMobileSettings::IsEnabled(), ProjectUsesTouch || PreviewRequested);
+        TestEqual(TEXT("Touch preferences still load from the legacy file"), Defaults->ControlOpacity, .62f);
         auto* Restored=NewObject<UACEMobileSettings>();Restored->Controls.Reset();Restored->HUDPositions.Reset();Restored->bPinnedChat=false;
         Restored->LowDataMode=EACELowDataMode::Off;
         Restored->LookSensitivity=0;Restored->ControlOpacity=0;Restored->HiddenHUDPlugins.Reset();Restored->ExtraHUDPlugins.Reset();Restored->LoadConfig();

@@ -326,8 +326,9 @@ bool FACEPluginHostTest::RunTest(const FString&)
             H->SuspendedWorldViewport=Viewport;H->PreviousWorldRenderingDisabled=Previous;
             Viewport->bDisableWorldRendering=true;
             H->Stop(TEXT("ucm"),TEXT("Rendering test"));
-            TestEqual(TEXT("Stopping UCM restores the prior world-rendering state"),bool(Viewport->bDisableWorldRendering),Previous);
-            TestFalse(TEXT("Stopping relinquishes ownership of the viewport"),H->SuspendedWorldViewport.IsValid());
+            TestTrue(TEXT("Stopping UCM preserves the player's hidden view"),H->IsWorldViewHidden()&&Viewport->bDisableWorldRendering);
+            H->ToggleWorldView();
+            TestEqual(TEXT("Showing the world restores the prior viewport state"),bool(Viewport->bDisableWorldRendering),Previous);
         }
     }
     TestTrue(TEXT("High-power war can use optional jiggle"),ACEPluginCastMotion::Jiggle(1,300,0,0,0,false));

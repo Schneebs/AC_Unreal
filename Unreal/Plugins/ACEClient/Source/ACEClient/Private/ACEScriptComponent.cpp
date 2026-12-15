@@ -1,4 +1,5 @@
 #include "ACEScriptComponent.h"
+#include "ACEGameEngine.h"
 #include "VR/ACEVRComponent.h"
 #include "ACEProfiling.h"
 #include "ACERuntimeOptions.h"
@@ -2327,7 +2328,8 @@ void UACEScriptComponent::CreateEmitter(
 	WakeEffectTick();
 	FActiveEmitter& Added = ActiveEmitters.Last();
 	FVector ViewLocation;
-	if (GetParticleViewLocation(ViewLocation) && ShouldDegradeEmitter(Added, ViewLocation))
+	if ((!Added.bBlocking && ACEBackgroundActivity::IsWorldViewHidden(GetWorld()))
+		|| (GetParticleViewLocation(ViewLocation) && ShouldDegradeEmitter(Added, ViewLocation)))
 	{
 		// InitEnd still creates the initial particles, with their original birth
 		// frame and lifetime. Defer only GPU resources until they become visible.
@@ -2982,6 +2984,7 @@ void UACEScriptComponent::TickParticlePresentation(float RenderAhead)
 
 void UACEScriptComponent::TickEmitters(float DeltaTime)
 {
+	const bool bHiddenView = ACEBackgroundActivity::IsWorldViewHidden(GetWorld());
 	double SkyDelta = DeltaTime;
 	if (bEnvironmentWeather && EnvironmentSkyTime.IsSet())
 	{
@@ -3015,7 +3018,7 @@ void UACEScriptComponent::TickEmitters(float DeltaTime)
 		const bool bPerMeter = !bTimed && (Emitter.Info.EmitterType & 2) != 0;
 		const bool bEmissionDue = bTimed ? Emitter.TimeSinceEmit > Emitter.Info.Birthrate
 			: bPerMeter && DisplacementSquared > FMath::Square(Emitter.Info.Birthrate);
-		const bool bDegrade = bHasView && ShouldDegradeEmitter(Emitter, ViewLocation);
+		const bool bDegrade = (bHiddenView && !Emitter.bBlocking) || (bHasView && ShouldDegradeEmitter(Emitter, ViewLocation));
 		const bool bFinite = Emitter.Info.TotalSeconds > 0.0 || Emitter.Info.TotalParticles > 0;
 		SetEmitterDegraded(Emitter, bDegrade);
 		if (bDegrade)

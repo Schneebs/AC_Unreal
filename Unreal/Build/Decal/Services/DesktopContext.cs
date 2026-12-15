@@ -56,7 +56,9 @@ internal static class DesktopContext
                 if(Window!=window || World!=world)
                 {
                     bool resizedWindow=!Window.IsEmpty && Window.Size!=window.Size;
-                    Window=window;World=world;resized?.Invoke();
+                    Window=window;World=world;
+                    Companion.SetClientArea(Window.Size);
+                    resized?.Invoke();
                     if(resizedWindow)
                     {
                         Decal.Interop.Render.RenderService.Instance.Reset();

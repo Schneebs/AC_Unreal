@@ -33,6 +33,8 @@ namespace Decal.Adapter.Wrappers
     }
     public partial class CharacterFilter
     {
+        public IndexedCollection<CharFilterIndex,CharFilterAttributeType,int> EffectiveAttribute {get;}=new IndexedCollection<CharFilterIndex,CharFilterAttributeType,int>();
+        public IndexedCollection<CharFilterIndex,CharFilterSkillType,int> EffectiveSkill {get;}=new IndexedCollection<CharFilterIndex,CharFilterSkillType,int>();
         public IndexedCollection<CharFilterIndex,CharFilterAttributeType,AttributeInfoWrapper> Attributes {get;}=new IndexedCollection<CharFilterIndex,CharFilterAttributeType,AttributeInfoWrapper>();
         public IndexedCollection<CharFilterIndex,CharFilterVitalType,SkillInfoWrapper> Vitals {get;}=new IndexedCollection<CharFilterIndex,CharFilterVitalType,SkillInfoWrapper>();
         public ReadOnlyCollection<int> Augmentations {get;internal set;}=new List<int>().AsReadOnly();
@@ -70,7 +72,6 @@ namespace Decal.Adapter.Wrappers
         public string Gender {get;internal set;}="";
         public string Race {get;internal set;}="";
         public int SkillPoints {get;internal set;}
-        public long UnassignedXP {get;internal set;}
         public int Vitae {get;internal set;}
         public int Health=>CoreManager.Current.Actions.Vital[(VitalType)2];
         public int Stamina=>CoreManager.Current.Actions.Vital[(VitalType)4];
@@ -78,9 +79,10 @@ namespace Decal.Adapter.Wrappers
         internal void ResetDetails()
         {
             Attributes.Values.Clear();Vitals.Values.Clear();Augmentations=new List<int>().AsReadOnly();
+            EffectiveAttribute.Values.Clear();EffectiveSkill.Values.Clear();
             Monarch=null;Patron=null;MonarchFollowers=0;Vassals.Values.Clear();
             Birth=new DateTime(1970,1,1);Burden=BurdenUnits=Deaths=Followers=SkillPoints=Vitae=0;
-            UnassignedXP=0;Gender=Race="";
+            Gender=Race="";
         }
         internal void Details(string[] f)
         {

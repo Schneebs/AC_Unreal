@@ -55,6 +55,9 @@ bool FACEDecalSurface::Apply(const FString& Encoded)
         bool NextGhost=false;Next->TryGetBoolField(TEXT("ghosted"),NextGhost);
         if(Ghosted!=NextGhost){Ghosted=NextGhost;++GhostRevision;}
         Next->TryGetBoolField(TEXT("clickThrough"),ClickThrough);
+        int32 Alpha=255;
+        Next->TryGetNumberField(TEXT("alpha"),Alpha);
+        Opacity=FMath::Clamp(Alpha,40,255)/255.f;
         const TArray<TSharedPtr<FJsonValue>>* Buttons=nullptr;
         FString ButtonState;
         if(Next->TryGetArrayField(TEXT("buttons"),Buttons)&&Buttons->Num()<=16)

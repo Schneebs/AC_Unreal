@@ -194,6 +194,10 @@ internal static class Companion
     }
 
     internal static IntPtr WindowHandle { get { return window?.Handle ?? IntPtr.Zero; } }
+    internal static void SetClientArea(System.Drawing.Size size)
+    {
+        if(window!=null && size.Width>0 && size.Height>0 && window.ClientSize!=size)window.ClientSize=size;
+    }
     internal static void Unsupported(string feature)
     {
         lock(warnings) if(warnings.Add(feature)) DecalHost.Display("Decal compatibility unavailable for " + feature + ".");
@@ -232,7 +236,8 @@ internal static class Companion
             }
             else if(f[0]=="COMPONENT" && f.Length>=4)
                 files.ComponentTable.Rows.Add(new Decal.Filters.Component { Id=int.Parse(f[1]),Name=DecalHost.Decode(f[2]),
-                    Type=Decal.Filters.ComponentType.FromDat(int.Parse(f[3])),Word=f.Length>=5?DecalHost.Decode(f[4]):string.Empty });
+                    Type=Decal.Filters.ComponentType.FromDat(int.Parse(f[3])),Word=f.Length>=5?DecalHost.Decode(f[4]):string.Empty,
+                    IconId=f.Length>=6?int.Parse(f[5]):0 });
             else if(f[0]=="MATERIAL")
                 files.MaterialTable.Rows.Add(new Decal.Filters.Material {Id=int.Parse(f[1]),Name=DecalHost.Decode(f[2])});
             else if(f[0]=="SPECIES")
@@ -351,6 +356,24 @@ internal static class Companion
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ACUnreal","Decal");
         DirectoryPath=Path.Combine(root,name)+Path.DirectorySeparatorChar;
         Directory.CreateDirectory(DirectoryPath);
+        if(name==SharedPlugins.Target)
+        {
+            // The original HUD writes character profiles alongside its effects table.
+            string data=Directory.CreateDirectory(Path.Combine(DirectoryPath,"Data")).FullName;
+            string effects=Path.Combine(source,"Data","effects.dat");
+            if(File.Exists(effects))
+            {
+                string temp=Path.Combine(data,Guid.NewGuid().ToString("N")+".tmp");
+                string dest=Path.Combine(data,"effects.dat");
+                try
+                {
+                    File.Copy(effects,temp);
+                    try{File.Move(temp,dest);}
+                    catch(IOException) when(File.Exists(dest)){File.Replace(temp,dest,null);}
+                }
+                finally{File.Delete(temp);}
+            }
+        }
         if(name=="ChaosHelper")
         {
             Directory.CreateDirectory(Path.Combine(DirectoryPath,"Asheron's Call"));
@@ -432,7 +455,8 @@ internal static class Companion
         Environment.CurrentDirectory=DirectoryPath;
         if(Service.Headless) return;
         // Keep an STA message pump for plugin timers. Slate presents the windows.
-        window=new ClientWindow {ShowInTaskbar=false};
+        window=new ClientWindow {ShowInTaskbar=false,FormBorderStyle=FormBorderStyle.None};
+        SetClientArea(DesktopContext.Window.Size);
         var handle=window.Handle;
     }
 

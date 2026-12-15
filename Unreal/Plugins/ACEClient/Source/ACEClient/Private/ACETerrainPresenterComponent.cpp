@@ -1,4 +1,5 @@
 #include "ACETerrainPresenterComponent.h"
+#include "ACEGameEngine.h"
 #include "ACEProfiling.h"
 #include "Sky/ACELegionsGroundCover.h"
 #include "Sky/ACELegionsEnvironment.h"
@@ -1224,11 +1225,12 @@ void UACETerrainPresenterComponent::TickComponent(
 {
 	ACE_PROFILE_SCOPE(Terrain);
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
-	UpdateSkyWeatherState();
+	const bool bHiddenView = ACEBackgroundActivity::IsWorldViewHidden(GetWorld());
+	if (!bHiddenView) UpdateSkyWeatherState();
 	TickAmbientSounds(DeltaTime);
 	TickDegradeController(DeltaTime);
 	ShadowRefreshAccum += DeltaTime;
-	if (ShadowRefreshAccum >= 0.25f)
+	if (!bHiddenView && ShadowRefreshAccum >= 0.25f)
 	{
 		ShadowRefreshAccum = 0.f;
 		FVector CamWorld = FVector::ZeroVector;
@@ -1261,7 +1263,7 @@ void UACETerrainPresenterComponent::TickComponent(
 				if (GrassTickTime >= 1.f/30)
 				{
 					const FACEPosition Position = GetPresentationPosition();
-					if (bHasKnownCell && Position.IsValid() && !IsIndoorCellId(Position.CellId) && !Dat->IsInPortalSpace()
+					if (!bHiddenView && bHasKnownCell && Position.IsValid() && !IsIndoorCellId(Position.CellId) && !Dat->IsInPortalSpace()
 						&& !Dat->IsLightweightStreaming() && !ACELegionsSky::ActiveEnvironment()->GrassCards.Mips.IsEmpty())
 					{
 						if (!LegionsGrass) LegionsGrass = MakeShared<FACELegionsGroundCover>();
@@ -3065,7 +3067,7 @@ void UACETerrainPresenterComponent::UpdateSkyWeatherState()
 	UACEDatSubsystem* Dat = GI ? GI->GetSubsystem<UACEDatSubsystem>() : nullptr;
 	const bool bPortalSpace = Dat && Dat->IsInPortalSpace();
 	// Retail GameSky::Draw(after): weather only when SmartBox::is_player_outside.
-	bool bPlayerOutside = !bHasKnownCell || !IsIndoorCell(LastKnownCellId);
+	bool bPlayerOutside = bHasKnownCell && !IsIndoorCell(LastKnownCellId);
 	if (!bHasKnownCell && Client)
 	{
 		const FACEPosition Pose = Client->GetPlayerPosition();
@@ -3074,19 +3076,12 @@ void UACETerrainPresenterComponent::UpdateSkyWeatherState()
 			bPlayerOutside = !IsIndoorCell(static_cast<uint32>(Pose.CellId));
 		}
 	}
-	bool bDisableWeatherFx = false;
-	if (UACEClientSubsystem* OptionsClient = GI ? GI->GetSubsystem<UACEClientSubsystem>() : nullptr)
-	{
-		bDisableWeatherFx = (OptionsClient->GetCharacterOptions1() & 0x00010000u) != 0;
-	}
-	const bool bEnableSkyWeather = !bPortalSpace
-		&& bPlayerOutside
-		&& !bDisableWeatherFx;
+	const bool bEnableSkyWeather = !bPortalSpace && bShowOutdoorEntities;
 	for (TActorIterator<AACESkyDomeActor> It(World); It; ++It)
 	{
 		if (AACESkyDomeActor* Sky = *It)
 		{
-			Sky->SetWeatherEnabled(bEnableSkyWeather);
+			Sky->SetWeatherEnabled(bEnableSkyWeather, bPlayerOutside);
 		}
 	}
 }

@@ -9,8 +9,49 @@ class HudsDrawingChecks
     const BindingFlags Hidden=BindingFlags.Static|BindingFlags.Instance|BindingFlags.NonPublic;
     static Bitmap Pixels(DxTexture t){return (Bitmap)typeof(DxTexture).GetField("Bitmap",Hidden).GetValue(t);}
     static void Require(bool value,string message){if(!value)throw new Exception(message);}
+    static void CheckDecalHud()
+    {
+        var type=typeof(Decal.Adapter.Wrappers.HudRenderTarget);
+        var icons=(System.Collections.IDictionary)type.GetField("icons",Hidden).GetValue(null);
+        const int id=0x06002345;
+        using(var atlas=new Bitmap(4,2))
+        using(var hud=new Decal.Adapter.Wrappers.HudRenderTarget())
+        {
+            using(var g=Graphics.FromImage(atlas))g.Clear(Color.Cyan);
+            for(int y=0;y<2;y++)
+            {
+                atlas.SetPixel(2,y,Color.Red);
+                atlas.SetPixel(3,y,Color.Lime);
+            }
+            icons.Add(id,atlas);
+            try
+            {
+                hud.Region=new Rectangle(55,20,20,10);
+                hud.BeginRender(false);
+                hud.Fill(Color.Blue);
+                hud.DrawImage(atlas,new Rectangle(0,0,4,2));
+                hud.DrawImage(atlas,new Rectangle(4,0,4,2),Color.Red.ToArgb());
+                hud.DrawPortalImage(id,new Rectangle(8,0,4,2));
+                hud.DrawPortalImage(id,128,new Rectangle(2,0,1,1),new Rectangle(12,0,1,1));
+                hud.TilePortalImage(id,new Rectangle(2,0,2,2),new Rectangle(5,4,5,3));
+                hud.EndRender();
+                var result=(Bitmap)type.GetField("Surface",Hidden).GetValue(hud);
+                Require(hud.Constraint==new Rectangle(0,0,20,10),"HUD constraint used screen coordinates");
+                Require(result.GetPixel(0,0).ToArgb()==Color.Blue.ToArgb() && result.GetPixel(2,0).R==255,"Default cyan color key");
+                Require(result.GetPixel(4,0).ToArgb()==Color.Cyan.ToArgb() && result.GetPixel(6,0).B==255,"Custom bitmap color key");
+                Require(result.GetPixel(8,0).ToArgb()==Color.Cyan.ToArgb(),"DAT artwork was color keyed");
+                var blend=result.GetPixel(12,0);
+                Require(Math.Abs(blend.R-128)<=1 && Math.Abs(blend.B-127)<=1,"DAT artwork lost opacity or crop");
+                for(int x=5;x<10;x++)
+                    Require(result.GetPixel(x,6).ToArgb()==((x%2==1)?Color.Red:Color.Lime).ToArgb(),"Cropped DAT tile lost its origin or repetition");
+                Require(result.GetPixel(10,6).ToArgb()==Color.Blue.ToArgb(),"DAT tile overflowed its destination");
+            }
+            finally{icons.Remove(id);}
+        }
+    }
     [STAThread] static int Main()
     {
+        CheckDecalHud();
         using(var source=new DxTexture(new Size(4,2)))
         using(var target=new DxTexture(new Size(20,20)))
         {

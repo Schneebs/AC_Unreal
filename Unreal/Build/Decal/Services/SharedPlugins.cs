@@ -23,7 +23,7 @@ internal sealed partial class SharedPlugins : IDisposable
     string last;
     long next;
     string lastError;
-    internal const string Tank="uTank2", Items="VirindiItemTool", Huds="VirindiHUDs", Mag="MagTools";
+    internal const string Tank="uTank2", Items="VirindiItemTool", Huds="VirindiHUDs", Mag="MagTools", Target="TargetHUD";
     internal static readonly string[] Settings={"EnableBuffing","EnableCombat","EnableNav","EnableLooting","EnableMeta","FollowAroundCorners","TargetLock"};
     internal readonly Dictionary<string,Dictionary<string,object>> State=new Dictionary<string,Dictionary<string,object>>();
 
@@ -129,7 +129,7 @@ internal sealed partial class SharedPlugins : IDisposable
         {epoch=generation;last=null;State.Clear();ClearQueries();ClearProfiles();return;}
         if(f[0]=="SHAREDQUERY"){ReceiveQuery(f);return;}
         if(f.Length==2&&f[0]=="SHAREDERROR"){DecalHost.Display(DecalHost.Decode(f[1]));return;}
-        if(f.Length==4&&f[0]=="SHAREDSTATE"&&(role==Huds||role==Mag))
+        if(f.Length==4&&f[0]=="SHAREDSTATE"&&(role==Huds||role==Mag||role==Target))
         {
             if(f[1]!=Tank&&f[1]!=Items)return;
             var data=json.Deserialize<Dictionary<string,object>>(DecalHost.Decode(f[3]));

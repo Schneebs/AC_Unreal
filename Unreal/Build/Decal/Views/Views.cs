@@ -242,6 +242,14 @@ namespace VirindiViewService
         public bool ShowIcon {get;set;}=true;
         public Point Location { get { return Window.Location; } set { Window.Location = value; } }
         public bool ClickThrough {get;set;}
+        private bool userClickThroughable=true;
+        public bool UserClickThroughable
+        {
+            get{return userClickThroughable;}
+            set{userClickThroughable=value;if(!value)ClickThrough=false;}
+        }
+        private int alpha=255;
+        public int Alpha {get{return alpha;}set{alpha=Math.Max(40,Math.Min(255,value));}}
         internal readonly List<cUserWindowButton> WindowButtons=new List<cUserWindowButton>();
         public class cUserWindowButton : IDisposable
         {

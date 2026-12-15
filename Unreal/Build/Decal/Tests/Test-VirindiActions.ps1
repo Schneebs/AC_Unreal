@@ -436,7 +436,7 @@ $hunt=($tankRun[([array]::IndexOf($tankRun,'PHASE hunt equip')+1)..([array]::Ind
 if(($hunt -join ';') -ne ("ACTION`t43`tUSE`t52`t0;ACTION`t43`tMODE`t8`t0;ACTION`t43`tCAST`t27`t75")){
     throw "Original vTank hunt did not equip, enter magic combat, and cast on the target in order. Got $hunt. See $work"
 }
-foreach($action in @("WIELDHAND`t80`t0","WIELDHAND`t81`t1","ACTIVATE`t52`t0","ACTIVATE`t52`t75")){
+foreach($action in @("WIELDHAND`t80`t0","WIELDHAND`t81`t1","ACTIVATE`t52`t75","ACTIVATE`t52`t43")){
     if($tankRun -notcontains "ACTION`t43`t$action"){throw "Missing Decal equipment action $action. See $work"}
 }
 if(($commands -join '|') -ne ($expectedCommands -join '|')){throw "Unexpected vTank route commands: $($commands -join ', '). See $work"}
@@ -498,7 +498,7 @@ $doorEvents=@(
     Get-Content (Join-Path $root tables.txt)
     $begin;$state;$player
     # Start the plugin next to an open, appraised, usable door. Only bit 4 changes.
-    'OBJECT',78,(Field 'Door'),26,0,0,-21.5,-1.8,31,91,12,218103811,2095644713,218103826,32,'DESC',16,0,4096,'PHYSICS',5 -join [char]9
+    'OBJECT',78,(Field 'Door'),26,0,0,-21.5,-1.8,31,91,12,218103811,2095644713,218103843,32,'DESC',16,0,4096,'PHYSICS',5 -join [char]9
     'IDENT',78,'B3',0 -join [char]9
     'ENTER'
     'COMMAND',(Field '/vt opt set OpenDoors true') -join [char]9
@@ -521,6 +521,75 @@ $doorEvents=@(
 $doorRun=Probe 'door' $Tank $doorEvents
 if(@($doorRun -eq "ACTION`t43`tUSE`t78`t0").Count -ne 1){throw "Expected one use from vTank's door rule. See $work"}
 Write-Host "Original vTank used the closed door once and skipped the open door on repeated checks."
+function Stone([int]$id,[int]$outline){
+    $record=@('OBJECT',$id,(Field 'Major Mana Stone'),16,43,0,0,0,0,0,0,218103810,43,218103834,524288)
+    if($outline){$record+=218103824,$outline}
+    ($record+@('DESC',16384,0,0)) -join [char]9
+}
+$manaEvents=@(
+    Get-Content (Join-Path $root tables.txt)
+    $begin;State 89;$player
+    Stone 87 1;Stone 88 0
+    'OBJECT',91,(Field 'Test Launcher'),9,43,0,0,0,0,0,0,218103810,43,218103834,256,218103825,4,218103826,16,218103843,655368,92,3,91,10,218103821,512,5,33426,'PLURAL',(Field 'Test Launchers'),'RADIUS',2.5,'WORK',7.25,'DESC',0x012C4D31,0,0 -join [char]9
+    'PACKLIST',43,'87:0','88:0','91:0' -join [char]9
+    'ENTER'
+    'ITEMHEADER',91 -join [char]9
+    'MANASTONES','configure',87,'full' -join [char]9
+    'MANASTONES','check',88,'empty' -join [char]9
+    Stone 87 0
+    'MANASTONES','check',87,'empty' -join [char]9
+    Stone 87 1
+    'MANASTONES','check',87,'full' -join [char]9
+    'COMMAND',(Field '/vt opt set RefillWornMana true') -join [char]9
+    'COMMAND',(Field '/vt opt set RefillWornMana-Item-ManaPercent 50') -join [char]9
+    'OBJECT',89,(Field 'Looted Ring'),4,43,0,0,0,0,0,0,218103810,43,218103824,1,218103834,8,'DESC',16512,0,0 -join [char]9
+    'IDENT',89,'I107',1,'I108',100 -join [char]9
+    'OBJECT',90,(Field 'Worn Ring'),4,43,0,0,0,0,0,0,218103810,43,218103834,8,'DESC',16384,0,0 -join [char]9
+    'OBJECT',90,(Field 'Worn Ring'),4,43,0,0,0,0,0,0,218103818,43,218103819,65536,218103834,8,'DESC',163840,0,0 -join [char]9
+    'MANASTONES','refill','skip' -join [char]9
+    'IDENT',90,'I107',100,'I108',100 -join [char]9
+    'MANASTONES','refill','skip' -join [char]9
+    'IDENT',90,'I107',5,'I108',100 -join [char]9
+    'MANASTONES','refill','use' -join [char]9
+    'IDENT',90,'I108',100 -join [char]9
+    'MANASTONES','refill','skip' -join [char]9
+    'IDENT',89,'I105',1,'I107',5000,'I108',6000 -join [char]9
+    'COMMAND',(Field '/vt opt set ManaTankMinimumMana 2000') -join [char]9
+    'MANASTONES','drain',89 -join [char]9
+    'OBJECT',76,(Field 'Corpse of Chicken'),27,0,0,0,0,32,91,12,218103808,21,218103834,512,'DESC',0,0,8213 -join [char]9
+    'WIREON'
+    # PublicUpdatePropertyInt: stone 87, UiEffects, clear the magical bit.
+    'WIRE',1,1,[Convert]::ToBase64String([Convert]::FromHexString('CE02000001570000001200000000000000')) -join [char]9
+    'MANASTONES','check',87,'empty' -join [char]9
+    # Castle corpse, one drop. Deliver the native projection before the matching
+    # network callback, including when the item's description omits its owner.
+    $chicken=[int]0x80F0E129
+    $open='WIRE',1,1,[Convert]::ToBase64String([Convert]::FromHexString('B0F700002B00000001000000960100004C0000000100000029E1F08000000000')) -join [char]9
+    $create='45F7000029E1F080110000000000000000000000' + ('0100' * 9) + '0000' +
+        '000000000700436869636B656E0000006500CB112000000000000000'
+    'LOOTOPEN',76,"${chicken}:0" -join [char]9
+    $open
+    'TRACK','corpse',0,76 -join [char]9
+    'TRACK','pendingloot',0,1 -join [char]9
+    'OBJECT',$chicken,(Field 'Chicken'),6,76,0,0,0,0,0,0,218103808,101,218103810,76,218103834,32,'DESC',0,0,0 -join [char]9
+    'WIRE',1,1,[Convert]::ToBase64String([Convert]::FromHexString($create)) -join [char]9
+    'TRACK','pendingloot',0,0 -join [char]9
+    'LOOTCLOSE',76 -join [char]9
+    'WIRE',1,1,[Convert]::ToBase64String([Convert]::FromHexString('B0F700002B00000002000000520000004C000000')) -join [char]9
+    'TRACK','corpse',0,0 -join [char]9
+    'LOOTOPEN',76,"${chicken}:0" -join [char]9
+    $open
+    'TRACK','corpse',0,76 -join [char]9
+    'TRACK','pendingloot',0,0 -join [char]9
+    'LOGOFF'
+)
+$manaRun=Probe 'mana' $Tank $manaEvents
+if($manaRun -notcontains 'Original vTank item headers verified'){throw "Original vTank did not receive item headers. See $work"}
+$refills=@($manaRun -match '^ACTION\t43\t(SELECT|ACTIVATE|APPLY)\t')
+if(($refills -join '|') -ne ("ACTION`t43`tSELECT`t43`t0|ACTION`t43`tACTIVATE`t87`t43|ACTION`t43`tSELECT`t89`t0|ACTION`t43`tAPPLY`t88`t89")){
+    throw "Unexpected worn mana target or restored selection: $refills. See $work"
+}
+Write-Host "Original vTank distinguished filled and empty stones and recharged worn gear with looted gear selected."
 $toolRun=Probe 'itemtool' $ItemTool $toolEvents 'VirindiItemTool.PluginCore'
 if($toolRun -notcontains ('ACTION',43,'MOVE',52,44 -join [char]9)){throw "The Item Tool Give tab did not request the selected transfer. See $work"}
 if($toolRun -notcontains ('ACTION',43,'BUY',55,0,'200:1' -join [char]9)){throw "The Item Tool Buy tab did not request one unit of the selected stock. See $work"}

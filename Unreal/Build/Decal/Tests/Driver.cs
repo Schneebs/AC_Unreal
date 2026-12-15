@@ -76,6 +76,48 @@ class Driver
                     Console.WriteLine("Verified "+line);
                     continue;
                 }
+                if(line=="CHECKTARGETELEMENT")
+                {
+                    var dll=AppDomain.CurrentDomain.GetAssemblies().Single(a=>a.GetName().Name=="TargetHUD");
+                    var api=dll.GetType("TargetHUD.VTankIntegration");
+                    foreach(string method in new[]{"FindElementVulnerability","FindElementVulnerabilityAuto"})
+                    {
+                        object[] args=method.EndsWith("Auto")?new object[]{"Mudlurk Mosswart"}:new object[]{78,"Mudlurk Mosswart"};
+                        var result=(string)api.GetMethod(method).Invoke(null,args);
+                        if(!new[]{"Pierce","Bludgeon","Slash","Acid","Lightning","Cold","Fire"}.Contains(result))
+                            throw new Exception(method+" did not return a vTank damage type: "+result);
+                    }
+                    Console.WriteLine("TargetHUD element queries verified");continue;
+                }
+                if(line=="CHECKTARGETHUD")
+                {
+                    const BindingFlags hidden=BindingFlags.Instance|BindingFlags.NonPublic;
+                    var manager=host.GetType("Decal.Adapter.CoreManager");
+                    var core=manager.GetProperty("Current").GetValue(null,null);
+                    var callbacks=(Delegate)manager.GetField("PluginInitComplete",hidden).GetValue(core);
+                    var plugin=callbacks.GetInvocationList().Select(d=>d.Target).First(o=>o!=null&&o.GetType().FullName=="TargetHUD.PluginCore");
+                    var db=plugin.GetType().GetField("DebuffDB").GetValue(plugin);
+                    var effects=(System.Collections.ICollection)db.GetType().GetProperty("DebuffEffects").GetValue(db,null);
+                    var cache=plugin.GetType().GetField("TargetCache").GetValue(plugin);
+                    var hud=plugin.GetType().GetField("TargetHud",hidden).GetValue(plugin);
+                    if(effects.Count==0||cache.GetType().GetMethod("GetTarget").Invoke(cache,new object[]{78})==null||
+                        !(bool)hud.GetType().GetProperty("Visible").GetValue(hud,null))throw new Exception("TargetHUD did not load effects and show the selected target.");
+                    Console.WriteLine("Verified TargetHUD monster selection and debuff database");continue;
+                }
+                if(line.StartsWith("CHECKACPLUS\t"))
+                {
+                    var expected=line.Split('\t');
+                    var assembly=AppDomain.CurrentDomain.GetAssemblies().Single(a=>a.GetName().Name=="ACPlus");
+                    var type=assembly.GetType("ACPlus.PluginCore",true);
+                    var plugin=type.GetProperty("Current").GetValue(null,null);
+                    var options=type.GetProperty("OptionsWindow",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(plugin,null);
+                    var tracker=type.GetProperty("Item").GetValue(plugin,new object[]{"Experience Tracker"});
+                    if((bool)options.GetType().GetProperty("Visible").GetValue(options,null)!=(expected[1]=="open") ||
+                        (int)tracker.GetType().GetProperty("TotalXP").GetValue(tracker,null)!=int.Parse(expected[2]))
+                        throw new Exception("Incorrect original AC+ options window or session XP.");
+                    Console.WriteLine("Verified AC+ "+expected[1]+" with "+expected[2]+" earned XP");
+                    continue;
+                }
                 if(line=="CHECKTREESTATS")
                 {
                     var plugin=Array.Find(AppDomain.CurrentDomain.GetAssemblies(),a=>a.GetName().Name=="TreeStats");
@@ -278,7 +320,66 @@ class Driver
                     var hooks=wm.GetProperty("Actions").GetValue(wm.GetProperty("Current").GetValue(null,null),null);
                     var h=hooks.GetType();
                     h.GetMethod("UseItem",new[]{typeof(int),typeof(int)}).Invoke(hooks,new object[]{52,1});
-                    h.GetMethod("UseItem",new[]{typeof(int),typeof(int),typeof(int)}).Invoke(hooks,new object[]{52,1,75});
+                    h.GetMethod("UseItem",new[]{typeof(int),typeof(int),typeof(int)}).Invoke(hooks,new object[]{52,1,43});
+                    continue;
+                }
+                if(line.StartsWith("ITEMHEADER\t"))
+                {
+                    const BindingFlags all=BindingFlags.Instance|BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
+                    var tank=Array.Find(AppDomain.CurrentDomain.GetAssemblies(),a=>a.GetName().Name=="uTank2");
+                    var services=tank.GetType("uTank2.PluginCore").GetField("dz",all).GetValue(null);
+                    var tracker=services.GetType().GetField("q",all).GetValue(services);
+                    var objects=(System.Collections.IDictionary)tracker.GetType().GetField("o",all).GetValue(tracker);
+                    var item=objects[int.Parse(line.Split('\t')[1])];
+                    var ints=(System.Collections.Generic.Dictionary<int,int>)item.GetType().GetField("a",all).GetValue(item);
+                    var names=(System.Collections.Generic.Dictionary<int,string>)item.GetType().GetField("b",all).GetValue(item);
+                    var doubles=(System.Collections.Generic.Dictionary<int,double>)item.GetType().GetField("d",all).GetValue(item);
+                    if(ints[218103843]!=655368||ints[218103826]!=16||ints[218103825]!=4||ints[218103821]!=512||
+                        ints[92]!=3||ints[91]!=10||ints[5]!=unchecked((short)33426)||names[184549376]!="Test Launchers"||doubles[167772168]!=2.5||doubles[167772169]!=7.25)
+                        throw new Exception("Wrong item properties in original vTank inventory");
+                    Console.WriteLine("Original vTank item headers verified");
+                    continue;
+                }
+                if(line.StartsWith("MANASTONES\t"))
+                {
+                    const BindingFlags all=BindingFlags.Instance|BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
+                    var args=line.Split('\t');
+                    var tank=Array.Find(AppDomain.CurrentDomain.GetAssemblies(),a=>a.GetName().Name=="uTank2");
+                    var services=tank.GetType("uTank2.PluginCore").GetField("dz",all).GetValue(null);
+                    var stones=services.GetType().GetField("ac",all).GetValue(services);
+                    if(args[1]=="refill")
+                    {
+                        var refill=services.GetType().GetField("ab",all).GetValue(services);
+                        bool ready=(bool)refill.GetType().GetMethod("d",all,null,Type.EmptyTypes,null).Invoke(refill,null);
+                        if(ready!=(args[2]=="use"))throw new Exception("Unexpected vTank worn mana decision for "+line);
+                        if(ready)refill.GetType().GetMethod("e",all,null,Type.EmptyTypes,null).Invoke(refill,null);
+                        continue;
+                    }
+                    if(args[1]=="drain")
+                    {
+                        int donor=int.Parse(args[2]);
+                        var core=services.GetType().GetField("ay",all).GetValue(services);
+                        var world=core.GetType().GetProperty("WorldFilter").GetValue(core,null);
+                        var item=world.GetType().GetProperty("Item").GetValue(world,new object[]{donor});
+                        if(!(bool)stones.GetType().GetMethod("b",all,null,new[]{item.GetType()},null).Invoke(stones,new[]{item}))
+                            throw new Exception("Original vTank did not recognize the looted mana tank");
+                        stones.GetType().GetMethod("b",all,null,new[]{typeof(int)},null).Invoke(stones,new object[]{donor});
+                        if(!(bool)stones.GetType().GetMethod("h",all).Invoke(stones,null))throw new Exception("No eligible empty stone and mana tank");
+                        stones.GetType().GetMethod("i",all).Invoke(stones,null);
+                        continue;
+                    }
+                    if(args[1]=="configure")
+                    {
+                        var profile=services.GetType().GetField("m",all).GetValue(services);
+                        var items=(System.Collections.IDictionary)profile.GetType().GetField("h",all).GetValue(profile);
+                        items["Major Mana Stone"]=Enum.ToObject(tank.GetType("fs"),8);
+                        stones.GetType().GetMethod("b",all,null,Type.EmptyTypes,null).Invoke(stones,null);
+                    }
+                    var full=(System.Collections.IList)stones.GetType().GetField("b",all).GetValue(stones);
+                    var empty=(System.Collections.IList)stones.GetType().GetField("a",all).GetValue(stones);
+                    int id=int.Parse(args[2]);bool charged=args[3]=="full";
+                    if(full.Contains(id)!=charged||empty.Contains(id)==charged)
+                        throw new Exception("vTank classified stone "+id+" incorrectly, expected "+args[3]);
                     continue;
                 }
                 if(line.StartsWith("LOOTRULES\t"))
@@ -373,6 +474,11 @@ class Driver
                     {
                         var looter=services.GetType().GetField("r",all).GetValue(services);
                         actual=(int)looter.GetType().GetField("j",all).GetValue(looter);
+                    }
+                    else if(args[1]=="pendingloot")
+                    {
+                        var lootList=services.GetType().GetField("s",all).GetValue(services);
+                        actual=(int)lootList.GetType().GetField("h",all).GetValue(lootList);
                     }
                     else if(args[1]=="stack")
                         actual=(int)core.GetMethod("FWorldTracker_CountStackedInventoryObjectsWithName").Invoke(core.GetField("PC",all).GetValue(null),new object[]{args[2]});
@@ -950,6 +1056,8 @@ static class MagProbe
     }
     static Viewport viewport;
     static int nextOrderedRecord;
+    static object exporter;
+    static string copiedExport;
     public static void Rule(object item,bool keep,bool salvage,string name){Console.WriteLine("MAGRULE "+keep+" "+salvage+" "+name);}
     public static void Activity(object value){Console.WriteLine("MAGACTIVITY "+value);}
     static Delegate Callback(Type type,string name)
@@ -962,6 +1070,30 @@ static class MagProbe
     {
         if(!line.StartsWith("MAGTEST\t"))return false;
         var fields=line.Split('\t');
+        if(fields[1]=="export")
+        {
+            var plugin=AppDomain.CurrentDomain.GetAssemblies().Single(a=>a.GetName().Name=="MagTools");
+            var type=plugin.GetType("MagTools.Inventory.InventoryExporter",true);
+            const BindingFlags instance=BindingFlags.Instance|BindingFlags.NonPublic;
+            if(fields[2]=="start")
+            {
+                var clipboard=host.GetType("Legacy.MagClient").GetField("WriteClipboard",BindingFlags.Static|BindingFlags.NonPublic);
+                copiedExport=null;
+                clipboard.SetValue(null,new Action<string>(text=>copiedExport=text));
+                exporter=Activator.CreateInstance(type,true);
+                var start=type.GetMethod("ExportToClipboard");
+                start.Invoke(exporter,new object[]{Enum.ToObject(start.GetParameters()[0].ParameterType,1)});
+            }
+            type.GetMethod("Think",instance).Invoke(exporter,null);
+            if(fields[2]!="start")
+            {
+                if((bool)type.GetField("isRunning",instance).GetValue(exporter))throw new Exception("Equipment export did not finish.");
+                if(fields[2]=="worn" ? copiedExport==null||!copiedExport.Contains("Probe Sword")||copiedExport.Contains("Pack Item") : copiedExport!=null)
+                    throw new Exception("Unexpected equipment export: "+copiedExport);
+                Console.WriteLine("Verified Mag equipment export "+fields[2]);
+            }
+            return true;
+        }
         if(fields[1]=="ordered")
         {
             if(Int32.Parse(fields[2])!=nextOrderedRecord++)throw new Exception("Lost or reordered input during shared query");

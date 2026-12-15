@@ -846,6 +846,13 @@ bool AACEPlayerController::InputKey(const FInputKeyEventArgs& Params)
   if(auto* Deck=GetGameInstance()->GetSubsystem<UACEActionDeckSubsystem>())
    if(Deck->HandleKey(Chord,Params.Event==IE_Repeat)||Deck->ReservesKey(Chord))return true;
  if(Params.Event==IE_Pressed)MovementKeyPressOrder.Add(Params.Key,++MovementKeySequence);
+ if(Params.Event==IE_Pressed && !ACEInputBindings::IsEditing() && ACEInputBindings::Matches(ACEInputBindings::Action(TEXT("ToggleWorldView")),Chord,this)
+  && Client && Client->GetSessionState()==EACESessionState::InWorld && !IsVRActive() && !IsMobileActive()
+  && !(DatGameplayBinder && DatGameplayBinder->IsChatEntryFocused()) && !(GameHUDWidget && GameHUDWidget->IsChatEntryFocused()))
+ {
+  if(auto* Plugins=GetGameInstance()->GetSubsystem<UACEPluginSubsystem>())Plugins->ToggleWorldView();
+  return true;
+ }
  if(Params.Event==IE_Pressed && ACEInputBindings::Matches(ACEInputBindings::Action(TEXT("ToggleUCM")),Chord,this)
   && !ACEInputBindings::IsEditing() && Client && Client->GetSessionState()==EACESessionState::InWorld
   && !(DatGameplayBinder && DatGameplayBinder->IsChatEntryFocused()) && !(GameHUDWidget && GameHUDWidget->IsChatEntryFocused()))

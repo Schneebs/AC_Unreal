@@ -59,6 +59,13 @@ namespace Legacy
             {DecalHost.Display("Could not import all retail "+plugin+" settings: "+ex.Message);}
         }
         internal static bool ToolsOnline;
+        internal static Action<string> WriteClipboard=System.Windows.Forms.Clipboard.SetText;
+        public static void CopyExport(string text)
+        {
+            // WinForms rejects empty text. Allow Mag's exporter to finish its
+            // frame callback when no items match, preserving the user's clipboard.
+            if(!String.IsNullOrEmpty(text))WriteClipboard(text);
+        }
         internal static int ParentPid;
         internal static IntPtr Window;
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out uint pid);
@@ -142,6 +149,10 @@ namespace Legacy
             else
             {
                 const string post="Mag.Shared.PostMessageTools";
+                var export=module.GetType("MagTools.Inventory.InventoryExporter")?.Methods.FirstOrDefault(m=>m.Name=="ExportObjects" && m.HasBody);
+                if(export!=null)
+                    foreach(var ins in export.Body.Instructions.Where(i=>(i.Operand as MethodReference)?.FullName=="System.Void System.Windows.Forms.Clipboard::SetText(System.String)"))
+                        ins.Operand=module.ImportReference(typeof(MagClient).GetMethod(nameof(CopyExport)));
                 foreach(var name in new[]{"ClickOK","ClickYes","ClickNo","SendAltF4"})
                     replace(post,"System.Void "+post+"::"+name+"()",name=="SendAltF4"?"CloseClient":name,false);
                 const string size="MagTools.Client.ChatSizeManager";

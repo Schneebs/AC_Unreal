@@ -249,7 +249,7 @@ internal sealed class GameViews
             var minimum=view.UserResizeable?view.MinimumClientArea:authored;
             Send(id,json.Serialize(new {defaultW=window.InitialSize.Width,defaultH=window.InitialSize.Height,title=Text(view.Title),icon=Art(view.Icon),
                 w=size.Width,h=size.Height,minW=minimum.Width,minH=minimum.Height,resizeW=window.ResizeInput.Width,resizeH=window.ResizeInput.Height,
-                resizable=view.UserResizeable||view.Controls.HasDataControls,ghosted=view.Ghosted,clickThrough=view.ClickThrough,showIcon=view.ShowIcon,buttons,controls=rows}),skin);
+                resizable=view.UserResizeable||view.Controls.HasDataControls,ghosted=view.Ghosted,clickThrough=view.ClickThrough,alpha=view.Alpha,showIcon=view.ShowIcon,buttons,controls=rows}),skin);
             seen.Add(id);
             active[id]=controls;
             if(!activation.TryGetValue(id,out var serial)||serial!=view.Activation)

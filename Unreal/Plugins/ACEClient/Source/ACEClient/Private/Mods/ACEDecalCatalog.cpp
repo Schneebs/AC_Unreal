@@ -43,9 +43,6 @@ void ReadHive(FRegistry& Out,HKEY Hive,REGSAM View,bool Filters=false)
         DWORD Length=UE_ARRAY_COUNT(KeyName);
         if(RegEnumKeyExW(Root,Index,KeyName,&Length,nullptr,nullptr,nullptr,nullptr)!=ERROR_SUCCESS)break;
         const FString Id=CanonicalId(KeyName);
-        // Other network filters can require native COM services we do not host.
-        if(Filters && Id!=TEXT("{15395EC4-585E-4C59-9813-9C9F1654026C}") &&
-            Id!=TEXT("{5C60E9C9-6F53-40EB-B2BE-5E67D76414B9}"))continue;
         HKEY Key;
         if(Id.IsEmpty()||RegOpenKeyExW(Root,KeyName,0,KEY_READ|View,&Key)!=ERROR_SUCCESS)continue;
         FRegistration P;
@@ -134,13 +131,21 @@ TArray<FRegistration> Catalog(const FString& Directory,FString& Error)
 {
     FRegistry Plugins;
 #if PLATFORM_WINDOWS
+    FRegistry Filters;
     // An explicit per-user registration overrides a machine-wide one.
     for(HKEY Hive:{HKEY_CURRENT_USER,HKEY_LOCAL_MACHINE})
         for(REGSAM View:{KEY_WOW64_32KEY,KEY_WOW64_64KEY})
         {
             ReadHive(Plugins,Hive,View);
-            ReadHive(Plugins,Hive,View,true);
+            ReadHive(Filters,Hive,View,true);
         }
+    // Decal supplies FileService internally. The Virindi updater entry launches the
+    // retail installer. Neither is a user-selectable gameplay filter.
+    for(auto& Pair:Filters)
+        if(IsAssemblyFile(Pair.Value.Assembly) && !Pair.Value.Object.IsEmpty() &&
+            Pair.Key!=TEXT("{5E9B2FC3-C251-4589-8CE3-2BCA542B98B6}") &&
+            Pair.Key!=TEXT("{108ED493-48AD-42A6-AADC-EF773E4F185A}") && !Plugins.Contains(Pair.Key))
+            Plugins.Add(Pair.Key,MoveTemp(Pair.Value));
 #endif
     Error.Reset();
     if(!ReadPortable(Directory,Plugins))Error=TEXT("Unable to read decal-plugins.json. Check the catalog version and plugin entries.");

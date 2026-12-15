@@ -93,14 +93,27 @@ $magFixture=Join-Path $root 'MagServicesFixture.dll'
 & $compiler /nologo /platform:x86 /target:library "/reference:$Adapter" "/out:$magFixture" (Join-Path $PSScriptRoot 'MagServicesFixture.cs')
 if($LASTEXITCODE){throw 'Could not compile the MagTools services fixture against the retail SDK.'}
 function Packet([string]$hex){[Convert]::ToBase64String([Convert]::FromHexString(($hex -replace '\s','')))}
+$sdkItem="OBJECT`t51`tU3dvcmQ=`t1`t43`t0`t0`t0`t10`t0`t0`t218103826`t16`t218103843`t655368`t218103825`t4`t218103821`t512`t218103814`t4`t19`t25`t91`t10`t92`t3`tRADIUS`t2.5`tPLURAL`tU3dvcmRz"
 $result=@(
     "BEGIN`t43`tQWxpY2U=`tVGVzdA=="
-    "OBJECT`t51`tU3dvcmQ=`t1`t43`t0`t0`t0`t10`t0`t0";'ENTER'
-    "OBJECT`t51`tU3dvcmQ=`t1`t43`t0`t0`t0`t10`t0`t0"
+    $sdkItem;'ENTER'
+    "IDENT`t51`tI160`t300`tI19`t40`tB3`t0`tP1`t42`tA1`t77"
+    "CHAT`t3`t$(ConvertTo-DecalField 'first appraisal')"
+    $sdkItem.Replace("92`t3`t","92`t0`t")
+    "IDENT`t51`tI28`t100`tT0`t1700000000"
+    "CHAT`t3`t$(ConvertTo-DecalField 'second appraisal')"
     "POSITION`t51`t2095644713`t0`t0`t12`t0`t0"
     "VENDOR`t55`t-1`t0`t100000`t1`t0.5`t1"
     "STOCK`t200`tTGVhZCBTY2FyYWI=`t9`t0`t0`t0`t0`t0`t0`t0`t218103808`t700`t218103834`t4096`t19`t25`tDESC`t8`t0`t0`t-1"
-    'ENDVENDOR';'WIREON'
+    'ENDVENDOR'
+    "OBJECT`t200`tTGVhZCBTY2FyYWI=`t9`t55`t0`t0`t0`t0`t0`t0`t19`t25"
+    "IDENT`t200`tI19`t42"
+    'WIREON'
+    # A real update and the subsequent world snapshot must report depletion exactly once.
+    "WIRE`t1`t1`t$(Packet 'CE020000 01 33000000 6B000000 00000000')"
+    ($sdkItem.Replace("92`t3`t","92`t0`t").Replace("10`t0`t0`t218103826","12`t0`t0`t218103826")+"`t218103811`t2095644713`t107`t0")
+    "IDENT`t51`tI28`t100"
+    "CHAT`t3`t$(ConvertTo-DecalField 'mana cleared')"
     "WIRE`t1`t1`t$(Packet 'B0F70000 2B000000 01000000 FD010000 2B000000 2C000000 00000000 00000000')"
     "WIRE`t1`t1`t$(Packet 'B0F70000 2B000000 02000000 02020000 2C000000')"
     "WIRE`t1`t1`t$(Packet 'B0F70000 2B000000 02000000 00020000 33000000 02000000 00000000')"
@@ -150,6 +163,27 @@ if($ViewService) {
     }
     Write-Host 'Verified login skills, chat focus, armor appraisal fields, and death callbacks in a non-vTank plugin.'
     Write-Host 'Verified raw messages in both directions, fellowship bootstrap and changes, model and login data, key mappings, and viewport resize.'
+    $xpState=$legacyState.Split([char]9)
+    $xpState[30]='5100000000'
+    $before=$xpState -join [char]9
+    $xpState[30]='5100000123'
+    $after=$xpState -join [char]9
+    $details="CHARINFO`t0`t0`t0`t0`t0`t`t`t0`t100`t0"
+    $result=@('ENDREG',"REGIONS`t1440`t900`t20`t32`t1100`t640","BEGIN`t43`tQWxpY2U=`tVGVzdA==",
+        $before,$details,"CHARCLASS`t$(ConvertTo-DecalField 'Warrior')","BOOK`t27","SHORTCUTS`t-123`t0",
+        "SKILL`t33`t2`t350`t300`tTWFnaWM=`t20`t54321`t10","ATTRIBUTE`t1`t200`t220`t100`t1000`t10","VITALDETAIL`t2`t400`t325`t420`t75`t123",
+        "OBJECT`t51`tQQ==`t1`t43`t0`t0`t0`t0`t0`t0","OBJECT`t52`tQg==`t2`t43`t0`t0`t0`t0`t0`t0",
+        "OBJECT`t53`tQw==`t1`t77`t0`t0`t0`t0`t0`t0",'ENTER',
+        $after,$after,$details.Replace("`t100`t0","`t90`t0"),"SHORTCUTS`t0`t42","SHORTCUTS`t0`t42",
+        "ATTRIBUTE`t1`t200`t225`t100`t1000`t10",'WIREON',"WIRE`t1`t1`t$(Bytes 'B0F70000 2B000000 01000000 C7010000 00000000')",
+        "WIRE`t1`t1`t$(Bytes '78563412 FEED')",'LOGOFF') | & $driver $bridge $registered registered RegisteredFilter
+    $received=@($result | Where-Object { $_.StartsWith("TEXT`t") } | ForEach-Object {
+        [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_.Substring(5)))
+    })
+    $expected='filter viewport','filter login snapshot','filter inventory selection','Total XP 123','Unassigned XP -10','Delete shortcut 0 -123 now 0',
+        'Add shortcut 1 42 now 42','changed Attribute 1','action complete','registered filter received packet'
+    if($LASTEXITCODE -or ($received -join '|') -cne ($expected -join '|')){throw "Incorrect registered FilterBase lifecycle or events: $received"}
+    Write-Host 'Verified an original-SDK network filter receives login data, viewport, XP, shortcuts, attribute changes, use completion and raw traffic.'
 }
 
 $parity=New-Item -ItemType Directory -Force -Path (Join-Path $root 'MessageParity')

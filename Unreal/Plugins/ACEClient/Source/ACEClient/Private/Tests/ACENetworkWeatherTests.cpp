@@ -6,6 +6,7 @@
 #include "ACESkyDomeActor.h"
 #include "Sky/ACESkyMotion.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
 #include "ACETerrainPresenterComponent.h"
 #include "Protocol/ACEHash32.h"
 #include "ProceduralMeshComponent.h"
@@ -25,8 +26,12 @@ bool FACERetailNetworkWeatherTest::RunTest(const FString& Parameters)
     const auto Values = UWorld::InitializationValues().AllowAudioPlayback(false)
         .RequiresHitProxies(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
     auto* World = UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Values);
-    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
-    auto* GI = NewObject<UGameInstance>(GEngine); World->SetGameInstance(GI); GI->Init();
+    auto* GI = NewObject<UGameInstance>(GEngine);
+    GI->InitializeStandalone();
+    auto* InitialWorld = GI->GetWorld();
+    GI->GetWorldContext()->SetCurrentWorld(World);
+    World->SetGameInstance(GI);
+    InitialWorld->DestroyWorld(false);
     ON_SCOPE_EXIT { GI->Shutdown(); GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
     auto* Dat = GI->GetSubsystem<UACEDatSubsystem>();
     FString Directory = TEXT("C:/Turbine/Asheron's Call");
@@ -132,6 +137,30 @@ bool FACERetailNetworkWeatherTest::RunTest(const FString& Parameters)
     const float NightFogEnd = Dat->GetWorldFogEndCm();
     const auto PreviousState = Session->State;
     Session->State = EACESessionState::InWorld;
+    auto FogAmount = [&]()
+    {
+        float Value = -1.f;
+        World->GetParameterCollectionInstance(Dat->GetRuntimeFogCollection())->GetScalarParameterValue(TEXT("FogAmount"), Value);
+        return Value;
+    };
+    const float OriginalFogAmount = FogAmount();
+    TestTrue(TEXT("Rainy night starts with world fog"), OriginalFogAmount > 0.f);
+    Client->SendSetSingleCharacterOption(0x30, true);
+    Sky->Tick(.016f);
+    TestEqual(TEXT("Disabling distance fog clears the world shader"), FogAmount(), 0.f);
+    TestTrue(TEXT("Disabling distance fog leaves the night sky and rain visible"), StarsVisible() && RainCount() == 2);
+    Client->SendSetSingleCharacterOption(0x04, true);
+    Sky->Tick(.016f);
+    TestTrue(TEXT("Disabling weather suppresses both curtains but keeps the stars"), RainCount() == 0 && StarsVisible());
+    TestFalse(TEXT("Weather scripts stop along with the weather meshes"), Sky->Slots.ContainsByPredicate([](const auto& Slot)
+        { return (Slot.bWeather || Slot.bAfterPass) && Slot.PlayingPesDrawOrder.IsSet(); }));
+    Client->SendSetSingleCharacterOption(0x30, false);
+    Sky->Tick(.016f);
+    TestEqual(TEXT("Fog returns independently while rain stays off"), FogAmount(), OriginalFogAmount);
+    TestEqual(TEXT("Restoring fog cannot re-enable rain"), RainCount(), 0);
+    Client->SendSetSingleCharacterOption(0x04, false);
+    Sky->Tick(.016f);
+    TestEqual(TEXT("Restoring weather resumes current rainfall"), RainCount(), 2);
     Client->SendSetSingleCharacterOption(0x05,true);
     Sky->Tick(.016f);
     TestTrue(TEXT("Always daylight uses the forecast's noon sun on the next frame"),
@@ -188,7 +217,10 @@ bool FACERetailNetworkWeatherTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Portal exit does not restore the previous rainy group"),RainCount(),0);
     Sync(RainNight);
     Presenter->LastKnownCellId=0x7D640100; Presenter->UpdateSkyWeatherState();
-    TestEqual(TEXT("Interior occupancy suppresses rain"),RainCount(),0);
+    TestEqual(TEXT("Looking outdoors through a doorway retains only the before-pass rain"),RainCount(),1);
+    Presenter->bShowOutdoorEntities=false; Presenter->UpdateSkyWeatherState();
+    TestEqual(TEXT("A sealed interior suppresses both rain passes"),RainCount(),0);
+    Presenter->bShowOutdoorEntities=true;
     Presenter->LastKnownCellId=0x7D640001; Presenter->UpdateSkyWeatherState(); Sky->Tick(.016f);
     TestEqual(TEXT("Outdoor return restores current rainfall"),RainCount(),2);
 

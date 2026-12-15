@@ -128,8 +128,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEMobileTouchTest,"ACE.Mobile.TouchAndMenus",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
 bool FACEMobileTouchTest::RunTest(const FString&)
 {
-    auto* FixtureDefaults=GetMutableDefault<UACEMobileSettings>();const bool FixtureWasEnabled=FixtureDefaults->bEnabled;FixtureDefaults->bEnabled=true;
-    ON_SCOPE_EXIT {FixtureDefaults->bEnabled=FixtureWasEnabled;};
+    TGuardValue<bool> MobileMode(GetMutableDefault<UACEMobilePlatformSettings>()->bEnabled, true);
     const auto Values=UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
     auto* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Values);
     auto* GI=NewObject<UGameInstance>(GEngine);GI->InitializeStandalone();auto* Dummy=GI->GetWorld();
@@ -476,8 +475,6 @@ bool FACEMobileTouchTest::RunTest(const FString&)
         TArray<FColor> PreviewPixels;Touch->CreationTarget->GameThread_GetRenderTargetResource()->ReadPixels(PreviewPixels);
         int32 LitPixels=0;for(const auto P:PreviewPixels)if(FMath::Max3(P.R,P.G,P.B)>40)++LitPixels;
         TestTrue(TEXT("Character preview contains colored geometry, not a black silhouette"),LitPixels>500);
-        auto* Defaults=GetMutableDefault<UACEMobileSettings>();const bool OldEnabled=Defaults->bEnabled;Defaults->bEnabled=true;
-        ON_SCOPE_EXIT {Defaults->bEnabled=OldEnabled;};
         auto* Login=CreateWidget<UACELoginWidget>(PC);Login->ProfilePath=FPaths::ProjectSavedDir()/TEXT("Automation/MobileLogin.dat");
         auto LoginSlate=Login->TakeWidget();Login->RunAction(TEXT("play"));
         for(int32 Pass=0;Pass<6;++Pass){Renderer.DrawWidget(Target,LoginSlate,Size,.016f);FlushRenderingCommands();Login->NativeTick(Login->GetCachedGeometry(),.016f);}
