@@ -42,6 +42,7 @@ bool FACEClosedContainerLifetimeTest::RunTest(const FString&)
     FillCorpse();
     Session.SelectedObject.Guid=703;
     const double ClosedAt=FPlatformTime::Seconds();Close(700);
+    TestEqual(TEXT("Closing clears selection immediately even without the loot panel"),Session.SelectedObject.Guid,0);
     TestEqual(TEXT("Closing immediately revokes access"),Session.OpenExternalContainerGuid,0);
     TestTrue(TEXT("Closing immediately removes nested display lists"),Session.ContainerContents.IsEmpty());
     Expire(ClosedAt+24);
@@ -50,6 +51,56 @@ bool FACEClosedContainerLifetimeTest::RunTest(const FString&)
     Expire(ClosedAt+26);
     TestEqual(TEXT("Grace retires nested and late-arriving leftover loot"),Session.WorldObjects.Num(),0);
     TestEqual(TEXT("Expired loot is no longer selected"),Session.SelectedObject.Guid,0);
+
+    FillCorpse();Session.SelectObject(702);
+    Session.SendNoLongerViewingContents(700);
+    TestEqual(TEXT("Local close clears a selection in a nested pack"),Session.SelectedObject.Guid,0);
+    FillCorpse();Session.SelectObject(700);Close(700);
+    TestEqual(TEXT("The closed corpse itself may stay selected"),Session.SelectedObject.Guid,700);
+    FillCorpse();Session.SelectObject(702);PickUp(701,true);Close(700);
+    TestEqual(TEXT("Loot already moved with its bag stays selected"),Session.SelectedObject.Guid,702);
+    Session.ClearWorldState();Session.PlayerGuid=100;
+
+    {
+        Session.State=EACESessionState::InWorld;
+        View(700,{{701,0}});
+        auto Source=Item(701,700),Target=Item(101,100);
+        Source.WeenieClassId=Target.WeenieClassId=42;
+        Source.MaxStackSize=Target.MaxStackSize=100;
+        Source.StackSize=1;Target.StackSize=22;
+        Session.UpsertWorldObject(Source);Session.UpsertWorldObject(Target);
+        Session.SendStackableMerge(701,101,1);
+        TestTrue(TEXT("Full corpse merge suppresses repeat uses until confirmed"),Session.IsFullStackMergePending(701));
+        FACEBinaryWriter Remove;Remove.WriteUInt32(701);
+        FACEBinaryReader Removed(Remove.GetData());Session.HandleInventoryRemoveObject(Removed);
+        FACEBinaryWriter Count;Count.WriteUInt8(1);Count.WriteUInt32(101);Count.WriteUInt32(23);Count.WriteUInt32(0);
+        FACEBinaryReader Updated(Count.GetData());Session.HandleSetStackSize(Updated);
+        TestFalse(TEXT("Inventory receipt releases merge reservation"),Session.IsFullStackMergePending(701));
+        Source.ContainerId=0;Session.UpsertWorldObject(Source);
+        TestFalse(TEXT("Late ownerless create cannot revive merged loot"),Session.WorldObjects.Contains(701));
+        TestEqual(TEXT("Loot is credited once to the carried stack"),Session.WorldObjects[101].StackSize,23);
+        Source.bHasPosition=true;Session.UpsertWorldObject(Source);
+        TestTrue(TEXT("Positioned objects can reuse the removed GUID"),Session.WorldObjects.Contains(701));
+        Session.ClearWorldState();Session.PlayerGuid=100;
+    }
+    auto FirstCorpse=Item(700,0,true);FirstCorpse.bHasPosition=true;FirstCorpse.ObjectDescriptionFlags=ACEObjectDescFlag::Corpse;
+    Session.UpsertWorldObject(FirstCorpse);
+    int32 Opened=0;
+    const auto OpenHandle=Session.OnViewContentsExternal.AddLambda([&](int32){++Opened;});
+    FillCorpse();Session.SelectObject(702);
+    TestEqual(TEXT("Pack metadata does not generate a second root open"),Opened,1);
+    View(800,{});
+    TestEqual(TEXT("Changing corpses clears old pack selection"),Session.SelectedObject.Guid,0);
+    PickUp(703);
+    View(701,{{702,0},{703,0}});
+    TestEqual(TEXT("A late pack cannot reclaim loot after the receipt"),Session.WorldObjects[703].ContainerId,100);
+    TestEqual(TEXT("A late bag cannot displace the new corpse"),Session.OpenExternalContainerGuid,800);
+    TestEqual(TEXT("Only the two root snapshots opened loot"),Opened,2);
+    TestFalse(TEXT("Late pack contents stay closed"),Session.ContainerContents.Contains(701));
+    Expire(FPlatformTime::Seconds()+26);
+    TestFalse(TEXT("Late bag metadata cannot make old loot permanent"),Session.WorldObjects.Contains(702));
+    Session.OnViewContentsExternal.Remove(OpenHandle);
+    Session.ClearWorldState();Session.PlayerGuid=100;
 
     FillCorpse();Close(700);
     PickUp(701,true);PickUp(703);

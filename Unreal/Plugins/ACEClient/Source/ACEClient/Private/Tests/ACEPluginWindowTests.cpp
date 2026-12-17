@@ -151,6 +151,20 @@ bool FACEPluginWindowTest::RunTest(const FString&)
     Host->TogglePluginWindow(Generic->Id);
     if(!Click(StandaloneManager,*Generic->Id))return false;
     TestTrue(TEXT("Ordinary plugin reopens with the same widget"),Dock->IsOpen(Generic->Id)&&Dock->Windows.FindChecked(Generic->Id).Widget==GenericWidget);
+    {
+        auto& Map=Dock->Windows.FindChecked(TEXT("waypoint.map"));
+        auto& Tool=Dock->Windows.FindChecked(Generic->Id);
+        Tool.Priority=2;
+        Dock->SortWindowLayers();
+        Dock->Raise(TEXT("waypoint.map"));
+        TestTrue(TEXT("A forced VVS layer stays above a raised normal window"),Tool.Slot->GetZOrder()>Map.Slot->GetZOrder());
+        Tool.Priority=-8;
+        Dock->Raise(Generic->Id);
+        TestTrue(TEXT("A ghosted VVS layer stays below a normal window"),Tool.Slot->GetZOrder()<Map.Slot->GetZOrder());
+        Tool.Priority=0;
+        Dock->SortWindowLayers();
+        TestTrue(TEXT("Removing forced priority restores activation order"),Tool.Slot->GetZOrder()>Map.Slot->GetZOrder());
+    }
 
     // Find route opens a distinct dock-owned window. Closing NAV/Map must not
     // destroy its buttons or their ability to navigate, and replanning reuses it.

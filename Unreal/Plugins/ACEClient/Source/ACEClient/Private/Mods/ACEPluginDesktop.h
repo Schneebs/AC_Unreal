@@ -44,6 +44,9 @@ private:
         uint32 Activation=0,SkinRevision=0,GhostRevision=0;
 #endif
         bool Decal=false;
+        int32 Priority=0;
+        uint64 StackOrder=0;
+        bool LastPinned=false;
         int32 DecalTitleHeight=0;
         bool BitmapHud=false;
         bool HiddenChrome=false;
@@ -58,7 +61,7 @@ private:
     TMap<FString, FWindow> Windows;
     FString Signature;
     FVector2D ViewSize = FVector2D::ZeroVector;
-    int32 TopOrder = 1;
+    uint64 TopOrder = 1;
     bool ConstrainWindows = true;
     bool ManagerOnly = false;
     FString ResolveWindowId(const FString& Id) const;
@@ -67,6 +70,7 @@ private:
     void Move(const FString& Id, FVector2D Delta, bool Save);
     void Resize(const FString& Id, FVector2D Delta, bool Save);
     void Raise(const FString& Id);
+    void SortWindowLayers();
 #if PLATFORM_WINDOWS
     uint32 LastDecalRevision=MAX_uint32;
     bool PresentingDecal=false;

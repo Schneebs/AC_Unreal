@@ -271,6 +271,8 @@ foreach($path in $PluginDll){
             'VirindiReporter' {
                 "$state`t5100001234`t0`t100"
                 "UI`tclick`tcmdReport"
+                "UI`tclick`tcmdReportA"
+                "UI`tclick`tcmdReportF"
             }
             'VCS5' {
                 'CHATMODE'
@@ -357,6 +359,16 @@ foreach($path in $PluginDll){
     if($exit -or ($name -ne 'ACPlus' -and $result -notcontains 'BAR OPEN verified') -or !($result -match $expected) -or
        ($result -match 'Missing(Method|Field)|TypeLoadException|InvalidCastException') -or (Get-FileHash -LiteralPath $file).Hash -ne $hash){
         throw "$name failed. See $log"
+    }
+    if($name -eq 'VirindiReporter'){
+        $reports=@($result | Where-Object {$_ -match '^ACTION\t43\tCHATCOMMAND\t0\t0\t'} | ForEach-Object {
+            [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(($_ -split "`t")[-1]))
+        })
+        if($result -notcontains "READY`tVirindiReporter" -or $reports.Count -ne 2 -or
+           $reports[0] -notlike "/a You've made 1,234 XP *" -or $reports[1] -notlike "/f You've made 1,234 XP *" -or
+           $result -match 'compatibility unavailable for outgoing chat'){
+            throw "Expected one allegiance report and one fellowship report from the original buttons. See $log"
+        }
     }
     if($name -eq 'ChaosHelper'){
         $saved=Get-Content -LiteralPath (Join-Path $work 'ChaosHelper/chaoshelper.ini')

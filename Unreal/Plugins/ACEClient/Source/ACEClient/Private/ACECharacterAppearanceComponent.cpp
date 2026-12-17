@@ -1,4 +1,5 @@
 #include "ACECharacterAppearanceComponent.h"
+#include "ACEGameEngine.h"
 #include "ACEAttackMotion.h"
 #include "ACERuntimeOptions.h"
 #include "ACEProfiling.h"
@@ -2690,6 +2691,17 @@ void UACECharacterAppearanceComponent::TickComponent(float DeltaTime, ELevelTick
 		const uint64 IdleTrackKey = (5ull << 60) | static_cast<uint32>(MotionTableId)
 			| (static_cast<uint64>(PreferredStyle) << 20);
 		const float* PreviousTime = GetPreviousHookTime(IdleTrackKey, AnimTime);
+		// The motion clock and physics have already advanced. Only defer the
+		// same remote Ready cycle, never a link, a first pose or an action.
+		// The next sample still dispatches the hooks crossed since PreviousTime.
+		if (PreviousTime && !bMoving && FMath::IsNearlyZero(LocomotionTurn)
+			&& StanceBlendFrom.IsEmpty() && !bPreviewCapture && !bPreviewAnimation
+			&& AnimTime >= *PreviousTime && AnimTime - *PreviousTime < .25f)
+		{
+			const auto* Entity = Cast<AACEWorldEntityActor>(GetOwner());
+			if (Entity && !Entity->bIsSelf && Entity->IsStandingCreatureOrPlayer()
+				&& ACEBackgroundActivity::IsWorldViewHidden(GetWorld())) return;
+		}
 		// Prefer stance Ready cycle (HandCombat / Magic / …) so combat idle persists.
 		if (PreferredStyle != 0)
 		{

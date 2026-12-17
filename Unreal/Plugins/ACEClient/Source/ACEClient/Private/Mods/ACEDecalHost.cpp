@@ -2,6 +2,7 @@
 
 #if PLATFORM_WINDOWS
 #include "ACEPlayerController.h"
+#include "Containers/Deque.h"
 #include "ACEProfiling.h"
 #include "ACERetailTurn.h"
 #include "ACEWorldPresenterComponent.h"
@@ -49,6 +50,7 @@ struct FACEDecalHost
     FString LastError,PluginPath,Fingerprint,EntryType;
     int32 Player=0;
     bool Ready=false,Displaying=false,WorldEvents=false,InterceptsChat=false;
+    bool IsVirindiReporter=false;
     int32 MagFPS=0,MagBackgroundFPS=0;
     bool MagToolsOnline=false,MagIdentity=false,MagWaiting=false,MagWasSelecting=false;
     uint32 MagConnection=0,MagRevision=0;
@@ -131,32 +133,40 @@ struct FACEDecalHost
             !LexTryParseString(Id,*F[2]))return false;
         return C.EnterWorld(Id); // verifies ownership, deletion and pending character operations
     }
-    bool WantsWire=false,WireOverflow=false;
+    bool WantsWire=false,WireOverflow=false,StorageBatch=false;
+    bool WantsRoster=false,WantsOrientation=false;
     uint32 KeymapRevision=MAX_uint32;
     FString LastRegions,DataPath;
     FDelegateHandle WireHandle;
-    struct FWireRecord {bool Inbound;TArray<uint8> Bytes;};
-    TQueue<FWireRecord> WireQueue;
+    struct FWireRecord {bool Inbound;TArray<uint8> Bytes;FString BeforeDispatch;};
+    TDeque<FWireRecord> WireQueue;
     int32 WireBytes=0;
     void QueueWire(bool Inbound,const TArray<uint8>& Bytes)
     {
         if(!Player || WireOverflow)return;
         if(Bytes.Num()>4*1024*1024-WireBytes){WireOverflow=true;return;}
-        WireQueue.Enqueue({Inbound,Bytes});WireBytes+=Bytes.Num();
+        WireQueue.PushLast({Inbound,Bytes,{}});WireBytes+=Bytes.Num();
     }
     int32 WireOffset=0;
     void DrainWire()
     {
         if(Entering)return;
-        while(auto* Record=WireQueue.Peek())
+        while(!WireQueue.IsEmpty())
         {
             if(Pending.Len()>=24000)break;
-            const int32 N=FMath::Min(12000,Record->Bytes.Num()-WireOffset);
-            const bool Last=WireOffset+N==Record->Bytes.Num();
-            Pending+=FString::Printf(TEXT("WIRE\t%d\t%d\t%s\n"),Record->Inbound?1:0,Last?1:0,
-                *FBase64::Encode(Record->Bytes.GetData()+WireOffset,N));
+            auto& Record=WireQueue.First();
+            if(WireOffset==0)Pending+=Record.BeforeDispatch;
+            const int32 N=FMath::Min(12000,Record.Bytes.Num()-WireOffset);
+            const bool Last=WireOffset+N==Record.Bytes.Num();
+            Pending+=FString::Printf(TEXT("WIRE\t%d\t%d\t%s\n"),Record.Inbound?1:0,Last?1:0,
+                *FBase64::Encode(Record.Bytes.GetData()+WireOffset,N));
             WireOffset+=N;
-            if(Last){WireBytes-=WireOffset;WireOffset=0;WireQueue.Pop();}
+            if(Last){WireBytes-=WireOffset;WireOffset=0;WireQueue.PopFirst();}
+        }
+        if(StorageBatch && WireQueue.IsEmpty())
+        {
+            Pending+=TEXT("STORAGEEND\n");
+            StorageBatch=false;
         }
     }
     void Desktop(UACEClientSubsystem& Client)
@@ -307,12 +317,13 @@ struct FACEDecalHost
         uint32 Provider=0;int32 Character=0;
         if(!SharedConsumer||Fields.Num()!=4||Fields[0]!=TEXT("SHAREDCALL")||!LexTryParseString(Provider,*Fields[1])||
             !LexTryParseString(Character,*Fields[2])||Character==0||Character!=Player)return;
+        const FString Forward=TEXT("SHAREDCALL\t")+Fields[2]+TEXT("\t")+Fields[3]+TEXT("\n");
         for(const auto& Pair:Hosts)
         {
             const auto& Target=Pair.Value;
             if(Target&&Target->Ready&&Target->SharedRole==TEXT("uTank2")&&Target->ProcessId==Provider&&Target->Player==Player&&Target->Server==Server&&
-                Target->Pending.Len()<24000&&FPlatformProcess::IsProcRunning(Target->Process))
-            {Target->Pending+=TEXT("SHAREDCALL\t")+Fields[2]+TEXT("\t")+Fields[3]+TEXT("\n");return;}
+                Target->Pending.Len()+Forward.Len()<65536&&FPlatformProcess::IsProcRunning(Target->Process))
+            {Target->Pending+=Forward;return;}
         }
         Pending+=TEXT("SHAREDERROR\t")+FBase64::Encode(TEXT("Virindi Tank is unavailable or busy. Try MiniRemote again."))+TEXT("\n");
     }
@@ -416,18 +427,21 @@ struct FACEDecalHost
     struct FSentObject { uint32 HeaderHash; int32 PhysicsState; };
     TMap<int32,FSentObject> Sent;
     TMap<int32,FACEPosition> SentPositions;
-    TSet<int32> Reappraised;
     FString LastState,LastSkills,LastAuras;
     using FShortcuts=TArray<int32,TInlineAllocator<FACESession::NumItemShortcuts>>;
     FShortcuts LastShortcuts;
     bool RestartOnLogoffComplete=false;
+    bool LogoffRequested=false;
     uint64 LastAllegianceRevision=0;
     TArray<int32> LastSpellbook;
     int32 ReportedGroundContainer=0;
     int32 LastCell=0;
     bool InPortal=false;
     TWeakPtr<FACESession> CastingSession;
-    FDelegateHandle SpellHandle, HealthHandle, ContentsHandle, ContainerItemHandle, CloseHandle, DeathHandle, PhysicsStateHandle;
+    uint64 LastManualIdentifySerial=0;
+    bool WantsIdCompletion=false;
+    bool WantsChatClicks=false;
+    FDelegateHandle SpellHandle, HealthHandle, ContentsHandle, CreateHandle, CloseHandle, DeathHandle, PhysicsStateHandle, AppraisalHandle;
 
     void OnPhysicsState(int32 Guid,int32 State)
     {
@@ -462,7 +476,8 @@ struct FACEDecalHost
             Session->OnObjectHealth.Remove(HealthHandle);
             Session->OnPhysicsStateUpdate.Remove(PhysicsStateHandle);
             Session->OnContainerContentsReceived.Remove(ContentsHandle);
-            Session->OnObjectCreated.Remove(ContainerItemHandle);
+            Session->OnObjectCreated.Remove(CreateHandle);
+            Session->OnAppraisal.Remove(AppraisalHandle);
             Session->OnCloseGroundContainer.Remove(CloseHandle);
             Session->OnPlayerDeath.Remove(DeathHandle);
             Session->OnWorldMessage.Remove(WireHandle);
@@ -483,7 +498,9 @@ struct FACEDecalHost
             Dat->SpellInfoCache.GenerateKeyArray(SpellIds);
             SpellIds.Sort();
             for(const auto& C:Dat->GetSpellComponents())
-                ReferenceRows.Add(FString::Printf(TEXT("COMPONENT\t%u\t%s\t%u\t%s\t%u\n"),C.ComponentId,*FBase64::Encode(C.Name),C.Type,*FBase64::Encode(C.SpellWord),C.IconDid));
+                ReferenceRows.Add(FString::Printf(TEXT("COMPONENT\t%u\t%s\t%u\t%s\t%u\t%u\t%d\t%.9g\t%.9g\n"),
+                    C.ComponentId,*FBase64::Encode(C.Name),C.Type,*FBase64::Encode(C.SpellWord),C.IconDid,
+                    C.Category,int32(C.GestureId),C.GestureSpeed,C.BurnRate));
             if(Dat->EnsureSkillTableLoaded())
                 for(const auto& Pair:Dat->SkillInfoCache)
                 {
@@ -609,10 +626,22 @@ struct FACEDecalHost
 
     void AppendObjectRecord(const FACEWorldObject& O,int32 Class,const FHeaderValues& Meta,const FACEPosition& P,bool Stock=false)
     {
+        if(!Stock && !Entering && WantsWire && !StorageBatch && !WireQueue.IsEmpty())
+        {
+            // Plugins can consult their own network tracker inside StorageChange.
+            // Hold those notifications until the queued containment replies have arrived.
+            Pending+=TEXT("STORAGEBEGIN\n");
+            StorageBatch=true;
+        }
         const auto Coords=ACEWaypoint::Coordinates(P);
         Pending+=FString::Printf(TEXT("%s\t%d\t%s\t%d\t%d\t%d\t%.6f\t%.6f\t%.4f\t%.4f\t%.4f"),
             Stock?TEXT("STOCK"):TEXT("OBJECT"),O.Guid,*FBase64::Encode(O.Name.Left(256)),Class,O.ContainerId?O.ContainerId:O.WielderId,O.IconId,
             Coords.Y,Coords.X,P.Location.X,P.Location.Y,P.Location.Z);
+        if(WantsOrientation && !Stock && !O.ContainerId && !O.WielderId && P.IsValid())
+        {
+            Pending+=TEXT("\tROT");
+            AppendRotation(P);
+        }
         for(int32 I=0;I<UE_ARRAY_COUNT(HeaderKeys);++I)
             if(Meta[I]||(O.CreateFlags1&HeaderKeys[I].Flag)||(O.CreateFlags2&HeaderKeys[I].Flag2)||I==0||I==9)
                 Pending+=FString::Printf(TEXT("\t%d\t%d"),HeaderKeys[I].Key,Meta[I]);
@@ -674,13 +703,22 @@ struct FACEDecalHost
         return P;
     }
 
+    void AppendRotation(const FACEPosition& P)
+    {
+        Pending+=FString::Printf(TEXT("\t%.9g\t%.9g\t%.9g\t%.9g"),P.RotationW,P.RotationXYZ.X,P.RotationXYZ.Y,P.RotationXYZ.Z);
+    }
+
     void UpdatePose(int32 Guid,const FACEPosition& P)
     {
         auto* Old=SentPositions.Find(Guid);
-        if(!Old||(Old->CellId==P.CellId&&Old->Location.Equals(P.Location,.001)))return;
+        if(!Old)return;
+        if(Old->CellId==P.CellId && Old->Location.Equals(P.Location,.001) &&
+           (!WantsOrientation || (Old->RotationW==P.RotationW && Old->RotationXYZ.Equals(P.RotationXYZ,.000001))))return;
         const auto Coords=ACEWaypoint::Coordinates(P);
-        Pending+=FString::Printf(TEXT("POSITION\t%d\t%d\t%.6f\t%.6f\t%.4f\t%.4f\t%.4f\n"),
+        Pending+=FString::Printf(TEXT("POSITION\t%d\t%d\t%.6f\t%.6f\t%.4f\t%.4f\t%.4f"),
             Guid,P.CellId,Coords.Y,Coords.X,P.Location.X,P.Location.Y,P.Location.Z);
+        if(WantsOrientation && P.IsValid())AppendRotation(P);
+        Pending+=TEXT("\n");
         *Old=P;
     }
 
@@ -701,8 +739,8 @@ struct FACEDecalHost
         Hash=HashCombineFast(Hash,FCrc::MemCrc32(O.Appearance.DecalModelData.GetData(),O.Appearance.DecalModelData.Num()));
 
         const FSentObject* Prev=Sent.Find(O.Guid);
-        const bool SendAssessment=!Prev||Reappraised.Remove(O.Guid)>0;
-        if(!SendAssessment && Prev->HeaderHash==Hash)
+        const bool IsNew=!Prev;
+        if(Prev && Prev->HeaderHash==Hash)
         {
             if(Prev->PhysicsState!=O.PhysicsState)OnPhysicsState(O.Guid,O.PhysicsState);
             UpdatePose(O.Guid,P);
@@ -712,14 +750,48 @@ struct FACEDecalHost
         SentPositions.Add(O.Guid,P);
         Meta[3]=P.CellId;
         AppendObjectRecord(O,Class,Meta,P);
-        if(SendAssessment)
+        if(IsNew)
             if(const auto* Info=Plugins.GetPluginAppraisals().Find(O.Guid))Appraisal(*Info,&O);
     }
 
-    void OnContainerItemCreated(const FACEWorldObject& Object,const UACEPluginSubsystem* Plugins)
+    void OnObjectCreated(const FACEWorldObject& Object,const UACEPluginSubsystem* Plugins)
     {
-        if(Player && !Entering && ReportedGroundContainer && Object.ContainerId==ReportedGroundContainer)
-            SyncObject(Object,Object.Position,*Plugins);
+        const bool LootItem=ReportedGroundContainer && Object.ContainerId==ReportedGroundContainer;
+        if(!Player || Entering || !(LootItem || Object.IsCorpse() || Object.IsDoor()))return;
+        if(LootItem && !WireQueue.IsEmpty())
+        {
+            auto& Record=WireQueue.Last();
+            FACEBinaryReader Message(Record.Bytes);
+            if(Record.Inbound && Message.CanRead(8) && Message.ReadUInt32()==ACEOpcode::ObjectCreate &&
+                Message.ReadInt32()==Object.Guid)
+            {
+                // ViewContents and the drops can arrive in one tick. Publishing the
+                // drop before that older message lets vTank evaluate it before its
+                // own CreateObject handler has constructed a valid GameItemInfo.
+                Swap(Pending,Record.BeforeDispatch);
+                SyncObject(Object,Object.Position,*Plugins);
+                Swap(Pending,Record.BeforeDispatch);
+                return;
+            }
+        }
+        SyncObject(Object,Object.Position,*Plugins);
+    }
+
+    void OnAppraisal(const FACEAppraisalInfo& Info,const UACEClientSubsystem* Client)
+    {
+        // The original looter evaluates a rule inside the Identify response callback.
+        // Its WorldFilter lookup must already contain the properties from that response.
+        if(Player && Sent.Contains(Info.ObjectGuid))
+            if(auto Session=CastingSession.Pin())
+                Appraisal(Info,Session->GetWorldObjects().Find(Info.ObjectGuid));
+        // Cached ID data is also sent on object creation. Only a server reply for
+        // the player's current inspection completes the SDK's user-ID hook.
+        if(Player && !Entering && WantsIdCompletion)
+        {
+            const bool Manual=Client->GetIdentifyRequestGuid()==Info.ObjectGuid && Client->GetIdentifyRequestSerial()!=LastManualIdentifySerial;
+            if(Manual)LastManualIdentifySerial=Client->GetIdentifyRequestSerial();
+            Pending+=FString::Printf(TEXT("IDCOMPLETE\t%d\t%d\n"),Info.ObjectGuid,Manual?1:0);
+        }
     }
 
     void SendContents(const FACESession& Session,int32 Guid,const UACEPluginSubsystem& Plugins)
@@ -734,6 +806,10 @@ struct FACEDecalHost
             const auto& World=Session.GetWorldObjects();
             const auto* Container=World.Find(Guid);
             if(!Container)return;
+#if !UE_BUILD_SHIPPING
+            if(TraceHunt&&Command==TEXT("vt"))
+                UE_LOG(LogTemp,Display,TEXT("Decal hunt opened %s %08X with %d items"),*Container->Name,Guid,Contents->Num());
+#endif
             SyncObject(*Container,Container->Position,Plugins);
             for(const auto& Ref:*Contents)
                 if(const auto* Item=World.Find(Ref.ItemGuid);Item && Item->ContainerId==Guid)
@@ -771,7 +847,6 @@ struct FACEDecalHost
         {
             if(ObjectsMap.Contains(It.Key()))continue;
             Pending+=FString::Printf(TEXT("REMOVE\t%d\n"),It.Key());
-            Reappraised.Remove(It.Key());
             SentPositions.Remove(It.Key());
             for(auto Marker=Markers.CreateIterator();Marker;++Marker)
                 if(Marker.Value().Id==It.Key())Marker.RemoveCurrent();
@@ -848,7 +923,9 @@ struct FACEDecalHost
                 PhysicsStateHandle=Session->OnPhysicsStateUpdate.AddRaw(this,&FACEDecalHost::OnPhysicsState);
                 SpellHandle=Session->OnSpellCastRequested.AddRaw(this,&FACEDecalHost::OnCast);
                 ContentsHandle=Session->OnContainerContentsReceived.AddRaw(this,&FACEDecalHost::OnContents,&Plugins);
-                ContainerItemHandle=Session->OnObjectCreated.AddRaw(this,&FACEDecalHost::OnContainerItemCreated,&Plugins);
+                CreateHandle=Session->OnObjectCreated.AddRaw(this,&FACEDecalHost::OnObjectCreated,&Plugins);
+                LastManualIdentifySerial=C.GetIdentifyRequestSerial();
+                AppraisalHandle=Session->OnAppraisal.AddRaw(this,&FACEDecalHost::OnAppraisal,static_cast<const UACEClientSubsystem*>(&C));
                 CloseHandle=Session->OnCloseGroundContainer.AddRaw(this,&FACEDecalHost::OnGroundClosed);
             }
         }
@@ -889,7 +966,7 @@ struct FACEDecalHost
         State+=FString::Printf(TEXT("\t%d\t%u\t%d"),Rank,C.GetCharacterOptions1(),Binder&&Binder->IsChatTextEntryFocused()?1:0);
         int64 XpToNext=0;
         if(auto* Dat=C.GetGameInstance()->GetSubsystem<UACEDatSubsystem>())Dat->TryGetXpToNextLevel(V.TotalExperience,V.Level,XpToNext);
-        State+=FString::Printf(TEXT("\t%lld"),XpToNext);
+        State+=FString::Printf(TEXT("\t%lld\t%u"),XpToNext,C.GetSession()->GetCharacterOptions2());
         if(LastState!=State){LastState=State;Pending+=State+TEXT("\n");}
         const double Now=FPlatformTime::Seconds();
         if(Now>=NextSkills)
@@ -1104,11 +1181,57 @@ struct FACEDecalHost
             return;
         }
         if(Op==TEXT("ENDATTACK")&&Attacking){C.GetSession()->SendCancelAttack();Attacking=false;return;}
+        // Waiting for an inventory receipt blocks more transfers. Opening a door
+        // or the next corpse is a world use, with its own UseDone acknowledgement.
+        const FACEWorldObject* UseObject=Op==TEXT("USE")?C.FindWorldObject(Id):nullptr;
+        if(Op==TEXT("USE") && Target && (Target!=Id || Target!=C.GetOpenExternalContainerGuid()))return;
+        // Using a Ust and staging items are local UI operations. A single plugin
+        // tick can fill the entire list before requesting one server transaction.
+        const bool OpenSalvage=UseObject && !Target &&
+            ACEInventoryRules::DetermineOwnedUse(*UseObject,Player)==EACEOwnedItemUse::Salvage &&
+            C.IsOwnedInventoryItem(*UseObject);
+        if(Fields.Num()==5 && Target==0 && (OpenSalvage || Op==TEXT("SALVAGEADD") || (Op==TEXT("SALVAGE") && !Id)))
+        {
+            auto* PC=Cast<AACEPlayerController>(C.GetGameInstance()->GetFirstLocalPlayerController());
+            if(auto* UI=PC?PC->GetActionDeckBinder():nullptr)
+            {
+                if(OpenSalvage)UI->ShowSalvagePanel(Id);
+                else if(Op==TEXT("SALVAGEADD"))UI->AddItemToSalvageQueue(Id);
+                else if(Actions<12){++Actions;UI->SubmitSalvageQueue();}
+            }
+            return;
+        }
+        const bool OpeningWorldObject=UseObject&&UseObject->bHasPosition&&!UseObject->ContainerId&&
+            !UseObject->WielderId&&!UseObject->ParentGuid&&
+            (UseObject->IsDoor()||(UseObject->IsCorpse()&&!C.GetOpenExternalContainerGuid()));
         if(Command==TEXT("vt")&&(Op==TEXT("PACK")||Op==TEXT("MOVE")||Op==TEXT("USE")||Op==TEXT("APPLY")||
             Op==TEXT("ACTIVATE")||Op==TEXT("WIELDHAND"))&&
-            (C.IsUseBusy()||C.GetSession()->GetInventoryBusyState().Key!=0))return;
+            (C.IsUseBusy()||(!OpeningWorldObject&&C.GetSession()->GetInventoryBusyState().Key!=0)))return;
         if(Actions>=12)return;
         ++Actions;
+        if(Op==TEXT("RAISEATTR") || Op==TEXT("RAISEVITAL") || Op==TEXT("RAISESKILL"))
+        {
+            const auto& Vitals=C.GetSession()->GetPlayerVitals();
+            if(Fields.Num()!=5 || Target<=0 || Target>Vitals.AvailableExperience || C.GetSession()->IsLogOffPending())return;
+            auto* Dat=C.GetGameInstance()->GetSubsystem<UACEDatSubsystem>();
+            if(!Dat)return;
+            int64 NextRank=0,MaxSpend=0;
+            if(Op==TEXT("RAISESKILL"))
+            {
+                const auto* Skill=Vitals.Skills.FindByPredicate([Id](const auto& S){return S.SkillId==Id;});
+                if(!Skill || Skill->AdvancementClass<2)return;
+                Dat->TryGetSkillXpToNextRank(Skill->AdvancementClass,Skill->XpSpent,NextRank,&MaxSpend,1);
+                if(NextRank>0 && Target<=MaxSpend)C.SendRaiseSkill(Id,Target);
+                return;
+            }
+            const bool Attribute=Op==TEXT("RAISEATTR");
+            if(Attribute ? (Id<1 || Id>6) : (Id!=1 && Id!=3 && Id!=5))return;
+            Dat->TryGetStatRaiseCost(Vitals,Attribute?Id:0,Attribute?0:Id,NextRank,&MaxSpend);
+            if(NextRank<=0 || Target>MaxSpend)return;
+            if(Attribute)C.SendRaiseAttribute(Id,Target);
+            else C.SendRaiseVital(Id,Target);
+            return;
+        }
         if(Command==TEXT("mt")&&Op==TEXT("FELLOWCREATE")&&Id==0&&Target==0&&Fields.Num()==6)
         {
             FString Name;
@@ -1162,11 +1285,12 @@ struct FACEDecalHost
             for(TCHAR Ch:Text)if(FChar::IsControl(Ch))return;
             C.SendChatMessage(Text);return;
         }
-        if((Command==TEXT("vt")||Command==TEXT("mt")||Command==TEXT("ch")||IsSelectorFilter())&&Op==TEXT("CHATCOMMAND")&&Fields.Num()==6&&Id==0&&Target==0)
+        if((IsVirindiReporter||Command==TEXT("vt")||Command==TEXT("mt")||Command==TEXT("ch")||IsSelectorFilter())&&Op==TEXT("CHATCOMMAND")&&Fields.Num()==6&&Id==0&&Target==0)
         {
             FString Text;
             if(Fields[5].Len()>5500||!FBase64::Decode(Fields[5],Text)||Text.Len()>1024||
                 (!Text.StartsWith(TEXT("/"))&&!Text.StartsWith(TEXT("@"))))return;
+            if(IsVirindiReporter&&!Text.StartsWith(TEXT("/a "))&&!Text.StartsWith(TEXT("/f ")))return;
             for(TCHAR Ch:Text)if(FChar::IsControl(Ch))return;
             auto* PC=Cast<AACEPlayerController>(C.GetGameInstance()->GetFirstLocalPlayerController());
             auto* Binder=PC?PC->GetActionDeckBinder():nullptr;
@@ -1259,15 +1383,29 @@ struct FACEDecalHost
             C.SendCastSpell(Id);
         }
         else if(Op==TEXT("SELECT")&&(!Id||Id==Player||C.FindWorldObject(Id)))C.SelectObject(Id);
-        else if(const auto* Item=C.FindWorldObject(Id))
+        else if(const auto* Item=UseObject?UseObject:C.FindWorldObject(Id))
         {
-            if(C.IsUseBusy()||C.GetSession()->IsInventoryTransferPending())return;
+            if(C.IsUseBusy()||(!OpeningWorldObject&&C.GetSession()->IsInventoryTransferPending()))return;
             if(Op==TEXT("USE"))
             {
+#if !UE_BUILD_SHIPPING
+                if(TraceHunt&&Command==TEXT("vt"))
+                    UE_LOG(LogTemp,Display,TEXT("Decal hunt use %s %08X container=%08X requestedClose=%08X open=%08X"),
+                        *Item->Name,Id,Item->ContainerId,Target,C.GetOpenExternalContainerGuid());
+#endif
+                if(Item->IsDirectDoorUseBlocked()){C.SendUseItem(Id);return;}
                 const int32 Open=C.GetOpenExternalContainerGuid();
-                if(Id==Open){C.SendNoLongerViewingContents(Id);return;}
+                if(Id==Open)
+                {
+                    // UseItem is a toggle in the plugin. Its queued request records
+                    // the container the caller intended to close. An outstanding
+                    // open can reach us after ViewContents has already arrived.
+                    if(Target==Id)C.SendNoLongerViewingContents(Id);
+                    return;
+                }
                 if(Open&&Item->ContainerId==Open&&!ACEInventoryRules::IsContainer(*Item))
                 {
+                    if(C.GetSession()->IsFullStackMergePending(Id))return;
                     const auto* Contents=C.GetSession()->GetContainerContents(Open);
                     if(Contents&&Contents->ContainsByPredicate([Id](const FACEContainerItemRef& Ref){return Ref.ItemGuid==Id;}))
                         C.SendInventoryPickup(Id,0);
@@ -1351,6 +1489,9 @@ struct FACEDecalHost
     {
         const int32 Id=Client.GetSessionState()==EACESessionState::InWorld?Client.GetPlayerGuid():0;
         const FString World=Id?Client.GetServerName():FString();
+        const bool Request=Player && Client.GetSession() && Client.GetSession()->IsLogOffPending();
+        if(Request && !LogoffRequested)Pending+=TEXT("LOGOFFREQUEST\n");
+        LogoffRequested=Request;
         if(Player==Id&&Server==World)return;
         Markers.Reset();
         SharedState.Reset();SharedSent.Reset();
@@ -1363,7 +1504,7 @@ struct FACEDecalHost
         }
         Detach();
         InPortal=false;
-        WireQueue.Empty();WireBytes=WireOffset=0;
+        WireQueue.Empty();WireBytes=WireOffset=0;StorageBatch=false;
         Attacking=false;
         MovementKeys=0;MovementOverridden=false;MovementUntil=0;
         RequestedHeading.Reset();
@@ -1382,11 +1523,18 @@ struct FACEDecalHost
             Pending+=TEXT("MAGACCOUNT\t")+FBase64::Encode(AccountKey(Client.GetSession()->GetAccountName()))+TEXT("\n");
         }
         Entering=WorldEvents;
-        Sent.Reset(); SentPositions.Reset(); Reappraised.Reset(); LastState.Reset(); LastSkills.Reset(); LastAuras.Reset(); LastSpellbook.Reset(); LastCell=0; LastQuote=0; LastVendor=0; NextStock=INDEX_NONE; NextSkills=0;
+        Sent.Reset(); SentPositions.Reset(); LastState.Reset(); LastSkills.Reset(); LastAuras.Reset(); LastSpellbook.Reset(); LastCell=0; LastQuote=0; LastVendor=0; NextStock=INDEX_NONE; NextSkills=0;
         Pending+=FString::Printf(TEXT("%s\t%d\t%s\t%s\n"),Entering?TEXT("BEGIN"):TEXT("LOGIN"),Player,*FBase64::Encode(Self->Name.Left(128)),*FBase64::Encode(World.Left(256)));
         if(Entering)
         {
             const auto& Session=*Client.GetSession();
+            if(WantsRoster)
+            {
+                Pending+=TEXT("ROSTER");
+                for(const auto& Character:Session.GetCharacters())
+                    Pending+=FString::Printf(TEXT("\t%d\t%s"),Character.CharacterId,*FBase64::Encode(Character.Name.Left(128)));
+                Pending+=TEXT("\n");
+            }
             Pending+=ACEDecalData::Properties(Session);
             Pending+=ACEDecalData::CharacterVectors(Session);
             Pending+=ACEDecalData::CharacterOptions(Session);
@@ -1623,11 +1771,6 @@ void UACEPluginSubsystem::ToggleDecalHost(const FString& Id,const FString& DllPa
     if(!DecalTicker.IsValid())DecalTicker=FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this,&UACEPluginSubsystem::TickDecalHost),.05f);
 }
 
-void UACEPluginSubsystem::InvalidateDecalObject(int32 Guid)
-{
-    for(const auto& Pair:DecalHosts)if(Pair.Value->WorldEvents&&Pair.Value->Sent.Contains(Guid))Pair.Value->Reappraised.Add(Guid);
-}
-
 bool UACEPluginSubsystem::SendDecalCommand(const FString& Command,const FString& Arguments)
 {
     for(const auto& Pair:DecalHosts)
@@ -1671,10 +1814,32 @@ void UACEPluginSubsystem::ForwardDecalChat(const FString& Line,int32 Color)
     }
 }
 
+void UACEPluginSubsystem::ClickDecalChatLink(int32 Id,const FString& Payload,TFunction<void()> OnUnhandled)
+{
+    auto* Client=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
+    TSet<FString> Readers;
+    for(const auto& Pair:DecalHosts)
+    {
+        const auto& Host=Pair.Value;
+        if(Host && Host->Ready && Host->WantsChatClicks && Host->Player && Host->Player==Client->GetPlayerGuid() &&
+            !Host->Entering && Host->Pending.Len()<48000)Readers.Add(Pair.Key);
+    }
+    const uint64 Ticket=Client->DeferDecalChatClick(Readers,MoveTemp(OnUnhandled));
+    if(!Ticket)return;
+    const FString Record=FString::Printf(TEXT("CLICKQUERY\t%llu\t%d\t%s\n"),Ticket,Id,*FBase64::Encode(Payload));
+    for(const FString& Reader:Readers)
+    {
+        if(auto* Host=DecalHosts.Find(Reader))(*Host)->Pending+=Record;
+        else Client->ReleaseDecalChat(Reader);
+    }
+}
+
 bool UACEPluginSubsystem::TickDecalHost(float)
 {
     ACE_PROFILE_SCOPE(Decal);
     auto& Client=*GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
+    const auto* Desktop=IsWorldViewHidden()?Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController()):nullptr;
+    const bool PublishViews=!Desktop||!Desktop->IsDesktopInterfaceHidden()||Desktop->IsWorldTransitionActive();
     TArray<TPair<FString,TSharedPtr<FACEDecalHost>>> Restart;
     for(auto It=DecalHosts.CreateIterator();It;++It)
     {
@@ -1700,12 +1865,21 @@ bool UACEPluginSubsystem::TickDecalHost(float)
             if(!Remaining.FindChar('\n',End))break;
             FString Line(Remaining.Left(End));
             Line.TrimEndInline();
-            // Keep a burst of meta commands in pipe order when combat used the current action budget.
+            // Preserve order for commands and complete salvage batches when the action budget refills.
             if(Bridge->Actions>=12&&FPlatformTime::Seconds()<Bridge->ActionWindow&&
-                Line.StartsWith(TEXT("ACTION\t"))&&Line.Contains(TEXT("\tCHATCOMMAND\t")))break;
+                Line.StartsWith(TEXT("ACTION\t"))&&(Line.Contains(TEXT("\tCHATCOMMAND\t"))||
+                    Line.Contains(TEXT("\tSALVAGE\t"))))break;
             Consumed+=End+1;
             if(Line==TEXT("LOGOFFCOMPLETE") && Bridge->RestartOnLogoffComplete){LoggedOff=true;break;}
             if(Line.StartsWith(TEXT("MAGENTER\t"))){Bridge->EnterMagCharacter(Client,Line);continue;}
+            if(Line.StartsWith(TEXT("CLICKRESULT\t")) && Bridge->WantsChatClicks)
+            {
+                TArray<FString> Fields;Line.ParseIntoArray(Fields,TEXT("\t"),false);
+                uint64 Ticket=0;
+                if(Fields.Num()==3 && LexTryParseString(Ticket,*Fields[1]) && (Fields[2]==TEXT("0") || Fields[2]==TEXT("1")))
+                    Client.ResolveDecalChat(It.Key(),Ticket,Fields[2]==TEXT("1"),false);
+                continue;
+            }
             if(Line.StartsWith(TEXT("CHATRESULT\t"))&&Bridge->InterceptsChat)
             {
                 TArray<FString> F;Line.ParseIntoArray(F,TEXT("\t"),false);uint64 Ticket=0;
@@ -1739,6 +1913,10 @@ bool UACEPluginSubsystem::TickDecalHost(float)
                 continue;
             }
             if(!Bridge->Ready && Line==TEXT("CHATWANT")){Bridge->InterceptsChat=true;continue;}
+            if(!Bridge->Ready && Line==TEXT("IDWANT")){Bridge->WantsIdCompletion=true;continue;}
+            if(!Bridge->Ready && Line==TEXT("ROSTERWANT")){Bridge->WantsRoster=true;continue;}
+            if(!Bridge->Ready && Line==TEXT("ROTATIONWANT")){Bridge->WantsOrientation=true;continue;}
+            if(!Bridge->Ready && Line==TEXT("CLICKWANT")){Bridge->WantsChatClicks=true;continue;}
             if(!Bridge->Ready && Line==TEXT("WIREWANT")){Bridge->WantsWire=true;continue;}
             if(Line.StartsWith(TEXT("GEOMETRY\t")))
             {
@@ -1781,11 +1959,15 @@ bool UACEPluginSubsystem::TickDecalHost(float)
                         const auto OldSize=Surface->Size;
                         const auto OldRequest=Surface->ResizeInput;
                         const auto OldSkin=Surface->SkinRevision;
+                        const auto OldGhost=Surface->GhostRevision;
+                        const auto OldOpacity=Surface->Opacity;
+                        const auto OldPriority=Surface->Priority;
                         const auto OldPosition=Surface->Position;
                         if(Surface->Apply(Bridge->ViewData))
                         {
                             if(New)Bridge->Surfaces.Add(View,Surface);
-                            if(New||OldSize!=Surface->Size||OldRequest!=Surface->ResizeInput||OldSkin!=Surface->SkinRevision||OldPosition!=Surface->Position)
+                            if(New||OldSize!=Surface->Size||OldRequest!=Surface->ResizeInput||OldSkin!=Surface->SkinRevision||OldPosition!=Surface->Position||
+                                OldGhost!=Surface->GhostRevision||OldOpacity!=Surface->Opacity||OldPriority!=Surface->Priority)
                                 ++DecalViewRevision;
                         }
                     }
@@ -1844,21 +2026,36 @@ bool UACEPluginSubsystem::TickDecalHost(float)
                 FACEPluginMarker Marker;
                 if(Parts[0]==TEXT("COORDMARK"))
                 {
-                    if(Parts.Num()!=16||(!Bridge->Markers.Contains(Handle)&&Bridge->Markers.Num()>=128))continue;
+                    const bool Attached=Parts.Num()==17;
+                    if((!Attached && Parts.Num()!=16)||(!Bridge->Markers.Contains(Handle)&&Bridge->Markers.Num()>=128))continue;
+                    if(Attached && (!LexTryParseString(Marker.Id,*Parts[16])||!Client.FindWorldObject(Marker.Id)))continue;
                     Marker.Shape=Parts[3];
-                    if(Marker.Shape!=TEXT("VerticalArrow")&&Marker.Shape!=TEXT("Cube")&&Marker.Shape!=TEXT("Ring")&&Marker.Shape!=TEXT("Text"))continue;
+                    if(Marker.Shape!=TEXT("VerticalArrow")&&Marker.Shape!=TEXT("Cube")&&Marker.Shape!=TEXT("Ring")&&
+                        Marker.Shape!=TEXT("Text")&&Marker.Shape!=TEXT("Icon"))continue;
                     double V[9];bool Valid=true;
                     for(int32 I=0;I<9;++I)Valid&=LexTryParseString(V[I],*Parts[I+4])&&FMath::IsFinite(V[I]);
                     int32 Color,Mode;
-                    if(!Valid||!LexTryParseString(Color,*Parts[13])||!LexTryParseString(Mode,*Parts[14])||Mode<0||Mode>2||
+                    if(!Valid||!LexTryParseString(Color,*Parts[13])||!LexTryParseString(Mode,*Parts[14])||Mode<0||Mode>3||
                         Parts[15].Len()>1024||(Parts[15]!=TEXT("-")&&!FBase64::Decode(Parts[15],Marker.Label)))continue;
                     if(FMath::Abs(V[0])>103||FMath::Abs(V[1])>103||FMath::Abs(V[2])>10000||
                         FMath::Abs(V[3])>103||FMath::Abs(V[4])>103||FMath::Abs(V[5])>10000)continue;
-                    Marker.AtCoordinates=true;Marker.Map=false;Marker.FaceCamera=Mode==2;
-                    Marker.WorldPosition=FACEPosition::AceVectorToUnreal({(V[1]+101.95)*240.,(V[0]+101.95)*240.,V[2]},100);
+                    Marker.AtCoordinates=!Attached;Marker.Map=false;Marker.FaceCamera=Mode>=2;
+                    if(Attached)
+                        Marker.AnchorOffset=FACEPosition::AceVectorToUnreal({V[1],V[0],V[2]},100).GetClampedToMaxSize(2000.);
+                    else
+                        Marker.WorldPosition=FACEPosition::AceVectorToUnreal({(V[1]+101.95)*240.,(V[0]+101.95)*240.,V[2]},100);
+                    if(Marker.Shape==TEXT("Icon"))
+                    {
+                        int32 IconId;
+                        if(Attached||!LexTryParseString(IconId,*Marker.Label)||IconId<=0)continue;
+                        Marker.Icon=FString::FromInt(IconId);
+                        Marker.Label.Reset();
+                    }
                     const FVector Direction=FACEPosition::AceVectorToUnreal({(V[4]-V[1])*240.,(V[3]-V[0])*240.,Mode==1?V[5]-V[2]:0.});
                     Marker.Orientation=Direction.Rotation();
+                    Marker.TiltToCamera=Mode!=3;
                     Marker.IconScale={FMath::Clamp(V[6],0.01,240.),FMath::Clamp(V[7],0.01,240.),FMath::Clamp(V[8],0.01,240.)};
+                    if(!Marker.Icon.IsEmpty())Marker.IconScale=Marker.IconScale.ComponentMin(FVector(4.));
                     Marker.Scale=float(Marker.IconScale.Z);
                     Marker.Color=FLinearColor::FromSRGBColor(FColor(uint32(Color)));
                     Bridge->Markers.Add(Handle,MoveTemp(Marker));continue;
@@ -1900,9 +2097,10 @@ bool UACEPluginSubsystem::TickDecalHost(float)
                     Bridge->Fingerprint=Fields[2];
                 continue;
             }
-            if(!Bridge->Ready&&(Line==TEXT("READY")||Line==TEXT("READY\tVWT")||Line==TEXT("READY\tuTank2")||Line==TEXT("READY\tGoArrow")||Line==TEXT("READY\tSSSort")||Line==TEXT("READY\tVIT")||Line==TEXT("READY\tHUDS")||Line==TEXT("READY\tMAG")||Line==TEXT("READY\tTargetHUD")||Line==TEXT("READY\tTreeStats")||Line==TEXT("READY\tMagFilter")||Line==TEXT("READY\tThwargFilter")||Line==TEXT("READY\tKEYS")||Line==TEXT("READY\tWORLD")||Line==TEXT("READY\tChaosHelper")||Line==TEXT("READY\tACPlus")))
+            if(!Bridge->Ready&&(Line==TEXT("READY")||Line==TEXT("READY\tVWT")||Line==TEXT("READY\tuTank2")||Line==TEXT("READY\tGoArrow")||Line==TEXT("READY\tSSSort")||Line==TEXT("READY\tVIT")||Line==TEXT("READY\tHUDS")||Line==TEXT("READY\tMAG")||Line==TEXT("READY\tTargetHUD")||Line==TEXT("READY\tTreeStats")||Line==TEXT("READY\tMagFilter")||Line==TEXT("READY\tThwargFilter")||Line==TEXT("READY\tKEYS")||Line==TEXT("READY\tWORLD")||Line==TEXT("READY\tChaosHelper")||Line==TEXT("READY\tACPlus")||Line==TEXT("READY\tVirindiReporter")))
             {
                 Bridge->Ready=true;
+                Bridge->IsVirindiReporter=Line==TEXT("READY\tVirindiReporter");
                 Bridge->Pending+=TEXT("CHATMODE\n");
                 Bridge->WorldEvents=Line!=TEXT("READY")&&Line!=TEXT("READY\tMagFilter");
                 if(Line==TEXT("READY\tMagFilter"))Bridge->Command=TEXT("mf");
@@ -1995,8 +2193,12 @@ bool UACEPluginSubsystem::TickDecalHost(float)
             ++DecalViewRevision;
             continue;
         }
-        if(Bridge->Ready)Bridge->SupplyHudIcon(GetGameInstance()->GetSubsystem<UACEDatSubsystem>());
-        if(Bridge->Ready&&!Bridge->ViewRequest&&Bridge->Pending.Len()<24000&&FPlatformTime::Seconds()>=Bridge->NextViews)
+        // VIEWS serializes control trees and HUD pixels. This is separate
+        // from the host's render callbacks, IPC, input, actions and data.
+        // Always drain an outstanding reply and refresh immediately on return.
+        if(!PublishViews)Bridge->NextViews=0;
+        if(PublishViews&&Bridge->Ready)Bridge->SupplyHudIcon(GetGameInstance()->GetSubsystem<UACEDatSubsystem>());
+        if(PublishViews&&Bridge->Ready&&!Bridge->ViewRequest&&Bridge->Pending.Len()<24000&&FPlatformTime::Seconds()>=Bridge->NextViews)
         {
             Bridge->Pending+=TEXT("VIEWS\n");
             Bridge->ViewRequest=true;
@@ -2063,6 +2265,14 @@ bool FACEDecalSharedServicesTest::RunTest(const FString&)
     Consumer->Pending.Reset();Consumer->SyncShared(Peers);TestTrue(TEXT("Unchanged services do not resend"),Consumer->Pending.IsEmpty());
     const FString Call=TEXT("SHAREDCALL\t")+FString::FromInt(Provider->ProcessId)+TEXT("\t43\t")+FBase64::Encode(TEXT("{\"op\":\"ForceBuff\",\"epoch\":2}"));
     Consumer->ReceiveShared(Call,Peers);TestTrue(TEXT("Remote reaches owning STA input"),Provider->Pending.StartsWith(TEXT("SHAREDCALL\t43\t")));
+    const FString RemoteCall=Provider->Pending;
+    const FString WorldUpdate=FString::ChrN(31999,TEXT('x'))+TEXT("\n");
+    Provider->Pending=WorldUpdate;
+    Consumer->ReceiveShared(Call,Peers);
+    TestEqual(TEXT("Remote input follows a queued world update exactly once"),Provider->Pending,WorldUpdate+RemoteCall);
+    Provider->Pending=FString::ChrN(65530,TEXT('x'));
+    Consumer->ReceiveShared(Call,Peers);
+    TestTrue(TEXT("A full queue returns an error to the remote"),Provider->Pending.Len()==65530&&Consumer->Pending.Contains(TEXT("SHAREDERROR\t")));
     Provider->Pending.Reset();Consumer->Server=TEXT("Other");Consumer->ReceiveShared(Call,Peers);
     TestTrue(TEXT("Same GUID on a different server cannot call the provider"),Provider->Pending.IsEmpty());
     Consumer->Server=TEXT("World");TMap<FString,TSharedPtr<FACEDecalHost>> OtherClient;OtherClient.Add(TEXT("huds"),Consumer);
@@ -2226,6 +2436,20 @@ bool FACEMagCompatibilityTest::RunTest(const FString&)
         TestEqual(TEXT("Stopping a peer preserves a completed decision"),Client->GetChatHistory().Num(),BeforeReaders);
     }
     Plugins->DecalHosts.Remove(TEXT("test-vcs"));
+    {
+        int32 Defaults=0;
+        TSet<FString> Readers={TEXT("one"),TEXT("two")};
+        uint64 Ticket=Client->DeferDecalChatClick(Readers,[&Defaults]{++Defaults;});
+        Client->ResolveDecalChat(TEXT("one"),Ticket,true,false);
+        Client->ReleaseDecalChat(TEXT("two"));
+        TestEqual(TEXT("A consumed link suppresses the tell prompt"),Defaults,0);
+        Ticket=Client->DeferDecalChatClick(Readers,[&Defaults]{++Defaults;});
+        Client->ResolveDecalChat(TEXT("two"),Ticket,false,false);
+        TestEqual(TEXT("Wait for all link subscribers"),Defaults,0);
+        Client->ResolveDecalChat(TEXT("one"),Ticket,false,false);
+        Client->ResolveDecalChat(TEXT("one"),Ticket,false,false);
+        TestEqual(TEXT("An unhandled link opens the prompt once"),Defaults,1);
+    }
     Filter->Pending.Reset();S->State=EACESessionState::Disconnected;Filter->SyncMagFilter(*Client);
     TestEqual(TEXT("Disconnect invalidates roster only"),Filter->Pending,FString(TEXT("MAGCLEAR\n")));
     S->State=EACESessionState::CharacterSelect;++S->ConnectionGeneration;++S->CharacterSelectionRevision;
@@ -2360,6 +2584,21 @@ bool FACEDecalCombatSceneTest::RunTest(const FString&)
             Other.Pending.Contains(TEXT("\tQ4\t18446744073709551614"))&&Other.Pending.Contains(TEXT("\tR8\t100663552"))&&
             Other.Pending.Contains(TEXT("\tH0\t1:2:3:4:5:6:7:8")));
         TestTrue(TEXT("Cached identification retains the server reply's receipt time"),Other.Pending.Contains(TEXT("\tT0\t1700000000\n")));
+        Other.WantsIdCompletion=true;
+        Client->SendIdentifyObject(Armor.ObjectGuid);
+        Other.Pending.Reset();
+        Other.DrainWire();
+        FString IdentifyWire=Other.Pending.TrimEnd();
+        TArray<uint8> IdentifyBytes;
+        TestTrue(TEXT("Manual appraisal also reaches raw client dispatch with the inspected object"),
+            IdentifyWire.RemoveFromStart(TEXT("WIRE\t0\t1\t")) && FBase64::Decode(IdentifyWire,IdentifyBytes) &&
+            IdentifyBytes.Num()==16 && IdentifyBytes[8]==ACEGameAction::IdentifyObject && IdentifyBytes[12]==Armor.ObjectGuid);
+        Other.Pending.Reset();
+        Other.OnAppraisal(Armor,Client);
+        TestTrue(TEXT("Manual appraisal completes the user ID request"),Other.Pending.Contains(TEXT("IDCOMPLETE\t99\t1\n")));
+        Other.Pending.Reset();
+        Other.OnAppraisal(Armor,Client);
+        TestTrue(TEXT("A second response for the same object is a background completion"),Other.Pending.Contains(TEXT("IDCOMPLETE\t99\t0\n")));
         FACEWorldObject Depleted;Depleted.ItemCurrentMana=0;Depleted.ItemMaximumMana=-2;
         Armor.IntProperties.Add(107,50);Armor.IntProperties.Add(108,100);
         Other.Pending.Reset();Other.Appraisal(Armor,&Depleted);
@@ -2426,6 +2665,19 @@ bool FACEDecalCombatSceneTest::RunTest(const FString&)
     Host.Objects(*Client,*Plugins,Approached);
     TestTrue(TEXT("Stationary poses do not repeat on each scan"),Host.Pending.IsEmpty());
     {
+        FACEDecalHost Observer;
+        Observer.WantsOrientation=true;
+        Observer.SentPositions.Add(43,Approached);
+        FACEPosition Turned=Approached;
+        Turned.RotationW=0;
+        Turned.RotationXYZ=FVector(0,0,1);
+        Observer.UpdatePose(43,Turned);
+        TestTrue(TEXT("Quaternion is sent on a turn in place"),Observer.Pending.EndsWith(TEXT("\t0\t0\t0\t1\n")));
+        Observer.Pending.Reset();
+        Observer.UpdatePose(43,Turned);
+        TestTrue(TEXT("An unchanged rotation is silent"),Observer.Pending.IsEmpty());
+    }
+    {
         FACEWorldObject Tool;Tool.Guid=181;Tool.Name=TEXT("Fixture kit");Tool.ItemType=ACEItemType::Misc;
         Tool.ObjectDescriptionFlags=0x10000;Tool.CreateFlags1=0x80d30;
         Tool.ItemUseable=0x000A0008;Tool.TargetType=16;Tool.AmmoType=4;Tool.UseRadius=2.5f;
@@ -2472,6 +2724,11 @@ bool FACEDecalCombatSceneTest::RunTest(const FString&)
     TestTrue(TEXT("A delayed key-up holds the Waterfall bearing while still running"),
         FMath::IsNearlyEqual(Heading,302.36f,.001f)&&Forward==1.f&&Running);
     TestEqual(TEXT("A stale right key cannot turn away from the waypoint"),ACERetailTurn::LimitKeyTurn(1,304,302,2),0.f);
+    Heading=270.7f;
+    for(int32 Frame=0;Frame<500;++Frame)
+        Heading+=ACERetailTurn::LimitKeyTurn(-1,Heading,90.384f,.4f)*.4f;
+    TestTrue(TEXT("Original vTank's left key reaches the Red Rat Cave waypoint from nearly opposite"),
+        FMath::IsNearlyEqual(Heading,90.384f,.001f));
     TestEqual(TEXT("Right turn crosses compass north"),ACERetailTurn::LimitKeyTurn(1,359,1,4),.5f);
     TestEqual(TEXT("Left turn crosses compass north"),ACERetailTurn::LimitKeyTurn(-1,1,359,4),-.5f);
     Host.Action(*Client,TEXT("ACTION\t43\tLOCOMOTION\t0\t0"));
@@ -2642,6 +2899,10 @@ bool FACEDecalCombatSceneTest::RunTest(const FString&)
     const int32 ItemAt=Host.Pending.Find(FigurineRow);
     const int32 OpenAt=Host.Pending.Find(FString::Printf(TEXT("LOOTOPEN\t76\t%d:0\n"),Figurine.Guid));
     TestTrue(TEXT("Already described loot is visible when the looter enumerates the opened corpse"),ItemAt>=0 && OpenAt>ItemAt);
+    const auto OpenSequence=Session->NextGameActionSequence;
+    Action(TEXT("USE"),Corpse.Guid,0);
+    TestEqual(TEXT("A queued open cannot close a corpse with unexamined loot"),Session->NextGameActionSequence,OpenSequence);
+    TestEqual(TEXT("The original looter still has access to the opened corpse"),Session->GetOpenExternalContainerGuid(),Corpse.Guid);
     {
         // The same item can also be announced before its description is received.
         const int32 LateId=int32(0x80F0E129u);
@@ -2649,6 +2910,9 @@ bool FACEDecalCombatSceneTest::RunTest(const FString&)
         Contents.WriteInt32(Figurine.Guid);Contents.WriteUInt32(0);Contents.WriteInt32(LateId);Contents.WriteUInt32(0);
         FACEBinaryReader ContentsReader(Contents.GetData());Session->HandleViewContents(ContentsReader);
         Host.Pending.Reset();
+        FACEBinaryWriter View;View.WriteUInt32(ACEOpcode::GameEvent);View.WriteInt32(43);
+        View.WriteUInt32(1);View.WriteUInt32(ACEGameEvent::ViewContents);View.WriteBytes(Contents.GetData());
+        Host.QueueWire(true,View.GetData());
         FACEBinaryWriter Create;Create.WriteUInt32(ACEOpcode::ObjectCreate);Create.WriteInt32(LateId);
         Create.WriteUInt32(0x11);Create.WriteUInt32(0);Create.WriteUInt32(0);
         for(int32 I=0;I<ACEPhysicsTimeStamp::Count;++I)Create.WriteUInt16(1);
@@ -2661,8 +2925,10 @@ bool FACEDecalCombatSceneTest::RunTest(const FString&)
         Host.DrainWire();
         const FString LateRow=FString::Printf(TEXT("OBJECT\t%d\t%s\t6\t76\t"),LateId,*FBase64::Encode(FString(TEXT("Chicken"))));
         const int32 LateAt=Host.Pending.Find(LateRow);
-        TestTrue(TEXT("Late loot carries its corpse owner before the original CreateObject callback"),
-            LateAt>=0 && Host.Pending.Find(TEXT("WIRE\t1\t1\t"))>LateAt);
+        const int32 ViewAt=Host.Pending.Find(TEXT("WIRE\t1\t1\t")+FBase64::Encode(View.GetData()));
+        const int32 CreateAt=Host.Pending.Find(TEXT("WIRE\t1\t1\t")+FBase64::Encode(Create.GetData()));
+        TestTrue(TEXT("Late loot is absent during the original ViewContents and has its owner when CreateObject arrives"),
+            ViewAt>=0 && LateAt>ViewAt && CreateAt>LateAt);
         Host.Pending.Reset();Host.Objects(*Client,*Plugins,Approached);
         TestFalse(TEXT("The periodic snapshot does not announce the loot again"),Host.Pending.Contains(LateRow));
     }
@@ -2672,14 +2938,88 @@ bool FACEDecalCombatSceneTest::RunTest(const FString&)
     const auto PickupSequence=Session->NextGameActionSequence;
     Action(TEXT("USE"),Figurine.Guid,0);
     TestEqual(TEXT("Pending pickup cannot be sent twice"),Session->NextGameActionSequence,PickupSequence);
-    FACEBinaryWriter Pickup;Pickup.WriteInt32(Figurine.Guid);Pickup.WriteInt32(43);Pickup.WriteInt32(0);Pickup.WriteInt32(0);
-    FACEBinaryReader PickupReader(Pickup.GetData());Session->HandleInventoryPutObjInContainer(PickupReader);
-    Host.Pending.Reset();Host.Objects(*Client,*Plugins,Approached);
+    {
+        FACEWorldObject NextCorpse=Corpse;
+        NextCorpse.Guid=int32(0x81083786u);NextCorpse.Name=TEXT("Corpse of Brown Rat");
+        Host.Pending.Reset();
+        Session->UpsertWorldObject(NextCorpse);
+        TestTrue(TEXT("New corpse reaches WorldFilter before the periodic scan"),Host.Pending.StartsWith(
+            FString::Printf(TEXT("OBJECT\t%d\t"),NextCorpse.Guid)));
+        // IdentifyObjectResponse with the server's LongDesc. vTank reads this
+        // property in the ID callback to decide whether it owns the kill.
+        FACEBinaryWriter Assess;Assess.WriteUInt32(ACEOpcode::GameEvent);Assess.WriteInt32(43);
+        Assess.WriteUInt32(2);Assess.WriteUInt32(ACEGameEvent::IdentifyObjectResponse);
+        Assess.WriteInt32(NextCorpse.Guid);Assess.WriteUInt32(8);Assess.WriteUInt32(1);
+        Assess.WriteUInt16(1);Assess.WriteUInt16(32);Assess.WriteUInt32(16);
+        const FString KillCredit=TEXT("Killed by Player.");Assess.WriteString16L(KillCredit);
+        const auto Wire=Session->OnWorldMessage.AddRaw(&Host,&FACEDecalHost::QueueWire);
+        Session->ReceiveGameMessage(Assess.GetData(),FPlatformTime::Seconds());
+        Session->DispatchReadyGameEvent();
+        Session->OnWorldMessage.Remove(Wire);
+        Host.DrainWire();
+        const int32 CreditAt=Host.Pending.Find(TEXT("\tS16\t")+FBase64::Encode(KillCredit));
+        TestTrue(TEXT("Kill credit is readable when the original appraisal callback fires"),
+            CreditAt>=0&&Host.Pending.Find(TEXT("WIRE\t1\t1\t"))>CreditAt);
+        Host.Pending.Reset();Host.Objects(*Client,*Plugins,Approached);
+        TestFalse(TEXT("Polling does not repeat the corpse appraisal"),Host.Pending.Contains(TEXT("IDENT\t")));
+        Action(TEXT("USE"),NextCorpse.Guid,0);
+        TestEqual(TEXT("A pending pickup in the current corpse prevents switching corpses"),
+            Session->NextGameActionSequence,PickupSequence);
+        FACEWorldObject Gate;
+        Gate.Guid=0x701D9005;Gate.Name=TEXT("Door");Gate.bHasPosition=true;Gate.Position=Corpse.Position;
+        Gate.ObjectDescriptionFlags=ACEObjectDescFlag::Door|ACEObjectDescFlag::Stuck;
+        Gate.UseRadius=1.8f;Gate.ItemUseable=1;
+        Session->UpsertWorldObject(Gate);
+        Host.Actions=0;
+        Action(TEXT("USE"),Gate.Guid,0);
+        TestEqual(TEXT("An inoperable gate sends no action or movement"),Session->NextGameActionSequence,PickupSequence);
+        Gate.ItemUseable=0x20;
+        Session->UpsertWorldObject(Gate);
+        Action(TEXT("USE"),Gate.Guid,0);
+        ExpectPacket(ACEGameAction::Use,{uint32(Gate.Guid)});
+        TestTrue(TEXT("Door use and an unrelated pickup can await their own replies"),
+            Session->IsPendingWorldUse(Gate.Guid)&&Session->IsInventoryTransferPending());
+        const auto GateSequence=Session->NextGameActionSequence;
+        Action(TEXT("USE"),Gate.Guid,0);
+        TestEqual(TEXT("A gate awaiting UseDone is not toggled again"),Session->NextGameActionSequence,GateSequence);
+        FACEBinaryReader GateDone(Done.GetData());Session->HandleUseDone(GateDone);
+        TestTrue(TEXT("Door completion leaves the pickup pending"),Session->IsInventoryTransferPending());
+        {
+            TGuardValue<int32> ClosedCorpse(Session->OpenExternalContainerGuid,0);
+            Action(TEXT("USE"),NextCorpse.Guid,0);
+            ExpectPacket(ACEGameAction::Use,{uint32(NextCorpse.Guid)});
+            TestTrue(TEXT("Once the prior corpse closes, its pickup receipt cannot block opening the next"),
+                Session->IsPendingWorldUse(NextCorpse.Guid)&&Session->IsInventoryTransferPending());
+            FACEBinaryReader CorpseDone(Done.GetData());Session->HandleUseDone(CorpseDone);
+        }
+    }
+    Host.Pending.Reset();
+    {
+        TGuardValue<bool> EnableWire(Host.WantsWire,true);
+        FACEBinaryWriter Receipt;Receipt.WriteUInt32(ACEOpcode::GameEvent);Receipt.WriteInt32(43);
+        Receipt.WriteUInt32(3);Receipt.WriteUInt32(ACEGameEvent::InventoryPutObjInContainer);
+        Receipt.WriteInt32(Figurine.Guid);Receipt.WriteInt32(43);Receipt.WriteInt32(0);Receipt.WriteInt32(0);
+        const auto Wire=Session->OnWorldMessage.AddRaw(&Host,&FACEDecalHost::QueueWire);
+        Session->ReceiveGameMessage(Receipt.GetData(),FPlatformTime::Seconds());
+        Session->DispatchReadyGameEvent();
+        Session->OnWorldMessage.Remove(Wire);
+        Host.Objects(*Client,*Plugins,Approached);
+        Host.DrainWire();
+        const int32 Begin=Host.Pending.Find(TEXT("STORAGEBEGIN\n"));
+        const int32 Object=Host.Pending.Find(FString::Printf(TEXT("OBJECT\t%d\t"),Figurine.Guid));
+        const int32 Ack=Host.Pending.Find(TEXT("WIRE\t1\t1\t"));
+        TestTrue(TEXT("Inventory state and raw receipt arrive before the storage change notification"),
+            Begin>=0&&Object>Begin&&Ack>Object&&Host.Pending.Find(TEXT("STORAGEEND\n"))>Ack);
+    }
     TestEqual(TEXT("Acknowledged loot belongs to the player"),Session->WorldObjects[Figurine.Guid].ContainerId,43);
     TestFalse(TEXT("Inventory transfers never reopen the corpse"),Host.Pending.Contains(TEXT("LOOTOPEN")));
     TestFalse(TEXT("Pickup does not announce a main pack open"),Host.Pending.Contains(TEXT("PACKLIST\t43")));
-    Host.Pending.Reset();Action(TEXT("USE"),Corpse.Guid,0);
+    Host.Pending.Reset();Action(TEXT("USE"),Corpse.Guid,Corpse.Guid);
     ExpectPacket(ACEGameAction::NoLongerViewingContents,{76});
+    const auto ClosedSequence=Session->NextGameActionSequence;
+    Action(TEXT("USE"),Corpse.Guid,Corpse.Guid);
+    TestEqual(TEXT("Repeated close from the original looter cannot reopen the same corpse"),
+        Session->NextGameActionSequence,ClosedSequence);
     TestEqual(TEXT("Local close publishes exactly one corpse close"),Host.Pending,FString(TEXT("LOOTCLOSE\t76\n")));
     FACEBinaryWriter Close;Close.WriteInt32(Corpse.Guid);FACEBinaryReader CloseReader(Close.GetData());
     Session->HandleCloseGroundContainer(CloseReader);
@@ -2688,6 +3028,30 @@ bool FACEDecalCombatSceneTest::RunTest(const FString&)
     TestEqual(TEXT("Reopening an empty corpse reaches vTank"),Host.Pending,FString(TEXT("LOOTOPEN\t76\n")));
     PC->DatGameplayBinder=NewObject<UACEUIGameplayBinder>(PC);
     PC->DatGameplayBinder->Initialize(Client,nullptr,nullptr,PC);
+    {
+        FACEWorldObject Tool;Tool.Guid=7000;Tool.ContainerId=43;Tool.ItemType=0x20000000;
+        Session->UpsertWorldObject(Tool);
+        const auto Before=Session->NextGameActionSequence;
+        Host.Actions=0;
+        Action(TEXT("USE"),Tool.Guid,0);
+        TArray<uint32> Expected={uint32(Tool.Guid),13u};
+        for(int32 I=1;I<=14;++I)
+        {
+            FACEWorldObject Loot;Loot.Guid=Tool.Guid+I;Loot.ContainerId=43;Loot.MaterialType=10;
+            Loot.ItemType=ACEItemType::Misc;
+            if(I==14)Loot.ObjectDescriptionFlags|=ACEObjectDescFlag::Retained;
+            Session->UpsertWorldObject(Loot);
+            Action(TEXT("SALVAGEADD"),Loot.Guid,0);
+            if(I<14)Expected.Insert(uint32(Loot.Guid),2);
+        }
+        Action(TEXT("SALVAGEADD"),Tool.Guid+1,0);
+        TestEqual(TEXT("Opening the Ust and staging items use no server actions"),Session->NextGameActionSequence,Before);
+        Action(TEXT("SALVAGE"),0,0);
+        ExpectPacket(ACEGameAction::CreateTinkeringTool,Expected);
+        const auto After=Session->NextGameActionSequence;
+        Action(TEXT("SALVAGE"),0,0);
+        TestEqual(TEXT("A second salvage submit cannot repeat the transaction"),Session->NextGameActionSequence,After);
+    }
     Host.Actions=0;
     const auto MetaCommand=[&](const FString& Text,int32 Character=43)
     {
@@ -2725,6 +3089,35 @@ bool FACEDecalCombatSceneTest::RunTest(const FString&)
         TestEqual(TEXT("ChaosHelper fellowship recipient"),Packet.ReadUInt32(),uint32(ACEChatChannel::Fellow));
         TestEqual(TEXT("ChaosHelper button text"),Packet.ReadString16L(),FString(TEXT("!portal")));
         Session->CachedC2SPackets.Reset();
+    }
+    {
+        TGuardValue<FString> NoPluginCommand(Host.Command,FString());
+        TGuardValue<bool> Reporter(Host.IsVirindiReporter,true);
+        TGuardValue<uint32> ListenOptions(Session->CharacterOptions1,~0u);
+        TGuardValue<uint32> AllegianceRoom(Session->TurbineAllegianceChannel,0x4321u);
+        const FString Report=TEXT("You've made 1,234 XP in 00:01:00.");
+        Host.Actions=0;
+        MetaCommand(TEXT("/a ")+Report);
+        if(!TestEqual(TEXT("Reporter sends one allegiance report"),Session->CachedC2SPackets.Num(),1))return false;
+        FACEBinaryReader Allegiance(Session->CachedC2SPackets.CreateConstIterator().Value().Payload);
+        Allegiance.Skip(16);
+        TestEqual(TEXT("Reporter uses Turbine chat for allegiance"),Allegiance.ReadUInt32(),uint32(ACEOpcode::TurbineChat));
+        Allegiance.Skip(48);
+        TestEqual(TEXT("Reporter uses the character's allegiance room"),Allegiance.ReadUInt32(),0x4321u);
+        TestEqual(TEXT("Allegiance report text"),Allegiance.ReadPackedUnicode(),Report);
+        Session->CachedC2SPackets.Reset();
+        MetaCommand(TEXT("/f ")+Report);
+        if(!TestEqual(TEXT("Reporter sends one fellowship report"),Session->CachedC2SPackets.Num(),1))return false;
+        FACEBinaryReader Fellowship(Session->CachedC2SPackets.CreateConstIterator().Value().Payload);
+        Fellowship.Skip(24);
+        TestEqual(TEXT("Reporter fellowship chat action"),Fellowship.ReadUInt32(),uint32(ACEGameAction::ChatChannel));
+        TestEqual(TEXT("Reporter fellowship recipient"),Fellowship.ReadUInt32(),uint32(ACEChatChannel::Fellow));
+        TestEqual(TEXT("Fellowship report text"),Fellowship.ReadString16L(),Report);
+        Session->CachedC2SPackets.Reset();
+        Session->CharacterOptions1=0;
+        MetaCommand(TEXT("/a ")+Report);
+        MetaCommand(TEXT("/mp"));
+        TestTrue(TEXT("Reporter respects allegiance opt-out and only sends its report commands"),Session->CachedC2SPackets.IsEmpty());
     }
     FACEWorldObject Arantah;
     Arantah.Guid=int32(0x81023257u);Arantah.Name=TEXT("Hea Arantah");Arantah.WeenieClassId=10978;

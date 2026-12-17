@@ -33,11 +33,11 @@ void UACEClientSubsystem::ReceiveChatMessage(const FString& Text, const FString&
 {
 	TGuardValue<uint8> WindowsScope(CurrentChatWindows, ForcedWindows);
 	TGuardValue<TOptional<FLinearColor>> ColorScope(CurrentChatColor, Color);
+	TGuardValue<const FString*> LineScope(CurrentRetailChatLine, RetailLine);
 #if PLATFORM_WINDOWS
 	TSet<FString> Readers;
 	TGuardValue<TSet<FString>*> ReadersScope(CurrentChatReaders,&Readers);
 	TGuardValue<uint64> Ticket(CurrentMagChat,0);
-	TGuardValue<const FString*> LineScope(CurrentRetailChatLine, RetailLine);
 	TGuardValue<bool> Claimable(bClaimableMagChat,FilterType!=ACEChatMessageType::Plugin);
 #endif
 	OnChatMessage.Broadcast(Text, Sender, Type);
@@ -49,12 +49,12 @@ void UACEClientSubsystem::ReceiveChatMessage(const FString& Text, const FString&
 			MagChatQueue[0].Id=0;
 			FlushMagChat();
 		}
-		MagChatQueue.Add({{Text.Left(16384),Sender.Left(256),Type,FilterType,ForcedWindows,Color},CurrentMagChat,FPlatformTime::Seconds()+.25,false,false,MoveTemp(Readers)});
+		MagChatQueue.Add({{Text.Left(16384),Sender.Left(256),Type,FilterType,ForcedWindows,Color,RetailLine ? RetailLine->Left(16384) : FString()},CurrentMagChat,FPlatformTime::Seconds()+.25,false,false,MoveTemp(Readers),{}});
 		FlushMagChat();
 		return;
 	}
 #endif
-	PresentChatMessage(Text,Sender,Type,FilterType,ForcedWindows,Color);
+	PresentChatMessage(Text,Sender,Type,FilterType,ForcedWindows,Color,RetailLine);
 }
 
 #if PLATFORM_WINDOWS
@@ -78,6 +78,14 @@ void UACEClientSubsystem::ResolveDecalChat(const FString& Host,uint64 Id,bool Ch
 	}
 	FlushMagChat();
 }
+uint64 UACEClientSubsystem::DeferDecalChatClick(TSet<FString> Readers,TFunction<void()> OnUnhandled)
+{
+	if(Readers.IsEmpty()){OnUnhandled();return 0;}
+	if(MagChatQueue.Num()>=128){MagChatQueue[0].Id=0;FlushMagChat();}
+	const uint64 Ticket=++MagChatSequence;
+	MagChatQueue.Add({{},Ticket,FPlatformTime::Seconds()+.25,false,false,MoveTemp(Readers),MoveTemp(OnUnhandled)});
+	return Ticket;
+}
 void UACEClientSubsystem::ReleaseDecalChat(const FString& Host)
 {
 	for (auto& Line : MagChatQueue)
@@ -97,14 +105,20 @@ void UACEClientSubsystem::FlushMagChat(bool All, uint64 ExpireThrough)
 	while(!MagChatQueue.IsEmpty()&&(All||!MagChatQueue[0].Id||(MagChatQueue[0].Id<=ExpireThrough&&MagChatQueue[0].Deadline<=Now)))
 	{
 		auto Line=MoveTemp(MagChatQueue[0]);MagChatQueue.RemoveAt(0,1,EAllowShrinking::No);
+		if(Line.OnUnhandledClick)
+		{
+			if(!Line.ChatEaten)Line.OnUnhandledClick();
+			continue;
+		}
 		const auto& M=Line.Message;
-		PresentChatMessage(M.Text,M.Sender,M.Type,M.FilterType,M.ForcedWindows,M.Color,Line.ChatEaten,Line.StatusEaten);
+		PresentChatMessage(M.Text,M.Sender,M.Type,M.FilterType,M.ForcedWindows,M.Color,M.RetailLine.IsEmpty()?nullptr:&M.RetailLine,Line.ChatEaten,Line.StatusEaten);
 	}
 }
 #endif
 
-void UACEClientSubsystem::PresentChatMessage(const FString& Text,const FString& Sender,int32 Type,int32 FilterType,uint8 ForcedWindows,TOptional<FLinearColor> Color,bool ChatEaten,bool StatusEaten)
+void UACEClientSubsystem::PresentChatMessage(const FString& Text,const FString& Sender,int32 Type,int32 FilterType,uint8 ForcedWindows,TOptional<FLinearColor> Color,const FString* RetailLine,bool ChatEaten,bool StatusEaten)
 {
+	TGuardValue<const FString*> LineScope(CurrentRetailChatLine,RetailLine);
 	TGuardValue<uint8> WindowsScope(CurrentChatWindows, ForcedWindows);
 	TGuardValue<TOptional<FLinearColor>> ColorScope(CurrentChatColor, Color);
 	if (!StatusEaten && ACEChatMessageType::IsTransientNotice(Type)) OnStatusText.Broadcast(ACERetailChat::DisplayText(Text));
@@ -113,7 +127,7 @@ void UACEClientSubsystem::PresentChatMessage(const FString& Text,const FString& 
 	if (!ACEChatMessageType::IsTransientNotice(Type))
 	{
 		if (ChatHistory.Num() >= 256) ChatHistory.RemoveAt(0);
-		ChatHistory.Add({Text.Left(16384), Sender.Left(256), Type, FilterType, ForcedWindows, Color});
+		ChatHistory.Add({Text.Left(16384), Sender.Left(256), Type, FilterType, ForcedWindows, Color, RetailLine ? RetailLine->Left(16384) : FString()});
 	}
 	OnRoutedChatMessage.Broadcast(Text, Sender, Type, FilterType);
 }

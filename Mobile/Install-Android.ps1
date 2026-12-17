@@ -4,7 +4,7 @@ param(
     [string]$DatDirectory,
     [string]$Apk,
     [string]$AdbPath,
-    [string]$AaptPath = (Join-Path $PSScriptRoot '../Quest/AndroidSDK/build-tools/35.0.1/aapt.exe')
+    [string]$AaptPath
 )
 $ErrorActionPreference = 'Stop'
 $package = 'com.acecommunity.acunreal.mobile'
@@ -17,7 +17,11 @@ if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
         (Get-FileHash -LiteralPath $Apk -Algorithm SHA256).Hash -ne $manifest.sha256) { throw 'APK missing or checksum mismatch. Extract the complete Android USB setup ZIP again.' }
     $transfer = Join-Path $PSScriptRoot 'Quest-DataTransfer.ps1'
 } else {
-    if (!(Test-Path -LiteralPath $AaptPath -PathType Leaf)) { throw 'Android setup files are missing. Extract the complete Windows USB setup ZIP, then run Install-Android.cmd.' }
+    $findAapt = Join-Path $PSScriptRoot '../Quest/Get-AndroidAapt.ps1'
+    if (!$AaptPath -and (Test-Path -LiteralPath $findAapt -PathType Leaf)) {
+        $AaptPath = & $findAapt (Join-Path $PSScriptRoot '../Quest/AndroidSDK')
+    }
+    if (!$AaptPath -or !(Test-Path -LiteralPath $AaptPath -PathType Leaf)) { throw 'Android setup files are missing. Extract the complete Windows USB setup ZIP, then run Install-Android.cmd.' }
     if (!$Apk) { $Apk = Join-Path $PSScriptRoot 'Packaged/Android_Multi/ACUnreal-arm64.apk' }
     $metadata = & $AaptPath dump badging ([IO.Path]::GetFullPath($Apk)) | Out-String
     if ($LASTEXITCODE -ne 0 -or $metadata -notmatch "package: name='com\.acecommunity\.acunreal\.mobile'") {

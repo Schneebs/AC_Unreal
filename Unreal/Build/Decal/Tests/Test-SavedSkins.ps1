@@ -51,7 +51,18 @@ INSERT INTO StoredViewInfo VALUES ('uTank2:uTank2',1,5,'Unavailable'),('GoArrow:
     $probe = Join-Path $PSScriptRoot 'Test-OriginalPlugins.ps1'
     & $probe -Tank $Tank -GoArrow $GoArrow
     $null = Read-Skin 'GoArrow' 'Minimalist'
-    $null = Read-Skin 'uTank2' 'Minimalist Green'
+    $green = Read-Skin 'uTank2' 'Minimalist Green'
+    $mark = $green.images.($green.fills.CheckBoxChecked[-1].image)
+    $source = [IO.MemoryStream]::new([Convert]::FromBase64String($mark.pixels))
+    $gzip = [IO.Compression.GZipStream]::new($source,[IO.Compression.CompressionMode]::Decompress)
+    $reader = [IO.BinaryReader]::new($gzip)
+    try {
+        $colors = [Collections.Generic.HashSet[uint32]]::new()
+        for ($i=0; $i -lt $mark.w*$mark.h; $i++) { $null=$colors.Add($reader.ReadUInt32()) }
+        if (!$colors.Contains(0xFFFFFFFFu) -or !$colors.Contains(0xFF453307u)) {
+            throw 'Minimalist Green needs both its white checkmark and its brown outline.'
+        }
+    } finally { $reader.Dispose(); $source.Dispose() }
 
     $image = [Drawing.Bitmap]::new(4,4)
     try {

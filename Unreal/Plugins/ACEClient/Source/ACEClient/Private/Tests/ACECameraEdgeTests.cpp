@@ -144,6 +144,7 @@ bool FACECameraEdgeTest::RunTest(const FString& Parameters)
             auto Add=[&](int32 Guid,double X,double Z=0.)
             {
                 FACEWorldObject Obj; Obj.Guid=Guid; Obj.ItemType=ACEItemType::Creature;
+                Obj.RadarBehavior=ACERadarBehavior::ShowMovement;
                 Obj.ObjectDescriptionFlags=ACEObjectDescFlag::Attackable; Obj.bHasPosition=true;
                 Obj.Position=Session.PlayerPosition; Obj.Position.Location+=FVector(X,0,Z);
                 Session.WorldObjects.Add(Guid,Obj);
@@ -184,6 +185,7 @@ bool FACECameraEdgeTest::RunTest(const FString& Parameters)
         Session.PlayerPosition.CellId=0xDA550001; Session.PlayerPosition.Location=FVector(190,10,0);
         Session.WorldObjects.Reset();
         FACEWorldObject Across; Across.Guid=2; Across.ItemType=ACEItemType::Creature;
+        Across.RadarBehavior=ACERadarBehavior::ShowMovement;
         Across.ObjectDescriptionFlags=ACEObjectDescFlag::Attackable; Across.bHasPosition=true;
         Across.Position.CellId=0xDB550001; Across.Position.Location=FVector(2,10,0);
         Session.WorldObjects.Add(2,Across);

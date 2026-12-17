@@ -1,7 +1,7 @@
 #requires -Version 7.0
 param(
-    [string]$EngineRoot = 'C:\Program Files\Epic Games\UE_5.8',
-    [string]$JavaRoot = 'C:\Program Files\Android\openjdk\jdk-21.0.8',
+    [string]$EngineRoot = 'C:\Program Files\Epic Games\UE_5.9',
+    [string]$JavaRoot = (& (Join-Path $PSScriptRoot 'Get-AndroidJavaRoot.ps1')),
     [string]$AndroidSdkRoot = (Join-Path $PSScriptRoot 'AndroidSDK')
 )
 $ErrorActionPreference = 'Stop'
@@ -58,7 +58,8 @@ $expectedCode = $Matches[1]
 if ($versionConfig -notmatch '(?m)^VersionDisplayName=([^\r\n]+)') { throw 'Missing VersionDisplayName in DefaultEngine.ini.' }
 $expectedName = $Matches[1].Trim()
 $apk = Join-Path $output 'Android_ASTC/ACUnreal-arm64.apk'
-$metadata = & (Join-Path $env:ANDROID_HOME 'build-tools/35.0.1/aapt.exe') dump badging $apk | Out-String
+$aapt = & (Join-Path $PSScriptRoot 'Get-AndroidAapt.ps1') $env:ANDROID_HOME
+$metadata = & $aapt dump badging $apk | Out-String
 if ($LASTEXITCODE -ne 0 -or $metadata -notmatch ("package: name='com\.acecommunity\.questtest' versionCode='" + [regex]::Escape($expectedCode) + "' versionName='" + [regex]::Escape($expectedName) + "'")) {
     throw 'Packaged Quest version differs from DefaultEngine.ini. Check Android configuration overrides before installing.'
 }

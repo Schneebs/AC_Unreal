@@ -197,6 +197,7 @@ void UACEPluginSubsystem::UpdatePluginWorldPlates()
         for(auto Existing:WorldPlateComponents)if(IsValid(Existing)&&Existing->GetWorld()==W&&Existing->PluginId==Key){Component=Existing;break;}
         FACEPluginWorldPlate Plate;Plate.Id=Marker.Id;Plate.SelectionOnly=false;Plate.DecalIcon=Marker.Icon;Plate.DecalOverlay=Marker.Overlay;
         Plate.IconScale=Marker.IconScale;Plate.AnchorOffset=Marker.AnchorOffset;Plate.OrbitRadius=Marker.OrbitRadius;Plate.OrbitPeriod=Marker.OrbitPeriod;Plate.Phase=Marker.Phase;Plate.FaceCamera=Marker.FaceCamera;
+        if(Marker.AtCoordinates)Plate.AnchorOffset=Marker.WorldPosition;
         if(!Component)
         {
             if(!WorldPlateActor||WorldPlateActor->GetWorld()!=W)

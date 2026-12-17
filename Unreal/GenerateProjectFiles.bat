@@ -5,7 +5,7 @@ cd /d "%~dp0"
 set "UPROJECT=%cd%\ACUnreal.uproject"
 set "UE_ROOT="
 
-for %%V in (5.8 5.7 5.6 5.5) do (
+for %%V in (5.9) do (
   if exist "C:\Program Files\Epic Games\UE_%%V\Engine\Build\BatchFiles\Build.bat" (
     set "UE_ROOT=C:\Program Files\Epic Games\UE_%%V"
     goto :found
@@ -16,8 +16,8 @@ for %%V in (5.8 5.7 5.6 5.5) do (
   )
 )
 
-echo Unreal Engine 5.8 not found. Set UE_ROOT in GenerateProjectFiles.bat, e.g.
-echo   set "UE_ROOT=C:\Program Files\Epic Games\UE_5.8"
+echo Unreal Engine 5.9 not found. Set UE_ROOT in GenerateProjectFiles.bat, e.g.
+echo   set "UE_ROOT=C:\Program Files\Epic Games\UE_5.9"
 pause
 exit /b 1
 

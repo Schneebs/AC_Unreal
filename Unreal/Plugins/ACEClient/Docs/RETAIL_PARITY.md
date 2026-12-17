@@ -1,5 +1,159 @@
 # Retail client replacement: acceptance and evidence
 
+## UCM follow and vTank pickups (2026-12-16)
+
+- UCM tracks player footsteps separately from waypoint detours. A saved
+  route can stay loaded during a follow hunt. A five-second movement stall
+  requests another follow decision without switching navigation off.
+  Ordinary waypoint routes reset the failure count after 0.6 m of net
+  progress toward the same point. Three consecutive stalls on a stuck
+  route still pause navigation.
+- With Follow Corners enabled, losing sight of the leader leaves an ordered
+  trail to the last observed position. UCM waits there and resumes on
+  reacquisition. It cannot see the leader's subsequent movements outside
+  client range. The 512-point buffer keeps upcoming turns first. Changing
+  leaders, teleporting or stopping follow discards the old path.
+- ACE can send a late object description after a corpse item has merged
+  into an existing inventory stack. A confirmed source removal suppresses
+  that ownerless description for the remaining merge reservation. A valid
+  position or new ownership takes precedence. Inventory counts continue
+  to come from the server.
+- `LegacyAdapters` exercises 26 obstructions, 2,100 follow steps with a
+  saved route, loss of sight, recovery and teleport. `BlockedRouteSafety`
+  checks progress and consecutive failures. `ClosedContainerLifetime`
+  replays removal, stack count, late create and reuse of the same ID.
+
+The Windows development build ran two spawn waves in Yaraq's Red Rat
+Cave on Coldeve with the original vTank, `RedRatCave.nav` and
+`Gardener_LootSnobV4.utl`. The trace showed three distinct gates used,
+20 distinct rats targeted by casts, 20 distinct rat corpses created and
+all 20 opened. Four pickups moved from those corpses to the character
+(three Brown Rat Tails and one Red Rat Tail). Subsequent inventory
+reordering is excluded. The repeat use of a merged Encapsulated Spirit
+occurred on the earlier build. The retest had no matching stack merge,
+so that retest covered the packet replay only. A subsequent live UCM
+pickup confirmed one stack increment and suppression of the late create.
+
+### Two-client UCM follow in Red Rat Cave
+
+The first run exposed two issues. Joining behind a wall could keep the
+follower running at the first recorded location after the leader came
+back into view. A follower delayed by combat could also meet the leader
+and then run away to finish an old lap. A stalled footstep can now be
+replaced by the visible leader. A close pass in clear view within both
+2.4 m and the requested follow distance retires stale turns. A player
+across a wall cannot trigger that shortcut.
+
+On Coldeve, Helptestmattekar ran the 12-point route while Thwargle used
+Follow Corners, a 3 m follow distance, magic combat and Gardener LootSnobV4.
+From 23:31:33 to 23:36:28 UTC, the leader operated three gates. The
+follower targeted 11 distinct rats and completed all 11 observed corpses
+with one automatic open retry. Both a Brown Rat Tail and a Red Rat Tail
+reached inventory. Returning the leader to character select tested loss
+of the player object separately from a blocked view. The follower waited
+for about 17 seconds and resumed without a restart. Final separation was
+2.31 m. The follower's blocked serial did not increase during this run.
+
+Temporary sight tracing was replaced with the player's normal
+`line_of_sight` field after the live test. `LegacyAdapters` checks
+occluded and visible reunions, blocked starts and a gate closing between
+the characters. `RouteAndTellRequests` checks the selected player's
+visibility in a crowd exceeding the 256-object snapshot limit.
+
+## Approaching, attacking and looting (2026-12-16)
+
+- `MoveToManager::GetCurrentDistance` and `MovementParameters::get_command`
+  distinguish point distance from cylinder distance. Local Use starts with
+  cylinder distance. A server MoveToObject can change the distance measure,
+  request a retreat to a minimum distance, or specify a final turn. Combined
+  approach and retreat backs up while facing the object. A retreat alone
+  faces away. Collision steps and animation use the same charge speed as
+  position prediction.
+- `MoveToManager::CheckProgressMade` samples progress after more than one
+  second and checks both interval and overall progress against 0.25 m/s.
+  A target position update resets the sample. AC:Unreal retains its 2.5 s
+  blocked-walk timeout. The decompile counts failures but does not establish
+  that timeout. A lost destination releases the approach. An ethereal
+  corpse update does not imply that a door has opened.
+- `MoveToObject_Internal` and `BeginNextNode` order the final turn before
+  sticky contact. The local player honors both flags. A dying opponent
+  stops sticky follow. Server-provided charge limits still apply.
+- `ClientCombatSystem::StartAttackRequest`, `GetAttackTarget` and
+  `ExecuteAttack` validate the current selection. Normal combat needs an
+  opponent before stopping movement. Advanced combat can start a charge
+  before choosing a target. A selected attachment resolves to its parent
+  and still goes through the normal hostility checks.
+- `HandleAttackDoneEvent` calls `AbortAutomaticAttack` on a repeat error.
+  Send one CancelAttack and keep a newer manual request. A cancellation
+  acknowledgement does not send another cancel.
+- `ClientUISystem::SetGroundObject` clears selection of contents when a
+  container closes, including nested items. The corpse itself and items
+  already transferred to the player stay selected. `OnViewContents` and
+  `ACCObjectMaint::ViewObjectContents` distinguish root access from pack
+  metadata. A stale pack list cannot reopen an old corpse or take back a
+  confirmed pickup. An empty ID list is authoritative.
+
+Regression coverage includes `UseRange`, `WorldEntry`, `PvPCombat`,
+`ClosedContainerLifetime`, `ActionDeck`, `UIScreens`, `LootIconProperties`
+and `WeaponSkillLoot`. The tests use local motion and inventory packets,
+loopback combat requests and the installed DATs. They do not measure live
+server timing.
+
+## Radar and target cycling (2026-12-16)
+
+`ACCWeenieObject::InqShowableOnRadar` uses the object's radar behavior.
+ShowMovement, ShowAttacking and ShowAlways qualify. Blip color alone cannot
+enable a marker. Live changes and removals of property 133 use the same
+sequence checks as other integer updates.
+
+- `gmRadarUI` draws markers strictly inside the one-meter rim. Selection
+  includes the full 25 m indoor and 75 m outdoor radius. VR and the fallback
+  HUD now use the same planar distances as the desktop radar.
+- `CPlayerSystem::SelectNext` and `Farther` order candidates by planar
+  distance plus 1.2 times absolute height difference, then by unsigned ID.
+  Switching categories continues from the previously selected world object's
+  position. The physical combat compass filter excludes allies, vendors and
+  objects that report collisions as environment. Fellowship traversal follows
+  member order.
+- Bind `SelectionUseNextUnopenedCorpse` to move through unopened corpses
+  and use the chosen one. `SelectionUseClosestUnopenedCorpse` still searches
+  from the player's position. Both use the existing server-confirmed open history.
+  If the search finds nothing and a corpse is still selected, both commands
+  use that corpse again. Other types of selection are left alone.
+
+The packet and interaction checks are in `ACE.RetailParity.PanelRange`.
+`ACE.RetailParity.KeyboardBindings` exercises import of the additional action.
+
+## Object range checks (2026-12-16)
+
+`CPlayerSystem::CalculateObjectRangeChecks` checks each registration once a
+second. After a late frame, the next interval starts at the actual poll time.
+The client uses its predicted position when the session's teleport and forced
+position sequences still match.
+
+- `gmExternalContainerUI`, `gmVendorUI` and `gmBookUI` use the object's
+  advertised use radius. Carried books and pages with no world object are
+  exempt. `gmSecureTradeUI` uses 5 m and `gmSlumlordUI` uses 9 m. All five
+  compare cylinder distance including elevation. Leaving reach follows each
+  panel's regular close path, including the loot close notification.
+- `CPlayerSystem::RecvNotice_SelectionChanged` uses planar center distance
+  of 25 m indoors or 75 m outdoors. Retail keeps a distant selection while
+  the object remains in view. AC:Unreal approximates the retail mesh draw
+  result with portal visibility and the camera frustum. Alt+H suspends that
+  camera check while gameplay and panel range checks continue.
+- UCM and standalone Item Tools snapshots publish the cell, local position
+  and world coordinates together. Route, loot and buff request distances
+  use the same predicted origin. The separate server position stays available
+  in the main plugin snapshot.
+- A UCM snapshot with only the nearest target still respects the minimum
+  distance, acquisition radius and blacklist. Leaving range cancels an active
+  attack once. The route can then continue until the target is eligible again.
+
+Run `ACE.RetailParity.UseRange`, `ACE.RetailParity.PanelRange` and
+`ACE.RetailParity.Housing` for the distance, timing and panel checks.
+`ACE.Plugins.ActionDeck` covers hidden play and `ACE.Plugins.RouteAndTellRequests`
+checks route coordinates with a nonzero landblock origin.
+
 ## Retail compatibility verification (2026-11-22)
 
 Reviewed the wire and gameplay behavior already supported by AC:Unreal against the

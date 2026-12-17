@@ -1,5 +1,6 @@
 #pragma once
 #include "CoreMinimal.h"
+#include "ACETypes.h"
 
 namespace ACERadarVisuals
 {
@@ -8,6 +9,29 @@ namespace ACERadarVisuals
     inline float RangeAc(uint32 PlayerCell)
     {
         return (PlayerCell & 0xFFFFu) < 0x100u ? 75.f : 25.f;
+    }
+
+    // ACCWeenieObject::InqShowableOnRadar checks the behavior byte, not
+    // blip color or item type. The three display modes all admit selection.
+    inline bool HasRadarBehavior(const FACEWorldObject& Object)
+    {
+        return Object.RadarBehavior == ACERadarBehavior::ShowMovement
+            || Object.RadarBehavior == ACERadarBehavior::ShowAttacking
+            || Object.RadarBehavior == ACERadarBehavior::ShowAlways;
+    }
+
+    inline bool CanShowBlip(const FACEWorldObject& Object, int32 SelfGuid)
+    {
+        return Object.Guid && Object.Guid != SelfGuid && HasRadarBehavior(Object)
+            && Object.bHasPosition && Object.Position.IsValid() && !Object.bDying
+            && !Object.ParentGuid && !Object.ContainerId && !Object.WielderId
+            && !Object.IsHiddenAdmin() && !Object.IsCloaked() && !Object.IsUiHidden();
+    }
+
+    // gmRadarUI reserves a one-meter rim. SelectNext uses the full radius.
+    inline bool InsideBlipRange(double PlanarDistanceSquared, float Range)
+    {
+        return PlanarDistanceSquared < FMath::Square(Range - 1.f);
     }
 
     // VividTargetIndicator::OnDraw puts each 12px corner OUTSIDE the projected

@@ -82,7 +82,7 @@ From the repository root in PowerShell 7:
 ./Mobile/Install-Android.ps1 -Serial 'YOUR_DEVICE_SERIAL' -DatDirectory "C:/Turbine/Asheron's Call"
 ```
 
-The build uses UE 5.8, the same Android SDK/NDK/JDK as Quest, and the shared client
+The build uses UE 5.9, the same Android SDK/NDK/JDK as Quest, and the shared client
 source and generated DAT runtime materials. Override the script parameters for
 different tool locations. The output is
 `Mobile/Packaged/Android_Multi/ACUnreal-arm64.apk`.

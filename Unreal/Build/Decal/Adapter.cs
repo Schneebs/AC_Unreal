@@ -1,7 +1,9 @@
 // Binary surface for the supported Decal.Adapter events. No Decal binaries or
 // COM objects are installed, copied, or loaded by the game.
 using System;
+using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Decal.Adapter.Wrappers;
 
 namespace Decal.Adapter
@@ -14,7 +16,7 @@ namespace Decal.Adapter
     {
         public string EventName { get; private set; }
         public string FilterName { get; private set; }
-        public BaseEventAttribute(string eventName) : this(eventName, null) { }
+        public BaseEventAttribute(string eventName) : this(eventName, string.Empty) { }
         public BaseEventAttribute(string eventName, string baseFilter)
         {
             EventName = eventName;
@@ -31,6 +33,33 @@ namespace Decal.Adapter
     public class EatableEventArgs : EventArgs
     {
         public bool Eat { get; set; }
+    }
+
+    internal static class RetailEvent
+    {
+        // Delegates are immutable. Keep the ordered list for frequent frame and packet hooks.
+        static readonly ConditionalWeakTable<Delegate,Delegate[]> subscribers=new ConditionalWeakTable<Delegate,Delegate[]>();
+        static Delegate[] List(Delegate callback)=>subscribers.GetValue(callback,d=>d.GetInvocationList());
+
+        internal static void Fire(this EventHandler callback,object sender,EventArgs args)
+        {
+            foreach(EventHandler handler in List(callback))
+                try{handler(sender,args);}catch(Exception error){Report(error);}
+        }
+        internal static void Fire<T>(this EventHandler<T> callback,object sender,T args) where T:EventArgs
+        {
+            foreach(EventHandler<T> handler in List(callback))
+                try{handler(sender,args);}catch(Exception error){Report(error);}
+        }
+        internal static bool Intercept<T>(this EventHandler<T> callback,object sender,T args) where T:EatableEventArgs
+        {
+            bool eaten=args.Eat;
+            if(callback!=null)
+                foreach(EventHandler<T> handler in List(callback))
+                    try{handler(sender,args);eaten|=args.Eat;}catch(Exception error){Report(error);}
+            return eaten;
+        }
+        internal static void Report(Exception error){System.Diagnostics.Trace.TraceError("Decal event handler: {0}",error);}
     }
 
     public class ChatTextInterceptEventArgs : EatableEventArgs
@@ -52,29 +81,47 @@ namespace Decal.Adapter
         }
         protected virtual void Startup() {}
         protected virtual void Shutdown() {}
+        readonly List<Action> disconnect=new List<Action>();
         internal void Start(string directory)
         {
             Path = directory;
-            if (GetType().IsDefined(typeof(WireUpBaseEventsAttribute), true))
+            try
             {
-                foreach (var method in GetType().GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
-                foreach (BaseEventAttribute binding in method.GetCustomAttributes(typeof(BaseEventAttribute), true))
-                {
-                    object source = Core;
-                    if (binding.FilterName == "CharacterFilter") source = Core.CharacterFilter;
-                    else if (binding.FilterName == "WorldFilter") source = Core.WorldFilter;
-                    else if (binding.FilterName == "EchoFilter" || (String.IsNullOrEmpty(binding.FilterName) &&
-                        (binding.EventName=="ServerDispatch" || binding.EventName=="ClientDispatch"))) source=Core.EchoFilter;
-                    else if (!String.IsNullOrEmpty(binding.FilterName) && binding.FilterName != "Core")
-                        throw new NotSupportedException("Unsupported filter " + binding.FilterName);
-                    var evt = source.GetType().GetEvent(binding.EventName);
-                    if (evt == null) throw new NotSupportedException("Unsupported event " + binding.EventName);
-                    evt.AddEventHandler(source, Delegate.CreateDelegate(evt.EventHandlerType, this, method));
-                }
+                if(GetType().IsDefined(typeof(WireUpBaseEventsAttribute),true))WireBaseEvents();
+                if(this is PluginBase plugin)ClassicViews.Bind(plugin);
+                Startup();
             }
-            Startup();
+            catch{Unwire();throw;}
         }
-        internal void Stop() { Shutdown(); }
+        void WireBaseEvents()
+        {
+            const BindingFlags flags=BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance;
+            foreach(var method in GetType().GetMethods(flags))
+            foreach(BaseEventAttribute binding in method.GetCustomAttributes(typeof(BaseEventAttribute),true))
+            {
+                object source=this;
+                if(!String.IsNullOrEmpty(binding.FilterName))
+                    source=binding.FilterName=="Core"?Core:Core.GetType().GetProperty(binding.FilterName)?.GetValue(Core);
+                var evt=source?.GetType().GetEvent(binding.EventName,flags);
+                if(evt==null && source==this)
+                {
+                    source=Core;
+                    evt=Core.GetType().GetEvent(binding.EventName,flags);
+                }
+                if(evt==null)continue;
+                var parameters=new object[]{Delegate.CreateDelegate(evt.EventHandlerType,this,method)};
+                evt.GetAddMethod(true).Invoke(source,parameters);
+                disconnect.Add(()=>evt.GetRemoveMethod(true).Invoke(source,parameters));
+            }
+        }
+        void Unwire()
+        {
+            foreach(var remove in disconnect)
+                try{remove();}catch(Exception error){RetailEvent.Report(error);}
+            disconnect.Clear();
+            if(this is PluginBase plugin)plugin.CloseViews();
+        }
+        internal void Stop(){try{Shutdown();}finally{Unwire();}}
     }
 
     public abstract partial class PluginBase : Extension
@@ -103,17 +150,12 @@ namespace Decal.Adapter
             Actions = new HooksWrapper();
         }
 
-        internal void Initialized()
-        {
-            if (PluginInitComplete != null) PluginInitComplete(this, EventArgs.Empty);
-        }
-
         internal bool Chat(string text, int color, int target=0)
         {
             var args=new ChatTextInterceptEventArgs { Text=text,Color=color,Target=target };
-            ChatBoxMessage?.Invoke(this,args);
-            if(!args.Eat)VirindiViewService.Controls.HudChatbox.Receive(text,color,GameChatClass(color));
-            return args.Eat;
+            bool eaten=ChatBoxMessage.Intercept(this,args);
+            if(!eaten)VirindiViewService.Controls.HudChatbox.Receive(text,color,GameChatClass(color));
+            return eaten;
         }
         static VirindiViewService.eConsoleColorClass GameChatClass(int color)
         {
@@ -144,7 +186,7 @@ namespace Decal.Adapter
 namespace Decal.Adapter.Wrappers
 {
     public class LoginEventArgs : EventArgs { public int Id { get; internal set; } }
-    public class LogoffEventArgs : EventArgs { public LogoffEventType Type { get { return LogoffEventType.Authorized; } } }
+    public class LogoffEventArgs : EventArgs { public LogoffEventType Type {get;internal set;}=LogoffEventType.Authorized; }
 
     public partial class CharacterFilter : GenericDisposableWrapper<Decal.Interop.Filters.CharacterStats>
     {
@@ -167,22 +209,26 @@ namespace Decal.Adapter.Wrappers
             Id = id;
             Name = name;
             Server = server;
-            if (Login != null) Login(this, new LoginEventArgs { Id = id });
+            Login?.Fire(this, new LoginEventArgs { Id = id });
         }
 
         internal bool InWorld {get;private set;}
+        internal void RequestLogoff()
+        {
+            if(InWorld)Logoff?.Fire(this,new LogoffEventArgs {Type=LogoffEventType.Requested});
+        }
         internal void Complete()
         {
             InWorld=true;
-            if (LoginComplete != null) LoginComplete(this, EventArgs.Empty);
+            LoginComplete?.Fire(this, EventArgs.Empty);
         }
 
         internal void Leave()
         {
             if (Id == 0) return;
             InWorld=false;
-            CoreManager.Current.IDQueue.ClearAll();
-            if (Logoff != null) Logoff(this, new LogoffEventArgs());
+            CoreManager.Current.IDQueue.Stop();
+            Logoff?.Fire(this, new LogoffEventArgs());
             Id = 0;
             XPToNextLevel = 0;totalXP=unassignedXP=null;shortcuts=null;ClassTemplate="";
             Age = 0;

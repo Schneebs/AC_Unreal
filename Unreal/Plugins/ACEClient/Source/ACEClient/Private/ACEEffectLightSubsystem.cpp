@@ -1,4 +1,5 @@
 #include "ACEEffectLightSubsystem.h"
+#include "ACEGameEngine.h"
 #include "ACEProfiling.h"
 #include "ACERuntimeOptions.h"
 #include "ACELandblockActor.h"
@@ -549,6 +550,13 @@ void UACEEffectLightSubsystem::RefreshLights(float DeltaSeconds)
 		}
 		if (State.bScriptEnabled) State.Script.Position = Source->GetOwner()->GetActorLocation();
 		if (State.Particles.IsEmpty() && State.Fixtures.IsEmpty() && !State.bScriptEnabled) { It.RemoveCurrent(); bSelectionDirty = true; }
+	}
+	// Continue expiring sources above, but don't select or reposition lights
+	// for an invisible view. Rebuild from current sources on the next draw.
+	if (ACEBackgroundActivity::IsWorldViewHidden(GetWorld()))
+	{
+		bSelectionDirty = true;
+		return;
 	}
 	const bool bMobile = GetWorld()->GetFeatureLevel() <= ERHIFeatureLevel::ES3_1;
 	const int32 LightingQuality = ACERuntimeOptions::DynamicLightingQuality();

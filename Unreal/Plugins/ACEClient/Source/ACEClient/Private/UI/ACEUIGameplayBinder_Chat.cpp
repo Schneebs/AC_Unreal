@@ -762,7 +762,7 @@ void UACEUIGameplayBinder::RefreshChatRowLayout(int32 Window)
 }
 
 void UACEUIGameplayBinder::AppendChatLineToLog(int32 Window, const FString& Line,
-	const FLinearColor& Color, const FString& ClickSender)
+	const FLinearColor& Color, const FString& ClickSender,const TArray<FACETellLink>* TellLinks)
 {
 	if (Window >= 0 && Window < 5)
 	{
@@ -811,14 +811,40 @@ void UACEUIGameplayBinder::AppendChatLineToLog(int32 Window, const FString& Line
 				FocusChatEntryWindow(Window);
 			}
 		});
-	if (auto* GI=GetWorld()?GetWorld()->GetGameInstance():nullptr)
+	auto* GI=GetWorld()?GetWorld()->GetGameInstance():nullptr;
+	if (GI || (TellLinks && !TellLinks->IsEmpty()))
 	{
-		const TWeakObjectPtr<UACEPluginSubsystem> Host=GI->GetSubsystem<UACEPluginSubsystem>();
+		const TWeakObjectPtr<UACEPluginSubsystem> Host=GI?GI->GetSubsystem<UACEPluginSubsystem>():nullptr;
 		const auto Links=ACEWaypoint::FindCoordinates(Line);
 		for(const auto& Link:Links)Row->TextLinks.Add(FIntPoint(Link.Begin,Link.End));
 		Row->AreLinksEnabled=[Host]{return Host.IsValid() && Host->IsWaypointEnabled();};
-		Row->OnLinkClicked=[Host,Links](int32 Index)
+		TArray<FACETellLink> Tags;
+		if(TellLinks)Tags=*TellLinks;
+		for(const auto& Tag:Tags)Row->TellLinks.Add(Tag.Range);
+		Row->OnLinkClicked=[Host,Links,Tags=MoveTemp(Tags),WeakThis=TWeakObjectPtr<UACEUIGameplayBinder>(this),Window](int32 Index)
 		{
+			for(const auto& Tag:Tags)
+			{
+				if(Index<Tag.Range.X || Index>=Tag.Range.Y)continue;
+				auto StartTell=[WeakThis,Window,Name=Tag.Payload]()
+				{
+					auto* Binder=WeakThis.Get();
+					if(!Binder || Binder->IsChatTextEntryFocused())return;
+					if(auto* Entry=Binder->GetChatEntryWidget(Window))
+					{
+						const FString Prefix=FString::Printf(TEXT("@tell %s, "),*Name);
+						if(auto* Chat=Cast<UACEChatEntry>(Entry))Chat->SetChatText(Prefix);
+						else Entry->SetText(FText::FromString(Prefix));
+						Binder->FocusChatEntryWindow(Window);
+					}
+				};
+#if PLATFORM_WINDOWS
+				if(Host.IsValid())Host->ClickDecalChatLink(Tag.Id,Tag.Payload,MoveTemp(StartTell));
+				else
+#endif
+				StartTell();
+				return true;
+			}
 			if(!Host.IsValid() || !Host->IsWaypointEnabled())return false;
 			for(const auto& Link:Links)if(Index>=Link.Begin && Index<Link.End){Host->SetWaypoint(Link.Coordinates);return true;}
 			return false;

@@ -36,6 +36,7 @@ struct FACEPluginMarker
     FVector IconScale=FVector::OneVector,AnchorOffset=FVector::ZeroVector;
     float OrbitRadius=0,OrbitPeriod=0,Phase=0;
     bool FaceCamera=true;
+    bool TiltToCamera=true;
     bool AtCoordinates=false;
     FVector WorldPosition=FVector::ZeroVector;
     FRotator Orientation=FRotator::ZeroRotator;
@@ -288,13 +289,13 @@ public:
     void GetDecalSurfaces(TArray<TSharedPtr<struct FACEDecalSurface>>& Out) const;
     void DecalInput(const TSharedPtr<struct FACEDecalSurface>& Surface,int32 Control,const FString& Event);
     bool SendDecalCommand(const FString& Command,const FString& Arguments);
-    void InvalidateDecalObject(int32 Guid);
     bool bRestoreDecalStarts=false,bRestoreDecalFilters=false;
     void RestoreDecalStarts(bool Filters);
     int32 GetMagFrameCap(bool InWorld,bool Focused) const;
     void NotifyMagViewportClick(int32 X,int32 Y);
     bool TryMagFilterFastQuit();
     void ForwardDecalChat(const FString& Line, int32 Color);
+    void ClickDecalChatLink(int32 Id,const FString& Payload,TFunction<void()> OnUnhandled);
 #endif
     FString GetProfileFolder() const;
     void ToggleWorldView();

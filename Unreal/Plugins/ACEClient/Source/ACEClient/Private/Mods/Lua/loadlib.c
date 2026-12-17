@@ -59,13 +59,6 @@ static const char *const CLIBS = "_CLIBS";
 
 
 /*
-** Special type equivalent to '(void*)' for functions in gcc
-** (to suppress warnings when converting function pointers)
-*/
-typedef void (*voidf)(void);
-
-
-/*
 ** system-dependent functions
 */
 
@@ -206,7 +199,11 @@ static void *lsys_load (lua_State *L, const char *path, int seeglb) {
 
 
 static lua_CFunction lsys_sym (lua_State *L, void *lib, const char *sym) {
-  lua_CFunction f = (lua_CFunction)(voidf)GetProcAddress((HMODULE)lib, sym);
+  FARPROC proc = GetProcAddress((HMODULE)lib, sym);
+  lua_CFunction f;
+  /* Win32 returns the address of the exported Lua entry point as a FARPROC. */
+  C_ASSERT(sizeof(f) == sizeof(proc));
+  memcpy(&f, &proc, sizeof(f));
   if (f == NULL) pusherror(L);
   return f;
 }

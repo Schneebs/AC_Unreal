@@ -1226,9 +1226,13 @@ void UACETerrainPresenterComponent::TickComponent(
 	ACE_PROFILE_SCOPE(Terrain);
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 	const bool bHiddenView = ACEBackgroundActivity::IsWorldViewHidden(GetWorld());
-	if (!bHiddenView) UpdateSkyWeatherState();
+	if (!bHiddenView)
+	{
+		UpdateSkyWeatherState();
+		// The hidden frame cap isn't a measurement of landscape performance.
+		TickDegradeController(DeltaTime);
+	}
 	TickAmbientSounds(DeltaTime);
-	TickDegradeController(DeltaTime);
 	ShadowRefreshAccum += DeltaTime;
 	if (!bHiddenView && ShadowRefreshAccum >= 0.25f)
 	{
@@ -1258,6 +1262,18 @@ void UACETerrainPresenterComponent::TickComponent(
 		{
 			if (UACEDatSubsystem* Dat = GI->GetSubsystem<UACEDatSubsystem>())
 			{
+				// Keep a quick toggle warm. Never constrain portal placement,
+				// dungeon streaming, world composition or chunked terrain.
+				const auto* LocalController = bHiddenView ? Cast<AACEPlayerController>(World->GetFirstPlayerController()) : nullptr;
+				const bool bCanTrim = LocalController && !Dat->IsInPortalSpace() && !LocalController->IsWorldTransitionActive()
+					&& !bWcBakedTerrainMode && TerrainChunkSize == 1 && bHasKnownCell && !IsIndoorCell(LastKnownCellId);
+				HiddenViewSeconds = bCanTrim ? HiddenViewSeconds + DeltaTime : 0.f;
+				const bool bTrim = HiddenViewSeconds >= 2.f;
+				if (bTrimDistantTerrain != bTrim)
+				{
+					bTrimDistantTerrain = bTrim;
+					bLastSyncComplete = false; // use the normal budgeted loading/unloading paths
+				}
 				UpdateCameraVisibility();
 				GrassTickTime += DeltaTime;
 				if (GrassTickTime >= 1.f/30)
@@ -2340,6 +2356,26 @@ void UACETerrainPresenterComponent::SyncAroundCell(uint32 CellId)
 		AddRing(EffectiveUnloadRadius, /*bQueueLoad*/ false);
 	}
 
+	// Entity residency is also used by movement, targeting and Decal. Keep
+	// the exact same logical ring and trim only the distant heightfield.
+	KeptLandblocks = NeededKeep;
+	if (bTrimDistantTerrain && !bPortalStreaming && !IsIndoorCell(CellId))
+	{
+		// Match the scenery admission threshold below. Enhanced mode
+		// keeps the second ring's HISM batches and their collision too.
+		const int32 NearRadius = FMath::Max(ACERuntimeOptions::ClassicRendering() ? 1 : 2, GetFullDetailRadius());
+		auto IsDistant = [CenterX, CenterY, NearRadius](int32 Key)
+		{
+			return FMath::Abs(((Key >> 24) & 255) - CenterX) > NearRadius
+				|| FMath::Abs(((Key >> 16) & 255) - CenterY) > NearRadius;
+		};
+		Ordered.RemoveAll(IsDistant);
+		for (int32 Key : KeptLandblocks)
+		{
+			if (IsDistant(Key)) { NeededLoad.Remove(Key); NeededKeep.Remove(Key); }
+		}
+	}
+
 	// Nearest first (Chebyshev) so the ring around the player fills before far corners.
 	Ordered.Sort([CenterX, CenterY](int32 A, int32 B)
 	{
@@ -2398,7 +2434,6 @@ void UACETerrainPresenterComponent::SyncAroundCell(uint32 CellId)
 	}
 
 	LastCenterLB = CenterKey;
-	KeptLandblocks = NeededKeep;
 
 	const bool bDatReady = Dat && Dat->IsDatReady();
 

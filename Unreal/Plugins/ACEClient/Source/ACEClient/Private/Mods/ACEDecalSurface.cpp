@@ -34,6 +34,8 @@ bool FACEDecalSurface::Apply(const FString& Encoded)
     if(!FBase64::Decode(Encoded,Json)||!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Next)||!Next||
         !Next->TryGetNumberField(TEXT("w"),W)||!Next->TryGetNumberField(TEXT("h"),H)||W<=0||H<=0||W>8192||H>8192||
         !Next->TryGetStringField(TEXT("title"),Title))return false;
+    int32 NextPriority=0;
+    Next->TryGetNumberField(TEXT("priority"),NextPriority);
     if(View>=0)
     {
         const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
@@ -49,6 +51,15 @@ bool FACEDecalSurface::Apply(const FString& Encoded)
         bool CanResize=true;
         Next->TryGetBoolField(TEXT("resizable"),CanResize);
         if(CanResize!=Resizable){Resizable=CanResize;++SkinRevision;}
+        bool ShowClose=true,ShowAlpha=false,ShowGhost=true;
+        Next->TryGetBoolField(TEXT("canMinimize"),ShowClose);
+        Next->TryGetBoolField(TEXT("canAlpha"),ShowAlpha);
+        Next->TryGetBoolField(TEXT("canGhost"),ShowGhost);
+        if(CanMinimize!=ShowClose||CanAlpha!=ShowAlpha||CanGhost!=ShowGhost)
+        {
+            CanMinimize=ShowClose;CanAlpha=ShowAlpha;CanGhost=ShowGhost;
+            ++SkinRevision;
+        }
         FString Icon;
         Next->TryGetStringField(TEXT("icon"),Icon);
         bool ShowIcon=true;Next->TryGetBoolField(TEXT("showIcon"),ShowIcon);if(!ShowIcon)Icon.Empty();
@@ -72,8 +83,10 @@ bool FACEDecalSurface::Apply(const FString& Encoded)
     {
         int32 X=0,Y=0;
         if(!Next->TryGetNumberField(TEXT("x"),X)||!Next->TryGetNumberField(TEXT("y"),Y))return false;
+        Next->TryGetBoolField(TEXT("clickThrough"),ClickThrough);
         Position=FVector2D(X,Y);
     }
+    Priority=NextPriority;
     Data=Next; Size=FVector2D(W,H);
     OnFrame.Broadcast();
     return true;
@@ -457,8 +470,9 @@ class SChoices : public SCompoundWidget
 {
 public:
     SLATE_BEGIN_ARGS(SChoices){} SLATE_END_ARGS()
-    void Construct(const FArguments&,TSharedRef<FACEPluginStyle> Style,TSharedRef<FACEDecalSkin> Skin,FRow R,TFunction<void(int32)> Select)
+    void Construct(const FArguments&,TSharedRef<FACEPluginStyle> Style,TSharedRef<FACEDecalSkin> Skin,FRow R,TFunction<void(const FString&)> Send)
     {
+        const bool Classic=R->HasField(TEXT("classic"));
         TSharedPtr<FString> Selected;
         int32 I=0;
         for(const auto& V:R->GetArrayField(TEXT("items")))
@@ -474,19 +488,20 @@ public:
         ComboStyle.SetComboButtonStyle(ComboButton);
         // HudCombo draws the glyph in a 16px square at the control's top-right corner.
         constexpr float ArrowSize=16;
-        auto Choices=SNew(SComboBox<TSharedPtr<FString>>).HasDownArrow(false).ComboBoxStyle(&ComboStyle)
+        auto Choices=SAssignNew(Combo,SComboBox<TSharedPtr<FString>>).HasDownArrow(false).ComboBoxStyle(&ComboStyle)
             .MaxListHeight(FMath::Clamp(Num(R,TEXT("menuHeight")),450,8192))
             // The game viewport hosts menus in this window and keeps the world ticking.
             // Forcing Method here bypasses its no-throttle policy.
             .OptionsSource(&Items)
             .ContentPadding(FMargin(1,0,ArrowSize,0)).InitiallySelectedItem(Selected)
             .OnGenerateWidget_Lambda([R](TSharedPtr<FString> S){return Label(*S,R);})
-            .OnSelectionChanged_Lambda([this,Select](TSharedPtr<FString> S,ESelectInfo::Type)
+            .OnComboBoxOpening_Lambda([Classic,Send]{if(Classic)Send(TEXT("dropdown"));})
+            .OnSelectionChanged_Lambda([this,Send](TSharedPtr<FString> S,ESelectInfo::Type)
             {
                 // Slate also commits keyboard/controller choices as Direct. InitiallySelectedItem is silent.
                 const int32 Index=Items.Find(S);
-                if(Index!=INDEX_NONE)Select(Index);
-            })[Label(Selected?*Selected:FString(),R)];
+                if(Index!=INDEX_NONE)Send(TEXT("choice\t")+FString::FromInt(Index));
+            })[Label(Selected?*Selected:FString(),R,FLinearColor::White,8,&Caption)];
         ChildSlot[SNew(SOverlay)
             +SOverlay::Slot()[Skin->Fill(TEXT("ComboBackground_Unselected"),Style,ControlFill)]
             +SOverlay::Slot()[Choices]
@@ -496,9 +511,65 @@ public:
                     +SWidgetSwitcher::Slot()[Skin->HasFill(TEXT("ComboArrowDown"))?Skin->Fill(TEXT("ComboArrowDown"),Style):Label(TEXT("v"))]
                     +SWidgetSwitcher::Slot()[Skin->HasFill(TEXT("ComboArrowUp"))?Skin->Fill(TEXT("ComboArrowUp"),Style):Label(TEXT("^"))]]]];
     }
+    // A classic DropDown callback can replace the choices after the popup has opened.
+    bool RefreshOpenMenu(const FRow& Row)
+    {
+        if(!Combo->IsOpen())return false;
+        const auto& Values=Row->GetArrayField(TEXT("items"));
+        Items.SetNum(Values.Num());
+        for(int32 I=0;I<Values.Num();++I)
+        {
+            const FString Value=Values[I]->AsString();
+            if(!Items[I] || *Items[I]!=Value)Items[I]=MakeShared<FString>(Value);
+        }
+        const int32 Index=Num(Row,TEXT("index"));
+        Caption->SetText(FText::FromString(Items.IsValidIndex(Index)?*Items[Index]:FString()));
+        Combo->RefreshOptions();
+        return true;
+    }
 private:
+    TSharedPtr<SComboBox<TSharedPtr<FString>>> Combo;
+    TSharedPtr<STextBlock> Caption;
     FComboBoxStyle ComboStyle;
     TArray<TSharedPtr<FString>> Items;
+};
+
+class SClassicEdit : public SEditableTextBox
+{
+public:
+    void Construct(const FArguments& Args,TFunction<void(const FString&)> InSend)
+    {
+        Send=MoveTemp(InSend);
+        auto EditArgs=Args;
+        EditArgs.OnKeyDownHandler_Lambda([this](const FGeometry&,const FKeyEvent& Key){
+            if(Key.GetKey()!=EKeys::Escape)return FReply::Unhandled();
+            Cancelled=true;
+            SetText(Original);
+            Send(TEXT("escape"));
+            return FReply::Handled().ClearUserFocus();
+        })
+        .OnTextChanged_Lambda([this](const FText& T){
+            if(!Cancelled && HasFocusedDescendants())Send(TEXT("change\t")+FBase64::Encode(T.ToString().Left(4096)));
+        })
+        .OnTextCommitted_Lambda([this](const FText& T,ETextCommit::Type Cause){
+            if(!Cancelled)Send(FString(Cause==ETextCommit::OnEnter?TEXT("enter\t"):TEXT("edit\t"))+FBase64::Encode(T.ToString().Left(4096)));
+        });
+        SEditableTextBox::Construct(EditArgs);
+    }
+    virtual void OnFocusChanging(const FWeakWidgetPath& Old,const FWidgetPath& Next,const FFocusEvent& Event) override
+    {
+        SEditableTextBox::OnFocusChanging(Old,Next,Event);
+        if(!Old.ContainsWidget(this) && Next.ContainsWidget(this))
+        {
+            Original=GetText();
+            Cancelled=false;
+            Send(TEXT("focus"));
+        }
+    }
+private:
+    TFunction<void(const FString&)> Send;
+    FText Original;
+    bool Cancelled=false;
 };
 
 // Keep capture and keyboard focus while a HudEmulator repaints its texture.
@@ -532,7 +603,7 @@ private:
         const FVector2D At=Origin+Local*Size/Draw;
         const int32 Button=E.GetEffectingButton()==EKeys::RightMouseButton||E.IsMouseButtonDown(EKeys::RightMouseButton)?2:
             E.GetEffectingButton()==EKeys::LeftMouseButton||E.IsMouseButtonDown(EKeys::LeftMouseButton)?1:0;
-        Send(FString::Printf(TEXT("pointer\t%s\t%d\t%d\t%d\t%d"),Kind,FMath::RoundToInt(At.X),FMath::RoundToInt(At.Y),Button,FMath::RoundToInt(E.GetWheelDelta()*120)));
+        Send(FString::Printf(TEXT("pointer\t%s\t%d\t%d\t%d\t%d"),Kind,FMath::RoundToInt32(At.X),FMath::RoundToInt32(At.Y),Button,FMath::RoundToInt(E.GetWheelDelta()*120)));
     }
     TFunction<void(const FString&)> Send;
     TSharedPtr<SHudImage> Image;
@@ -557,6 +628,10 @@ public:
     {
         SCompoundWidget::Tick(G,Time,Delta);
         SetCanTick(false);
+        // Slate calls OnReleased before OnClicked. A release without the latter
+        // means the pointer was dragged off the button or capture was lost.
+        for(int32 Id:PendingReleases)Input(Id,TEXT("cancel"));
+        PendingReleases.Reset();
         Update();
     }
     virtual bool SupportsKeyboardFocus() const override{return true;}
@@ -591,9 +666,12 @@ private:
         TSharedPtr<SDrawnControl> Drawing;
         TSharedPtr<SVvsSlider> Slider;
         TSharedPtr<SCells> Cells;
+        TSharedPtr<SChoices> Choices;
+        TSharedPtr<SClassicEdit> Editor;
         SConstraintCanvas::FSlot* Slot=nullptr;
     };
     TMap<int32,FControl> Controls;
+    TSet<int32> PendingReleases;
     FReply Key(const FKeyEvent& E,bool Down)
     {
         if(E.GetKeyCode()==0||E.GetKeyCode()>255)return FReply::Unhandled();
@@ -621,7 +699,7 @@ private:
         if(FCString::Strcmp(Kind,TEXT("up"))==0)HudDragging=false;
         // The helper may have moved the HUD again before this event arrives.
         // Send client coordinates captured here, never offsets from its future region.
-        Input(0,FString::Printf(TEXT("absolute-%s\t%d\t%d\t%d"),Kind,FMath::RoundToInt(Client.X),FMath::RoundToInt(Client.Y),Flags));
+        Input(0,FString::Printf(TEXT("absolute-%s\t%d\t%d\t%d"),Kind,FMath::RoundToInt32(Client.X),FMath::RoundToInt32(Client.Y),Flags));
         return true;
     }
     static float ProgressWidth(const FRow& R)
@@ -696,7 +774,7 @@ private:
             return Strip;
         }
         if(Kind==TEXT("list"))return SAssignNew(Item.Cells,SCells,Style,Skin,R,[Send](int32 I,int32 J){Send(FString::Printf(TEXT("cell\t%d\t%d"),I,J));});
-        if(Kind==TEXT("choice"))return SNew(SChoices,Style,Skin,R,[Send](int32 I){Send(TEXT("choice\t")+FString::FromInt(I));});
+        if(Kind==TEXT("choice"))return SAssignNew(Item.Choices,SChoices,Style,Skin,R,Send);
         if(Kind==TEXT("check"))
         {
             const bool Checked=R->GetBoolField(TEXT("on"));
@@ -725,8 +803,17 @@ private:
                 Layers->AddSlot().HAlign(Horizontal?HAlign_Fill:Edge==2?HAlign_Left:HAlign_Right)
                     .VAlign(!Horizontal?VAlign_Fill:Edge==0?VAlign_Top:VAlign_Bottom)[Strip];
             }
-            Layers->AddSlot()[SNew(SEditableTextBox).Style(&EditStyle).Padding(FMargin(2,0)).Font(Font(R,10)).ForegroundColor(Color(R,TEXT("ink"),FLinearColor::White)).Text(FText::FromString(Caption))
-                .OnTextCommitted_Lambda([Send](const FText& T,ETextCommit::Type Cause){Send(FString(Cause==ETextCommit::OnEnter?TEXT("enter\t"):TEXT("edit\t"))+FBase64::Encode(T.ToString().Left(4096)));})];
+            auto Args=SEditableTextBox::FArguments().Style(&EditStyle).Padding(FMargin(2,0)).Font(Font(R,10))
+                .ForegroundColor(Color(R,TEXT("ink"),FLinearColor::White)).Text(FText::FromString(Caption))
+                .OnTextCommitted_Lambda([Send](const FText& T,ETextCommit::Type Cause){
+                    Send(FString(Cause==ETextCommit::OnEnter?TEXT("enter\t"):TEXT("edit\t"))+FBase64::Encode(T.ToString().Left(4096)));
+                });
+            if(R->HasField(TEXT("classic")))
+            {
+                Item.Editor=SArgumentNew(Args,SClassicEdit,Send);
+                Layers->AddSlot()[Item.Editor.ToSharedRef()];
+            }
+            else Layers->AddSlot()[SArgumentNew(Args,SEditableTextBox)];
             return Layers;
         }
         if(Kind==TEXT("progress"))
@@ -747,10 +834,24 @@ private:
         {
             auto Layers=SNew(SOverlay);
             // Compact XML spinner buttons can be just 12 x 8 px.
+            const bool Classic=R->HasField(TEXT("classic"));
+            const int32 Id=Num(R,TEXT("id"));
+            const TWeakPtr<SSurface> WeakSurface=SharedThis(this);
             auto Button=SNew(SButton).Tag(ControlTag).ButtonStyle(&FlatButton())
                 .ButtonColorAndOpacity((!R->HasField(TEXT("fill"))&&!R->HasField(TEXT("backArt"))&&Kind==TEXT("button")?ControlFill:FLinearColor::Transparent))
                 .ContentPadding(FMargin(0)).HAlign(HAlign_Fill).VAlign(VAlign_Fill)
-                .OnClicked_Lambda([Send]{Send(TEXT("click"));return FReply::Handled();})[Layers];
+                .OnPressed_Lambda([Classic,WeakSurface,Id,Send]{
+                    if(!Classic)return;
+                    if(auto Surface=WeakSurface.Pin();Surface && Surface->PendingReleases.Remove(Id))Send(TEXT("cancel"));
+                    Send(TEXT("press"));
+                })
+                .OnReleased_Lambda([Classic,WeakSurface,Id]{
+                    if(auto Surface=WeakSurface.Pin();Classic && Surface){Surface->PendingReleases.Add(Id);Surface->RequestUpdate();}
+                })
+                .OnClicked_Lambda([Classic,WeakSurface,Id,Send]{
+                    if(auto Surface=WeakSurface.Pin();Classic && Surface)Surface->PendingReleases.Remove(Id);
+                    Send(TEXT("click"));return FReply::Handled();
+                })[Layers];
             if(Kind==TEXT("button")&&!R->HasField(TEXT("fill"))&&!R->HasField(TEXT("backArt"))&&Skin->HasFill(TEXT("ButtonBackground")))
             {
                 Button->SetBorderBackgroundColor(FLinearColor::Transparent);
@@ -868,6 +969,15 @@ private:
                 if(Item.Drawing)Item.Drawing->Update(Row);
             }
             FJsonSerializer::Serialize(Layout.ToSharedRef(),TJsonWriterFactory<TCHAR,TCondensedJsonPrintPolicy<TCHAR>>::Create(&Signature));
+            if(Item.Last!=Signature && Row->HasField(TEXT("classic")))
+            {
+                if(Kind==TEXT("choice") && Item.Choices && Item.Choices->RefreshOpenMenu(Row))
+                {
+                    Item.Last=MoveTemp(Signature);
+                    continue;
+                }
+                if(Kind==TEXT("edit") && Item.Editor && Item.Editor->HasFocusedDescendants())continue;
+            }
             if(Item.Last==Signature)
             {
                 if(Item.ProgressFill)Item.ProgressFill->SetWidthOverride(ProgressWidth(Row));
@@ -886,6 +996,8 @@ private:
             Item.Caption.Reset();
             Item.ProgressFill.Reset();
             Item.Cells.Reset();
+            Item.Choices.Reset();
+            Item.Editor.Reset();
             Item.Widget=Control(Row,Item);
             if(Item.Cells&&Scroll>0)Item.Cells->RestoreScrollOffset(Scroll);
             if(Kind!=TEXT("list")&&Kind!=TEXT("edit")&&Kind!=TEXT("progress")&&(Row->HasField(TEXT("backArt"))||Row->HasField(TEXT("fill"))))
@@ -924,6 +1036,8 @@ TSharedRef<SWidget> MakeWidget(TSharedRef<FACEDecalSurface> Surface,FInput Input
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Slate/WidgetRenderer.h"
+#include "Input/HittestGrid.h"
+#include "Widgets/SVirtualWindow.h"
 #include "Widgets/SInvalidationPanel.h"
 #include "ACEDatSubsystem.h"
 #include "Engine/GameInstance.h"
@@ -1387,20 +1501,28 @@ bool FACEDecalHudsTest::RunTest(const FString&)
         if(FString(Name)==TEXT("VT MiniRemote"))
         {
             TestEqual(TEXT("Retail MiniRemote client size"),Surface->Size,FVector2D(78,96));
+            auto Window=SNew(SVirtualWindow).Size(Surface->Size);
+            Window->SetContent(Panel);
+            FHittestGrid Grid;
+            Renderer.DrawWindow(Target,Grid,Window,1.f,Surface->Size,.02f);
             for(const auto& Value:Surface->Data->GetArrayField(TEXT("controls")))
             {
                 auto Row=Value->AsObject();const FString Caption=ACEDecalSurface::Str(Row,TEXT("text"));
-                if(Caption!=TEXT("On")&&Caption!=TEXT("F")&&Caption!=TEXT("CF")&&Caption!=TEXT("FC"))continue;
+                const bool Check=ACEDecalSurface::Str(Row,TEXT("kind"))==TEXT("check");
+                if(!Check&&Caption!=TEXT("F")&&Caption!=TEXT("CF")&&Caption!=TEXT("FC"))continue;
                 const int32 Id=ACEDecalSurface::Num(Row,TEXT("id"));const FName Tag(*FString::Printf(TEXT("Decal.Control.%d"),Id));
-                TArray<TSharedRef<SWidget>> Queue{Panel};
-                while(!Queue.IsEmpty())
+                const FVector2D Origin(ACEDecalSurface::Num(Row,TEXT("x")),ACEDecalSurface::Num(Row,TEXT("y")));
+                for(int32 Part=0;Part<(Check?2:1);++Part)
                 {
-                    auto Widget=Queue.Pop();
-                    if(Widget->GetTag()==Tag){StaticCastSharedRef<SButton>(Widget)->SimulateClick();break;}
-                    auto* Children=Widget->GetChildren();for(int32 I=0;I<Children->Num();++I)Queue.Add(Children->GetChildAt(I));
+                    const auto Hits=Grid.GetBubblePath(Origin+FVector2D(Part?20:6,6),0,false);
+                    const auto* Hit=Hits.FindByPredicate([&](const auto& H){return H.Widget->GetTag()==Tag;});
+                    if(!TestTrue(Caption+TEXT(" is clickable at its drawn position"),Hit!=nullptr))return false;
+                    const int32 Before=Inputs.Num();
+                    StaticCastSharedRef<SButton>(Hit->Widget)->SimulateClick();
+                    if(!TestTrue(Caption+TEXT(" dispatches exactly its own control"),Inputs.Num()==Before+1&&Inputs.Last()==FString::Printf(TEXT("%d\tclick"),Id)))return false;
                 }
-                TestTrue(Caption+TEXT(" dispatches original control"),Inputs.Contains(FString::Printf(TEXT("%d\tclick"),Id)));
             }
+            Window->SetContent(SNullWidget::NullWidget);
             FFileHelper::SaveStringArrayToFile(Inputs,*(Dir/TEXT("MiniRemote-native-clicks.txt")));
             auto Cached=SNew(SInvalidationPanel)[Panel];
             TArray<FColor> Marks[3];

@@ -31,6 +31,8 @@
 namespace
 {
     const FString BarId = TEXT("__bar");
+    // Keep Slate's single-precision Z values in the exact integer range.
+    constexpr int32 HighPriorityBase = 1 << 22;
     const FVector2D WaypointArrowFrameSize(290,225);
     void ResizeWaypointArrow(UACEPluginSubsystem& Host, FVector2D Delta, bool Save)
     {
@@ -48,14 +50,16 @@ namespace
     class SPluginFrame : public SCompoundWidget
     {
     public:
-        SLATE_BEGIN_ARGS(SPluginFrame) : _Host(nullptr), _ViewService(false), _Frameless(false), _CompactWhenLocked(false), _Minimized(false) {}
+        SLATE_BEGIN_ARGS(SPluginFrame) : _Host(nullptr), _ViewService(false), _CanPin(true), _Frameless(false), _CompactWhenLocked(false), _Minimized(false) {}
             SLATE_ARGUMENT(FString, ViewIcon)
             SLATE_ATTRIBUTE(FString, Title)
             SLATE_ARGUMENT(UACEPluginSubsystem*, Host)
             SLATE_ARGUMENT(FString, WindowId)
             SLATE_ARGUMENT(bool, ViewService)
+            SLATE_ARGUMENT(bool, CanPin)
 #if PLATFORM_WINDOWS
             SLATE_ARGUMENT(TSharedPtr<FACEDecalSkin>, Skin)
+            SLATE_ARGUMENT(TFunction<void(bool)>, ChangeAlpha)
             SLATE_ARGUMENT(bool, ViewResizable)
             SLATE_ARGUMENT(TSharedPtr<SWidget>, ViewButtons)
 #endif
@@ -122,7 +126,7 @@ namespace
 #endif
             else Title->AddSlot().FillWidth(1).VAlign(VAlign_Center)[SNew(SACEPluginText).Text_Lambda([Title=Args._Title]{return FText::FromString(Title.Get());}).Font(FCoreStyle::GetDefaultFontStyle("Regular",12))];
 #if PLATFORM_WINDOWS
-            if(!IsBar&&Host.IsValid()&&Args._Skin&&Args._Skin->HasFill(TEXT("GhostButtonUp")))
+            if(Args._CanPin&&!IsBar&&Host.IsValid()&&Args._Skin&&Args._Skin->HasFill(TEXT("GhostButtonUp")))
             {
                 const int32 Size=Args._Skin->Number(TEXT("ButtonSize"),14);
                 auto Layers=SNew(SOverlay);
@@ -141,32 +145,39 @@ namespace
             }
             else
 #endif
-            if(!IsBar&&Host.IsValid())Title->AddSlot().AutoWidth()[SNew(SACEPluginButton).ContentPadding(FMargin(FACEPluginStyle::ChromeButtonPadding)).Tag(TEXT("PluginFramePin"))
+            if(Args._CanPin&&!IsBar&&Host.IsValid())Title->AddSlot().AutoWidth()[SNew(SACEPluginButton).ContentPadding(FMargin(FACEPluginStyle::ChromeButtonPadding)).Tag(TEXT("PluginFramePin"))
                 .IsFocusable(false).ButtonStyle(&Retail->DockButton)
                 .ToolTip(FACEPluginStyle::Tooltip(FText::FromString(TEXT("Pin and hide frame. Hold Quick-show pinned windows to move or unpin."))))
                 .OnClicked_Lambda([H=Host,Window=Id]{if(H.IsValid())H->SetPluginWindowPinned(Window,!H->IsPluginWindowPinned(Window));return FReply::Handled();})
                 [SNew(SACEPluginText).Font(FCoreStyle::GetDefaultFontStyle("Regular",12))
                     .Text_Lambda([H=Host,Window=Id]{return FText::FromString(H.IsValid()&&H->IsPluginWindowPinned(Window)?TEXT("Unpin"):TEXT("Pin"));})]];
 #if PLATFORM_WINDOWS
-            if(Args._Close&&Args._Skin&&Args._Skin->HasFill(TEXT("CloseButtonUp")))
+            auto AddSkinButton=[&](const FString& Prefix,const TCHAR* Tip,TFunction<void()> Action)
             {
                 const int32 Size=Args._Skin->Number(TEXT("ButtonSize"),14);
-                auto Close=SNew(SButton).ContentPadding(0).ButtonStyle(FCoreStyle::Get(),"NoBorder").IsFocusable(false)
-                    .ToolTipText(FText::FromString(TEXT("Hide window (plugin keeps running)")))
-                    .OnClicked_Lambda([Action=Args._Close]{Action();return FReply::Handled();});
+                auto Control=SNew(SButton).Tag(FName(*Prefix)).ContentPadding(0).ButtonStyle(FCoreStyle::Get(),"NoBorder").IsFocusable(false)
+                    .ToolTipText(FText::FromString(Tip))
+                    .OnClicked_Lambda([Action]{Action();return FReply::Handled();});
                 auto Layers=SNew(SOverlay);
                 for(bool Pressed:{false,true})
                 {
-                    auto Glyph=Args._Skin->Fill(Pressed?TEXT("CloseButtonDown"):TEXT("CloseButtonUp"),Retail.ToSharedRef());
-                    Glyph->SetVisibility(TAttribute<EVisibility>::CreateLambda([Weak=TWeakPtr<SButton>(Close),Pressed]{
+                    auto Glyph=Args._Skin->Fill(Prefix+(Pressed?TEXT("Down"):TEXT("Up")),Retail.ToSharedRef());
+                    Glyph->SetVisibility(TAttribute<EVisibility>::CreateLambda([Weak=TWeakPtr<SButton>(Control),Pressed]{
                         auto Button=Weak.Pin();
                         return Button&&Button->IsPressed()==Pressed?EVisibility::HitTestInvisible:EVisibility::Collapsed;
                     }));
                     Layers->AddSlot()[Glyph];
                 }
-                Close->SetContent(Layers);
-                Title->AddSlot().AutoWidth().VAlign(VAlign_Center)[SNew(SBox).WidthOverride(Size).HeightOverride(Size)[Close]];
+                Control->SetContent(Layers);
+                Title->AddSlot().AutoWidth().VAlign(VAlign_Center)[SNew(SBox).WidthOverride(Size).HeightOverride(Size)[Control]];
+            };
+            if(Args._ChangeAlpha&&Args._Skin)
+            {
+                AddSkinButton(TEXT("AlphaDownButton"),TEXT("Decrease opacity"),[Change=Args._ChangeAlpha]{Change(false);});
+                AddSkinButton(TEXT("AlphaUpButton"),TEXT("Increase opacity"),[Change=Args._ChangeAlpha]{Change(true);});
             }
+            if(Args._Close&&Args._Skin&&Args._Skin->HasFill(TEXT("CloseButtonUp")))
+                AddSkinButton(TEXT("CloseButton"),TEXT("Hide window (plugin keeps running)"),Args._Close);
             else
 #endif
             if (Args._Close) Title->AddSlot().AutoWidth()[SNew(SACEPluginButton).ContentPadding(FMargin(FACEPluginStyle::ChromeButtonPadding)).IsFocusable(false).ButtonStyle(&DockButtonStyle())
@@ -339,7 +350,7 @@ void SACEPluginDesktop::Construct(const FArguments& Args)
         .Raise([this](){Raise(BarId);})
         [SAssignNew(BarScroll,SScrollBox).Style(&BarScrollStyle).ScrollBarPadding(0)
             +SScrollBox::Slot()[SAssignNew(Buttons,SStackBox).Orientation(Orient_Vertical)]];
-    Canvas->AddSlot().Expose(Bar.Slot).Alignment(FVector2D::ZeroVector).ZOrder(10000)[Bar.Widget.ToSharedRef()];
+    Canvas->AddSlot().Expose(Bar.Slot).Alignment(FVector2D::ZeroVector).ZOrder(HighPriorityBase*2)[Bar.Widget.ToSharedRef()];
     Windows.Add(BarId,Bar);
     Refresh();
 }
@@ -412,6 +423,9 @@ static TSharedRef<SWidget> MakeDecalFrame(const FACEDecalSurface& Surface,SPlugi
 {
     const bool Hud=Surface.View<0;
     if(!Surface.Resizable)Args.Resize({});
+    if(!Surface.CanMinimize)Args.Close({});
+    if(!Surface.CanAlpha)Args.ChangeAlpha({});
+    Args.CanPin(Surface.CanGhost);
     Args.ViewIcon(Surface.TitleIcon).Frameless(Hud).ViewService(!Hud).Skin(Surface.Skin).ViewResizable(Surface.Resizable);
     return SArgumentNew(Args,SPluginFrame);
 }
@@ -429,6 +443,7 @@ void SACEPluginDesktop::SyncDecalSurfaces()
     LastDecalRevision=Host->DecalViewRevision;PresentingDecal=Present;
     TArray<TSharedPtr<FACEDecalSurface>> Surfaces;
     if(Present)Host->GetDecalSurfaces(Surfaces);
+    bool LayersChanged=false;
     TSet<FString> Live;
     for(const auto& Surface:Surfaces)
     {
@@ -437,9 +452,14 @@ void SACEPluginDesktop::SyncDecalSurfaces()
         if(auto* Existing=Windows.Find(Id))
         {
             if(Surface->GhostRevision!=Existing->GhostRevision)
-            {Existing->GhostRevision=Surface->GhostRevision;Host->SetPluginWindowPinned(Id,Surface->Ghosted);}
+            {
+                Existing->GhostRevision=Surface->GhostRevision;
+                Existing->LastPinned=Surface->Ghosted;
+                if(Host->IsPluginWindowPinned(Id)!=Surface->Ghosted)Host->SetPluginWindowPinned(Id,Surface->Ghosted);
+            }
             if(Existing->Surface.Pin()==Surface&&Existing->SkinRevision==Surface->SkinRevision)
             {
+                if(Existing->Priority!=Surface->Priority){Existing->Priority=Surface->Priority;LayersChanged=true;}
                 if(Existing->Widget->GetRenderOpacity()!=Surface->Opacity)Existing->Widget->SetRenderOpacity(Surface->Opacity);
                 if(Existing->BitmapHud&&(Existing->Size!=Surface->Size||Existing->HudOrigin!=Surface->Position))
                 {
@@ -457,14 +477,18 @@ void SACEPluginDesktop::SyncDecalSurfaces()
                     Existing->Size=Surface->Size+DecalChrome(*Surface);
                     Layout(*Existing);
                 }
-                if(Existing->Activation!=Surface->Activation){Existing->Activation=Surface->Activation;Raise(Id);}
+                if(Existing->Activation!=Surface->Activation){Existing->Activation=Surface->Activation;Existing->StackOrder=++TopOrder;LayersChanged=true;}
                 continue;
             }
             Canvas->RemoveSlot(Existing->Widget.ToSharedRef());Windows.Remove(Id);
         }
         FWindow W;W.Id=Id;W.Decal=true;W.Surface=Surface;W.Activation=Surface->Activation;W.SkinRevision=Surface->SkinRevision;
         W.GhostRevision=Surface->GhostRevision;
-        if(Surface->Ghosted)Host->SetPluginWindowPinned(Id,true);
+        if((Surface->Ghosted||!Surface->CanGhost)&&Host->IsPluginWindowPinned(Id)!=Surface->Ghosted)
+            Host->SetPluginWindowPinned(Id,Surface->Ghosted);
+        W.LastPinned=Surface->Ghosted;
+        W.Priority=Surface->Priority;
+        W.StackOrder=++TopOrder;
         W.Position=Host->GetPluginWindowPosition(Id,Surface->View<0?Surface->Position:FVector2D(100+20*Live.Num(),100+20*Live.Num()));
         W.BitmapHud=Surface->View<0;
         W.HudOrigin=Surface->Position;
@@ -500,19 +524,25 @@ void SACEPluginDesktop::SyncDecalSurfaces()
                     Window->PendingResize=Surface->InitialSize.IntPoint();
                     Layout(*Window);
                     Host->SavePluginWindowPosition(SizeKey(Id),FVector2D::ZeroVector);
-                    Host->DecalInput(Surface,0,FString::Printf(TEXT("resize\t%d\t%d"),FMath::RoundToInt(Surface->InitialSize.X),FMath::RoundToInt(Surface->InitialSize.Y)));
+                    Host->DecalInput(Surface,0,FString::Printf(TEXT("resize\t%d\t%d"),FMath::RoundToInt32(Surface->InitialSize.X),FMath::RoundToInt32(Surface->InitialSize.Y)));
                 }
             })
             .Resize([this,Id](FVector2D Delta,bool Save){Resize(Id,Delta,Save);})
-            .Raise([this,Id]{Raise(Id);}).Close([Send]{Send(0,TEXT("close"));})
+            .ChangeAlpha([Send](bool Up){Send(0,Up?TEXT("alphaup"):TEXT("alphadown"));})
+            .Raise([this,Id,Send]{Raise(Id);Send(0,TEXT("raise"));}).Close([Send]{Send(0,TEXT("close"));})
             [ACEDecalSurface::MakeWidget(Surface.ToSharedRef(),Send,FACEPluginStyle::Use(Host.Get(),Id))]);
-        W.Widget->SetVisibility(TAttribute<EVisibility>::CreateLambda([H=Host,Id,Surface]{return Surface->ClickThrough&&H.IsValid()&&H->IsPluginWindowChromeHidden(Id)?EVisibility::HitTestInvisible:EVisibility::Visible;}));
+        W.Widget->SetVisibility(TAttribute<EVisibility>::CreateLambda([H=Host,Id,Surface]{
+            const bool PassThrough=Surface->ClickThrough && (Surface->View<0 || (H.IsValid() && H->IsPluginWindowChromeHidden(Id)));
+            return PassThrough?EVisibility::HitTestInvisible:EVisibility::Visible;
+        }));
         W.Widget->SetRenderOpacity(Surface->Opacity);
-        Canvas->AddSlot().Expose(W.Slot).Alignment(FVector2D::ZeroVector).ZOrder(++TopOrder)[W.Widget.ToSharedRef()];
+        Canvas->AddSlot().Expose(W.Slot).Alignment(FVector2D::ZeroVector)[W.Widget.ToSharedRef()];
         Layout(W);Windows.Add(Id,W);
+        LayersChanged=true;
     }
     for(auto It=Windows.CreateIterator();It;++It)
         if(It.Value().Decal&&!Live.Contains(It.Key())){Canvas->RemoveSlot(It.Value().Widget.ToSharedRef());It.RemoveCurrent();}
+    if(LayersChanged)SortWindowLayers();
 }
 #endif
 void SACEPluginDesktop::Tick(const FGeometry& G,double Time,float Delta)
@@ -533,6 +563,14 @@ void SACEPluginDesktop::Tick(const FGeometry& G,double Time,float Delta)
     for(auto& Pair:Windows)
     {
         const bool Hidden=Host.IsValid()&&Host->IsPluginWindowChromeHidden(Pair.Key);
+#if PLATFORM_WINDOWS
+        // Quick-show exposes the title bar temporarily without unpinning it.
+        if(Pair.Value.Decal&&!Pair.Value.BitmapHud&&Hidden!=Pair.Value.LastPinned&&Host.IsValid()&&!Host->IsPluginQuickShow())
+        {
+            Pair.Value.LastPinned=Hidden;
+            Host->DecalInput(Pair.Value.Surface.Pin(),0,Hidden?TEXT("ghost\t1"):TEXT("ghost\t0"));
+        }
+#endif
         if(BoundsChanged||Hidden!=Pair.Value.HiddenChrome||!Pair.Value.LedgerId.IsEmpty()||Pair.Key==TEXT("actiondeck")
             ||(Pair.Value.Open&&Pair.Key==TEXT("waypoint.arrow")))Layout(Pair.Value);
         Pair.Value.HiddenChrome=Hidden;
@@ -612,7 +650,36 @@ void SACEPluginDesktop::Resize(const FString& Id,FVector2D Delta,bool Save)
      if(Save&&Host.IsValid())Host->SavePluginWindowPosition(Id+TEXT(".size"),W->Size);}
 }
 void SACEPluginDesktop::Raise(const FString& Id)
-{if(Id!=BarId)if(auto* W=Windows.Find(Id))W->Slot->SetZOrder(++TopOrder);}
+{
+    if(Id==BarId)return;
+    if(auto* W=Windows.Find(Id))
+    {
+        W->StackOrder=++TopOrder;
+        if(W->Priority==0&&TopOrder<HighPriorityBase)W->Slot->SetZOrder(static_cast<float>(W->StackOrder));
+        else SortWindowLayers();
+    }
+}
+
+void SACEPluginDesktop::SortWindowLayers()
+{
+    // Ordinary windows keep their activation order. Rank only explicit
+    // priorities outside that range so raising can't override a VVS layer.
+    TArray<FWindow*,TInlineAllocator<32>> Ordered;
+    for(auto& Pair:Windows)if(!Pair.Value.PluginBar)Ordered.Add(&Pair.Value);
+    if(TopOrder>=HighPriorityBase)
+    {
+        Ordered.Sort([](const FWindow& A,const FWindow& B){return A.StackOrder<B.StackOrder;});
+        TopOrder=0;
+        for(auto* W:Ordered)W->StackOrder=++TopOrder;
+    }
+    for(auto* W:Ordered)if(!W->Priority)W->Slot->SetZOrder(static_cast<float>(W->StackOrder));
+    Ordered.RemoveAll([](const FWindow* W){return !W->Priority;});
+    Ordered.Sort([](const FWindow& A,const FWindow& B){
+        return A.Priority==B.Priority ? A.StackOrder<B.StackOrder : A.Priority<B.Priority;
+    });
+    for(int32 Index=0;Index<Ordered.Num();++Index)
+        Ordered[Index]->Slot->SetZOrder(Ordered[Index]->Priority<0 ? Index-Ordered.Num() : HighPriorityBase+Index);
+}
 FString SACEPluginDesktop::ResolveWindowId(const FString& Id) const
 {
     // NAV and Map are entry views of the same interactive Waypoint interface.
@@ -695,7 +762,7 @@ bool SACEPluginDesktop::Open(const FString& RequestedId)
         .Raise([this,Id](){Raise(Id);}).Close([this,Id,Manager](){if(Manager&&ManagerOnly){Host->CloseDesktopPluginManager();return;}Hide(Id);})[Manager?Host->MakePanel():Dungeon?Host->MakeWaypointDungeonOverlay():Arrow?Host->MakeWaypointPanel(false,true):Host->MakePanel(Id)];
     if(Dungeon)W.Widget->SetVisibility(EVisibility::Collapsed); // Tick validates the current cell before showing it.
     if(Arrow)W.Widget->SetVisibility(OpenVisibility);
-    Canvas->AddSlot().Expose(W.Slot).Alignment(FVector2D::ZeroVector).ZOrder(++TopOrder)[W.Widget.ToSharedRef()];Layout(W);Windows.Add(Id,W);
+    Canvas->AddSlot().Expose(W.Slot).Alignment(FVector2D::ZeroVector)[W.Widget.ToSharedRef()];Layout(W);Windows.Add(Id,W);Raise(Id);
     Host->SavePluginWindowVisibility(Id,true);
     return true;
 }

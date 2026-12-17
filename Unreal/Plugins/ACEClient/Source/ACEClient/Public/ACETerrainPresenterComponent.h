@@ -391,6 +391,8 @@ protected:
 	 *  retries when some (but not all) landblocks in the area failed to build (e.g. DAT was
 	 *  still being opened / AV-scanned). */
 	bool bLastSyncComplete = false;
+	float HiddenViewSeconds = 0.f;
+	bool bTrimDistantTerrain = false;
     FIntPoint LastTerrainProgressCenter = FIntPoint(INDEX_NONE, INDEX_NONE);
     int32 LastTerrainProgressRemaining = INDEX_NONE;
     double LastTerrainProgressAt = 0.0;

@@ -38,7 +38,7 @@ internal static class DesktopContext
         // The original vTank steering routine also posts fixed arrow keys.
         return key==38?1:key==160?4:key==37?8:key==39?16:0;
     }
-    internal static bool Apply(string[] fields,Action resized=null)
+    internal static bool Apply(string[] fields,Action resized=null,Action resetGraphics=null)
     {
         switch(fields[0])
         {
@@ -62,6 +62,7 @@ internal static class DesktopContext
                     if(resizedWindow)
                     {
                         Decal.Interop.Render.RenderService.Instance.Reset();
+                        resetGraphics?.Invoke();
                         VirindiViewService.Service.ResetDevice();
                     }
                 }

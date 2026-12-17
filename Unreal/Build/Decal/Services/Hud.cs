@@ -173,7 +173,8 @@ namespace Decal.Adapter.Wrappers
         [DllImport("msvcrt.dll", CallingConvention=CallingConvention.Cdecl, ExactSpelling=true)]
         internal static extern int memcmp(IntPtr current,byte[] previous,UIntPtr count);
         static int nextId;
-        internal readonly int SurfaceId=--nextId;
+        internal static int AllocateSurfaceId()=>--nextId;
+        internal readonly int SurfaceId=AllocateSurfaceId();
         internal static readonly System.Collections.Generic.Dictionary<int,Hud> Active=new System.Collections.Generic.Dictionary<int,Hud>();
         public int Alpha {set{int next=Math.Max(0,Math.Min(255,value));if(alpha!=next){alpha=next;Dirty=true;}}}
         public bool Enabled
@@ -266,13 +267,15 @@ namespace Decal.Adapter.Wrappers
         }
     }
     public enum D3DShape { HorizontalArrow,VerticalArrow,Ring,Cylinder,Sphere,Cube,TiltedCube }
+    public enum D3DTextType {Text2D,Text3D}
     public class D3DObj : DisposableByRefObject
     {
         static int serial;
         readonly int handle=++serial;
         readonly int player;
         int color;
-        string coordinateShape,label;
+        string shape,label;
+        bool coordinateAnchor;
         float latitude,longitude,altitude,lookLat,lookLon,lookAlt;
         bool tilt;
         int target,icon,overlay;
@@ -286,23 +289,45 @@ namespace Decal.Adapter.Wrappers
         internal D3DObj(float lat,float lon,float alt,string shape,int color,string text=null):this(0,color)
         {
             latitude=lookLat=lat;longitude=lookLon=lon;altitude=lookAlt=alt;
-            coordinateShape=shape;label=text??"";Visible=true;
+            coordinateAnchor=true;this.shape=shape;label=text;Visible=true;
         }
         public int Color {set{color=value;Publish();}}
         public void OrientToCoords(float lat,float lon,float alt,bool verticalTilt)
         {lookLat=lat;lookLon=lon;lookAlt=alt;tilt=verticalTilt;billboard=false;Publish();}
         public float Size {get;private set;}=1;
-        public float ScaleX {set{scaleX=value;Publish();}}
-        public float ScaleY {set{scaleY=value;Publish();}}
-        public float ScaleZ {set{scaleZ=value;Publish();}}
+        public float ScaleX {get=>scaleX;set{scaleX=value;Publish();}}
+        public float ScaleY {get=>scaleY;set{scaleY=value;Publish();}}
+        public float ScaleZ {get=>scaleZ;set{scaleZ=value;Publish();}}
         public float ROrbit {set{orbitRadius=value;Publish();}}
         public float POrbit {set{orbitPeriod=value;Publish();}}
         public float AnimationPhaseOffset {set{phase=value;Publish();}}
-        public void OrientToCamera(bool value){billboard=value;Publish();}
-        public void Anchor(int id,float heading,float x,float y,float z){target=id;anchorX=x;anchorY=y;anchorZ=z;Publish();}
-        public void SetIcon(int value){icon=value;overlay=0;iconFile=null;Publish();}
-        public void SetIcon(int value,int above){icon=value;overlay=above;iconFile=null;Publish();}
-        public void SetIcon(string value){iconFile=value;encodedArt=null;icon=overlay=0;Publish();}
+        public void OrientToCamera(bool verticalTilt){billboard=true;tilt=verticalTilt;Publish();}
+        public void Anchor(int id,float height,float x,float y,float z)
+        {
+            target=id;coordinateAnchor=false;anchorX=x;anchorY=y;anchorZ=z+height;Publish();
+        }
+        public void Anchor(float lat,float lon,float alt)
+        {
+            coordinateAnchor=true;target=0;latitude=lat;longitude=lon;altitude=alt;Publish();
+        }
+        public void SetShape(D3DShape value)
+        {
+            if(value!=D3DShape.Cube && value!=D3DShape.Ring && value!=D3DShape.VerticalArrow)
+            {Companion.Unsupported("3D shape "+value);return;}
+            shape=value.ToString();label=null;Publish();
+        }
+        public void SetText(string value)=>SetText(D3DTextType.Text2D,value,"Arial",0);
+        public void SetText(string value,string font)=>SetText(D3DTextType.Text2D,value,font,0);
+        public void SetText(string value,string font,int options)=>SetText(D3DTextType.Text2D,value,font,options);
+        public void SetText(D3DTextType type,string text,string font,int options)
+        {
+            shape="Text";label=text;
+            if(type==D3DTextType.Text2D)billboard=true;
+            Publish();
+        }
+        public void SetIcon(int value)=>SetIcon(value,0);
+        public void SetIcon(int value,int above){shape="Icon";icon=value;overlay=above;iconFile=null;Publish();}
+        public void SetIcon(string value){shape="Icon";iconFile=value;encodedArt=null;icon=overlay=0;Publish();}
         public void Scale(float value){Size=scaleX=scaleY=scaleZ=value;Publish();}
         public bool Autoscale {set{auto=value;Publish();}}
         public float HBounce {set{height=value;Publish();}}
@@ -312,16 +337,19 @@ namespace Decal.Adapter.Wrappers
         void Publish()
         {
             if(disposed||!visible||player==0)return;
-            if(coordinateShape!=null)
+            if(!coordinateAnchor && target==0)return;
+            if(coordinateAnchor || (shape!=null && shape!="Icon" && shape!="VerticalArrow"))
             {
+                string content=shape=="Icon"?icon.ToString():label;
+                string encoded=String.IsNullOrEmpty(content)?"-":Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(content.Substring(0,Math.Min(128,content.Length))));
                 DecalHost.Output.WriteLine(string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                    "COORDMARK\t{0}\t{1}\t{2}\t{3:R}\t{4:R}\t{5:R}\t{6:R}\t{7:R}\t{8:R}\t{9:R}\t{10:R}\t{11:R}\t{12}\t{13}\t{14}",
-                    player,handle,coordinateShape,latitude,longitude,altitude,lookLat,lookLon,lookAlt,scaleX,scaleY,scaleZ,color,
-                    billboard?2:tilt?1:0,label.Length==0?"-":Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(label.Substring(0,Math.Min(128,label.Length))))));
+                    "COORDMARK\t{0}\t{1}\t{2}\t{3:R}\t{4:R}\t{5:R}\t{6:R}\t{7:R}\t{8:R}\t{9:R}\t{10:R}\t{11:R}\t{12}\t{13}\t{14}{15}",
+                    player,handle,shape??"VerticalArrow",coordinateAnchor?latitude:anchorY,coordinateAnchor?longitude:anchorX,
+                    coordinateAnchor?altitude:anchorZ,lookLat,lookLon,lookAlt,scaleX,scaleY,scaleZ,color,
+                    billboard?(tilt?2:3):tilt?1:0,encoded,coordinateAnchor?"":"\t"+target));
                 return;
             }
-            if(target==0)return;
-            if(icon!=0||!String.IsNullOrEmpty(iconFile))
+            if(shape=="Icon")
             {
                 string art=icon.ToString();
                 if(iconFile!=null&&System.IO.File.Exists(iconFile))
@@ -334,15 +362,45 @@ namespace Decal.Adapter.Wrappers
                 "MARK\t{0}\t{1}\t{2}\t{3}\t{4}\t{5}\t{6}\t{7}{8}",player,handle,target,color,Size,height,period,auto?1:0,
                 spinPeriod==0?"":"\t"+spinPeriod.ToString("R",System.Globalization.CultureInfo.InvariantCulture)));
         }
-        void Remove(){if(!disposed&&(target!=0||coordinateShape!=null)&&player!=0)DecalHost.Output.WriteLine("UNMARK\t"+player+"\t"+handle);}
-        public override void Dispose(){if(visible)Remove();disposed=true;}
+        void Remove(){if(!disposed&&player!=0)DecalHost.Output.WriteLine("UNMARK\t"+player+"\t"+handle);}
+        protected override void Dispose(bool userCalled)
+        {
+            if(visible)Remove();
+            disposed=true;
+            base.Dispose(userCalled);
+        }
     }
     public class D3DService
     {
         public D3DObj NewD3DObj(){return new D3DObj();}
+        public D3DObj MarkObjectWith3DText(int target,string text,string font,int options)
+        {
+            var result=new D3DObj(target,-1);
+            result.SetText(D3DTextType.Text3D,text,font,options);
+            result.Visible=true;
+            return result;
+        }
+        public D3DObj MarkObjectWithIcon(int target,int icon)
+        {
+            var result=new D3DObj(target,-1);
+            result.SetIcon(icon);result.Visible=true;
+            return result;
+        }
+        public D3DObj MarkCoordsWithIcon(float lat,float lon,float alt,int icon)
+        {
+            var result=new D3DObj();
+            result.SetIcon(icon);result.Anchor(lat,lon,alt);result.OrientToCamera(true);result.Visible=true;
+            return result;
+        }
         public D3DObj MarkObjectWithShape(int target,D3DShape shape,int color)
         {
             if(shape==D3DShape.VerticalArrow)return new D3DObj(target,color);
+            if(shape==D3DShape.Cube||shape==D3DShape.Ring)
+            {
+                var result=new D3DObj(target,color);
+                result.SetShape(shape);
+                return result;
+            }
             Companion.Unsupported("3D shape "+shape);
             return new D3DObj();
         }

@@ -6,12 +6,24 @@ using System.Linq;
 using System.Text;
 using System.Xml.Linq;
 using Decal.Adapter;
+using Decal.Adapter.NetParser;
+
+namespace Decal.Adapter.NetParser
+{
+    // Legacy plugins obtain the parser and byte-array constructor by reflection.
+    internal sealed class MemberParser
+    {
+        internal readonly XElement Schema;
+        internal MemberParser(XElement schema){Schema=schema;}
+    }
+}
 
 // Decal's protocol dictionary describes fields at game-message boundaries.
 // Keep the bytes even for unknown opcodes and newer server extensions.
 internal sealed class MessageWire
 {
     static readonly Dictionary<int,XElement> messages;
+    static readonly Dictionary<int,MemberParser> parsers;
     static readonly Dictionary<string,XElement> types;
     static readonly Encoding ansi=Encoding.GetEncoding(1252);
     static MessageWire()
@@ -20,6 +32,7 @@ internal sealed class MessageWire
         {
             var schema=XDocument.Load(stream).Root;
             messages=schema.Element("messages").Elements().ToDictionary(e=>Convert.ToInt32((string)e.Attribute("type"),16));
+            parsers=messages.ToDictionary(entry=>entry.Key,entry=>new MemberParser(entry.Value));
             types=schema.Element("datatypes").Elements().ToDictionary(e=>(string)e.Attribute("name"));
         }
     }
@@ -205,17 +218,25 @@ internal sealed class MessageWire
     }
     internal static Message Read(byte[] bytes,bool inbound)
     {
+        return new Message(bytes,Parser(BitConverter.ToInt32(bytes,0),inbound));
+    }
+    internal static MemberParser Parser(int type,bool inbound)
+    {
+        if(!parsers.TryGetValue(type,out var parser))return null;
+        var direction=(string)parser.Schema.Attribute("direction");
+        return direction=="both" || inbound==(direction!="outbound") ? parser : null;
+    }
+    internal static void Decode(Message msg,byte[] bytes,MemberParser parser)
+    {
+        msg.Type=BitConverter.ToInt32(bytes,0);
+        msg.Wire=new ArraySegment<byte>(bytes);
+        if(parser==null)return;
         var codec=new MessageWire(bytes);
-        var msg=new Message {Type=codec.input.ReadInt32(),Wire=new ArraySegment<byte>(bytes)};
-        var direction=messages.TryGetValue(msg.Type,out var schema)?(string)schema.Attribute("direction"):"unknown";
-        if(schema!=null && (direction=="both" || (inbound ? direction!="outbound" : direction=="outbound")))
-        {
-            msg.Layout=new List<MessageStruct.Field>();
-            try{codec.Visit(schema,msg);}
-            catch(EndOfStreamException){} // Custom servers may end a record before the stock tail.
-            catch(InvalidDataException){}
-        }
-        return msg;
+        codec.stream.Position=4;
+        msg.Layout=new List<MessageStruct.Field>();
+        try{codec.Visit(parser.Schema,msg);}
+        catch(EndOfStreamException){} // Custom servers may end a record before the stock tail.
+        catch(InvalidDataException){}
     }
     internal static void EncodeSnapshot(Message msg)
     {

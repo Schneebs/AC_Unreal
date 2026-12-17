@@ -128,7 +128,12 @@ internal sealed partial class SharedPlugins : IDisposable
         if(f.Length==2&&f[0]=="SHAREDSESSION"&&long.TryParse(f[1],out var generation))
         {epoch=generation;last=null;State.Clear();ClearQueries();ClearProfiles();return;}
         if(f[0]=="SHAREDQUERY"){ReceiveQuery(f);return;}
-        if(f.Length==2&&f[0]=="SHAREDERROR"){DecalHost.Display(DecalHost.Decode(f[1]));return;}
+        if(f.Length==2&&f[0]=="SHAREDERROR")
+        {
+            DecalHost.Display(DecalHost.Decode(f[1]));
+            if(role==Huds)uTank2.PluginCore.PC.Refresh();
+            return;
+        }
         if(f.Length==4&&f[0]=="SHAREDSTATE"&&(role==Huds||role==Mag||role==Target))
         {
             if(f[1]!=Tank&&f[1]!=Items)return;
@@ -171,7 +176,12 @@ internal sealed partial class SharedPlugins : IDisposable
     internal void Call(string op,params object[] args)
     {
         var state=Read(Tank);
-        if(state==null){DecalHost.Display("Start Virindi Tank for this character to use MiniRemote.");return;}
+        if(state==null)
+        {
+            DecalHost.Display("Start Virindi Tank for this character to use MiniRemote.");
+            if(role==Huds)uTank2.PluginCore.PC.Refresh();
+            return;
+        }
         var request=new Dictionary<string,object>{{"op",op},{"epoch",state["epoch"]}};
         for(int i=0;i<args.Length;i+=2)request[(string)args[i]]=args[i+1];
         DecalHost.Output.WriteLine("SHAREDCALL\t"+state["provider"]+"\t"+CoreManager.Current.CharacterFilter.Id+"\t"+Encode(json.Serialize(request)));

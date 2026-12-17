@@ -548,8 +548,14 @@ TArray<FACEPluginMarker> UACEPluginSubsystem::GetPluginMarkers() const
             continue;
         }
         const auto* O=C->FindWorldObject(M.Id);
-        if(O&&O->IsSelectableWorldObject()&&!O->bDying&&SameArea(C->GetPlayerPosition(),O->Position)&&
-            FVector::DistSquared(C->GetPlayerPosition().ToUnrealLocation(),O->Position.ToUnrealLocation())<=FMath::Square(24000.))Result.Add(M);
+        if(!O||!O->IsSelectableWorldObject()||O->bDying||!SameArea(C->GetPlayerPosition(),O->Position)||
+            FVector::DistSquared(C->GetPlayerPosition().ToUnrealLocation(),O->Position.ToUnrealLocation())>FMath::Square(24000.))continue;
+        auto& Visible=Result.Add_GetRef(M);
+        if(M.Shape==TEXT("Text")||M.Shape==TEXT("Cube")||M.Shape==TEXT("Ring"))
+        {
+            Visible.AtCoordinates=true;
+            Visible.WorldPosition=O->Position.ToUnrealLocation()+M.AnchorOffset;
+        }
     }
 #endif
     return Result;
@@ -597,8 +603,13 @@ void UACEPluginSubsystem::DrawPluginMarkers()
                 const float Size=float(M.IconScale.Z*100.);const FColor Ink=M.Color.ToFColorSRGB();
                 if(Label->WorldSize!=Size)Label->SetWorldSize(Size);
                 if(Label->TextRenderColor!=Ink)Label->SetTextRenderColor(Ink);
-                Label->SetWorldLocationAndRotation(M.WorldPosition,M.FaceCamera&&PC&&PC->PlayerCameraManager?
-                    (PC->PlayerCameraManager->GetCameraLocation()-M.WorldPosition).Rotation():M.Orientation);
+                auto Facing=M.Orientation;
+                if(M.FaceCamera&&PC&&PC->PlayerCameraManager)
+                {
+                    Facing=(PC->PlayerCameraManager->GetCameraLocation()-M.WorldPosition).Rotation();
+                    if(!M.TiltToCamera)Facing.Pitch=0;
+                }
+                Label->SetWorldLocationAndRotation(M.WorldPosition,Facing);
                 continue;
             }
             if(M.Shape==TEXT("Cube")||M.Shape==TEXT("Ring"))

@@ -59,6 +59,7 @@ bool FACEPvPCombatParityTest::RunTest(const FString&)
  Self.ItemType=ACEItemType::Creature;Self.Position=Start;
  Self.ObjectDescriptionFlags=ACEObjectDescFlag::PlayerKiller;
  FACEWorldObject Enemy=Self;Enemy.Guid=0x50000002;Enemy.bIsSelf=false;Enemy.Name=TEXT("PK opponent");
+ Enemy.RadarBehavior=ACERadarBehavior::ShowAlways;
  Enemy.Position.Location+=FVector(10,0,0);
  Session->WorldObjects.Add(Self.Guid,Self);Session->WorldObjects.Add(Enemy.Guid,Enemy);Client->SelectObject(Enemy.Guid);
 
@@ -231,11 +232,59 @@ bool FACEPvPCombatParityTest::RunTest(const FString&)
  Session->WorldObjects.Add(Other.Guid,Other);
  Client->OnSelectionChanged.AddDynamic(Binder,&UACEUIGameplayBinder::HandleSelectionChanged);
  ON_SCOPE_EXIT {Client->OnSelectionChanged.RemoveDynamic(Binder,&UACEUIGameplayBinder::HandleSelectionChanged);};
- auto AttackDone=[&]
+ auto AttackDone=[&](uint32 Error=0)
  {
-  FACEBinaryWriter W;W.WriteUInt32(Self.Guid);W.WriteUInt32(1);W.WriteUInt32(ACEGameEvent::AttackDone);W.WriteUInt32(0);
+  FACEBinaryWriter W;W.WriteUInt32(Self.Guid);W.WriteUInt32(1);W.WriteUInt32(ACEGameEvent::AttackDone);W.WriteUInt32(Error);
   FACEBinaryReader R(W.GetData());Session->HandleGameEvent(R);
  };
+ // ClientCombatSystem validates at press in normal mode, at release in advanced mode.
+ Binder->CancelCombatAttack();AttackDone();Binder->TickCombatAutoAttack(0);
+ Binder->CombatMode=int32(ACECombatMode::Melee);Session->SetCurrentStance(ACEMotion::StanceHandCombat);
+ Client->SelectObject(0);PC->bAutoRun=true;Session->CachedC2SPackets.Reset();
+ Binder->BeginCombatPowerCharge(ACEAttackHeight::Medium,true);
+ TestTrue(TEXT("Invalid normal attack does not stop movement or begin charging"),
+  PC->bAutoRun && !Binder->bCombatAttackRequestPending && Packets().IsEmpty());
+ PC->bAutoRun=false;
+ FACEWorldObject Attachment;Attachment.Guid=0x70008001;Attachment.ParentGuid=Enemy.Guid;
+ Session->WorldObjects.Add(Attachment.Guid,Attachment);
+ Client->SendSetSingleCharacterOption(0x0C,true);
+ Binder->BeginCombatPowerCharge(ACEAttackHeight::Medium,true);
+ TestTrue(TEXT("Advanced combat can start without a target"),Binder->bCombatAttackRequestPending);
+ Client->SelectObject(Attachment.Guid);Session->CachedC2SPackets.Reset();
+ Binder->ReleaseCombatPowerCharge();Binder->TickCombatAutoAttack(0);
+ const auto ParentAttack=Packets();
+ TestEqual(TEXT("Releasing on an attachment sends one attack"),ParentAttack.Num(),1);
+ if(ParentAttack.Num()==1)
+ {
+  FACEBinaryReader R(ParentAttack[0].Value);
+  TestEqual(TEXT("The attack targets the parent, not the attachment"),R.ReadInt32(),Enemy.Guid);
+ }
+ Session->WorldObjects[Attachment.Guid].ParentGuid=Self.Guid;
+ TestEqual(TEXT("Personal equipment cannot become a target"),Session->ResolveCombatTarget(Attachment.Guid),0);
+ Client->SendSetSingleCharacterOption(0x0C,false);
+ Binder->CancelCombatAttack();AttackDone();Binder->TickCombatAutoAttack(0);
+ Client->SelectObject(Enemy.Guid);
+ for(int32 Mode:{int32(ACECombatMode::Melee),int32(ACECombatMode::Missile)})
+ {
+  Binder->CombatMode=Mode;Binder->bCombatAutoRepeat=true;
+  if(Mode==int32(ACECombatMode::Missile))MissilePose(ACEMotion::StanceBowCombat,3);
+  Binder->bCombatRequestSent=Binder->bCombatRepeatActive=true;
+  Session->bServerAttackInProgress=true;
+  Binder->BeginCombatPowerCharge(ACEAttackHeight::Low,true);
+  Session->CachedC2SPackets.Reset();AttackDone(0x20);
+  Binder->TickCombatAutoAttack(0);Binder->TickCombatAutoAttack(0);
+  const auto Aborted=Packets();
+  TestEqual(TEXT("Failed repeating attack sends exactly one cancellation"),Aborted.Num(),1);
+  if(Aborted.Num()==1)TestEqual(TEXT("Repeat error uses CancelAttack"),Aborted[0].Key,ACEGameAction::CancelAttack);
+  TestTrue(TEXT("Stopping repeat preserves a newer held request"),!Binder->bCombatRepeatActive
+   && Binder->bCombatAttackHeld && Binder->bCombatAttackRequestPending);
+  Binder->CancelCombatAttack();Session->CachedC2SPackets.Reset();
+  AttackDone(0x36);Binder->TickCombatAutoAttack(0);
+  TestTrue(TEXT("Cancellation acknowledgement does not echo another cancel"),Packets().IsEmpty());
+  Binder->bCombatAutoRepeat=false;Binder->bCombatRepeatActive=true;
+  AttackDone();Binder->TickCombatAutoAttack(0);
+  TestFalse(TEXT("Turning off repeat ends the cycle at AttackDone"),Binder->bCombatRepeatActive || Binder->bCombatPowerCharging);
+ }
  for(uint32 Style:{ACEMotion::StanceBowCombat,ACEMotion::StanceCrossbow,ACEMotion::StanceAtlatl})
  {
   Binder->CancelCombatAttack();Binder->bCombatAutoRepeat=true;Client->SelectObject(Enemy.Guid);

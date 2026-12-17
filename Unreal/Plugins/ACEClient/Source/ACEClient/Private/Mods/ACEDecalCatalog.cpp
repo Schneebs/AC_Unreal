@@ -33,10 +33,10 @@ FString ReadString(HKEY Key,const TCHAR* Field)
     return FString(Buffer).TrimStartAndEnd().TrimQuotes();
 }
 
-void ReadHive(FRegistry& Out,HKEY Hive,REGSAM View,bool Filters=false)
+void ReadHive(FRegistry& Out,HKEY Hive,REGSAM View,const TCHAR* PathName)
 {
     HKEY Root;
-    if(RegOpenKeyExW(Hive,Filters?TEXT("SOFTWARE\\Decal\\NetworkFilters"):TEXT("SOFTWARE\\Decal\\Plugins"),0,KEY_READ|View,&Root)!=ERROR_SUCCESS)return;
+    if(RegOpenKeyExW(Hive,PathName,0,KEY_READ|View,&Root)!=ERROR_SUCCESS)return;
     for(DWORD Index=0;;++Index)
     {
         TCHAR KeyName[256];
@@ -136,8 +136,9 @@ TArray<FRegistration> Catalog(const FString& Directory,FString& Error)
     for(HKEY Hive:{HKEY_CURRENT_USER,HKEY_LOCAL_MACHINE})
         for(REGSAM View:{KEY_WOW64_32KEY,KEY_WOW64_64KEY})
         {
-            ReadHive(Plugins,Hive,View);
-            ReadHive(Filters,Hive,View,true);
+            ReadHive(Plugins,Hive,View,TEXT("SOFTWARE\\Decal\\Plugins"));
+            ReadHive(Filters,Hive,View,TEXT("SOFTWARE\\Decal\\NetworkFilters"));
+            ReadHive(Filters,Hive,View,TEXT("SOFTWARE\\Decal\\Services"));
         }
     // Decal supplies FileService internally. The Virindi updater entry launches the
     // retail installer. Neither is a user-selectable gameplay filter.

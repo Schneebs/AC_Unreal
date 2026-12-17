@@ -20,6 +20,7 @@ class SharedDriver
     static readonly Dictionary<string,string> ArtReplies=new Dictionary<string,string>();
     static string PortalDat;
     static bool backlogNextMagQuery;
+    static bool rejectNextRemoteClick;
     static string backlogRequest;
     static string Encode(string s){return Convert.ToBase64String(Encoding.UTF8.GetBytes(s));}
     static string Decode(string s){return Encoding.UTF8.GetString(Convert.FromBase64String(s));}
@@ -77,6 +78,13 @@ class SharedDriver
                 }
                 if(f[0]=="SHAREDCALL"&&f.Length==4)
                 {
+                    if(rejectNextRemoteClick && peer.Role=="VirindiHUDs")
+                    {
+                        rejectNextRemoteClick=false;
+                        peer.Send("SHAREDERROR\t"+Encode("Test: remote input queue full"));
+                        Refresh(peer);
+                        continue;
+                    }
                     var target=Peers.Single(p=>p.Process.Id.ToString()==f[1]);
                     target.Send("SHAREDCALL\t"+f[2]+"\t"+f[3]);
                 }
@@ -179,6 +187,8 @@ class SharedDriver
             if(!hud.Bars.Contains("VT MiniRemote"))throw new Exception("MiniRemote missing from plugin bar");
             Click(hud,"On");
             Wait(()=>hud.Log.Any(s=>s.StartsWith("TEXT\t")&&Decode(s.Substring(5)).Contains("Start Virindi Tank")),"offline remote feedback");
+            Refresh(hud);
+            Wait(()=>Shows(hud,RemoteWindow,"On",false),"offline click restores the stopped macro indicator");
             var tank=new Peer(args[0],args[1],args[2],"uTank2",null);
             Initialize(tank,args[4],false);
             Wait(()=>States.ContainsKey("uTank2")&&States["uTank2"].ContainsKey("settings"),"live vTank service");
@@ -192,10 +202,20 @@ class SharedDriver
                 Wait(()=>target.Log.Any(s=>s.StartsWith("TargetHUD element ")),"original TargetHUD queries original vTank");
             }
             Refresh(hud);Thread.Sleep(100);Pump();
+            bool combatBefore=Setting("EnableCombat");
+            rejectNextRemoteClick=true;
+            Click(hud,"Combat");
+            Wait(()=>hud.Log.Any(s=>s.StartsWith("TEXT\t")&&Decode(s.Substring(5))=="Test: remote input queue full"),"busy remote feedback");
+            Wait(()=>Shows(hud,RemoteWindow,"Combat",combatBefore)&&Setting("EnableCombat")==combatBefore,"rejected click restores the confirmed combat setting");
             foreach(var pair in new[]{new[]{"Buff","EnableBuffing"},new[]{"Combat","EnableCombat"},new[]{"Navigate","EnableNav"},new[]{"Loot","EnableLooting"},new[]{"Meta","EnableMeta"},new[]{"C","FollowAroundCorners"}})
             {
+                var otherSettings=((Dictionary<string,object>)States["uTank2"]["settings"])
+                    .Where(option=>option.Key!=pair[1]).ToDictionary(option=>option.Key,option=>(bool)option.Value);
+                bool macro=(bool)States["uTank2"]["macro"];
                 bool before=Setting(pair[1]);Click(hud,pair[0]);
                 Wait(()=>Setting(pair[1])!=before,"original MiniRemote changes "+pair[1]);
+                if(otherSettings.Any(option=>Setting(option.Key)!=option.Value)||(bool)States["uTank2"]["macro"]!=macro)
+                    throw new Exception(pair[0]+" changed another setting or the master switch");
                 Refresh(hud);
                 Wait(()=>Controls(View(hud,"VT MiniRemote")).Any(c=>(string)c["text"]==pair[0]&&(bool)c["on"]==!before),"MiniRemote receives "+pair[1]);
                 Click(hud,pair[0]);Wait(()=>Setting(pair[1])==before,"restore "+pair[1]);Refresh(hud);

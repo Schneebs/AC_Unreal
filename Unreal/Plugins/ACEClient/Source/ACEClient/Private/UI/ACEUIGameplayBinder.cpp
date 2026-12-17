@@ -9,6 +9,9 @@
 #include "ACEVendorPricing.h"
 #include "Components/ComboBoxString.h"
 #include "ACERadarVisuals.h"
+#include "ACERetailSelection.h"
+#include "ACEGameEngine.h"
+#include "Dat/ACEOutdoorPortalPlan.h"
 #include "UI/ACEChatEntry.h"
 #include "ACEEquipmentRules.h"
 #include "UI/ACERetailTextEntry.h"
@@ -521,6 +524,7 @@ void UACEUIGameplayBinder::Initialize(UACEClientSubsystem* InClient, UACEUIEleme
 	{
 		TGuardValue<uint8> WindowsScope(Client->CurrentChatWindows, Message.ForcedWindows);
 		TGuardValue<TOptional<FLinearColor>> ColorScope(Client->CurrentChatColor, Message.Color);
+		TGuardValue<const FString*> LineScope(Client->CurrentRetailChatLine,Message.RetailLine.IsEmpty()?nullptr:&Message.RetailLine);
 		HandleChatMessage(Message.Text, Message.Sender, Message.Type, Message.FilterType);
 	}
 }
@@ -765,7 +769,7 @@ void UACEUIGameplayBinder::TickRefresh(bool bRefreshDesktopHUD)
 	{ TRACE_CPUPROFILER_EVENT_SCOPE(RefreshLinkStatusPanelOverlays); RefreshLinkStatusPanelOverlays(); }
 	TickStatusPanels(FApp::GetDeltaTime());
 	TickCombatAutoAttack(FApp::GetDeltaTime());
-	TickEnvPanelRangeChecks();
+	TickObjectRangeChecks(FPlatformTime::Seconds());
 
 	{
 		const int32 EquipMode = ResolveEquippedCombatMode();
@@ -2993,13 +2997,14 @@ void UACEUIGameplayBinder::TickCombatAutoAttack(float /*DeltaSeconds*/)
 		{
 			LastCombatEventRevision = Session->GetCombatEventRevision();
 			if (!Session->IsServerAttackInProgress()) bCombatRequestSent = false;
-			if (Session->GetLastAttackError() != 0)
+			if (Session->GetLastAttackError() != 0 && bCombatRepeatActive)
 			{
-				// Retail HandleAttackDone stops automatic repeat, but preserves a
-				// new manual request. This response can belong to the shot cancelled
-				// before the player pressed/held a different attack height.
+				// HandleAttackDoneEvent calls AbortAutomaticAttack, not a full
+				// input reset. Preserve a newer manual press across this reply.
 				bCombatRepeatActive = false;
+				Session->SendCancelAttack();
 			}
+			if (!Session->IsServerAttackInProgress() && !bCombatAutoRepeat) bCombatRepeatActive = false;
 			// HandleCommenceAttack preserves a new manual build. AttackDone also
 			// preserves a still-held build; a released request queued behind the
 			// previous attack starts again with its saved power when acknowledged.
@@ -3041,7 +3046,7 @@ void UACEUIGameplayBinder::TickCombatAutoAttack(float /*DeltaSeconds*/)
 	if (bCombatRetargetPending && Client && Client->GetSession())
 	{
 		const auto Session = Client->GetSession();
-		if (!bCombatAutoRepeat || !Session->IsCombatTarget(Client->GetSelectedObject().Guid))
+		if (!bCombatAutoRepeat || !Session->ResolveCombatTarget(Client->GetSelectedObject().Guid))
 			bCombatRetargetPending = false;
 		else if (!bCombatMovementBlocked && IsCombatPoseReady() && !Session->IsServerAttackInProgress())
 		{
@@ -3115,6 +3120,14 @@ void UACEUIGameplayBinder::BeginCombatPowerCharge(uint32 AttackHeight, bool bHel
 	if (CombatMode != static_cast<int32>(ACECombatMode::Melee)
 		&& CombatMode != static_cast<int32>(ACECombatMode::Missile))
 	{
+		return;
+	}
+	// StartAttackRequest validates before stopping movement. Advanced combat
+	// allows starting a build first and selecting the target before release.
+	if (Client && Client->GetSession() && !Client->IsCharacterOptionSet(0x0C)
+		&& !Client->GetSession()->ResolveCombatTarget(Client->GetSelectedObject().Guid))
+	{
+		AppendLocalChatLine(TEXT("You must select a valid combat target before attacking"), ACEChatMessageType::ChatError);
 		return;
 	}
 	CombatAttackHeight = AttackHeight;
@@ -3253,7 +3266,8 @@ void UACEUIGameplayBinder::TryAutoTargetOnCombatEnter(int32 ExcludeGuid)
     // creature in radar range, even when a farther creature attacked recently.
     if (!ExcludeGuid && Eligible(Attacker) && FPlatformTime::Seconds()-Session->GetLastAttackerTimeSeconds()<15.)
         Client->SelectObject(Attacker);
-    else if (const int32 Nearest = PlayerController->FindNearbyTarget(true,0,ExcludeGuid))
+    else if (const int32 Nearest = ACERetailSelection::Find(*Session, PlayerPosition,
+        ACERetailSelection::EKind::Compass, 0, ExcludeGuid, true))
         Client->SelectObject(Nearest);
 }
 bool UACEUIGameplayBinder::IsCombatPoseReady() const
@@ -3278,29 +3292,12 @@ void UACEUIGameplayBinder::FireCombatAttack()
 	{
 		return;
 	}
-	int32 TargetGuid = 0;
-	if (LastSelection.bValid && LastSelection.Guid != 0
-		&& LastSelection.Guid != Client->GetPlayerGuid())
-	{
-		TargetGuid = LastSelection.Guid;
-	}
-	else
-	{
-		const FACESelectedObject Sel = Client->GetSelectedObject();
-		if (Sel.bValid && Sel.Guid != 0 && Sel.Guid != Client->GetPlayerGuid())
-		{
-			TargetGuid = Sel.Guid;
-		}
-	}
+	const auto Session = Client->GetSession();
+	if (!Session) return;
+	const int32 TargetGuid = Session->ResolveCombatTarget(Client->GetSelectedObject().Guid);
 	if (TargetGuid == 0)
 	{
-		return;
-	}
-
-	FACEWorldObject Target;
-	if (!Client->GetSession() || !Client->GetSession()->IsCombatTarget(TargetGuid)
-		|| !Client->GetWorldObject(TargetGuid, Target))
-	{
+		AppendLocalChatLine(TEXT("You must select a valid combat target before attacking"), ACEChatMessageType::ChatError);
 		return;
 	}
 
@@ -6398,7 +6395,11 @@ void UACEUIGameplayBinder::HandleChatMessage(const FString& Text, const FString&
 	}
 
 	FString Line;
-	if (ACEChatMessageType::IsGlobalChannel(ChatType)
+	if (Client && Client->GetRetailChatLine())
+	{
+		Line = *Client->GetRetailChatLine();
+	}
+	else if (ACEChatMessageType::IsGlobalChannel(ChatType)
         || ChatType == ACEChatMessageType::Allegiance
         || ChatType == ACEChatMessageType::Channel || ChatType == ACEChatMessageType::ChannelSend
         || ChatType == ACEChatMessageType::Social || ChatType == ACEChatMessageType::SocialSend
@@ -6467,7 +6468,8 @@ void UACEUIGameplayBinder::HandleChatMessage(const FString& Text, const FString&
 			Now.GetHour(), Now.GetMinute(), Now.GetSecond(), *Line);
 	}
 	// ClientSystem::AddTextToScroll excludes LogTextType 26 from @log too.
-	Line = ACERetailChat::DisplayText(MoveTemp(Line));
+	TArray<FACETellLink> TellLinks;
+	Line = ACERetailChat::DisplayText(MoveTemp(Line),&TellLinks);
 	if (ChatType != ACEChatMessageType::ChatError && bChatMirrorToFile && !ChatMirrorFilePath.IsEmpty())
 	{
 		FFileHelper::SaveStringToFile(Line + LINE_TERMINATOR, *ChatMirrorFilePath,
@@ -6498,7 +6500,7 @@ void UACEUIGameplayBinder::HandleChatMessage(const FString& Text, const FString&
 	const uint8 PluginHidden = Presentation.Hidden;
 	if (!(PluginHidden & 1) && ((Presentation.Forced&1) || (PassesChatFilter(FilterType) && (MainChatTypeFilter & (1ull << (static_cast<uint32>(FilterType) & 63))) != 0)))
 	{
-		AppendChatLineToLog(0, Line, Presentation.Colors.Contains(0)?Presentation.Colors[0]:Color, ClickSender);
+		AppendChatLineToLog(0, Line, Presentation.Colors.Contains(0)?Presentation.Colors[0]:Color, ClickSender,&TellLinks);
 	}
 	else if (!bChatStickToBottom)
 	{
@@ -6514,7 +6516,7 @@ void UACEUIGameplayBinder::HandleChatMessage(const FString& Text, const FString&
 			{
 				continue;
 			}
-			AppendChatLineToLog(W, Line, Presentation.Colors.Contains(W)?Presentation.Colors[W]:Color, ClickSender);
+			AppendChatLineToLog(W, Line, Presentation.Colors.Contains(W)?Presentation.Colors[W]:Color, ClickSender,&TellLinks);
 		}
 	}
 }
@@ -6546,7 +6548,7 @@ void UACEUIGameplayBinder::HandleSelectionChanged(const FACESelectedObject& Sele
 		// checks. Showing its power bar does not grant the UI a repeat request.
 		const bool bAllowRetarget = !bCombatPluginAttack;
 		CancelCombatAttack();
-		bCombatRetargetPending = bAllowRetarget && Selection.bValid && Client->GetSession()->IsCombatTarget(Selection.Guid);
+		bCombatRetargetPending = bAllowRetarget && Selection.bValid && Client->GetSession()->ResolveCombatTarget(Selection.Guid);
 	}
 	if (!Selection.bValid && LastSelection.bValid && Client)
 	{
@@ -6562,6 +6564,7 @@ void UACEUIGameplayBinder::HandleSelectionChanged(const FACESelectedObject& Sele
 		|| Selection.SelectionSerial != LastSelection.SelectionSerial;
 	if (bNewClick)
 	{
+	SelectionRange = {};
 	ToolbarSelectionFlashUntil = Selection.bValid ? FPlatformTime::Seconds() + .25 : 0;
 	SelectionFlashUntil = 0;
 	TickSelectionFlash(); // restore the previous selection before changing it
@@ -6625,6 +6628,14 @@ void UACEUIGameplayBinder::HandleSelectionChanged(const FACESelectedObject& Sele
 		FACEWorldObject Obj;
 		if (Client->GetWorldObject(Selection.Guid, Obj))
 		{
+			if (bNewClick && Obj.IsSelectableWorldObject() && Obj.Guid != Client->GetPlayerGuid()
+				&& Obj.Guid != OpenLootContainerGuid && Obj.Guid != OpenVendorGuid
+				&& Obj.Guid != Client->GetTradePartnerGuid())
+			{
+				FACEPosition Self = Client->GetPlayerPosition();
+				if (PlayerController) PlayerController->TryGetLocallyPredictedPosition(Self);
+				if (Self.IsValid()) SelectionRange.Register(Obj.Guid, ACERadarVisuals::RangeAc(Self.CellId));
+			}
 			const int32 Total = Obj.StackSize > 0 ? Obj.StackSize : 1;
 			SelectedStackMax = (Obj.MaxStackSize > 0) ? FMath::Min(Total, Obj.MaxStackSize) : Total;
 			const bool VendorStock=OpenVendorGuid!=0 && Client->GetVendorMerchandise().ContainsByPredicate(
@@ -10803,46 +10814,7 @@ uint8 UACEUIGameplayBinder::ResolveRadarColor(const FACEWorldObject& Obj, const 
 
 bool UACEUIGameplayBinder::ShouldShowOnRadar(const FACEWorldObject& Obj, int32 SelfGuid)
 {
-	if (Obj.Guid == 0 || Obj.Guid == SelfGuid || Obj.bDying || !Obj.bHasPosition || !Obj.Position.IsValid())
-	{
-		return false;
-	}
-	if (Obj.ParentGuid != 0 || Obj.ContainerId != 0 || Obj.WielderId != 0)
-	{
-		return false;
-	}
-	if (Obj.RadarBehavior == ACERadarBehavior::ShowNever)
-	{
-		return false;
-	}
-	if (Obj.IsHiddenAdmin() || Obj.IsCloaked()
-		|| (Obj.ObjectDescriptionFlags & ACEObjectDescFlag::UiHidden) != 0)
-	{
-		return false;
-	}
-	if (Obj.RadarBehavior == ACERadarBehavior::ShowAlways
-		|| Obj.RadarBehavior == ACERadarBehavior::ShowMovement
-		|| Obj.RadarBehavior == ACERadarBehavior::ShowAttacking)
-	{
-		return true;
-	}
-	// Undefined behavior: retail still shows players / creatures / portals / lifestones.
-	if (Obj.bIsPlayer)
-	{
-		return true;
-	}
-	if ((Obj.ItemType & ACEItemType::Creature) != 0)
-	{
-		return true;
-	}
-	if ((Obj.ItemType & ACEItemType::Portal) != 0
-		|| (Obj.ObjectDescriptionFlags & ACEObjectDescFlag::Portal) != 0
-		|| Obj.IsLifeStone()
-		|| (Obj.ObjectDescriptionFlags & ACEObjectDescFlag::BindStone) != 0)
-	{
-		return true;
-	}
-	return Obj.RadarBlipColor != ACERadarColor::Default;
+	return ACERadarVisuals::CanShowBlip(Obj, SelfGuid);
 }
 
 void UACEUIGameplayBinder::RefreshRadarOverlays()
@@ -10876,7 +10848,8 @@ void UACEUIGameplayBinder::RefreshRadarOverlays()
 		return;
 	}
 
-	const FACEPosition PlayerPos = Client->GetPlayerPosition();
+	FACEPosition PlayerPos = Client->GetPlayerPosition();
+	if (PlayerController) PlayerController->TryGetLocallyPredictedPosition(PlayerPos);
 	const int32 SelfGuid = Client->GetPlayerGuid();
 	const FIntPoint Origin = RadarImage->GetScreenOrigin();
 	const float RadarW = static_cast<float>(FMath::Max(1, RadarImage->Width));
@@ -11022,7 +10995,7 @@ void UACEUIGameplayBinder::RefreshRadarOverlays()
 			continue;
 		}
 		const FVector2D Delta = GlobalXY(Obj.Position) - SelfXY;
-		if (Delta.SizeSquared() > FMath::Square(RadarRangeAc-1.f))
+		if (!ACERadarVisuals::InsideBlipRange(Delta.SizeSquared(), RadarRangeAc))
 		{
 			continue;
 		}
@@ -13940,80 +13913,109 @@ bool UACEUIGameplayBinder::TryFinishScrollbarDrag()
 	return true;
 }
 
-bool UACEUIGameplayBinder::IsBeyondContainerUseRadius(int32 ContainerGuid) const
+void UACEUIGameplayBinder::TickSelectionRange(double Now)
 {
-	if (!Client || ContainerGuid == 0)
+	if (!SelectionRange.Poll(LastSelection.Guid, Now) || !PlayerController) return;
+	const auto Session = Client->GetSession();
+	if (!Session || Session->GetState() != EACESessionState::InWorld
+		|| Session->GetSelectedObject().Guid != SelectionRange.Guid) return;
+	const auto* Target = Session->GetWorldObjects().Find(SelectionRange.Guid);
+	if (!Target || !Target->IsSelectableWorldObject())
 	{
-		return true;
-	}
-	FACEWorldObject Cont;
-	if (!Client->GetWorldObject(ContainerGuid, Cont) || !Cont.bHasPosition)
-	{
-		// Missing position — don't force-close (may still be streaming).
-		return false;
-	}
-	const FACEPosition PlayerPos = Client->GetPlayerPosition();
-	if (!PlayerPos.IsValid())
-	{
-		return false;
-	}
-	// Interact uses Setup cylinder gap ≤ UseRadius. Auto-close must sit strictly outside
-	// that band — center Dist2D was overlapping interact range and closed loot on open.
-	const float UseR = Cont.UseRadius > 0.f ? Cont.UseRadius : 0.5f;
-	constexpr float CloseHysteresisAc = 2.0f;
-	const float CloseLimitAc = UseR + CloseHysteresisAc;
-
-	if (AACEPlayerController* PC = PlayerController.Get())
-	{
-		const float Scale = FMath::Max(1.f, PC->WorldScale);
-		const FVector SelfCm = PlayerPos.ToUnrealLocation(Scale);
-		const FVector ContCm = Cont.Position.ToUnrealLocation(Scale);
-		const float GapAc = PC->GetUseCylinderDistanceCm(Cont, SelfCm, ContCm) / Scale;
-		return GapAc > CloseLimitAc;
-	}
-
-	const FVector P = PlayerPos.ToUnrealLocation(1.f);
-	const FVector C = Cont.Position.ToUnrealLocation(1.f);
-	const float Dist2D = FVector2D(P.X - C.X, P.Y - C.Y).Size();
-	// Rough radii so fallback still clears interact range.
-	return Dist2D > (CloseLimitAc + 1.0f);
-}
-
-void UACEUIGameplayBinder::TickEnvPanelRangeChecks()
-{
-	if (!Client)
-	{
+		SelectionRange = {};
 		return;
 	}
-	// Vendor CloseForPlayer only runs the goodbye emote — no CloseGroundContainer packet.
-	// Mirror server CheckClose on the client so the panel leaves with the thanks message.
-	if (OpenVendorGuid != 0 && IsBeyondContainerUseRadius(OpenVendorGuid))
+	if (Target->Guid == OpenLootContainerGuid || Target->Guid == OpenVendorGuid
+		|| Target->Guid == Session->GetTradePartnerGuid()) return;
+
+	// CPlayerSystem::RecvNotice_SelectionChanged uses planar center distance,
+	// unlike the cylinder distance used by the panels.
+	FACEPosition Self = Session->GetPlayerPosition();
+	PlayerController->TryGetLocallyPredictedPosition(Self);
+	if (!Self.IsValid() || !Target->Position.IsValid() ||
+		FVector::DistSquaredXY(Target->Position.ToUnrealLocation(1.f), Self.ToUnrealLocation(1.f))
+			<= FMath::Square(SelectionRange.Radius)) return;
+
+	// SmartBox retains a distant target while it is in view. Use portal admission
+	// and the camera frustum, never a missed draw while Alt+H suspends rendering.
+	UWorld* World = PlayerController->GetWorld();
+	if (!World || ACEBackgroundActivity::IsWorldViewHidden(World)) return;
+	const auto* Actor = FindSelectionActor(World, Target->Guid);
+	FConvexVolume View;
+	FVector Eye;
+	if (!Actor || !ACEOutdoorPortalPlan::TryGetPlayerViewFrustum(World, Eye, View)) return;
+	FBox Bounds(ForceInit);
+	if (Actor->Appearance) Actor->Appearance->GetVisualWorldBounds(Bounds);
+	if (!Bounds.IsValid) Bounds = Actor->GetComponentsBoundingBox(true);
+	if (Actor->IsCellVisible() && !Actor->IsHidden()
+		&& (!Bounds.IsValid || View.IntersectBox(Bounds.GetCenter(), Bounds.GetExtent())))
 	{
+		SelectionRange.Radius = ACERadarVisuals::RangeAc(Self.CellId);
+		return;
+	}
+	SelectionRange = {};
+	Client->SelectObject(0);
+}
+
+void UACEUIGameplayBinder::RegisterUseRange(FObjectRangeCheck& Check, int32 Guid, bool bBook)
+{
+	Check = {};
+	const auto Session = Client ? Client->GetSession() : nullptr;
+	const auto* Object = Session ? Session->GetWorldObjects().Find(Guid) : nullptr;
+	// gmBookUI, gmVendorUI and gmExternalContainerUI snapshot the advertised
+	// radius at open. A server-provided page without a world object has no watch.
+	if (!Object) return;
+	if (bBook && (Object->WielderId == Session->GetPlayerGuid() || Client->IsOwnedInventoryItem(*Object))) return;
+	Check.Register(Guid, Object->UseRadius);
+}
+
+bool UACEUIGameplayBinder::ExitedPanelRange(FObjectRangeCheck& Check, int32 Guid, double Now) const
+{
+	if (!Check.Poll(Guid, Now)) return false;
+	const auto Session = Client->GetSession();
+	auto* PC = PlayerController.Get();
+	if (!Session || !PC || Session->GetState() != EACESessionState::InWorld) return false;
+	FACEPosition Self = Session->GetPlayerPosition();
+	PC->TryGetLocallyPredictedPosition(Self);
+	if (!Self.IsValid()) return false;
+
+	const auto* Object = Session->GetWorldObjects().Find(Guid);
+	if (!Object) return true; // ACCWeenieObject::ObjectsInRange fails for a removed target.
+	if (!Object->bHasPosition || !Object->Position.IsValid()) return false;
+	const float Scale = PC->WorldScale;
+	return PC->GetUseCylinderDistanceCm(*Object, Self.ToUnrealLocation(Scale),
+		Object->Position.ToUnrealLocation(Scale)) > Check.Radius * Scale;
+}
+
+void UACEUIGameplayBinder::TickObjectRangeChecks(double Now)
+{
+	if (!Client) return;
+	TickSelectionRange(Now);
+	if (ExitedPanelRange(EnvRange, OpenLootContainerGuid, Now))
+		HideExternalContainer(true);
+	else if (ExitedPanelRange(EnvRange, OpenVendorGuid, Now))
 		HideVendorPanel();
-	}
-	if (OpenLootContainerGuid != 0)
+	else if (bTradeOpen && ExitedPanelRange(EnvRange, TradePartnerGuid, Now)
+		&& TradePartnerGuid == Client->GetTradePartnerGuid())
+		HideTradePanel(true);
+	else if (ExitedPanelRange(EnvRange, OpenHouseLord, Now))
+		CloseHouseOffer();
+
+	if (BookRange.Guid && Now > BookRange.NextCheck)
 	{
-		if (IsBeyondContainerUseRadius(OpenLootContainerGuid))
+		const auto Session = Client->GetSession();
+		if (!Session || ActivePanelPage != TEXT("BookPanel_Field")
+			|| Session->GetBookInfo().BookGuid != BookRange.Guid)
 		{
-			// Debounce — cylinder gap can flicker across the close band while looting.
-			if (PendingLootRangeCloseAt <= 0.0)
-			{
-				PendingLootRangeCloseAt = FPlatformTime::Seconds() + 0.6;
-			}
-			else if (FPlatformTime::Seconds() >= PendingLootRangeCloseAt)
-			{
-				PendingLootRangeCloseAt = 0.0;
-				HideExternalContainer(true);
-			}
+			BookRange = {};
+			return;
 		}
-		else
-		{
-			PendingLootRangeCloseAt = 0.0;
-		}
-	}
-	else
-	{
-		PendingLootRangeCloseAt = 0.0;
+		// Picking up a ground book can leave its old world position cached.
+		const auto* Book = Session->GetWorldObjects().Find(BookRange.Guid);
+		if (Book && (Book->WielderId == Session->GetPlayerGuid() || Client->IsOwnedInventoryItem(*Book)))
+			BookRange = {};
+		else if (ExitedPanelRange(BookRange, BookRange.Guid, Now))
+			HidePanel(); // Use the same book editing and close path as a panel change.
 	}
 }
 
@@ -14137,6 +14139,7 @@ void UACEUIGameplayBinder::ShowExternalContainer(int32 Guid)
 		return;
 	}
 	OpenLootContainerGuid = Guid;
+	RegisterUseRange(EnvRange, Guid);
 	OpenLootSelectedPackGuid = Guid;
 	ExtItemScrollOffset = 0;
 	ExtPackScrollOffset = 0;
@@ -14159,17 +14162,9 @@ void UACEUIGameplayBinder::HideExternalContainer(bool bNotifyServer)
 {
 	const int32 Guid = OpenLootContainerGuid;
 	if (Guid && (InvDragSourcePack == Guid || InvDragSourcePack == OpenLootSelectedPackGuid)) CancelInventoryDrag();
-	if (Guid && Client && LastSelection.bValid)
-	{
-		FACEWorldObject Selected;
-		if (Client->GetWorldObject(LastSelection.Guid, Selected)
-			&& (Selected.ContainerId == Guid || (OpenLootSelectedPackGuid && Selected.ContainerId == OpenLootSelectedPackGuid)))
-			Client->SelectObject(0);
-	}
 	OpenLootContainerGuid = 0;
 	OpenLootSelectedPackGuid = 0;
 	ExtItemScrollOffset = 0;
-	PendingLootRangeCloseAt = 0.0;
 	for (UBorder* B : ExtItemSlots) { if (B) B->SetVisibility(ESlateVisibility::Collapsed); }
 	for (UBorder* B : ExtItemSlotBgs) { if (B) B->SetVisibility(ESlateVisibility::Collapsed); }
 	for (UBorder* B : ExtPackSlots) { if (B) B->SetVisibility(ESlateVisibility::Collapsed); }
@@ -14193,6 +14188,7 @@ void UACEUIGameplayBinder::ShowVendorPanel(int32 Guid)
 	}
 	const bool bSameVendor = (Guid == OpenVendorGuid);
 	OpenVendorGuid = Guid;
+	RegisterUseRange(EnvRange, Guid);
 	OpenLootContainerGuid = 0;
 	bTradeOpen = false;
 	OpenSalvageToolGuid = 0;
@@ -15029,6 +15025,8 @@ void UACEUIGameplayBinder::SellVendorCart(bool bSelectedOnly)
 
 void UACEUIGameplayBinder::ShowTradePanel(int32 PartnerGuid)
 {
+	// gmSecureTradeUI registers the partner, independent of their use radius.
+	if (!bTradeOpen || TradePartnerGuid != PartnerGuid) EnvRange.Register(PartnerGuid, 5.f);
 	if (TradePartnerGuid != PartnerGuid) TradeStackSplit = {};
 	VendorSellSplit = {};
 	TradeSelfOffset = TradeOtherOffset = 0;

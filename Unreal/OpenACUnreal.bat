@@ -26,9 +26,9 @@ if not exist "%UPROJECT%" (
   goto :failed
 )
 
-REM Match ACUnreal.uproject. Do not silently load 5.8 binaries in an older editor.
+REM Match ACUnreal.uproject. Do not silently load 5.9 binaries in an older editor.
 set "UE_ROOT="
-for %%V in (5.8) do (
+for %%V in (5.9) do (
   if exist "C:\Program Files\Epic Games\UE_%%V\Engine\Binaries\Win64\UnrealEditor.exe" (
     set "UE_ROOT=C:\Program Files\Epic Games\UE_%%V"
     goto :found
@@ -44,12 +44,12 @@ for %%V in (5.8) do (
 )
 
 echo.
-echo Unreal Engine 5.8 not found in the usual Epic Games folders.
+echo Unreal Engine 5.9 not found in the usual Epic Games folders.
 echo.
 echo Fix: edit OpenACUnreal.bat and set UE_ROOT, e.g.
-echo   set "UE_ROOT=C:\Program Files\Epic Games\UE_5.8"
+echo   set "UE_ROOT=C:\Program Files\Epic Games\UE_5.9"
 echo.
-echo Or right-click ACUnreal.uproject -^> "Switch Unreal Engine version..." and pick 5.8.
+echo Or right-click ACUnreal.uproject -^> "Switch Unreal Engine version..." and pick 5.9.
 echo.
 goto :failed
 

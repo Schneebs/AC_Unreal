@@ -10182,11 +10182,11 @@ bool UACEDatSubsystem::EnsureSpellComponentTableLoaded()
 		Info.Category = Cur.ReadU32(bOk);
 		Info.IconDid = Cur.ReadU32(bOk);
 		Info.Type = Cur.ReadU32(bOk);
-		Cur.ReadU32(bOk); // Gesture
-		Cur.ReadF32(bOk); // Time
+		Info.GestureId = Cur.ReadU32(bOk);
+		Info.GestureSpeed = Cur.ReadF32(bOk);
 		Info.SpellWord = Cur.ReadObfuscatedString(bOk);
 		Cur.AlignBoundary();
-		Cur.ReadF32(bOk); // CDM
+		Info.BurnRate = Cur.ReadF32(bOk);
 		if (!bOk)
 		{
 			break;

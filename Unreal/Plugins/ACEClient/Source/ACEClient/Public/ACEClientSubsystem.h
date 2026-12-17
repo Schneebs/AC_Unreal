@@ -19,6 +19,7 @@ struct FACEBufferedChatMessage
 	int32 FilterType = INDEX_NONE;
 	uint8 ForcedWindows = 0;
 	TOptional<FLinearColor> Color;
+	FString RetailLine;
 };
 
 struct FACEInventoryPickup
@@ -100,6 +101,7 @@ class ACECLIENT_API UACEClientSubsystem : public UGameInstanceSubsystem, public 
 	friend class FACEItemPresentationTest;
 	friend class FACESelectionToolbarTest;
     friend class FACEActionDeckTest;
+    friend class FACEPanelRangeTest;
     friend class FACERetailCursorTest;
 	friend class FACEChatParityTest;
 	friend class FACEArenaRecallTest;
@@ -180,15 +182,15 @@ public:
 	// Retain server messages received before the gameplay HUD exists (world entry).
 	const TArray<FACEBufferedChatMessage>& GetChatHistory() const { return ChatHistory; }
 	void ReceiveChatMessage(const FString& Text, const FString& Sender, int32 Type, int32 FilterType = INDEX_NONE, uint8 ForcedWindows = 0, TOptional<FLinearColor> Color = {}, const FString* RetailLine = nullptr);
-#if PLATFORM_WINDOWS
 	const FString* GetRetailChatLine() const { return CurrentRetailChatLine; }
+#if PLATFORM_WINDOWS
 	uint64 ClaimDecalChat(const FString& Host);
+	uint64 DeferDecalChatClick(TSet<FString> Readers,TFunction<void()> OnUnhandled);
 	void ResolveDecalChat(const FString& Host, uint64 Id, bool ChatEaten, bool StatusEaten);
 	void ReleaseDecalChat(const FString& Host);
 	void FinishMagChatPoll();
 private:
-	const FString* CurrentRetailChatLine = nullptr;
-	struct FDeferredChat { FACEBufferedChatMessage Message;uint64 Id;double Deadline;bool ChatEaten=false;bool StatusEaten=false;TSet<FString> Readers; };
+	struct FDeferredChat { FACEBufferedChatMessage Message;uint64 Id;double Deadline;bool ChatEaten=false;bool StatusEaten=false;TSet<FString> Readers;TFunction<void()> OnUnhandledClick; };
 	friend class FACEMagCompatibilityTest;
 	TArray<FDeferredChat> MagChatQueue;
 	TSet<FString>* CurrentChatReaders=nullptr;
@@ -197,7 +199,9 @@ private:
 	void FlushMagChat(bool All=false, uint64 ExpireThrough=0);
 #endif
 private:
-	void PresentChatMessage(const FString& Text,const FString& Sender,int32 Type,int32 FilterType,uint8 ForcedWindows,TOptional<FLinearColor> Color,bool ChatEaten=false,bool StatusEaten=false);
+	friend class UACEUIGameplayBinder;
+	const FString* CurrentRetailChatLine = nullptr;
+	void PresentChatMessage(const FString& Text,const FString& Sender,int32 Type,int32 FilterType,uint8 ForcedWindows,TOptional<FLinearColor> Color,const FString* RetailLine,bool ChatEaten=false,bool StatusEaten=false);
 public:
 	uint8 CurrentChatWindows = 0;
 	TOptional<FLinearColor> CurrentChatColor;

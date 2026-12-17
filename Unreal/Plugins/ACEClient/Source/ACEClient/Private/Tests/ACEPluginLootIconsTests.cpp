@@ -37,9 +37,8 @@ bool FACEPluginLootIconsTest::RunTest(const FString&)
     FACEWorldObject Self;Self.Guid=Session->PlayerGuid;Self.ItemsCapacity=100;Session->WorldObjects.Add(Self.Guid,Self);
     FACEWorldObject Corpse;Corpse.Guid=9;Corpse.ItemType=ACEItemType::Container;Corpse.ObjectDescriptionFlags=ACEObjectDescFlag::Corpse;
     Session->WorldObjects.Add(Corpse.Guid,Corpse);Session->OpenExternalContainerGuid=Corpse.Guid;
-    // An empty ViewContents list is sufficient here: the native snapshot still
-    // serializes the objects assigned to this container, without a live server.
-    Session->ContainerContents.Add(Corpse.Guid,{});
+    // ViewObjectContents replaces the ID list. Each description below has ID 10.
+    Session->ContainerContents.Add(Corpse.Guid,{{10,0}});
 
     // Classic LootSnob's actual level tests use IconOverlay, not ItemMaxLevel.
     // Round trip UTL so this covers import, native snapshot and UCM decisions.
@@ -124,6 +123,9 @@ bool FACEPluginLootIconsTest::RunTest(const FString&)
     TestEqual(TEXT("Extended overlay index preserved"),Ints->GetNumberField(TEXT("218103849")),double(0x23456));
     TestEqual(TEXT("Extended underlay index preserved"),Ints->GetNumberField(TEXT("218103850")),double(0x34567));
     TestEqual(TEXT("Custom WCID remains unchanged"),Ints->GetNumberField(TEXT("218103808")),double(0x123456));
+    Session->ContainerContents[Corpse.Guid].Reset();
+    TestTrue(TEXT("An empty corpse snapshot hides old descriptions even before their delete"),
+        Host->Snapshot()->GetArrayField(TEXT("contents")).IsEmpty());
     Custom.ContainerId=Self.Guid;Session->WorldObjects[Custom.Guid]=Custom;++Session->InventoryDataRevision;
     State=Host->Snapshot();const auto& Inventory=State->GetArrayField(TEXT("inventory"));
     if(TestEqual(TEXT("Custom item moves into native inventory snapshot"),Inventory.Num(),1))

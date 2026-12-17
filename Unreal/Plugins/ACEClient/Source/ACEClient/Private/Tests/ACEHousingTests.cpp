@@ -141,6 +141,8 @@ bool FACEHousingTest::RunTest(const FString&)
 	};
 	Manager->ApplyEdgeAnchoredLayout(1600,900); Binder->RefreshHouseOffer(); Draw(TEXT("Buy"));
 	TestEqual(TEXT("Profile opens the house lord"),Binder->OpenHouseLord,4321);
+	TestTrue(TEXT("The profile registers the retail nine-meter range"),
+		Binder->EnvRange.Guid==4321 && Binder->EnvRange.Radius==9.f);
 	TestTrue(TEXT("Actual Slumlord DAT subtree shown"),bool(Manager->FindElementByName(TEXT("Slumlord"))->bVisible));
 	TestFalse(TEXT("Vendor chrome stays hidden"),bool(Manager->FindElementByName(TEXT("Vendor"))->bVisible));
 	TestTrue(TEXT("Buy tab visible"),bool(Manager->FindElementByName(TEXT("HouseBuyPage"))->bVisible));

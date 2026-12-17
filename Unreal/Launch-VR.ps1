@@ -1,8 +1,8 @@
 param([switch]$BuildOnly)
 $ErrorActionPreference = 'Stop'
-$engine = 'C:/Program Files/Epic Games/UE_5.8/Engine'
+$engine = 'C:/Program Files/Epic Games/UE_5.9/Engine'
 $project = Join-Path $PSScriptRoot 'ACUnreal.uproject'
-if (!(Test-Path -LiteralPath "$engine/Binaries/Win64/UnrealEditor.exe")) { throw 'Unreal Engine 5.8 was not found. Update the engine path in Launch-VR.ps1.' }
+if (!(Test-Path -LiteralPath "$engine/Binaries/Win64/UnrealEditor.exe")) { throw 'Unreal Engine 5.9 was not found. Update the engine path in Launch-VR.ps1.' }
 $runtime = (Get-ItemProperty 'HKLM:/SOFTWARE/Khronos/OpenXR/1' -ErrorAction SilentlyContinue).ActiveRuntime
 Write-Host "OpenXR runtime: $runtime"
 if (!$BuildOnly -and (!$runtime -or $runtime -notmatch 'steam')) {

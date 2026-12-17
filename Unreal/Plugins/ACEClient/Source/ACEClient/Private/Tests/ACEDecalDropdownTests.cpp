@@ -16,6 +16,7 @@
 #include "Widgets/Text/STextBlock.h"
 #if WITH_EDITOR
 #include "Editor.h"
+#include "Settings/LevelEditorPlaySettings.h"
 #include "Tests/AutomationEditorCommon.h"
 #endif
 
@@ -48,6 +49,26 @@ namespace
     }
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEDecalViewFlagsTest, "ACE.Plugins.Decal.ViewFlags",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FACEDecalViewFlagsTest::RunTest(const FString&)
+{
+    FACEDecalSurface Model;
+    const FString Frame=TEXT(R"({"title":"HUD","w":210,"h":100,"canAlpha":true,"canMinimize":false,"canGhost":false,"priority":-8,"alpha":180,"controls":[]})");
+    if(!TestTrue(TEXT("Read view options"),Model.Apply(FBase64::Encode(Frame))))return false;
+    TestTrue(TEXT("Respect user controls"),Model.CanAlpha&&!Model.CanMinimize&&!Model.CanGhost);
+    TestEqual(TEXT("Preserve signed order"),Model.Priority,-8);
+    const uint32 Chrome=Model.SkinRevision;
+    if(!TestTrue(TEXT("Apply opacity change"),Model.Apply(FBase64::Encode(Frame.Replace(TEXT("180"),TEXT("155"))))))return false;
+    TestEqual(TEXT("Update opacity"),Model.Opacity,155.f/255.f);
+    TestEqual(TEXT("Keep the current controls on opacity change"),Model.SkinRevision,Chrome);
+    if(!TestTrue(TEXT("Read legacy frame"),Model.Apply(FBase64::Encode(FString(TEXT(R"({"title":"HUD","w":210,"h":100,"controls":[]})"))))))return false;
+    TestTrue(TEXT("Restore defaults"),!Model.CanAlpha&&Model.CanMinimize&&Model.CanGhost&&Model.Priority==0);
+    TestTrue(TEXT("Rebuild title buttons"),Model.SkinRevision!=Chrome);
+    return true;
+}
+
 IMPLEMENT_COMPLEX_AUTOMATION_TEST(FACEDecalDropdownTest, "ACE.Plugins.Decal.DropdownDuringGameplay",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::NonNullRHI | EAutomationTestFlags::EngineFilter)
 
@@ -55,15 +76,17 @@ void FACEDecalDropdownTest::GetTests(TArray<FString>& Names, TArray<FString>& Co
 {
     Names.Add(TEXT("BelowFrame")); Commands.Add(TEXT("BelowFrame"));
     Names.Add(TEXT("AboveFrame")); Commands.Add(TEXT("AboveFrame"));
+    Names.Add(TEXT("ClassicRefresh")); Commands.Add(TEXT("ClassicRefresh"));
 }
 
-static bool CheckDropdown(FAutomationTestBase& Test, UGameViewportClient* Viewport, bool AtBottom)
+static bool CheckDropdown(FAutomationTestBase& Test, UGameViewportClient* Viewport, bool AtBottom, bool Classic)
 {
     if (!Test.TestTrue(TEXT("Running game viewport"), Viewport && Viewport->GetWorld() && Viewport->GetWindow())) return false;
 
     auto Model = MakeShared<FACEDecalSurface>();
     const FString Frame = TEXT(R"({"title":"Profiles","w":240,"h":70,"controls":[{"id":7,"kind":"choice","enabled":true,"x":10,"y":45,"w":180,"h":20,"items":["First","Second","Third","Fourth","Fifth","Sixth","Seventh","Eighth","Ninth","Tenth"],"index":0}]})");
-    if (!Test.TestTrue(TEXT("Read Decal profile selector"), Model->Apply(FBase64::Encode(Frame)))) return false;
+    const FString Initial=Classic?Frame.Replace(TEXT("\"enabled\":true"),TEXT("\"classic\":true,\"enabled\":true")):Frame;
+    if (!Test.TestTrue(TEXT("Read Decal profile selector"), Model->Apply(FBase64::Encode(Initial)))) return false;
     auto Events = MakeShared<TArray<FString>>();
     auto Panel = ACEDecalSurface::MakeWidget(Model, [Events](int32 Id, const FString& Event)
     {
@@ -82,7 +105,7 @@ static bool CheckDropdown(FAutomationTestBase& Test, UGameViewportClient* Viewpo
     auto Draws = MakeShared<int32>(0);
     const auto Handle = Viewport->OnEndDraw().AddLambda([Draws] { ++*Draws; });
     enum class EStep { OpenForMouse, SelectWithMouse, OpenForKeyboard, SelectWithKeyboard };
-    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([&Test, Viewport, Desktop, PluginFrame, Combo, Events, Draws, Handle, AtBottom, ClicksBehind,
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([&Test, Viewport, Desktop, PluginFrame, Combo, Events, Draws, Handle, AtBottom, ClicksBehind, Classic, Initial, Model,
         Step = EStep::OpenForMouse, OpenFrame = GFrameCounter, StartTime = 0.]() mutable
     {
         // Allow the viewport to lay out the panel and finish its initial focus changes.
@@ -98,6 +121,13 @@ static bool CheckDropdown(FAutomationTestBase& Test, UGameViewportClient* Viewpo
         {
             const auto& Geometry = Combo->GetCachedGeometry();
             Click(Geometry.LocalToAbsolute(Geometry.GetLocalSize() * .5f));
+            if(Classic)
+            {
+                Test.TestTrue(TEXT("Classic DropDown before any selection"),!Events->IsEmpty() && Events->Last()==TEXT("7:dropdown"));
+                if(!Events->IsEmpty())Events->Pop();
+                if(Step==EStep::OpenForMouse)
+                    Model->Apply(FBase64::Encode(Initial.Replace(TEXT("Fourth"),TEXT("Added by plugin"))));
+            }
             Step = Step == EStep::OpenForMouse ? EStep::SelectWithMouse : EStep::SelectWithKeyboard;
             OpenFrame = GFrameCounter;
             StartTime = Viewport->GetWorld()->GetTimeSeconds();
@@ -139,7 +169,7 @@ static bool CheckDropdown(FAutomationTestBase& Test, UGameViewportClient* Viewpo
         Test.TestTrue(TEXT("Game viewport keeps drawing with the menu open"), *Draws >= 2);
         Test.AddInfo(FString::Printf(TEXT("%d viewport draws and %.3fs of world time in %llu engine frames with the dropdown open"), *Draws, Elapsed, GFrameCounter - OpenFrame));
         Test.TestTrue(TEXT("Opening fires no selection"), Events->IsEmpty());
-        auto Option = FindOption(Combo.ToSharedRef(), AtBottom ? TEXT("Second") : TEXT("Fourth"));
+        auto Option = FindOption(Combo.ToSharedRef(), Classic ? TEXT("Added by plugin") : AtBottom ? TEXT("Second") : TEXT("Fourth"));
         if (!Test.TestTrue(TEXT("Requested option is painted"), Option.IsValid())) return true;
         const auto& RowGeometry = Option->GetCachedGeometry();
         const FVector2D Point = RowGeometry.LocalToAbsolute(RowGeometry.GetLocalSize() * .5f);
@@ -161,23 +191,31 @@ static bool CheckDropdown(FAutomationTestBase& Test, UGameViewportClient* Viewpo
 bool FACEDecalDropdownTest::RunTest(const FString& Direction)
 {
     const bool AtBottom = Direction == TEXT("AboveFrame");
+    const bool Classic = Direction == TEXT("ClassicRefresh");
 #if WITH_EDITOR
     if (GIsEditor)
     {
         if (!TestFalse(TEXT("Starting a dedicated test preview"), GEditor->IsPlaySessionInProgress())) return false;
-        GEditor->RequestPlaySession(FRequestPlaySessionParams{});
-        ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, AtBottom, Deadline = FPlatformTime::Seconds() + 30.]
+        // Offscreen PIE can remember a smaller client area on each teardown.
+        // Give each dropdown case room for the frame and both popup directions.
+        FRequestPlaySessionParams Request;
+        Request.EditorPlaySettings = DuplicateObject(GetDefault<ULevelEditorPlaySettings>(), GetTransientPackage());
+        Request.EditorPlaySettings->NewWindowWidth = 1280;
+        Request.EditorPlaySettings->NewWindowHeight = 720;
+        Request.EditorPlaySettings->CenterNewWindow = true;
+        GEditor->RequestPlaySession(Request);
+        ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, AtBottom, Classic, Deadline = FPlatformTime::Seconds() + 30.]
         {
             auto* Context = GEditor->GetPIEWorldContext();
             auto* Viewport = Context ? Context->GameViewport.Get() : nullptr;
             if ((!Viewport || !Viewport->GetWindow()) && FPlatformTime::Seconds() < Deadline) return false;
-            CheckDropdown(*this, Viewport, AtBottom);
+            CheckDropdown(*this, Viewport, AtBottom, Classic);
             ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
             return true;
         }));
         return true;
     }
 #endif
-    return CheckDropdown(*this, GEngine->GameViewport.Get(), AtBottom);
+    return CheckDropdown(*this, GEngine->GameViewport.Get(), AtBottom, Classic);
 }
 #endif

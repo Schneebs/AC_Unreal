@@ -143,7 +143,7 @@ internal static class DecalHost
             var libraries=itemTool?new[]{"VTClassic","uTank2"}:integrator||(lootLibrary&&name=="VTClassic")?new[]{"uTank2"}:new string[0];
             // Plugins using classic controls share the same managed ILayer
             // contract. Validate their actual Inject members below.
-            if(!extended)services=services.Concat(new[]{"Decal.Interop.Inject"}).ToArray();
+            if(!extended)services=services.Concat(new[]{"Decal.Interop.Inject","Decal.Interop.Controls"}).ToArray();
             var missing = module.AssemblyReferences.Select(r => r.Name).Except(supported.Concat(services).Concat(libraries).Concat(runtimes.Select(r=>r.Name))).ToArray();
             if (missing.Length > 0)
             {
@@ -479,7 +479,8 @@ internal static class DecalHost
             Legacy.TankLooter.Install(assembly);
         }
         var entry=(name=="uTank2" || name=="GoArrow")?assembly.GetType(name+".PluginCore",true):null;
-        bool needsTables,hasServices,readsChat,readsTrade,readsActionComplete;
+        bool needsTables,hasServices,readsChat,readsTrade,readsActionComplete,readsCharacterWire,readsIdCompletion,readsChatClicks;
+        bool readsRoster,readsRotation;
         using(var bytes=new MemoryStream(boundImage,false))
         using(var meta=Mono.Cecil.ModuleDefinition.ReadModule(bytes))
         {
@@ -487,6 +488,8 @@ internal static class DecalHost
             needsTables=name=="uTank2" || refs.Any(t=>t.Namespace=="Decal.Filters" &&
                 (t.Name=="SpellTable" || t.Name=="ComponentTable" || t.Name=="MaterialTable" || t.Name=="SpeciesTable" || t.Name=="SkillTable" || t.Name=="Spell"));
             var members=meta.GetMemberReferences().ToArray();
+            readsRoster=members.Any(m=>m.DeclaringType.FullName=="Decal.Adapter.Wrappers.CharacterFilter" && m.Name=="get_Characters");
+            readsRotation=members.Any(m=>m.DeclaringType.FullName=="Decal.Adapter.Wrappers.WorldObject" && m.Name=="Orientation");
             var events=meta.GetTypes().SelectMany(t=>t.Methods).SelectMany(m=>m.CustomAttributes)
                 .Where(a=>a.AttributeType.FullName=="Decal.Adapter.BaseEventAttribute" && a.ConstructorArguments.Count>0)
                 .Select(a=>new {Event=a.ConstructorArguments[0].Value as string,
@@ -500,11 +503,21 @@ internal static class DecalHost
                 members.Any(m=>m.Name=="add_ChangeFellowship");
             readsActionComplete=events.Any(e=>e.Event=="ActionComplete") || members.Any(m=>m.Name=="add_ActionComplete" &&
                 m.DeclaringType.FullName=="Decal.Adapter.Wrappers.CharacterFilter");
-            string[] tradeEvents={"EnterTrade","AcceptTrade","EndTrade","AddTradeItem","DeclineTrade","ResetTrade","FailToAddTradeItem"};
+            string[] tradeEvents={"EnterTrade","AcceptTrade","EndTrade","AddTradeItem","DeclineTrade","ResetTrade","FailToAddTradeItem","FailToCompleteTrade"};
             readsTrade=events.Any(e=>tradeEvents.Contains(e.Event)) || members.Any(m=>
                 m.DeclaringType.FullName=="Decal.Adapter.Wrappers.WorldFilter" && tradeEvents.Any(n=>m.Name=="add_"+n));
-            readsChat=events.Any(e=>e.Event=="ChatBoxMessage") || members.Any(m=>
-                m.Name=="add_ChatBoxMessage" || m.Name=="add_StatusTextIntercept");
+            readsChat=events.Any(e=>e.Event=="ChatBoxMessage" || e.Event=="StatusBoxMessage") || members.Any(m=>
+                m.Name=="add_ChatBoxMessage" || m.Name=="add_StatusTextIntercept" || m.Name=="add_StatusBoxMessage");
+            readsChatClicks=events.Any(e=>e.Event=="ChatNameClicked") || members.Any(m=>m.Name=="add_ChatNameClicked");
+            string[] characterWireEvents={"ChangeOption","ChangeSpellbar","SpellbookChange","StatusMessage"};
+            readsCharacterWire=events.Any(e=>characterWireEvents.Contains(e.Event)) || members.Any(m=>
+                m.DeclaringType.FullName=="Decal.Adapter.Wrappers.CharacterFilter" &&
+                (m.Name=="SpellBar" || m.Name=="GetCharProperty" || characterWireEvents.Any(n=>m.Name=="add_"+n)));
+            readsIdCompletion=events.Any(e=>e.Event=="UserIDRequestProcessed") || members.Any(m=>
+                m.DeclaringType.FullName=="Decal.Adapter.IDQueue.FairIDQueue" &&
+                (m.Name=="ShortcircuitID" || m.Name=="add_UserIDRequestProcessed"));
+            string[] coreWorldEvents={"ItemSelected","ItemDestroyed","ContainerOpened","RegionChange3D"};
+            bool readsCoreWorld=events.Any(e=>e.Filter=="WorldFilter" || coreWorldEvents.Contains(e.Event)) || members.Any(m=>coreWorldEvents.Any(n=>m.Name=="add_"+n));
             bool readsCharacter=events.Any(e=>e.Filter=="CharacterFilter" && e.Event!="Login" && e.Event!="LoginComplete" && e.Event!="Logoff") ||
                 members.Any(m=>m.DeclaringType.FullName=="Decal.Adapter.Wrappers.CharacterFilter" &&
                 m.Name!="get_Id" && m.Name!="get_Name" && m.Name!="get_Server" &&
@@ -512,7 +525,7 @@ internal static class DecalHost
                 m.Name!="add_Logoff" && m.Name!="remove_Logoff");
             bool usesGameActions=members.Any(m=>m.DeclaringType.FullName=="Decal.Adapter.Wrappers.HooksWrapper" &&
                 m.Name!="AddChatText" && m.Name!="AddChatTextRaw");
-            hasServices=Snapshot.TracksFellows || readsTrade || readsCharacter || usesGameActions || entry!=null || refs.Any(t=>t.FullName=="Decal.Adapter.FilterBase" || t.Namespace.StartsWith("VirindiViewService",StringComparison.Ordinal) ||
+            hasServices=Snapshot.TracksFellows || readsCoreWorld || readsTrade || readsIdCompletion || readsCharacter || usesGameActions || entry!=null || refs.Any(t=>t.FullName=="Decal.Adapter.FilterBase" || t.FullName=="Decal.Adapter.ServiceBase" || t.Namespace=="Decal.Adapter.IDQueue" || t.Namespace.StartsWith("VirindiViewService",StringComparison.Ordinal) ||
                 t.Namespace.StartsWith("Decal.Interop",StringComparison.Ordinal) || t.Namespace=="Decal.Filters" ||
                 (t.Namespace=="Decal.Adapter.Wrappers" && (t.Name.StartsWith("World",StringComparison.Ordinal) || t.Name=="ViewWrapper")));
         }
@@ -529,29 +542,37 @@ internal static class DecalHost
         }
         bool selectorFilter=(name=="MagFilter" || name=="ThwargFilter") && assembly.GetType(name+".FilterCore")?.BaseType==typeof(FilterBase);
         if(selectorFilter)entry=assembly.GetType(name+".FilterCore");
+        bool IsEntry(Type t)=>!t.IsAbstract && (typeof(PluginBase).IsAssignableFrom(t) ||
+            typeof(FilterBase).IsAssignableFrom(t) || typeof(ServiceBase).IsAssignableFrom(t));
         var types = !String.IsNullOrEmpty(registeredType) ? new[]{assembly.GetType(registeredType,true)} :
-            entry!=null ? new[]{entry} : assembly.GetTypes().Where(t=>!t.IsAbstract && (typeof(PluginBase).IsAssignableFrom(t)||typeof(FilterBase).IsAssignableFrom(t))).ToArray();
-        if (types.Length != 1 || types[0].IsAbstract || (!typeof(FilterBase).IsAssignableFrom(types[0]) && !typeof(PluginBase).IsAssignableFrom(types[0])) || (entry!=null && types[0]!=entry))
-            throw new NotSupportedException("Select a registered Decal PluginBase or FilterBase entry point from this DLL.");
+            entry!=null ? new[]{entry} : assembly.GetTypes().Where(IsEntry).ToArray();
+        if (types.Length != 1 || !IsEntry(types[0]) || (entry!=null && types[0]!=entry))
+            throw new NotSupportedException("Select a registered Decal plugin, filter or service entry point from this DLL.");
         var plugin = (Extension)Activator.CreateInstance(types[0]);
         var core = CoreManager.Current;
         if(name=="ThwargFilter")
             assembly.GetType("MyClasses.VCS_Connector",true).GetMethod("Initialize")
                 .Invoke(null,new object[]{new Decal.Adapter.Wrappers.PluginHost(),"ThwargFilter"});
-        if(plugin is FilterBase)Companion.Frame=core.Render;
+        if(!(plugin is PluginBase))Companion.Frame=()=>{core.IDQueue.Tick();core.Render();};
         var player = core.CharacterFilter;
+        Action resized=plugin.Resized;
+        Action resetGraphics=plugin is PluginBase graphicsPlugin?(Action)graphicsPlugin.ResetGraphics:null;
         bool hudStopped=false,awaitingRestart=false;
         using(var shared=new SharedPlugins(plugin))
         try
         {
-            plugin.Start(Companion.DirectoryPath ?? Path.GetDirectoryName(path) + Path.DirectorySeparatorChar);
-            core.Initialized();
+            core.Initialize(plugin,Companion.DirectoryPath ?? Path.GetDirectoryName(path) + Path.DirectorySeparatorChar);
             if(entry!=null && !selectorFilter && VirindiViewService.Service.Views.Count==0)
                 throw new InvalidOperationException("The plugin could not initialize its main view. Check the compatibility profile log.");
             bool keyEditor=types[0].FullName=="VirindiHotkeySystem.PluginCore" && name=="VirindiHotkeySystem";
-            if(!selectorFilter && (Snapshot.TracksWorld || Snapshot.TracksFellows || readsTrade || readsActionComplete))Output.WriteLine("WIREWANT");
-            if(!selectorFilter && (readsChat || core.HasChatListeners))Output.WriteLine("CHATWANT");
+            if(!selectorFilter && (Snapshot.TracksWorld || Snapshot.TracksFellows || readsTrade || readsActionComplete || readsCharacterWire))Output.WriteLine("WIREWANT");
+            if(!selectorFilter && (readsChat || core.HasChatListeners || core.HasStatusListeners))Output.WriteLine("CHATWANT");
+            if(!selectorFilter && readsIdCompletion)Output.WriteLine("IDWANT");
+            if(!selectorFilter && readsRoster)Output.WriteLine("ROSTERWANT");
+            if(!selectorFilter && readsRotation)Output.WriteLine("ROTATIONWANT");
+            if(!selectorFilter && (readsChatClicks || core.HasClickListeners))Output.WriteLine("CLICKWANT");
             Output.WriteLine(entry!=null?"READY\t"+name:name=="ACPlus"&&types[0].FullName=="ACPlus.PluginCore"?"READY\tACPlus":name=="TreeStats"&&types[0].FullName=="TreeStats.PluginCore"?"READY\tTreeStats":name=="ChaosHelper"&&types[0].FullName=="ChaosHelper.PluginCore"?"READY\tChaosHelper":types[0].FullName=="SSSort.PluginCore"?"READY\tSSSort":
+                name=="VirindiReporter"&&types[0].FullName=="VirindiReporter.PluginCore"?"READY\tVirindiReporter":
                 name=="VirindiItemTool"&&types[0].FullName=="VirindiItemTool.PluginCore"?"READY\tVIT":name=="VirindiWindowTool"?"READY\tVWT":name==SharedPlugins.Huds?"READY\tHUDS":name==SharedPlugins.Mag?"READY\tMAG":name==SharedPlugins.Target?"READY\tTargetHUD":keyEditor?"READY\tKEYS":hasServices?"READY\tWORLD":"READY");
             using(var bindings=new PluginKeyBindings(assembly,keyEditor))
             using(var toolbar=new PluginToolbar())
@@ -559,7 +580,7 @@ internal static class DecalHost
                 Companion.Pump(input,line => {
                     if(awaitingRestart)return;
                     var fields = line.Split('\t');
-                    if(DesktopContext.Apply(fields,plugin.Resized))return;
+                    if(DesktopContext.Apply(fields,resized,resetGraphics))return;
                     if(name=="MagTools"&&fields.Length==3&&fields[0]=="MAGCLICK")
                     {if(player.InWorld)core.Mouse(0x201,1,int.Parse(fields[1]),int.Parse(fields[2]));return;}
                     if(name=="MagTools"&&fields.Length==2&&fields[0]=="MAGACCOUNT"){player.AccountName=Decode(fields[1]);return;}
@@ -568,18 +589,25 @@ internal static class DecalHost
                     {
                         Legacy.MagClient.Receive(new[]{"MAGCLEAR"});
                         Legacy.MagClient.ResetFilter(plugin);
-                        plugin=(Extension)Activator.CreateInstance(types[0]);plugin.Start(Companion.DirectoryPath);
+                        plugin=(Extension)Activator.CreateInstance(types[0]);
+                        resized=plugin.Resized;
+                        core.Initialize(plugin,Companion.DirectoryPath);
                         return;
                     }
                     if(selectorFilter && Legacy.MagClient.Receive(fields))return;
                     if(fields[0]=="CHATMODE"){routeChatOutput=true;return;}
+                    if(!selectorFilter && fields.Length==4 && fields[0]=="CLICKQUERY")
+                    {
+                        bool eaten=player.InWorld && core.Click(Decode(fields[3]),int.Parse(fields[2]));
+                        Output.WriteLine("CLICKRESULT\t"+fields[1]+"\t"+(eaten?"1":"0"));return;
+                    }
                     if(!selectorFilter && fields.Length==6 && fields[0]=="CHATQUERY")
                     {
                         var text=Decode(fields[5]);
                         int color=Int32.Parse(fields[2]);
                         // 0x30 is AC:Unreal's status-only notice. Retail log type 26 can reach both surfaces.
                         bool chatEaten=player.InWorld && color!=0x30 && core.Chat(text,color,Int32.Parse(fields[4]));
-                        bool statusEaten=player.InWorld && fields[3]=="1" && plugin is PluginBase gamePlugin && gamePlugin.Status(text);
+                        bool statusEaten=player.InWorld && fields[3]=="1" && core.Status(text,plugin is PluginBase gamePlugin && gamePlugin.Status(text));
                         Output.WriteLine("CHATRESULT\t"+fields[1]+"\t"+(chatEaten?"1":"0")+"\t"+(statusEaten?"1":"0"));return;
                     }
                     if(fields[0].StartsWith("SHARED",StringComparison.Ordinal))shared.Receive(fields);
@@ -592,7 +620,7 @@ internal static class DecalHost
                         player.Enter(Int32.Parse(fields[1]), Decode(fields[2]), Decode(fields[3]));
                     else if (fields[0]=="BEGIN" && fields.Length==4)
                         {
-                            if(hudStopped){plugin.Start(Companion.DirectoryPath);core.Initialized();hudStopped=false;}
+                            if(hudStopped){core.Initialize(plugin,Companion.DirectoryPath);hudStopped=false;}
                             var character=Decode(fields[2]);var server=Decode(fields[3]);
                             if(name=="uTank2")Companion.RestoreTankMacro(Path.GetDirectoryName(path),Companion.DirectoryPath,character,server);
                             Companion.ResetMovement();Snapshot.Begin();player.Begin(Int32.Parse(fields[1]),character,server);
@@ -603,6 +631,7 @@ internal static class DecalHost
                         player.Complete();
                         player.Portal(false);
                     }
+                    else if (fields[0]=="LOGOFFREQUEST")player.RequestLogoff();
                     else if (fields[0] == "LOGOFF")
                     {
                         Companion.ResetMovement();player.Leave();
@@ -610,13 +639,13 @@ internal static class DecalHost
                         // manager and timers are process-scoped, as in a fresh retail client.
                         if(name=="ACPlus" && types[0].FullName=="ACPlus.PluginCore")
                         {
-                            plugin.Stop();hudStopped=awaitingRestart=true;
+                            core.Terminate();hudStopped=awaitingRestart=true;
                             Output.WriteLine("LOGOFFCOMPLETE");
                             return;
                         }
                         // Retail unloads HUDs between characters. Its Login handler
                         // otherwise appends a second set of HUDs and subscriptions.
-                        if(name==SharedPlugins.Huds&&!hudStopped){plugin.Stop();hudStopped=true;}
+                        if(name==SharedPlugins.Huds&&!hudStopped){core.Terminate();hudStopped=true;}
                     }
                     else if (fields[0] == "CHAT" && fields.Length == 3 && player.Id != 0)
                         core.Chat(Decode(fields[2]), Int32.Parse(fields[1]));
@@ -636,7 +665,7 @@ internal static class DecalHost
         finally
         {
             try { player.Leave(); }
-            finally { if(!hudStopped)plugin.Stop(); }
+            finally { core.Terminate(); }
         }
     }
 

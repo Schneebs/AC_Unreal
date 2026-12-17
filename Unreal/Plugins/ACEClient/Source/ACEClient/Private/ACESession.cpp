@@ -219,6 +219,7 @@ void FACESession::Disconnect()
 	bBackgroundAppraisalContext = false;
 	PendingInventoryTransfers.Reset();
 	PendingStackMerges.Reset();
+	RemovedMergeSources.Reset();
 	RecentGiveRequests.Reset();
 	GiveRecipientGuid = 0;
 	Confirmations.Reset();
@@ -421,6 +422,7 @@ void FACESession::ClearWorldState()
 {
 	bEnvironmentFogOverride = false;
 	PendingStackMerges.Reset();
+	RemovedMergeSources.Reset();
 	RecentGiveRequests.Reset();
 	ResetBookEditing();
 	Confirmations.Reset();
@@ -620,10 +622,12 @@ void FACESession::Tick(float DeltaSeconds)
 	CheckBookWriteTimeout();
 	for(auto It=PendingInventoryTransfers.CreateIterator();It;++It)
 		if(State!=EACESessionState::InWorld||FPlatformTime::Seconds()>=It.Value().ExpiresAt)It.RemoveCurrent();
-	if (!PendingStackMerges.IsEmpty())
+	if (!PendingStackMerges.IsEmpty() || !RemovedMergeSources.IsEmpty())
 	{
 		const double Now = FPlatformTime::Seconds();
 		PendingStackMerges.RemoveAll([Now](const auto& Merge) { return Now >= Merge.ExpiresAt; });
+		for (auto It=RemovedMergeSources.CreateIterator(); It; ++It)
+			if (It.Value().ExpiresAt <= Now) It.RemoveCurrent();
 	}
 	if (PendingEquipmentGuid && FPlatformTime::Seconds() >= PendingEquipmentUntil)
 	{
@@ -1782,6 +1786,18 @@ void FACESession::SendGameMessage(uint32 Opcode, const TArray<uint8>& PayloadAft
 
 void FACESession::SendGameAction(uint32 ActionType, const TArray<uint8>& ActionPayload, uint16 Queue)
 {
+#if !UE_BUILD_SHIPPING
+	static const bool bTraceLoot = FParse::Param(FCommandLine::Get(), TEXT("DecalHuntTrace"));
+	if (bTraceLoot && (ActionType == ACEGameAction::PutItemInContainer || ActionType == ACEGameAction::StackableMerge ||
+		ActionType == ACEGameAction::NoLongerViewingContents))
+	{
+		FACEBinaryReader Args(ActionPayload);
+		const uint32 Item = Args.CanRead(4) ? Args.ReadUInt32() : 0;
+		const uint32 Destination = Args.CanRead(4) ? Args.ReadUInt32() : 0;
+		UE_LOG(LogTemp, Display, TEXT("Decal hunt inventory request op=%04X item=%08X destination=%08X open=%08X"),
+			ActionType, Item, Destination, OpenExternalContainerGuid);
+	}
+#endif
 	FACEBinaryWriter Inner;
 	Inner.WriteUInt32(NextGameActionSequence++);
 	Inner.WriteUInt32(ActionType);
@@ -2177,6 +2193,23 @@ void FACESession::HandlePlayerCreate(FACEBinaryReader& Reader)
 
 void FACESession::UpsertWorldObject(const FACEWorldObject& Object, bool bForceRecreate)
 {
+	// Player_Inventory.HandleActionStackableMerge can resend CreateObject
+	// for the destroyed source. Do not re-advertise it as loose loot or a
+	// usable inventory item. A real drop or new owner supersedes the removal.
+	if (const auto* Removed = RemovedMergeSources.Find(Object.Guid))
+	{
+		if (Removed->WeenieClassId == Object.WeenieClassId && !Object.bHasPosition
+			&& !Object.ContainerId && !Object.WielderId && !Object.ParentGuid
+			&& !Object.CurrentWieldedLocation && ResolveContainerRoot(Object.Guid) == Object.Guid)
+		{
+#if !UE_BUILD_SHIPPING
+			if (FParse::Param(FCommandLine::Get(), TEXT("DecalHuntTrace")))
+				UE_LOG(LogTemp, Display, TEXT("Decal hunt ignored removed merge source %08X"), Object.Guid);
+#endif
+			return;
+		}
+		RemovedMergeSources.Remove(Object.Guid);
+	}
 	// A fresh server description re-establishes interest in this incarnation.
 	ObjectVisibilityDeadlines.Remove(Object.Guid);
 	FACEWorldObject Merged = Object;
@@ -2580,6 +2613,7 @@ void FACESession::HandleObjectCreate(FACEBinaryReader& Reader, bool bForceRecrea
 	}
 
 	UpsertWorldObject(Obj, bForceRecreate);
+	if (RemovedMergeSources.Contains(Obj.Guid)) return;
 	if (ApplyPosition) OnPositionUpdate.Broadcast(Obj.Guid, Obj.Position);
 	if (ApplyMotion)
 	{
@@ -4575,6 +4609,15 @@ void FACESession::HandlePositionQuality(FACEBinaryReader& Reader, bool bPublic)
 	if (Guid==PlayerGuid) PlayerPositionQualities.Add(Key,P);
 }
 
+// ACCWeenieObject::OnStatUpdated updates the public descriptor as well as
+// the quality store. The color and behavior are independent properties.
+static void ApplyRadarProperty(FACEWorldObject& Object, uint32 Key, int32 Value)
+{
+	const uint8 Byte = Value >= 0 && Value <= MAX_uint8 ? uint8(Value) : 0;
+	if (Key == 95) Object.RadarBlipColor = Byte;
+	else if (Key == 133) Object.RadarBehavior = Byte;
+}
+
 void FACESession::HandlePrivateUpdatePropertyInt(FACEBinaryReader& Reader)
 {
 	// byte sequence, property key u32, value i32
@@ -4586,6 +4629,8 @@ void FACESession::HandlePrivateUpdatePropertyInt(FACEBinaryReader& Reader)
 	const uint32 Key = Reader.ReadUInt32();
 	const int32 Value = Reader.ReadInt32();
 	ApplyPlayerIntQuality(Key, Value);
+	if (Key == 95 || Key == 133)
+		if (auto* Self = WorldObjects.Find(PlayerGuid)) ApplyRadarProperty(*Self, Key, Value);
 }
 
 void FACESession::ApplyPlayerIntQuality(uint32 Key, int32 Value)
@@ -4825,6 +4870,15 @@ bool FACESession::CanQueryObjectHealth(int32 Guid) const
 	const auto* Player = WorldObjects.Find(PlayerGuid);
 	return Object->IsAttackable() || (Object->ObjectDescriptionFlags & ACEObjectDescFlag::FreePkStatus)
 		|| (Player && (Player->ObjectDescriptionFlags & ACEObjectDescFlag::FreePkStatus));
+}
+
+int32 FACESession::ResolveCombatTarget(int32 SelectionGuid) const
+{
+	const FACEWorldObject* Object = WorldObjects.Find(SelectionGuid);
+	if (!Object || !SelectionGuid || SelectionGuid == PlayerGuid || Object->ContainerId
+		|| (PlayerGuid && Object->WielderId == PlayerGuid)) return 0;
+	const int32 Target = Object->ParentGuid ? Object->ParentGuid : SelectionGuid;
+	return IsCombatTarget(Target) ? Target : 0;
 }
 
 bool FACESession::IsCombatTarget(int32 Guid) const
@@ -5267,13 +5321,29 @@ int32 FACESession::AvailableMergeAmount(const FACEWorldObject& Source, const FAC
 	return FMath::Min(Amount, FMath::Max(0, Target.MaxStackSize - StackCountWithPendingMerges(Target)));
 }
 
+bool FACESession::IsFullStackMergePending(int32 SourceGuid) const
+{
+	return PendingStackMerges.ContainsByPredicate([SourceGuid](const auto& Merge)
+	{
+		return Merge.bConsumesSource && Merge.Source == SourceGuid;
+	});
+}
+
 void FACESession::ConfirmStackCount(int32 Target, int32 Count)
 {
 	// MAX_int32 discards reservations on deletion or object ID reuse.
 	if (Count != MAX_int32)
 		for (const auto& Merge : PendingStackMerges)
 			if (Merge.bConsumesSource && Merge.Target == Target && Merge.TargetAfter <= Count)
+			{
+#if !UE_BUILD_SHIPPING
+				static const bool bTraceMerge = FParse::Param(FCommandLine::Get(), TEXT("DecalHuntTrace"));
+				if (bTraceMerge)
+					UE_LOG(LogTemp, Display, TEXT("Decal hunt stack receipt source=%08X target=%08X amount=%d count=%d"),
+						Merge.Source, Target, Merge.Amount, Count);
+#endif
 				TransferMergedShortcut(Merge.Source, Target);
+			}
 	PendingStackMerges.RemoveAll([=](const auto& Merge) { return Merge.Target == Target && Merge.TargetAfter <= Count; });
 }
 
@@ -7053,6 +7123,19 @@ void FACESession::HandleViewContents(FACEBinaryReader& Reader)
 	// A partial list must not revoke known contents, alter ownership, or cancel
 	// closed-container expiry. Bound before reserving or changing any live state.
 	if (!ContainerGuid || ItemCount > static_cast<uint32>(Reader.Remaining() / 8)) return;
+	// Resolve from the live parent before touching the incoming list. A stale
+	// bag update must not reparent loot already confirmed in our inventory,
+	// or cancel expiry for items left on a previous corpse.
+	const int32 RootGuid = ResolveContainerRoot(ContainerGuid);
+	const FACEWorldObject* RootObject = WorldObjects.Find(RootGuid);
+	const bool bWorldContainer = RootObject && RootObject->bHasPosition && !RootObject->ContainerId;
+	if (ContainerGuid != RootGuid && RootGuid != PlayerGuid && RootGuid != OpenExternalContainerGuid
+		&& (bWorldContainer || ClosedContainerItemDeadlines.Contains(ContainerGuid))
+		&& !IsPendingWorldUse(RootGuid))
+	{
+		Reader.Skip(ItemCount * 8);
+		return;
+	}
 	TArray<FACEContainerItemRef> Items;
 	Items.Reserve(static_cast<int32>(ItemCount));
 	for (uint32 i = 0; i < ItemCount; ++i)
@@ -7078,18 +7161,12 @@ void FACESession::HandleViewContents(FACEBinaryReader& Reader)
 	ContainerContents.FindOrAdd(ContainerGuid) = MoveTemp(Items);
 	RestampContainerListPlacements(ContainerGuid);
 
-	// Contents for a bag inside a corpse are metadata for the same open root,
-	// not a second container-open event. Resolve through lists as well as objects
-	// because ACE sends root/bag ViewContents before the corresponding creates.
-	const int32 RootGuid = ResolveContainerRoot(ContainerGuid);
 	bool bIsPlayerInventory = (RootGuid == PlayerGuid);
 	if (bIsPlayerInventory && PlayerGuid) ++InventoryDataRevision;
 	// ViewContents is also unsolicited inventory metadata at login. Retail
 	// ClientUISystem::OnViewContents only opens the requested ground object.
 	// In particular, bag A and B may arrive before PlayerDescription and their
 	// CreateObjects: treating B as a new ground container discarded A's order.
-	const FACEWorldObject* RootObject = WorldObjects.Find(RootGuid);
-	const bool bWorldContainer = RootObject && RootObject->bHasPosition && !RootObject->ContainerId;
 	if (!bIsPlayerInventory)
 	{
 		TArray<FACEWorldObject> Packs;
@@ -7116,7 +7193,9 @@ void FACESession::HandleViewContents(FACEBinaryReader& Reader)
 		return;
 	}
 
-	if (!bIsPlayerInventory && (bWorldContainer || IsPendingWorldUse(RootGuid)))
+	// ClientUISystem::OnViewContents notifies the ground panel for its root
+	// only. A bag snapshot must not open (or reopen) its former corpse.
+	if (!bIsPlayerInventory && ContainerGuid == RootGuid && (bWorldContainer || IsPendingWorldUse(RootGuid)))
 	{
 		if (OpenExternalContainerGuid && OpenExternalContainerGuid != RootGuid)
 		{
@@ -7156,6 +7235,17 @@ void FACESession::ClearContainerContents(int32 ContainerGuid)
 	if (OpenExternalContainerGuid == ContainerGuid) OpenExternalContainerGuid = 0;
 	if (ContainerGuid != 0)
 	{
+		// ClientUISystem::SetGroundObject clears a selected descendant, even
+		// after switching packs or when no loot panel is mounted. Do this
+		// before removing the lists that can be the only ownership evidence.
+		const int32 Selected = SelectedObject.Guid;
+		if (Selected && Selected != ContainerGuid && Selected != PlayerGuid)
+		{
+			const FACEWorldObject* Object = WorldObjects.Find(Selected);
+			if ((!Object || (!Object->WielderId && !Object->ParentGuid))
+				&& ResolveContainerRoot(Selected) == ContainerGuid)
+				SelectObject(0);
+		}
 		TArray<FACEContainerItemRef> Contents;
 		ContainerContents.RemoveAndCopyValue(ContainerGuid, Contents);
 		for (const auto& Ref : Contents)
@@ -7950,6 +8040,14 @@ void FACESession::HandleInventoryPutObjInContainer(FACEBinaryReader& Reader)
 	const int32 Placement = Reader.ReadInt32();
 	const int32 ContainerType = Reader.ReadInt32();
 	const auto* GivingItem = WorldObjects.Find(ItemGuid);
+#if !UE_BUILD_SHIPPING
+	static const bool bTraceHunt = FParse::Param(FCommandLine::Get(), TEXT("DecalHuntTrace"));
+	if (bTraceHunt && GivingItem && PendingInventoryTransfers.Contains(ItemGuid))
+	{
+		UE_LOG(LogTemp, Display, TEXT("Decal hunt containment receipt %s %08X from=%08X to=%08X"),
+			*GivingItem->Name, ItemGuid, GivingItem->ContainerId, ContainerGuid);
+	}
+#endif
 	LogGiveUpdate(ItemGuid, TEXT("ContainId"), GivingItem ? GivingItem->StackSize : -1, ContainerGuid);
 	ApplyInventoryContainment(ItemGuid, ContainerGuid, Placement, ContainerType);
 }
@@ -8213,7 +8311,7 @@ void FACESession::HandleInventoryServerSaveFailed(FACEBinaryReader& Reader)
 	InventoryFailureItem = ItemGuid;
 	InventoryFailureError = Reader.CanRead(4) ? Reader.ReadUInt32() : 0;
 	++InventoryFailureSerial;
-	Log(FString::Printf(TEXT("InventoryServerSaveFailed guid=0x%08X — retained server inventory"), ItemGuid));
+	Log(FString::Printf(TEXT("InventoryServerSaveFailed guid=0x%08X error=0x%08X — retained server inventory"), ItemGuid, InventoryFailureError));
 }
 
 void FACESession::HandlePickupEvent(FACEBinaryReader& Reader)
@@ -8309,6 +8407,18 @@ void FACESession::HandleInventoryRemoveObject(FACEBinaryReader& Reader)
 		return;
 	}
 	const int32 ItemGuid = static_cast<int32>(Reader.ReadUInt32());
+	if (const auto* Item = WorldObjects.Find(ItemGuid); Item && IsFullStackMergePending(ItemGuid)
+		&& !HasPlayerInventoryState(*Item))
+	{
+		// Retain only for the remainder of the merge reservation, never for
+		// a partial merge or a failed request.
+		for (const auto& Merge : PendingStackMerges)
+			if (Merge.Source == ItemGuid && Merge.bConsumesSource)
+			{
+				RemovedMergeSources.Add(ItemGuid, {Item->WeenieClassId, Merge.ExpiresAt});
+				break;
+			}
+	}
 	RemoveInventoryObject(ItemGuid);
 }
 
@@ -8573,10 +8683,7 @@ void FACESession::HandlePublicUpdatePropertyInt(FACEBinaryReader& Reader)
 		}
 		else if (Prop == 107) Obj->ItemCurrentMana = FMath::Max(0, Value);
 		else if (Prop == 108) Obj->ItemMaximumMana = FMath::Max(0, Value);
-		else if (Prop == 95) // PropertyInt.RadarBlipColor (e.g. advocate items).
-		{
-			Obj->RadarBlipColor = static_cast<uint8>(Value);
-		}
+		else if (Prop == 95 || Prop == 133) ApplyRadarProperty(*Obj, Prop, Value);
 		else if (Prop == 131) // PropertyInt.MaterialType
 		{
 			Obj->MaterialType = Value;

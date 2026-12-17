@@ -203,9 +203,17 @@ bool FACEUCMTest::RunTest(const FString&)
     S->SetNumberField(TEXT("health"),1);VM.Step(S,P,I,Error);TestFalse(TEXT("Low health alone does not stop UCM"),I->HasField(TEXT("action")));
     S->SetNumberField(TEXT("health"),100);P->SetBoolField(TEXT("buffing"),false);P->SetStringField(TEXT("combat"),TEXT("missile"));P->SetBoolField(TEXT("manual_combat"),true);S->SetNumberField(TEXT("nearest"),123);S->SetNumberField(TEXT("distance"),5);
     VM.Step(S,P,I,Error);TestEqual(TEXT("Missile action"),I->GetNumberField(TEXT("mode")),4.);
-    S->SetNumberField(TEXT("distance"),100);VM.Step(S,P,I,Error);TestFalse(TEXT("Targets beyond profile radius not attacked"),I->HasField(TEXT("action")));
+    S->SetNumberField(TEXT("distance"),100);VM.Step(S,P,I,Error);
+    TestEqual(TEXT("Leaving range cancels the active attack"),I->GetStringField(TEXT("action")),FString(TEXT("cancel_attack")));
+    VM.Step(S,P,I,Error);TestFalse(TEXT("Targets beyond profile radius not attacked again"),I->HasField(TEXT("action")));
     P->SetBoolField(TEXT("navigation"),true);P->SetArrayField(TEXT("route"),{MakeShared<FJsonValueObject>(Json(TEXT(R"({"cell":2103705613,"x":27,"y":97,"z":12})")))});
     VM.Step(S,P,I,Error);TestEqual(TEXT("Route requests collision-driven movement"),I->GetStringField(TEXT("action")),FString(TEXT("move")));
+    // A long firing range must not override the acquisition limit of the nearest-only snapshot.
+    P->SetNumberField(TEXT("radius"),100);P->SetNumberField(TEXT("approach_range"),20);
+    S->SetNumberField(TEXT("distance"),21);VM.Step(S,P,I,Error);
+    TestEqual(TEXT("Navigation does not reacquire beyond acquisition range"),I->GetStringField(TEXT("action")),FString(TEXT("move")));
+    S->SetNumberField(TEXT("distance"),20);VM.Step(S,P,I,Error);
+    TestEqual(TEXT("Re-entering acquisition range restores the attack"),I->GetStringField(TEXT("action")),FString(TEXT("attack")));
     auto Rules=Json(TEXT(R"({"name":"Default","transitions":[{"when":"elapsed","value":10,"next":"Done"}]})"));
     auto Done=Json(TEXT(R"({"name":"Done","buffing":false,"combat":"off","navigation":false})"));
     P->SetArrayField(TEXT("states"),{MakeShared<FJsonValueObject>(Rules),MakeShared<FJsonValueObject>(Done)});

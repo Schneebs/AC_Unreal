@@ -21,6 +21,15 @@ internal sealed class GameViews
     readonly ConditionalWeakTable<ACImage,string> icons=new ConditionalWeakTable<ACImage,string>();
     sealed class PaintCache {internal int Revision=-1;internal string Pixels;internal byte[] LastRaster;}
     readonly ConditionalWeakTable<HudControl,PaintCache> drawings=new ConditionalWeakTable<HudControl,PaintCache>();
+    sealed class TextureHud
+    {
+        internal readonly int Id=Hud.AllocateSurfaceId();
+        internal readonly PaintCache Paint=new PaintCache();
+        internal int PortalRevision=-1,Alpha,Priority;
+        internal Point Location;
+    }
+    readonly ConditionalWeakTable<DxHud,TextureHud> textures=new ConditionalWeakTable<DxHud,TextureHud>();
+    int hudListRevision;
     readonly Dictionary<int,Point> pressed=new Dictionary<int,Point>();
 
     readonly SavedVvsSkins settings;
@@ -82,6 +91,7 @@ internal sealed class GameViews
             {"id",c.ViewControlId},{"x",r.X},{"y",r.Y},{"w",r.Width},{"h",r.Height},
             {"text",Text(w.Text)},{"name",Text(c.Name)},{"tip",Text(c.Tooltip)},{"enabled",w.Enabled}
         };
+        if(w.Tag is IClassicButton || w.Tag is TextBoxWrapper || w.Tag is ChoiceWrapper)row["classic"]=true;
         if(clip!=r)row["clip"]=new[]{clip.X,clip.Y,clip.Width,clip.Height};
         Appearance(c,row);
         if(c is HudEmulator || c.CustomDraw)
@@ -249,7 +259,9 @@ internal sealed class GameViews
             var minimum=view.UserResizeable?view.MinimumClientArea:authored;
             Send(id,json.Serialize(new {defaultW=window.InitialSize.Width,defaultH=window.InitialSize.Height,title=Text(view.Title),icon=Art(view.Icon),
                 w=size.Width,h=size.Height,minW=minimum.Width,minH=minimum.Height,resizeW=window.ResizeInput.Width,resizeH=window.ResizeInput.Height,
-                resizable=view.UserResizeable||view.Controls.HasDataControls,ghosted=view.Ghosted,clickThrough=view.ClickThrough,alpha=view.Alpha,showIcon=view.ShowIcon,buttons,controls=rows}),skin);
+                resizable=view.UserResizeable||view.Controls.HasDataControls,ghosted=view.Ghosted,clickThrough=view.ClickThrough,alpha=view.Alpha,
+                priority=view.DrawPriority,canGhost=view.UserGhostable,canMinimize=view.UserMinimizable&&view.Theme.GetVal<bool>("ButtonCloseShow"),
+                canAlpha=view.UserAlphaChangeable&&view.Theme.GetVal<bool>("ButtonAlphaShow"),showIcon=view.ShowIcon,buttons,controls=rows}),skin);
             seen.Add(id);
             active[id]=controls;
             if(!activation.TryGetValue(id,out var serial)||serial!=view.Activation)
@@ -270,6 +282,7 @@ internal sealed class GameViews
             }
             seen.Add(hud.SurfaceId);
         }
+        if(DxHud.DrawList.Count!=0)PublishTextures(seen);
         foreach(var control in previousControls.Where(c=>!displayed.Contains(c)))control.Displayed(false);
         // Parents can inspect child OnScreenNow in this event (the chat HUD
         // resizes its editor this way). Finish the tree before notifying them.
@@ -282,6 +295,41 @@ internal sealed class GameViews
         DecalHost.Output.WriteLine("VIEWSEND");
     }
 
+    void PublishTextures(HashSet<int> seen)
+    {
+        bool reordered=hudListRevision!=DxHud.ListRevision;
+        hudListRevision=DxHud.ListRevision;
+        foreach(var hud in DxHud.DrawList.Where(h=>h.Enabled && !h.Texture.IsDisposed).Take(32))
+        {
+            var frame=textures.GetOrCreateValue(hud);
+            var texture=hud.Texture;
+            bool first=!sent.ContainsKey(frame.Id);
+            reordered|=first;
+            seen.Add(frame.Id);
+            bool repaint=frame.Paint.Revision!=texture.Revision || frame.PortalRevision!=Service.PortalRevision;
+            if(first || repaint || frame.Location!=hud.Location || frame.Alpha!=hud.Alpha || frame.Priority!=hud.ZPriority)
+            {
+                double scale=Math.Min(1,512.0/Math.Max(texture.Width,texture.Height));
+                int width=Math.Max(1,(int)(texture.Width*scale)),height=Math.Max(1,(int)(texture.Height*scale));
+                if(repaint)
+                {
+                    texture.ResolveImages();
+                    if(scale==1)frame.Paint.Pixels=DrawingPixels(texture.Bitmap,frame.Paint);
+                    else using(var small=new Bitmap(texture.Bitmap,width,height))
+                        frame.Paint.Pixels=DrawingPixels(small,frame.Paint);
+                    frame.Paint.Revision=texture.Revision;
+                    frame.PortalRevision=Service.PortalRevision;
+                }
+                frame.Location=hud.Location;
+                frame.Alpha=hud.Alpha;
+                frame.Priority=hud.ZPriority;
+                Send(frame.Id,json.Serialize(new {title="VVS HUD",w=texture.Width,h=texture.Height,
+                    x=hud.Location.X,y=hud.Location.Y,bw=width,bh=height,alpha=Math.Max(0,Math.Min(255,hud.Alpha)),
+                    priority=hud.ZPriority,clickThrough=true,pixels=frame.Paint.Pixels}));
+            }
+            if(reordered)DecalHost.Output.WriteLine("VIEWRAISE\t"+frame.Id);
+        }
+    }
     static string DrawingPixels(Bitmap bitmap,PaintCache cached)
     {
         var data=bitmap.LockBits(new Rectangle(Point.Empty,bitmap.Size),System.Drawing.Imaging.ImageLockMode.ReadOnly,System.Drawing.Imaging.PixelFormat.Format32bppArgb);
@@ -318,6 +366,14 @@ internal sealed class GameViews
         }
         var view=Service.Views.FirstOrDefault(v=>v.ToolbarId==id&&v.Visible);
         if(view==null)return;
+        if(f[3]=="raise"){view.BringForward();return;}
+        if(key==0 && f[3]=="ghost" && f.Length==5 && view.UserGhostable){view.Ghosted=f[4]=="1";return;}
+        if(key==0 && (f[3]=="alphaup"||f[3]=="alphadown"))
+        {
+            if(view.UserAlphaChangeable && view.Theme.GetVal<bool>("ButtonAlphaShow"))
+                view.Alpha+=f[3]=="alphaup"?25:-25;
+            return;
+        }
         if(f[3]=="resize" && key==0 && (view.UserResizeable||view.Controls.HasDataControls) && f.Length==6 &&
             int.TryParse(f[4],out var width) && int.TryParse(f[5],out var height) &&
             width>0 && width<=8192 && height>0 && height<=8192)
@@ -358,6 +414,13 @@ internal sealed class GameViews
         int n=f.Length==5 && int.TryParse(f[4],out var number)?number:-1;
         switch(f[3])
         {
+            case "press":(c.Widget.Tag as IClassicButton)?.Press();break;
+            case "cancel":(c.Widget.Tag as IClassicButton)?.Release(false);break;
+            case "dropdown":(c.Widget.Tag as ChoiceWrapper)?.Open();break;
+            case "focus":if(c.Widget.Tag is TextBoxWrapper)c.Focus(true);break;
+            case "escape":
+                if(c.Widget.Tag is TextBoxWrapper editor){editor.Finish(false);c.Focus(false);}
+                break;
             case "link":
                 if(c is HudConsole console && f.Length==5 && f[4].Length<=22000)console.ClickLink(DecalHost.Decode(f[4]));
                 break;
@@ -388,8 +451,9 @@ internal sealed class GameViews
             case "choice":if(c is HudCombo combo)combo.Choose(n);break;
             case "slide":if(c is LinearPositionControl slider)slider.Slide(n);break;
             case "cell":if(c is HudList list && f.Length==6 && int.TryParse(f[4],out var row)&&int.TryParse(f[5],out var col))list.Choose(row,col);break;
-            case "edit":case "enter":
+            case "edit":case "enter":case "change":
                 if(c is HudTextBox edit && f.Length==5 && f[4].Length<=24000)edit.Input(DecalHost.Decode(f[4]),f[3]=="enter");
+                if(f[3]!="change" && c.Widget.Tag is TextBoxWrapper)c.Focus(false);
                 break;
         }
     }

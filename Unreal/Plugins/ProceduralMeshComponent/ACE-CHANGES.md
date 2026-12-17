@@ -1,8 +1,8 @@
-# Project override of UE 5.8 ProceduralMeshComponent
+# Project override of UE 5.9 ProceduralMeshComponent
 
-Upstream: installed Epic Games UE 5.8 runtime plugin. Original
+Upstream: installed Epic Games UE 5.9.0 runtime plugin. Original
 `Private/ProceduralMeshComponent.cpp` SHA256:
-`170B578B98C4A3957CF75E69754806B464B2E3CA3B7AE40CF936477BF092E3D7`.
+`50D22A635375F4C065FA1A3616FCD07FFF37AB0B3EB121B76FE5F20ED024D890`.
 
 The raster mesh path reuses the scene proxy's persistent primitive uniform buffer
 instead of allocating one per section, eye, and frame. The scene proxy maintains

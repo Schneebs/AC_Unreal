@@ -139,9 +139,11 @@ namespace VirindiViewService.Controls
         private void Mouse(ControlMouseEventArgs.MouseEventType kind) {MouseEvent?.Invoke(this,new ControlMouseEventArgs {EventType=kind});}
         internal void Focus(bool value)
         {
-            if(value){if(HudView.FocusControl==this)return;HudView.FocusControl?.Focus(false);HudView.FocusControl=this;GotFocus?.Invoke(this,EventArgs.Empty);}
-            else if(HudView.FocusControl==this){HudView.FocusControl=null;LostFocus?.Invoke(this,EventArgs.Empty);}
+            if(value)HudView.FocusControl=this;
+            else if(HudView.FocusControl==this)HudView.FocusControl=null;
         }
+        internal void NotifyFocus(bool value)=>(value?GotFocus:LostFocus)?.Invoke(this,EventArgs.Empty);
+        public virtual void RemovedChild(HudControl child){}
         public virtual void MouseMove(Point point){Pointer(ControlMouseEventArgs.MouseEventType.MouseMove,point,point,ControlMouseEventArgs.MouseButton.None,0);}
         public virtual void MouseDown(Point point){Pointer(ControlMouseEventArgs.MouseEventType.MouseDown,point,point,ControlMouseEventArgs.MouseButton.Left,0);}
         public virtual void MouseUp(Point point,Point initial){Pointer(ControlMouseEventArgs.MouseEventType.MouseUp,point,initial,ControlMouseEventArgs.MouseButton.Left,0);if(ClipRegion.Contains(point))Pointer(ControlMouseEventArgs.MouseEventType.MouseHit,point,initial,ControlMouseEventArgs.MouseButton.Left,0);}

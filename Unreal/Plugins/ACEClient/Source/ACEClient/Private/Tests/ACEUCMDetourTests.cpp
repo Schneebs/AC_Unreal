@@ -160,6 +160,16 @@ bool FACEUCMBlockedRouteTest::RunTest(const FString&)
     auto P=Json(TEXT(R"({"buffing":false,"recovery":false,"combat":"melee","navigation":true,"route":[{"cell":30998795,"x":45,"y":-34,"z":0}]})"));
     auto Step=[&](FACEPluginVM& VM){TSharedPtr<FJsonObject> I;TestTrue(*Error,VM.Step(S,P,I,Error));return I?I:MakeShared<FJsonObject>();};
     auto Action=[&](FACEPluginVM& VM){FString A;Step(VM)->TryGetStringField(TEXT("action"),A);return A;};
+    FACEPluginVM Progress;TestTrue(TEXT("Progress policy loads"),Progress.Load(Script,Error));
+    TestEqual(TEXT("Moving route starts"),Action(Progress),FString(TEXT("move")));
+    for(int N=1;N<=6;++N)
+    {
+        S->GetObjectField(TEXT("position"))->SetNumberField(TEXT("x"),30+N);
+        S->SetNumberField(TEXT("movement_blocked_serial"),N);
+        TestEqual(TEXT("Forward progress resets prior obstruction failures"),Action(Progress),FString(TEXT("move")));
+    }
+    S->GetObjectField(TEXT("position"))->SetNumberField(TEXT("x"),30);
+    S->SetNumberField(TEXT("movement_blocked_serial"),0);
     FACEPluginVM Blocked;TestTrue(TEXT("Policy loads"),Blocked.Load(Script,Error));
     TestEqual(TEXT("Route initially moves"),Action(Blocked),FString(TEXT("move")));
     for(int N=1;N<=3;++N)

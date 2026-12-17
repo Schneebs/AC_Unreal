@@ -400,6 +400,7 @@ public:
     P->Profile->SetBoolField(Key,false);
    P->bBundledUCM=CaulPolicy==TEXT("optimized");
    if(!Host->Start(P->Id)){UE_LOG(LogTemp,Error,TEXT("Caul policy fixture failed: %s"),*Host->Notice);return;}
+   Run->BenchmarkPolicy=P;
    UE_LOG(LogTemp,Display,TEXT("Caul policy fixture: %s, %d spells, 512 items"),*CaulPolicy,Session->KnownSpells.Num());
   }
   if(!Run->Wasps.IsEmpty() && FParse::Param(FCommandLine::Get(),TEXT("ACEPerfNetworkLag")))
@@ -507,6 +508,9 @@ private:
  }
  TWeakObjectPtr<UWorld> World;
  FString WorldViewMode;
+ TWeakPtr<FACEClientPlugin> BenchmarkPolicy;
+ double LastDecisionDeadline=-1;
+ int32 PolicyUpdates=0,HiddenInterfaceFrames=0;
  bool bWorldViewApplied=false;
  bool bOriginalWorldDisabled=false;
  TWeakObjectPtr<ACameraActor> Camera;
@@ -978,6 +982,13 @@ private:
   }
   if(bSampling)
   {
+   if(auto Policy=BenchmarkPolicy.Pin();Policy&&Policy->Running&&Policy->NextDecision!=LastDecisionDeadline)
+   {
+    LastDecisionDeadline=Policy->NextDecision;
+    ++PolicyUpdates;
+   }
+   if(bWorldViewApplied)
+    if(auto* Controller=Cast<AACEPlayerController>(PC);Controller&&Controller->IsDesktopInterfaceHidden())++HiddenInterfaceFrames;
    if(Scene==TEXT("swarm") && FParse::Param(FCommandLine::Get(),TEXT("ACEPerfCompareCrowd")))
    {
     const int32 Block=FMath::Clamp(int32((Now-SampleStartTime)/5),0,5);
@@ -1064,6 +1075,12 @@ private:
   UE_LOG(LogTemp,Display,TEXT("ACE PerfScene result %s"),*Summary);
   if(bWorldViewApplied)
   {
+   if(auto Policy=BenchmarkPolicy.Pin())
+   {
+    UE_LOG(LogTemp,Display,TEXT("ACE PerfScene hidden policy: running=%d decisions=%d collapsed_frames=%d/%d"),
+     Policy->Running,PolicyUpdates,HiddenInterfaceFrames,Frames.Num());
+    if(!Policy->Running||PolicyUpdates<2)UE_LOG(LogTemp,Error,TEXT("UCM did not keep advancing during the world view benchmark"));
+   }
    auto* GI=World->GetGameInstance();
    if(WorldViewMode==TEXT("draw-only"))GI->GetGameViewportClient()->bDisableWorldRendering=bOriginalWorldDisabled;
    else if(auto* Host=GI->GetSubsystem<UACEPluginSubsystem>();WorldViewMode==TEXT("hidden")&&Host->IsWorldViewHidden())Host->ToggleWorldView();
@@ -1071,12 +1088,14 @@ private:
    WorldViewMode.Reset();
    if(FParse::Param(FCommandLine::Get(),TEXT("ACEPerfQuit")))
    {
-    FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([RestoredWorld=World](float)
+    FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([RestoredWorld=World,RestoredAt=FPlatformTime::Seconds()](float)
     {
      if(auto* W=RestoredWorld.Get())
      {
       auto* Viewport=W->GetGameInstance()->GetGameViewportClient();
-      UE_LOG(LogTemp,Display,TEXT("ACE PerfScene restored view: viewport disabled=%d, primitives=%u"),Viewport->bDisableWorldRendering,uint32(GNumPrimitivesDrawnRHI[0]));
+      auto* Controller=Cast<AACEPlayerController>(W->GetFirstPlayerController());
+      UE_LOG(LogTemp,Display,TEXT("ACE PerfScene restored view: viewport disabled=%d, primitives=%u, interface_hidden=%d, elapsed=%.3f"),
+       Viewport->bDisableWorldRendering,uint32(GNumPrimitivesDrawnRHI[0]),int32(Controller&&Controller->IsDesktopInterfaceHidden()),FPlatformTime::Seconds()-RestoredAt);
       GEngine->Exec(W,TEXT("Quit"));
      }
      return false;

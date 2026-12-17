@@ -23,7 +23,7 @@ inline FString ManaStoneDetails(const FACEAppraisalInfo& Info)
         Text += FString::Printf(TEXT("Stored Mana: %d\n"), *Mana);
     for (const auto& Entry : {TPair<uint32,const TCHAR*>(0x57,TEXT("Efficiency")), {0x89,TEXT("Chance of Destruction")}})
         if (const auto* Value = Info.FloatProperties.Find(Entry.Key); Value && FMath::IsFinite(*Value))
-            Text += FString::Printf(TEXT("%s: %d%%\n"), Entry.Value, FMath::TruncToInt(*Value * 100.0));
+            Text += FString::Printf(TEXT("%s: %d%%\n"), Entry.Value, FMath::TruncToInt32(*Value * 100.0));
     return Text;
 }
 
@@ -266,7 +266,7 @@ inline FString WeaponDetails(const FACEAppraisalInfo& Info, UACEDatSubsystem* Da
     if (UsesAmmo)
         Text += Info.bSuccess && FMath::IsFinite(Info.WeaponDamageMod) && Info.WeaponDamageMod > 0.0
             ? FString::Printf(TEXT("Damage Modifier: %s%d%%.\n"), Info.WeaponDamageMod < 1.0 ? TEXT("-") : TEXT("+"),
-                FMath::RoundToInt(FMath::Abs(Info.WeaponDamageMod - 1.0) * 100.0))
+                FMath::RoundToInt32(FMath::Abs(Info.WeaponDamageMod - 1.0) * 100.0))
             : TEXT("Damage Modifier: Unknown\n");
     const bool ShowSpeed = (Info.IntProperties.FindRef(9) & 0x2500000)
         || (Info.ItemType & (ACEItemType::MeleeWeapon | ACEItemType::MissileWeapon));
@@ -581,7 +581,7 @@ inline FString ItemDetails(const FACEAppraisalInfo& Info, UACEDatSubsystem* Dat 
         if (const auto* Craft=Info.IntProperties.Find(106)) Text+=FString::Printf(TEXT("Spellcraft: %d.\n"),*Craft);
         if (Info.IntProperties.Contains(107) && Info.IntProperties.Contains(108)) Text+=FString::Printf(TEXT("Mana: %d / %d.\n"),Info.IntProperties[107],Info.IntProperties[108]);
         if (const auto* Rate=Info.FloatProperties.Find(5); Rate && FMath::IsFinite(*Rate) && FMath::Abs(*Rate)>SMALL_NUMBER)
-            Text+=FString::Printf(TEXT("Mana Cost: 1 point per %d seconds.\n"),FMath::RoundToInt(FMath::Abs(1.0 / *Rate)));
+            Text+=FString::Printf(TEXT("Mana Cost: 1 point per %d seconds.\n"),FMath::RoundToInt32(FMath::Abs(1.0 / *Rate)));
         else if (const auto* Cost=Info.IntProperties.Find(117))
             AppendItemText(Text,FString::Printf(TEXT("Mana Cost: %d."),*Cost)+(*Cost>0?TEXT("\n(Can be reduced by the Mana Conversion skill)"):TEXT("")),true);
     }

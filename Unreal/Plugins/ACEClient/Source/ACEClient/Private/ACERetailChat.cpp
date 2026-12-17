@@ -4,7 +4,7 @@ namespace
 {
 // TextTag_IIDString accepts an unsigned IID followed by a nonempty string.
 // Retail also serializes IIDs as 0x-prefixed hexadecimal.
-bool IsTellId(FStringView Id)
+bool ReadTellId(FStringView Id,uint32& Out)
 {
     const bool Hex = Id.StartsWith(TEXT("0x"), ESearchCase::IgnoreCase);
     if (Hex) Id.RightChopInline(2);
@@ -18,12 +18,14 @@ bool IsTellId(FStringView Id)
         if (Digit >= Base || Value > (MAX_uint32 - Digit) / Base) return false;
         Value = Value * Base + Digit;
     }
+    Out=Value;
     return true;
 }
 }
 
-FString ACERetailChat::DisplayText(FString Text)
+FString ACERetailChat::DisplayText(FString Text,TArray<FACETellLink>* Links)
 {
+    if(Links)Links->Reset();
     constexpr FStringView Open = TEXTVIEW("<Tell:IIDString:");
     constexpr FStringView Close = TEXTVIEW("<\\Tell>");
     constexpr FStringView MagToolsClose = TEXTVIEW("<\\\\Tell>");
@@ -33,6 +35,8 @@ FString ACERetailChat::DisplayText(FString Text)
     const FStringView Input(Text);
     FString Result;
     int32 CopiedThrough = 0, OpenAt = INDEX_NONE, LabelAt = 0;
+    int32 PayloadAt=0;
+    uint32 Id=0;
     while (At < Input.Len())
     {
         const FStringView Tail = Input.RightChop(At);
@@ -46,9 +50,10 @@ FString ACERetailChat::DisplayText(FString Text)
             if (Input[At] == TEXT('<')) continue;
             const FStringView Header = Input.Mid(HeaderAt, At - HeaderAt);
             int32 Colon;
-            if (Header.FindChar(TEXT(':'), Colon) && Colon + 1 < Header.Len() && IsTellId(Header.Left(Colon)))
+            if (Header.FindChar(TEXT(':'), Colon) && Colon + 1 < Header.Len() && ReadTellId(Header.Left(Colon),Id))
             {
                 OpenAt = HeaderAt - Open.Len();
+                PayloadAt = HeaderAt + Colon + 1;
                 LabelAt = At + 1;
             }
         }
@@ -61,6 +66,8 @@ FString ACERetailChat::DisplayText(FString Text)
             {
                 if (CopiedThrough == 0) Result.Reserve(Text.Len());
                 Result.AppendChars(*Text + CopiedThrough, OpenAt - CopiedThrough);
+                if(Links && At>LabelAt)
+                    Links->Add({FIntPoint(Result.Len(),Result.Len()+At-LabelAt),static_cast<int32>(Id),Text.Mid(PayloadAt,LabelAt-1-PayloadAt)});
                 Result.AppendChars(*Text + LabelAt, At - LabelAt);
                 CopiedThrough = At + EndLength;
                 At = CopiedThrough - 1;

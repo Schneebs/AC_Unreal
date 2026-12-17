@@ -82,7 +82,7 @@ namespace VirindiViewService
         internal static void Refresh() { ViewsChanged?.Invoke(); }
     }
 
-    public class ACImage
+    public class ACImage : IDisposable
     {
         public enum eACImageDrawOptions { Default=0,DrawStretch=0,DrawTiled=1 }
         [Flags] public enum eACIconHighlight {None=0,Enchanted=1,Healing=4,Mana=8,HeartyStamina=16,Fire=32,Lightning=64,Cold=128,Acid=256,Bludgeon=512,Slash=1024,Pierce=2048}
@@ -93,6 +93,7 @@ namespace VirindiViewService
         public int PortalImageID { get; private set; }
         internal Bitmap Bitmap;
         public Bitmap ToolbarBitmap { get { return Bitmap; } }
+        public void Dispose(){Bitmap?.Dispose();Bitmap=null;}
         public ACImage() {}
         public ACImage(int id) { PortalImageID = id; }
         // Callers can release their bitmap and its backing resource stream as
@@ -174,7 +175,7 @@ namespace VirindiViewService
         internal void Remove(HudControl c)
         {
             if(c.Name!=null&&names.TryGetValue(c.Name,out var old)&&old==c)names.Remove(c.Name);
-            if(c.Parent!=null&&children.TryGetValue(c.Parent,out var list))list.Remove(c);
+            if(c.Parent!=null&&children.TryGetValue(c.Parent,out var list)&&list.Remove(c))c.Parent.RemovedChild(c);
             children.Remove(c);
         }
         internal void MoveChild(HudControl parent,HudControl child,int index)
@@ -235,7 +236,30 @@ namespace VirindiViewService
         private bool visible;
         public event EventHandler VisibleChanged;
         internal int Activation;
-        public static HudControl FocusControl { get; set; }
+        static HudControl focused;
+        static long nextOrder;
+        long order;
+        public static event EventHandler FocusChanged;
+        public static HudControl FocusControl
+        {
+            get=>focused;
+            set
+            {
+                if(focused==value)return;
+                var previous=focused;
+                focused=value;
+                previous?.NotifyFocus(false);
+                if(focused!=value)return;
+                focused?.Group?.View?.BringForward();
+                focused?.NotifyFocus(true);
+                FocusChanged?.Invoke(null,null);
+            }
+        }
+        internal void BringForward(){order=++nextOrder;}
+        internal int DrawPriority=>unchecked(ForcedZOrder-(Ghosted?10:0));
+        public bool IsTopView=>Visible && !Service.Views.Any(v=>v.Visible && (v.DrawPriority>DrawPriority ||
+            (v.DrawPriority==DrawPriority && v.order>order)));
+        public HudControl MainControl=>Controls.HeadControl;
         public ControlGroup Controls { get; private set; }
         public HudControl this[string name] { get { return Controls[name]; } }
         public bool Ghosted {get;set;}
@@ -285,7 +309,8 @@ namespace VirindiViewService
             {
                 bool changed=visible!=value;
                 visible=value;
-                if(value)++Activation;
+                if(value){++Activation;BringForward();}
+                else if(FocusControl?.Group?.View==this)FocusControl=null;
                 if(changed)VisibleChanged?.Invoke(this,null);
             }
         }
@@ -296,8 +321,13 @@ namespace VirindiViewService
         public static event EventHandler ViewCreated,ViewDestroyed;
         internal void Unregister(){if(Service.Views.Remove(this))ViewDestroyed?.Invoke(this,EventArgs.Empty);}
         public bool UserMinimizable { get {return Window.MinimizeBox;} set { Window.MinimizeBox = value; } }
-        public bool UserGhostable { get; set; }
-        public bool UserAlphaChangeable { get; set; }
+        bool userGhostable=true;
+        public bool UserGhostable
+        {
+            get=>userGhostable;
+            set{userGhostable=value;if(!value)Ghosted=false;}
+        }
+        public bool UserAlphaChangeable { get; set; }=true;
         public int ForcedZOrder { get; set; }
         public bool UserResizeable { get; set; }
         public event EventHandler Moved;

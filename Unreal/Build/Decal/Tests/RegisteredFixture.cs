@@ -4,6 +4,78 @@ using Decal.Adapter;
 using Decal.Adapter.Wrappers;
 using VirindiViewService;
 using VirindiViewService.HudBar;
+using System.Drawing;
+
+public class DrawingFixture : PluginBase
+{
+    DxHud overlay;
+    protected override void Startup()
+    {
+        Core.CharacterFilter.LoginComplete+=delegate{
+            using(var view=new HudView("Overlay test",180,100,new ACImage(1)))
+            {
+                var root=new VirindiViewService.Controls.HudFixedLayout();
+                view.Controls.HeadControl=root;
+                view.Visible=true;
+                bool received=false;
+                EventHandler changed=delegate{received=HudView.FocusControl==root && view.IsTopView;};
+                HudView.FocusChanged+=changed;
+                HudView.FocusControl=view.MainControl;
+                HudView.FocusChanged-=changed;
+                HudView.FocusControl=null;
+                if(!received)throw new Exception("Missing focus notification");
+            }
+            overlay=new DxHud(new Point(5,9),new Size(88,32),4);
+            overlay.Enabled=true;
+            var texture=overlay.Texture;
+            texture.BeginRender();
+            texture.DrawLine(new PointF(0,0),new PointF(60,10),Color.Red,1);
+            texture.BeginText("Arial",12,400,false);
+            texture.WriteText("Test",Color.White,VirindiViewService.WriteTextFormats.Center,new Rectangle(0,0,88,32));
+            texture.EndText();
+            texture.EndRender();
+            var label=Core.D3DService.MarkObjectWith3DText(52,"Name","Arial",0);
+            label.OrientToCamera(false);
+            label.Scale(2);
+            label.Anchor(52,label.ScaleY/2,0,0,0);
+            label.SetText(D3DTextType.Text3D,"Updated","Arial",0);
+            var icon=Core.D3DService.MarkCoordsWithIcon(1,2,3,123);
+            icon.Anchor(4,5,6);
+            Core.Actions.AddAttributeExperience(AttributeType.BaseCoordination,100);
+            Core.Actions.AddVitalExperience(VitalType.BaseStamina,101);
+            Core.Actions.AddSkillExperience(SkillType.BaseLifeMagic,102);
+            Core.Actions.AddSkillExperience(SkillType.CurrentLifeMagic,-1);
+        };
+        Core.CharacterFilter.Logoff+=delegate{if(overlay!=null)overlay.Dispose();};
+    }
+    protected override void Shutdown(){}
+}
+
+public class ChromeFixture : PluginBase
+{
+    HudView view;
+    protected override void Startup()
+    {
+        view=new HudView("Options",210,100,new ACImage(1));
+        view.ForcedZOrder=2;
+        view.Alpha=180;
+        view.Visible=true;
+        using(var other=new HudView("Other",210,100,new ACImage(1)))
+        {
+            other.Visible=true;
+            if(!view.IsTopView)throw new Exception("Forced order ignored");
+            view.Ghosted=true;
+            if(view.IsTopView)throw new Exception("Ghosted view did not drop ten layers");
+            view.Ghosted=false;
+        }
+        Core.CharacterFilter.LoginComplete+=delegate{
+            view.UserGhostable=false;
+            view.UserAlphaChangeable=false;
+            view.UserMinimizable=false;
+        };
+    }
+    protected override void Shutdown(){view.Dispose();}
+}
 
 public class OtherEntry : PluginBase
 {
@@ -16,7 +88,10 @@ public class RegisteredFilter : FilterBase
     protected override void Shutdown() {}
     protected override void Startup()
     {
-        ServerDispatch+=(sender,e)=>{if(e.Message.Type==0x12345678)Core.Actions.AddChatText("registered filter received packet",3);};
+        ServerDispatch+=(sender,e)=>{
+            if(sender==this && Core.Filter<RegisteredFilter>()==this && Core.Filter(ReferenceName)==this &&
+               e.Message.Type==0x12345678)Core.Actions.AddChatText("registered filter received packet",3);
+        };
         Core.RegionChange3D+=(sender,e)=>{if(e.Rect==Core.Actions.Region3D && e.Rect.Width==1100)Core.Actions.AddChatText("filter viewport",3);};
         var player=Core.CharacterFilter;
         player.ActionComplete+=(sender,e)=>Core.Actions.AddChatText("action complete",3);
@@ -37,6 +112,40 @@ public class RegisteredFilter : FilterBase
                 if(items.Count==1 && items.First.Id==51 && items.First.ObjectClass.ToString()=="MeleeWeapon")
                     Core.Actions.AddChatText("filter inventory selection",3);
             }
+            var world=Core.WorldFilter;
+            using(var inventory=world.GetInventory())
+            {
+                inventory.SetFilter(new ByNameFilter("pack"));
+                if(inventory.Count!=18)throw new Exception("Nested or cyclic ownership");
+            }
+            using(var items=world.GetAll())
+            {
+                items.SetFilter(new ByInventoryFilter());
+                var part=new ByNameSubStringFilter {Name="bLaDe"};
+                items.SetFilter(part);
+                part.Name="pack";
+                items.SetFilter(new ByCategoryFilter(1));
+                if(items.Count!=1 || items.First.Id!=51)throw new Exception("Nested inventory/name/category filters");
+                items.SetFilter(new ByAllFilter());
+                items.SetFilter(new ByOwnerFilter(77));
+                items.SetFilter(new ByNameFilter("BLADE SHARD"));
+                if(items.Count!=1 || items.First.Id!=53)throw new Exception("Owner/exact name filters");
+                items.SetFilter(new ByAllFilter());
+                items.SetFilter(new ByLandscapeFilter());
+                if(items.Count!=1 || items.First.Id!=77)throw new Exception("Landscape filter");
+            }
+            using(var named=world.GetByNameSubstring("LaDe"))
+            using(var category=world.GetByCategory(1))
+            using(var iterator=named.GetEnumerator())
+            {
+                if(named.Count!=2 || category.Count!=2 || iterator.Current==null)throw new Exception("Direct world queries");
+                var first=iterator.Current;
+                if(!iterator.MoveNext() || iterator.Current==first || iterator.MoveNext() || iterator.Current==null)
+                    throw new Exception("SDK iterator cursor");
+            }
+            if(world.Distance(51,53)!=0 || Math.Abs(world.Distance(51,53,true)-1)>1e-8)
+                throw new Exception("Default horizontal / explicit 3D distance");
+            Core.Actions.AddChatText("retail world queries and distance",3);
         };
     }
 }

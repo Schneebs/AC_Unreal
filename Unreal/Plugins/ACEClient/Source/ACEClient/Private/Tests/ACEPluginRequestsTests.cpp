@@ -72,7 +72,11 @@ bool FACEPluginRequestsTest::RunTest(const FString&)
     C->Session=MakeShared<FACESession>();auto& Session=*C->Session;
     Session.State=EACESessionState::InWorld;Session.PlayerGuid=0x50000001;
     {
+        TGuardValue<FACEPosition> Before(Session.PlayerPosition,FACEPosition());
+        Session.PlayerPosition.CellId=0x01020001;
+        Session.PlayerPosition.Location=FVector(12,6,3);
         FACEWorldObject Door;Door.Guid=77;Door.Name=TEXT("Route door");Door.ItemUseable=32;
+        Door.Position=Session.PlayerPosition;Door.Position.Location.X+=4;
         Door.ObjectDescriptionFlags=ACEObjectDescFlag::Door;Door.bHasPosition=true;
         Session.WorldObjects.Add(Door.Guid,Door);
         for(int32 Motion:{int32(ACEMotion::OnCommandU16),int32(ACEMotion::OffCommandU16)})
@@ -89,6 +93,12 @@ bool FACEPluginRequestsTest::RunTest(const FString&)
         FACEAppraisalInfo A;A.bSuccess=true;A.BoolProperties.Add(3,true);A.IntProperties.Add(38,250);H->Appraisals.Add(Door.Guid,A);
         auto Snapshot=MakeShared<FJsonObject>();H->ExtendSnapshot(Snapshot);
         auto Row=Snapshot->GetArrayField(TEXT("route_objects"))[0]->AsObject();
+        const auto Pos=Snapshot->GetObjectField(TEXT("position"));
+        TestEqual(TEXT("Standalone snapshot carries the local cell"),Pos->GetNumberField(TEXT("cell")),double(0x01020001));
+        TestEqual(TEXT("Standalone snapshot carries local east"),Pos->GetNumberField(TEXT("x")),12.);
+        TestEqual(TEXT("Plugin world X includes landblock and mirrored east"),Pos->GetNumberField(TEXT("gx")),-204.);
+        TestEqual(TEXT("Plugin world Y includes landblock north"),Pos->GetNumberField(TEXT("gy")),390.);
+        TestEqual(TEXT("Route distance shares the snapshot origin"),Row->GetNumberField(TEXT("distance")),4.);
         TestTrue(TEXT("Appraised route door exposes lock state"),Row->GetBoolField(TEXT("door_identified"))&&Row->GetBoolField(TEXT("door_locked")));
         TestEqual(TEXT("Lock difficulty retains server value"),Row->GetNumberField(TEXT("lock_difficulty")),250.);
         H->Appraisals.Remove(Door.Guid);
@@ -2629,6 +2639,24 @@ bool FACEPluginRequestsTest::RunTest(const FString&)
         }
         TestEqual(TEXT("Follow records network footsteps during a pending cast"),H->FollowMovementSamples.Num(),3);
         TestEqual(TEXT("Pending footsteps reach the policy snapshot"),H->Snapshot()->GetArrayField(TEXT("follow_motion")).Num(),3);
+        {
+            // The player must survive the global route-object limit and get
+            // a sight result even when idle helper buffs are turned off.
+            Session.WorldObjects[Friend.Guid].ObjectDescriptionFlags|=8;
+            Session.WorldObjects[Friend.Guid].Position.Location.X+=25;
+            for(int32 Crowd=0;Crowd<260;++Crowd)
+            {
+                auto Bystander=Friend;Bystander.Guid=0x50190000+Crowd;Bystander.Name=TEXT("Bystander");
+                Session.WorldObjects.Add(Bystander.Guid,Bystander);
+            }
+            const auto CrowdView=H->Snapshot();
+            const auto& NearbyPlayers=CrowdView->GetArrayField(TEXT("route_objects"));
+            TestEqual(TEXT("Crowded follow stays bounded"),NearbyPlayers.Num(),256);
+            TestTrue(TEXT("Distant leader retains a visibility result"),NearbyPlayers.ContainsByPredicate([&](const auto& V)
+            {return V->AsObject()->GetNumberField(TEXT("id"))==Friend.Guid && V->AsObject()->HasField(TEXT("line_of_sight"));}));
+            for(int32 Crowd=0;Crowd<260;++Crowd)Session.WorldObjects.Remove(0x50190000+Crowd);
+            Session.WorldObjects[Friend.Guid]=Friend;
+        }
         TestTrue(TEXT("Current status names the pending cast"),H->UCMCurrentStatus().Contains(TEXT("awaiting result")));
         H->PendingSpell=0;H->PendingSpellOwner.Empty();
         H->MovementOwner=P->Id;H->MoveExpires=FPlatformTime::Seconds()+10;

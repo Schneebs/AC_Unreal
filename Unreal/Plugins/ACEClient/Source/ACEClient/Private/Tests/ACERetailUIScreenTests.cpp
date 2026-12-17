@@ -1224,6 +1224,12 @@ bool FACERetailScreenTest::RunTest(const FString& Parameters)
         Repeat->ResolvePaintState(false,false,false);
         TestEqual(TEXT("Checkbox paints its authored on/off state"),Repeat->PaintState,Gameplay->bCombatAutoRepeat ? 6u : 1u);
     }
+    FACEWorldObject HeightTarget;
+    HeightTarget.Guid=0x70002130;
+    HeightTarget.ItemType=ACEItemType::Creature;
+    HeightTarget.ObjectDescriptionFlags=ACEObjectDescFlag::Attackable;
+    Client->Session->WorldObjects.Add(HeightTarget.Guid,HeightTarget);
+    Client->SelectObject(HeightTarget.Guid);
     Click(TEXT("LowAttack"));
     TestEqual(TEXT("Combat height click selects low attack"),Gameplay->CombatAttackHeight,ACEAttackHeight::Low);
     const auto Slider=Manager->FindElementByName(TEXT("PowerSlider"));
@@ -1239,6 +1245,8 @@ bool FACERetailScreenTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("Height button preserves the selected slider power"),Gameplay->RequestedAttackPower,Requested);
         TestTrue(TEXT("Height activation queues one charged attack"),Gameplay->bCombatAttackRequestPending);
     }
+    Client->SelectObject(0);
+    Client->Session->WorldObjects.Remove(HeightTarget.Guid);
     const bool RepeatSaved=Gameplay->bCombatAutoRepeat;
     Gameplay->ApplyCombatMode(static_cast<int32>(ACECombatMode::NonCombat));
     Gameplay->ApplyCombatMode(static_cast<int32>(ACECombatMode::Melee));
@@ -1273,6 +1281,7 @@ bool FACERetailScreenTest::RunTest(const FString& Parameters)
         FACEPosition Pose;Pose.CellId=0xDA55001D;Pose.Location=FVector(100,100,20);
         Client->Session->SetLocalPosition(Pose);
         FACEWorldObject RadarNPC;RadarNPC.Guid=24680;RadarNPC.ItemType=ACEItemType::Creature;
+        RadarNPC.RadarBehavior=ACERadarBehavior::ShowAlways;
         RadarNPC.bHasPosition=true;RadarNPC.Position=Pose;RadarNPC.Position.Location.Y+=20;
         Client->Session->WorldObjects.Add(RadarNPC.Guid,RadarNPC);
         // A behind-camera object and an adjacent indoor cell stay on radar;
@@ -4495,6 +4504,7 @@ bool FACERetailScreenTest::RunTest(const FString& Parameters)
             auto AddObject=[&](int32 Guid,float Distance,bool Player)
             {
                 auto Object=Self;Object.Guid=Guid;Object.Position.Location.X+=Distance;Object.bIsPlayer=Player;
+                Object.RadarBehavior=ACERadarBehavior::ShowMovement;
                 Session.WorldObjects.Add(Guid,Object);
             };
             AddObject(80001,10,true);AddObject(80002,20,true);AddObject(80003,5,false);AddObject(80004,80,true);

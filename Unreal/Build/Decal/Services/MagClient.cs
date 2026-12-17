@@ -245,7 +245,7 @@ namespace Legacy
                 var render=manager.GetType().GetMethod("Current_RenderFrame",flags);
                 if(render!=null)CoreManager.Current.RenderFrame-=(EventHandler<EventArgs>)Delegate.CreateDelegate(typeof(EventHandler<EventArgs>),manager,render);
             }
-            plugin.Stop();
+            CoreManager.Current.Terminate();
         }
         internal static bool Receive(string[] f)
         {
@@ -254,6 +254,7 @@ namespace Legacy
             if(f[0]=="MAGMATERIALIZED"){Dispatch(0xf7b1,false,"action",0xa1);return true;}
             if(f[0]!="MAGROSTER")return false;
             if(f.Length<6||(f.Length-6)%3!=0)return true;
+            CoreManager.Current.CharacterFilter.LoadRoster(f,6,3);
             var rows=new MessageStruct[(f.Length-6)/3];
             for(int i=0;i<rows.Length;i++)
             {

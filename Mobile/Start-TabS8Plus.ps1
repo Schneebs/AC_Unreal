@@ -2,7 +2,7 @@
 param(
     [string]$DatDirectory,
     [string]$AndroidSdkRoot = (Join-Path $PSScriptRoot '../Quest/AndroidSDK'),
-    [string]$JavaRoot = 'C:/Program Files/Android/openjdk/jdk-21.0.8'
+    [string]$JavaRoot
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,6 +34,7 @@ try {
             throw "Install Android Emulator and the Google APIs x86_64 system image for API 35 in $sdk."
         }
         $toolsDir = Join-Path $sdk 'cmdline-tools/19.0'
+        if (!$JavaRoot) { $JavaRoot = & (Join-Path $PSScriptRoot '../Quest/Get-AndroidJavaRoot.ps1') }
         New-Item -ItemType Directory -Path $env:ANDROID_AVD_HOME -Force | Out-Null
         'no' | & (Join-Path $JavaRoot 'bin/java.exe') "-Dcom.android.sdkmanager.toolsdir=$toolsDir" -classpath (Join-Path $toolsDir 'lib/avdmanager-classpath.jar') com.android.sdklib.tool.AvdManagerCli create avd -n $name -k $image -d medium_tablet
         if ($LASTEXITCODE) { throw "Could not create $name." }
@@ -66,7 +67,8 @@ try {
     } while ($true)
 
     if ($DatDirectory) {
-        & (Join-Path $PSScriptRoot 'Install-Android.ps1') -Serial $serial -DatDirectory $DatDirectory -AdbPath $adb -AaptPath (Join-Path $sdk 'build-tools/35.0.1/aapt.exe')
+        $aapt = & (Join-Path $PSScriptRoot '../Quest/Get-AndroidAapt.ps1') $sdk
+        & (Join-Path $PSScriptRoot 'Install-Android.ps1') -Serial $serial -DatDirectory $DatDirectory -AdbPath $adb -AaptPath $aapt
         return
     }
     $package = 'com.acecommunity.acunreal.mobile'

@@ -65,7 +65,8 @@ color and the SDK destination (default, main, or one of four side windows).
 
 Commander Radar can request world markers. General COM plugins and other
 external loot plugins still need additional services.
-Some icons are placeholders. Movement, item transfers, salvage,
+Using an owned Ust opens the game's salvage panel. Plugins can add items and submit the queue through the same ownership, material, and retained-item checks as the player.
+Some icons are placeholders. Movement, item transfers,
 outgoing chat and full combat automation remain incomplete. The tested
 vTank build catches an internal error during shutdown after clearing its
 controls. Offline tests cover profile recovery, macro start/stop, buff selection, nested inventory, monster positions and melee attack requests.
@@ -137,6 +138,17 @@ It merges duplicate registrations by GUID. Each checkbox shows the plugin’s AC
 the registered class when a DLL contains multiple entry points. It checks
 the assembly and reports missing dependencies or APIs at startup.
 Native COM registrations appear with their status. Check a missing managed DLL to locate its local copy.
+
+The Windows helper runs one managed extension per process. It supports the
+service, filter and plugin lifecycle callbacks, directory resolution and
+adapter messages inside that process. Calls between helpers require an
+implemented shared service. Arbitrary COM objects and managed references
+cannot pass between helpers.
+
+The native x86 COM build of Tings needs a COM plugin site. UtilityBelt and
+UBLoader use the original client's Direct3D 9 device and UtilityBelt also
+reads retail physics and SmartBox memory. The managed helper cannot supply
+those resources. These DLLs remain unsupported.
 
 Each running plugin publishes its own toolbar entries. The bar follows changes
 to the plugin's view and HUD registrations and removes the entries when the
@@ -254,11 +266,13 @@ image-stack text and clearing, mouse coordinates, focus/draw-state events,
 ghosting and click-through. HUD render targets preserve alpha and clipping,
 and cached textures refresh when asynchronously requested DAT artwork arrives.
 Status icons use retail's white border mask for highlights and color borders.
-Object-anchored HUD icons are rendered in the world with their original artwork.
-Some available window properties,
-including `ForcedZOrder`, `UserMinimizable`, and `UserAlphaChangeable`, are not
-carried through to the in-game view protocol. Full VVS support must implement
-these behaviors and verify the original DLLs, not just satisfy their signatures.
+Object-anchored labels and icons follow their world objects. Standalone
+`DxHud` textures and VVS views use their plugin-assigned drawing priority.
+Pinning a view lowers its priority by ten. Clicking a window brings it to
+the front of its priority group. Plugins can disable pinning, minimizing
+or opacity changes. Skins that show the opacity buttons adjust the view
+in steps of 25 between 40 and 255. The minimize button hides the view
+while its plugin keeps running.
 
 ## Linux and mobile
 
@@ -292,6 +306,13 @@ from the repository root, use PowerShell 7.
 ./Unreal/Build/Decal/Build-Host.ps1
 ./Unreal/Build/Decal/Tests/Test-Host.ps1 -ViewService 'C:/Games/VirindiPlugins/VirindiViewService/VirindiViewService.dll'
 ```
+
+Run `Unreal/Build/Decal/Tests/Get-RetailHookCoverage.ps1` to compare the
+public and protected event signatures in the installed adapter with the
+built helper. Pass an array of DLL paths to `-PluginDll` to identify direct
+subscriptions and event attributes without executing those plugins.
+Reflection-based registrations can be missed. Use `Test-Host.ps1` to verify
+callback order, message fields and control behavior with SDK-built fixtures.
 
 Only the test needs an installed SDK. Pass `-Adapter` to the test script if
 Decal.Adapter.dll is elsewhere. Run the editor automation group

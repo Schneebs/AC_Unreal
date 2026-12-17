@@ -384,7 +384,7 @@ uses the rendered check below.
 From the repository root, after building `ACUnrealEditor`:
 
 ```powershell
-& 'C:/Program Files/Epic Games/UE_5.8/Engine/Binaries/Win64/UnrealEditor-Cmd.exe' 'C:/dev/ACE/Unreal/ACUnreal.uproject' -unattended -NullRHI -nosound '-ExecCmds=Automation RunTests ACE.Network.WaspDungeonLag' '-TestExit=Automation Test Queue Empty' '-ReportExportPath=C:/dev/ACE/Unreal/Saved/Automation/WaspNetworkLag'
+& 'C:/Program Files/Epic Games/UE_5.9/Engine/Binaries/Win64/UnrealEditor-Cmd.exe' 'C:/dev/ACE/Unreal/ACUnreal.uproject' -unattended -NullRHI -nosound '-ExecCmds=Automation RunTests ACE.Network.WaspDungeonLag' '-TestExit=Automation Test Queue Empty' '-ReportExportPath=C:/dev/ACE/Unreal/Saved/Automation/WaspNetworkLag'
 & Unreal/Build/Tests/Test-WaspNetworkLag.ps1 -OutputRoot C:/dev/ACE/Unreal/Saved/WaspLagRun
 ```
 
@@ -416,7 +416,7 @@ For example, after building the editor, run a ten-minute sample in a fresh
 temporary user directory:
 
 ```powershell
-& 'C:/Program Files/Epic Games/UE_5.8/Engine/Binaries/Win64/UnrealEditor-Cmd.exe' 'C:/dev/ACE/Unreal/ACUnreal.uproject' -game -d3d12 -RenderOffscreen -unattended -nosound -nohmd -ACEPerfQuit -ACEPerfNoCapture -ACEPerfNoTrace -ACEPerfCrowdMotion -ACEPerfGlendenHall -ACEPerfWaspCount=120 -ACEPerfVolleyWasps=8 -ACEPerfVolleyInterval=0.5 -ACEPerfCastingSeconds=600 -ACEPerfPlayerMotion -ACEPerfNetworkLag -ACEPerfLagRttMs=16000 -ACEPerfLagJitterMs=80 -ACEPerfLagRecoveryMs=800 -ACEPerfResolution=1920x1080 '-UserDir=C:/dev/ACE/Unreal/Saved/DungeonCrowdRun' '-ExecCmds=t.MaxFPS 0,r.VSync 0,ace.PerfScene glenden'
+& 'C:/Program Files/Epic Games/UE_5.9/Engine/Binaries/Win64/UnrealEditor-Cmd.exe' 'C:/dev/ACE/Unreal/ACUnreal.uproject' -game -d3d12 -RenderOffscreen -unattended -nosound -nohmd -ACEPerfQuit -ACEPerfNoCapture -ACEPerfNoTrace -ACEPerfCrowdMotion -ACEPerfGlendenHall -ACEPerfWaspCount=120 -ACEPerfVolleyWasps=8 -ACEPerfVolleyInterval=0.5 -ACEPerfCastingSeconds=600 -ACEPerfPlayerMotion -ACEPerfNetworkLag -ACEPerfLagRttMs=16000 -ACEPerfLagJitterMs=80 -ACEPerfLagRecoveryMs=800 -ACEPerfResolution=1920x1080 '-UserDir=C:/dev/ACE/Unreal/Saved/DungeonCrowdRun' '-ExecCmds=t.MaxFPS 0,r.VSync 0,ace.PerfScene glenden'
 ```
 
 The sample begins after 45 seconds of warmup. Inspect frame times by minute,
@@ -455,7 +455,7 @@ had no warnings. Raw performance captures were removed after analysis.
 Run from `C:/dev/ACE` in PowerShell after building `ACUnrealEditor`:
 
 ```powershell
-& 'C:/Program Files/Epic Games/UE_5.8/Engine/Binaries/Win64/UnrealEditor-Cmd.exe' 'C:/dev/ACE/Unreal/ACUnreal.uproject' -unattended -NullRHI -nosound -NoSplash '-ExecCmds=Automation RunTests ACE.RetailParity' '-TestExit=Automation Test Queue Empty' '-ReportExportPath=C:/dev/ACE/Unreal/Saved/Automation/RetailParity' '-abslog=C:/dev/ACE/Unreal/Saved/Logs/RetailParityTests.log'
+& 'C:/Program Files/Epic Games/UE_5.9/Engine/Binaries/Win64/UnrealEditor-Cmd.exe' 'C:/dev/ACE/Unreal/ACUnreal.uproject' -unattended -NullRHI -nosound -NoSplash '-ExecCmds=Automation RunTests ACE.RetailParity' '-TestExit=Automation Test Queue Empty' '-ReportExportPath=C:/dev/ACE/Unreal/Saved/Automation/RetailParity' '-abslog=C:/dev/ACE/Unreal/Saved/Logs/RetailParityTests.log'
 ```
 
 `-RetailDatDir="path"` overrides the test default `C:/Turbine/Asheron's Call`.

@@ -90,10 +90,34 @@ namespace Decal.Adapter.IDQueue
             return result;
         }
     }
+    public class UserIDRequestProcessedEventArgs : EventArgs
+    {
+        public int ObjectId {get;internal set;}
+    }
     public class FairIDQueue : FairRoundRobinScheduleQueue<Assembly,int>
     {
         readonly System.Diagnostics.Stopwatch clock=System.Diagnostics.Stopwatch.StartNew();
         long next;
+        int priorityId=-1,priorityAttempts;
+        public event EventHandler<UserIDRequestProcessedEventArgs> UserIDRequestProcessed;
+        public void ShortcircuitID(int lObjectID)
+        {
+            if(!CoreManager.Current.CharacterFilter.InWorld || lObjectID==-1)return;
+            priorityId=lObjectID;
+            priorityAttempts=0;
+        }
+        internal void IdentResponse(int id,bool manual)
+        {
+            if(id!=priorityId && !manual)return;
+            if(id==priorityId)priorityId=-1;
+            UserIDRequestProcessed?.Fire(this,new UserIDRequestProcessedEventArgs {ObjectId=id});
+        }
+        internal void Stop()
+        {
+            ClearAll();
+            priorityId=-1;
+            next=0;
+        }
         internal FairIDQueue():base(3,-1){}
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void AddToQueue(int id){AddForCaller(id,Assembly.GetCallingAssembly(),DateTime.MaxValue);}
@@ -108,7 +132,9 @@ namespace Decal.Adapter.IDQueue
         {
             if(!CoreManager.Current.CharacterFilter.InWorld||clock.ElapsedMilliseconds<next)return;
             Assembly caller=null;
-            int id=GetNextAction(ref caller);
+            int id=priorityId;
+            if(id==-1)id=GetNextAction(ref caller);
+            else if(++priorityAttempts>3)priorityId=-1;
             if(id==-1)return;
             next=clock.ElapsedMilliseconds+600;
             Companion.Request("ID",id);

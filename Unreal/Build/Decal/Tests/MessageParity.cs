@@ -22,6 +22,32 @@ internal static class MessageParity
         if(!ok)throw new InvalidDataException(sample+" / "+what);
     }
 
+    static void CheckCoordinates()
+    {
+        sample="coordinates";
+        var retail=new Retail::Decal.Adapter.Wrappers.CoordsObject(-1.25,2.5);
+        var unreal=new Unreal::Decal.Adapter.Wrappers.CoordsObject(-1.25,2.5);
+        foreach(int ns in new[]{-1,0,1})
+        foreach(int ew in new[]{-1,0,1})
+        {
+            var r=new Retail::Decal.Adapter.Wrappers.CoordsObject(retail.NorthSouth+ns,retail.EastWest+ew);
+            var u=new Unreal::Decal.Adapter.Wrappers.CoordsObject(unreal.NorthSouth+ns,unreal.EastWest+ew);
+            var expectedDegrees=retail.AngleToCoords(r);
+            var actualDegrees=unreal.AngleToCoords(u);
+            var expectedRadians=retail.AngleToCoordsRadians(r);
+            var actualRadians=unreal.AngleToCoordsRadians(u);
+            Require(Math.Abs(expectedDegrees-actualDegrees)<1e-12 && Math.Abs(expectedRadians-actualRadians)<1e-14,
+                String.Format("bearing at ({0},{1}), degrees {2:R}/{3:R}, radians {4:R}/{5:R}",
+                              ns,ew,expectedDegrees,actualDegrees,expectedRadians,actualRadians));
+            Require(retail.DistanceToCoords(r)==unreal.DistanceToCoords(u) && retail.Equals(r)==unreal.Equals(u),"distance/equality");
+        }
+        Require(retail.ToString()==unreal.ToString() && retail.ToString("0.000")==unreal.ToString("0.000"),"coordinate formatting");
+        var rv=new Retail::Decal.Adapter.Wrappers.Vector3Object(1.5,-2,3);
+        var uv=new Unreal::Decal.Adapter.Wrappers.Vector3Object(1.5,-2,3);
+        Require(rv.ToString()==uv.ToString() && rv.Equals(null)==uv.Equals(null),"vector formatting/equality");
+        Console.WriteLine("Matched the retail coordinate and bearing APIs in all eight directions and at zero distance.");
+    }
+
     static void Compare(Retail::Decal.Adapter.MessageStruct expected,Unreal::Decal.Adapter.MessageStruct actual)
     {
         Require(expected.Count==actual.Count,"field count "+expected.Count+" vs "+actual.Count);
@@ -52,6 +78,10 @@ internal static class MessageParity
         object parser=GetParser.Invoke(null,new object[]{opcode,inbound?Retail::Decal.Adapter.MessageDirection.Inbound:Retail::Decal.Adapter.MessageDirection.Outbound});
         var expected=(RetailMessage)Activator.CreateInstance(typeof(RetailMessage),BindingFlags.Instance|BindingFlags.NonPublic,null,new object[]{bytes,parser},null);
         var actual=(UnrealMessage)Read.Invoke(null,new object[]{bytes,inbound});
+        var reflectiveParser=typeof(UnrealMessage).GetMethod("GetParser",PrivateStatic).Invoke(null,new object[]{
+            opcode,inbound?Unreal::Decal.Adapter.MessageDirection.Inbound:Unreal::Decal.Adapter.MessageDirection.Outbound});
+        var replay=(UnrealMessage)Activator.CreateInstance(typeof(UnrealMessage),BindingFlags.Instance|BindingFlags.NonPublic,null,new object[]{bytes,reflectiveParser},null);
+        Require(actual.Type==replay.Type && actual.Count==replay.Count && replay.RawData.SequenceEqual(bytes),"reflective message replay");
         Require(expected.Type==actual.Type && expected.RawData.SequenceEqual(actual.RawData),"full payload");
         Compare(expected,actual);
         comparisons++;
@@ -105,6 +135,7 @@ internal static class MessageParity
                 Check(buffer.ToArray(),true,"login with identifier flags "+mask.ToString("X2"));
             }
         }
+        CheckCoordinates();
         Console.WriteLine("Compared {0} payload/direction cases across {1} installed schemas and {2} fields with the retail Decal.Adapter.dll.",comparisons,messages.Length,fields);
         return 0;
     }

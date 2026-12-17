@@ -19,6 +19,7 @@ inline const TArray<ACEInputBindings::FAction>& ACERetailAdditionalActions()
   {Action(TEXT("SelectionPreviousCompassItem")),TEXT("Previous radar object"),TEXT("UI"),{FInputChord(EKeys::Hyphen)}},
   {Action(TEXT("SelectionNextCompassItem")),TEXT("Next radar object"),TEXT("UI"),{FInputChord(EKeys::Equals)}},
   {Action(TEXT("SelectionUseClosestUnopenedCorpse")),TEXT("Use closest unopened corpse"),TEXT("UI"),{}},
+  {Action(TEXT("SelectionUseNextUnopenedCorpse")),TEXT("Use next unopened corpse"),TEXT("UI"),{}},
   {Action(TEXT("SelectionDrop")),TEXT("Drop selected item"),TEXT("UI"),{}},
   {Action(TEXT("SelectionGive")),TEXT("Give selected item"),TEXT("UI"),{}},
   {Action(TEXT("SelectionSplitStack")),TEXT("Split selected stack"),TEXT("UI"),{FInputChord(EKeys::T)}},

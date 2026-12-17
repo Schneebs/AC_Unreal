@@ -132,7 +132,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::ItemToolsSnapshot(FACEClientPlugin*
     {
         S->SetNumberField(TEXT("time"),Now);S->SetBoolField(TEXT("ready"),!P||Now>=P->NextAction);
         S->SetBoolField(TEXT("busy"),C->IsUseBusy()||PendingSpell||ConfirmedBuffAckAt||(PC&&(PC->IsWorldTransitionActive()||PC->IsUseApproachActive())));
-        if(!Merging){S->SetObjectField(TEXT("position"),MakeShared<FJsonObject>());ExtendSnapshot(S);}
+        if(!Merging)ExtendSnapshot(S);
     }
     S->SetNumberField(TEXT("it_failure_serial"),Session->GetInventoryFailureSerial());
     S->SetNumberField(TEXT("it_failure_item"),uint32(Session->GetInventoryFailureItem()));

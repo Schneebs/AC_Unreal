@@ -9,8 +9,13 @@ inline float LimitKeyTurn(float Axis, float Heading, float Bearing, float StepDe
 {
     if (StepDegrees <= 0.f || Axis == 0.f) return 0.f;
     const float Delta = FMath::FindDeltaAngleDegrees(Heading, Bearing);
-    if (FMath::IsNearlyEqual(FMath::Abs(Delta), 180.f))
-        return FMath::Sign(Axis) * FMath::Min(FMath::Abs(Axis), 180.f / StepDegrees);
+    // vTank compares the two possible endpoints with a one-degree tolerance
+    // (f9.c). Within half a degree of the opposite heading either key is valid.
+    if (180.f - FMath::Abs(Delta) < .5f)
+    {
+        const float Travel = Axis * Delta < 0.f ? 360.f - FMath::Abs(Delta) : FMath::Abs(Delta);
+        return FMath::Sign(Axis) * FMath::Min(FMath::Abs(Axis), Travel / StepDegrees);
+    }
     return Axis > 0.f ? FMath::Clamp(Delta / StepDegrees, 0.f, Axis)
                       : FMath::Clamp(Delta / StepDegrees, Axis, 0.f);
 }

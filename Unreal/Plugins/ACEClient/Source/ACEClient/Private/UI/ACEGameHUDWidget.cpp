@@ -2,6 +2,7 @@
 #include "ACERuntimeOptions.h"
 #include "ACERetailChat.h"
 #include "UI/ACERadarColors.h"
+#include "UI/ACERadarVisuals.h"
 #include "ACEHoverTooltipWidget.h"
 #include "UI/ACERetailTextBlock.h"
 #include "UI/ACERetailObjectNames.h"
@@ -185,7 +186,6 @@ namespace
 	constexpr int32 RadarLocalCenterX = 60;
 	constexpr int32 RadarLocalCenterY = 60;
 	constexpr int32 RadarRadiusPx = 52;
-	constexpr float RadarRangeAc = 60.f;
 	constexpr int32 MaxRadarBlips = 32;
 	constexpr int32 MaxChatLines = 120;
 
@@ -1535,7 +1535,9 @@ void UACEGameHUDWidget::RefreshRadar()
 		return;
 	}
 
-	const FACEPosition PlayerPos = Session->GetPlayerPosition();
+	FACEPosition PlayerPos = Session->GetPlayerPosition();
+	if (const auto* PC = Cast<AACEPlayerController>(GetOwningPlayer())) PC->TryGetLocallyPredictedPosition(PlayerPos);
+	const float RadarRangeAc = ACERadarVisuals::RangeAc(PlayerPos.CellId);
 	const int32 SelfGuid = Session->GetPlayerGuid();
 
 	if (RadarCoordsText && PlayerPos.IsValid())
@@ -1595,20 +1597,13 @@ void UACEGameHUDWidget::RefreshRadar()
 			break;
 		}
 		const FACEWorldObject& Obj = Pair.Value;
-		if (Obj.Guid == SelfGuid || !Obj.bHasPosition || Obj.ParentGuid != 0
-			|| Obj.bDying)
-		{
-			continue;
-		}
-		const bool bCreature = (Obj.ItemType & ACEItemType::Creature) != 0;
-		const bool bPortal = (Obj.ItemType & ACEItemType::Portal) != 0;
-		if (!Obj.bIsPlayer && !bCreature && !bPortal)
+		if (!PlayerPos.IsValid() || !ACERadarVisuals::CanShowBlip(Obj, SelfGuid))
 		{
 			continue;
 		}
 
 		const FVector2D Delta = GlobalXY(Obj.Position) - SelfXY;
-		if (Delta.SizeSquared() > RadarRangeAc * RadarRangeAc)
+		if (!ACERadarVisuals::InsideBlipRange(Delta.SizeSquared(), RadarRangeAc))
 		{
 			continue;
 		}
@@ -1620,7 +1615,7 @@ void UACEGameHUDWidget::RefreshRadar()
 		const float ScreenY = RadarCenterY - RelY / RadarRangeAc * (RadarRadiusPx - 4);
 
 		UBorder* Blip = RadarBlips[BlipIndex];
-        const auto& Fellowship = Client->GetFellowship();
+        const auto& Fellowship = Session->GetFellowship();
         const FLinearColor Color = ACERadarColors::Tint(ACERadarColors::Resolve(Obj, &Fellowship));
 		Blip->SetBrush(MakeRoundedBrush(Color, 3.f));
 		Blip->SetVisibility(ESlateVisibility::Visible);

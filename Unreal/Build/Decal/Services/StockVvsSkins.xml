@@ -150,6 +150,10 @@
     <element name="ButtonSize" type="int" value="14" />
     <element name="ButtonCloseShow" type="bool" value="True" />
     <element name="ButtonAlphaShow" type="bool" value="False" />
+    <element name="AlphaUpButtonUp" type="filloption"><portalimageraw value="6004C7B" /></element>
+    <element name="AlphaUpButtonDown" type="filloption"><portalimageraw value="6004C79" /></element>
+    <element name="AlphaDownButtonUp" type="filloption"><portalimageraw value="6004C7E" /></element>
+    <element name="AlphaDownButtonDown" type="filloption"><portalimageraw value="6004C7C" /></element>
     <element name="TitleFontSize" type="float" value="8" />
     <element name="TitleFontName" type="string" value="Times New Roman" />
     <element name="TitleFontWeight" type="int" value="400" />
@@ -429,6 +433,10 @@
     <element name="ConsoleTextFontShadowColor" type="color" value="FFFFFFFF" />
   </vvstheme>
   <vvstheme name="Minimalist Black" base="Minimalist">
+    <element name="AlphaUpButtonUp" type="filloption"><resource value="VirindiViewService.HudViews.Themes.Minimalist_Black_Images.up.png" tint="FFFFFFFF" /></element>
+    <element name="AlphaUpButtonDown" type="filloption"><resource value="VirindiViewService.HudViews.Themes.Minimalist_Black_Images.up.png" tint="FF363636" /></element>
+    <element name="AlphaDownButtonUp" type="filloption"><resource value="VirindiViewService.HudViews.Themes.Minimalist_Black_Images.down.png" tint="FFFFFFFF" /></element>
+    <element name="AlphaDownButtonDown" type="filloption"><resource value="VirindiViewService.HudViews.Themes.Minimalist_Black_Images.down.png" tint="FF363636" /></element>
     <element name="VScrollBarUpArrow" type="filloption">
       <color value="FF000000" relh="0.7" />
       <color value="FF2B2B2B" rely="0.7" relh="0.3" />
@@ -512,7 +520,7 @@
       <color value="FF363636" position="pixelrelative" xfromside="left" xoffset="0" yfromside="top" yoffset="0" wtype="fromwidth" width="0" htype="absolutesize" height="1" />
       <color value="FF363636" position="pixelrelative" xfromside="right" xoffset="1" yfromside="top" yoffset="0" wtype="absolutesize" width="1" htype="fromheight" height="0" />
       <color value="FF363636" position="pixelrelative" xfromside="left" xoffset="0" yfromside="bottom" yoffset="1" wtype="fromwidth" width="0" htype="absolutesize" height="1" />
-      <resource value="VirindiViewService.HudViews.Themes.Minimalist_Theme_Images.tickmark.png" tint="FFFFFFFF" />
+      <resource value="VirindiViewService.HudViews.Themes.Minimalist_Theme_Images.tickmark.png" tint="FF4DB5C2" outline="FF002A2F" />
     </element>
     <element name="ListBackground" type="filloption">
       <color value="FF1C1C1C" />
@@ -638,6 +646,10 @@
     <element name="ConsoleTextFontShadowSize" type="int" value="1" />
   </vvstheme>
   <vvstheme name="Minimalist Green" base="Minimalist Black">
+    <element name="AlphaUpButtonUp" type="filloption"><resource value="VirindiViewService.HudViews.Themes.Icons_Simple.9x9_plus.png" tint="FFFFFFFF" /></element>
+    <element name="AlphaUpButtonDown" type="filloption"><resource value="VirindiViewService.HudViews.Themes.Icons_Simple.9x9_plus.png" tint="FFFF0000" /></element>
+    <element name="AlphaDownButtonUp" type="filloption"><resource value="VirindiViewService.HudViews.Themes.Icons_Simple.9x9_minus.png" tint="FFFFFFFF" /></element>
+    <element name="AlphaDownButtonDown" type="filloption"><resource value="VirindiViewService.HudViews.Themes.Icons_Simple.9x9_minus.png" tint="FFFF0000" /></element>
     <element name="VScrollBarUpArrow" type="filloption">
       <color value="FF495F13" />
       <color value="FF453307" relw="0.0834" />
@@ -703,7 +715,7 @@
       <color value="FF808080" rely="0.93" />
       <color value="FF453307" relh="0.08" />
       <color value="FF453307" relw="0.08" />
-      <resource value="VirindiViewService.HudViews.Themes.Minimalist_Theme_Images.tickmark.png" tint="FFFFFFFF" />
+      <resource value="VirindiViewService.HudViews.Themes.Minimalist_Theme_Images.tickmark.png" tint="FFFFFFFF" outline="FF453307" />
     </element>
     <element name="ListBackground" type="filloption">
       <portalimage value="600128A" mode="tile" />
@@ -897,7 +909,7 @@
       <color value="80008080" rely="0.93" />
       <color value="8084BDAA" relh="0.08" />
       <color value="8084BDAA" relw="0.08" />
-      <resource value="VirindiViewService.HudViews.Themes.Minimalist_Theme_Images.tickmark.png" tint="FF000000" />
+      <resource value="VirindiViewService.HudViews.Themes.Minimalist_Theme_Images.tickmark.png" tint="FFFFFFFF" outline="FF000000" />
     </element>
     <element name="ListBackground" type="filloption">
       <color value="64000000" />
@@ -1230,7 +1242,7 @@
       <color value="FFAF0000" position="pixelrelative" xfromside="left" xoffset="0" yfromside="top" yoffset="0" wtype="fromwidth" width="0" htype="absolutesize" height="1" />
       <color value="FF500000" position="pixelrelative" xfromside="right" xoffset="1" yfromside="top" yoffset="0" wtype="absolutesize" width="1" htype="fromheight" height="0" />
       <color value="FF500000" position="pixelrelative" xfromside="left" xoffset="0" yfromside="bottom" yoffset="1" wtype="fromwidth" width="0" htype="absolutesize" height="1" />
-      <resource value="VirindiViewService.HudViews.Themes.Minimalist_Theme_Images.tickmark.png" tint="FFFFFFFF" />
+      <resource value="VirindiViewService.HudViews.Themes.Minimalist_Theme_Images.tickmark.png" tint="FF000000" outline="FFFFFF00" />
     </element>
     <element name="ListBackground" type="filloption">
       <color value="FFFFFF00" />

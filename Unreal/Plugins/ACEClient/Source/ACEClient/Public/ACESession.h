@@ -135,6 +135,7 @@ class ACECLIENT_API FACESession : public TSharedFromThis<FACESession>
 	friend class FACEItemPresentationTest;
 	friend class FACESelectionToolbarTest;
     friend class FACEActionDeckTest;
+    friend class FACEPanelRangeTest;
     friend class FACERetailCursorTest;
 	friend class FACEWorldLootPlacementTest;
 	friend class FACEChatParityTest;
@@ -627,6 +628,8 @@ public:
 	/** GameAction Use (0x36) — server approaches and activates (doors, etc.). */
 	void SendUseItem(int32 ObjectGuid);
 	bool IsCombatTarget(int32 Guid) const;
+	/** ClientCombatSystem::GetAttackTarget resolves a selected attachment to its owning actor. */
+	int32 ResolveCombatTarget(int32 SelectionGuid) const;
 
 	/** True while a Use / UseWithTarget is outstanding (cleared by UseDone 0x01C7). */
 	bool IsUseBusy() const { return bUseBusy || PendingEquipmentGuid != 0; }
@@ -636,6 +639,7 @@ public:
 	int32 GetPendingEquipmentGuid() const { return PendingEquipmentGuid; }
 	bool IsEquipmentSwapPending() const { return PendingEquipmentGuid != 0; }
 	bool IsInventoryTransferPending() const { return !PendingInventoryTransfers.IsEmpty(); }
+	bool IsFullStackMergePending(int32 SourceGuid) const;
 	// Decal HooksWrapper inventory operation and source GUID, until the server acknowledges it.
 	TPair<int32,int32> GetInventoryBusyState() const;
 	bool IsPendingWorldUse(int32 Guid) const { return bUseBusy && UseSourceGuid == Guid && UseTargetGuid == 0 && PendingEquipmentGuid == 0; }
@@ -1025,6 +1029,14 @@ private:
 		bool bConsumesSource = false;
 	};
 	TArray<FPendingStackMerge> PendingStackMerges;
+	// ACE can publish the old, now ownerless source on SmartboxQueue after
+	// UIQueue removed it. Only a confirmed full merge qualifies.
+	struct FRemovedMergeSource
+	{
+		int32 WeenieClassId;
+		double ExpiresAt;
+	};
+	TMap<int32, FRemovedMergeSource> RemovedMergeSources;
 	int32 StackCountWithPendingMerges(const FACEWorldObject& Target) const;
 	void ConfirmStackCount(int32 Target, int32 Count);
 	void RejectStackMerge(int32 ItemGuid);

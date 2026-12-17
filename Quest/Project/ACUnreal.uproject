@@ -1,6 +1,6 @@
 {
   "FileVersion": 3,
-  "EngineAssociation": "5.8",
+  "EngineAssociation": "5.9",
   "Category": "Games",
   "Description": "AC:VR - native Quest virtual reality client for Asheron's Call.",
   "Modules": [
@@ -51,6 +51,10 @@
     {
       "Name": "ProceduralMeshComponent",
       "Enabled": true
+    },
+    {
+      "Name": "AllToolsets",
+      "Enabled": false
     },
     {
       "Name": "ModelContextProtocol",

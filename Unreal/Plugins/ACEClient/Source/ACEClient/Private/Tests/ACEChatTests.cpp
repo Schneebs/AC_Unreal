@@ -54,6 +54,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACETellLinkDisplayTest, "ACE.RetailParity.Chat
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FACETellLinkDisplayTest::RunTest(const FString&)
 {
+    TArray<FACETellLink> Links;
+    TestEqual(TEXT("Labels keep their displayed positions"),ACERetailChat::DisplayText(
+        TEXT("X<Tell:IIDString:110011:GoArrow_Example>demo<\\Tell> <Tell:IIDString:0xFFFFFFFF:VI2:url:test>FAQ<\\\\Tell>"),&Links),FString(TEXT("Xdemo FAQ")));
+    if(!TestEqual(TEXT("Both links have click targets"),Links.Num(),2))return false;
+    TestTrue(TEXT("GoArrow receives the payload behind the label"),Links[0].Range==FIntPoint(1,5) && Links[0].Id==110011 && Links[0].Payload==TEXT("GoArrow_Example"));
+    TestTrue(TEXT("Preserve all IID bits and colons in plugin data"),Links[1].Range==FIntPoint(6,9) && Links[1].Id==-1 && Links[1].Payload==TEXT("VI2:url:test"));
     auto Check = [this](const TCHAR* Case, const FString& Raw, const FString& Visible)
     {
         TestEqual(Case, ACERetailChat::DisplayText(Raw), Visible);

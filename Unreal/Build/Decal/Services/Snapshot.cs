@@ -16,6 +16,8 @@ internal static class Snapshot
     internal static bool TracksWorld;
     internal static bool TracksFellows;
     static bool liveWire;
+    static bool storageBatch;
+    static readonly List<int> storageChanges=new List<int>();
     static readonly MemoryStream wireParts=new MemoryStream();
     static MessageStruct loginProperties,loginVectors,loginOptions;
     static readonly HashSet<int> fellows=new HashSet<int>();
@@ -36,7 +38,7 @@ internal static class Snapshot
     static readonly List<MessageStruct> stock=new List<MessageStruct>();
     static readonly List<WorldObject> vendorObjects=new List<WorldObject>();
     internal static void Begin(){Legacy.TankGeometry.Reset();Legacy.TankCombat.Power=-1;entered=false;packs.Clear();auras.Clear();skillDetails.Clear();quote=null;stock.Clear();vendorObjects.Clear();initialAssessments.Clear();
-        liveWire=false;wireParts.SetLength(0);fellows.Clear();grouped=false;loginProperties=loginVectors=loginOptions=null;}
+        liveWire=false;storageBatch=false;storageChanges.Clear();wireParts.SetLength(0);fellows.Clear();grouped=false;loginProperties=loginVectors=loginOptions=null;}
     static void Incoming(Message m)
     {
         if(liveWire)return; // Real network messages now drive EchoFilter. The projection still updates WorldFilter.
@@ -95,6 +97,32 @@ internal static class Snapshot
         if(!liveWire || bytes.Length<4)return;
         bool inbound=f[1]=="1";
         var message=MessageWire.Read(bytes,inbound);
+        var character=CoreManager.Current.CharacterFilter;
+        if(inbound && (message.Type==0x2cd || (message.Type==0x2ce && message.Value<int>("object")==character.Id))
+            && message["key"]!=null && message["value"]!=null)
+            character.Properties[message.Value<int>("key")]=message.Value<int>("value");
+        // ICharacterStatsEvents.StatusMessage forwards the server's error code and
+        // optional substitution string before the client formats it for display.
+        if(inbound && message.Type==0xf7b0 && message["type"]!=null)
+        {
+            int kind=message.Value<int>("event");
+            if(kind==0x28a || kind==0x28b)
+                character.NotifyStatus(message.Value<int>("type"),message["text"] as string??String.Empty);
+        }
+        if(entered && inbound && message.Type==0xf7b0 && message["spell"]!=null)
+        {
+            int kind=message.Value<int>("event"),spellId=message.Value<int>("spell");
+            if(kind==0x2c1 && !character.Known.Contains(spellId))
+            {character.Known.Add(spellId);character.SpellChanged(spellId,true);}
+            else if(kind==0x1a8 && character.Known.Remove(spellId))character.SpellChanged(spellId,false);
+        }
+        if(entered && !inbound && message.Type==0xf7b1)
+        {
+            int action=message.Value<int>("action");
+            if(action==5 && message["value"]!=null)character.OptionChanged(message.Value<int>("key"),message.Value<int>("value"));
+            if((action==0x1e3||action==0x1e4) && message["spellbar"]!=null)
+                character.EditBar(message.Value<int>("spellbar"),message.Value<int>("position"),message.Value<int>("spell"),action==0x1e3);
+        }
         if(inbound && message.Type==0x2ce)
         {
             var item=CoreManager.Current.WorldFilter[message.Value<int>("object")];
@@ -306,8 +334,17 @@ internal static class Snapshot
     }
     static MessageStruct Position(WorldObject o)
     {
-        return new MessageStruct {Fields={["landcell"]=o.Values((LongValueKey)218103811),["x"]=o.Raw.X,["y"]=o.Raw.Y,["z"]=o.Raw.Z}};
+        var position=new MessageStruct {Fields={["landcell"]=o.Values((LongValueKey)218103811),["x"]=o.Raw.X,["y"]=o.Raw.Y,["z"]=o.Raw.Z}};
+        if(o.Rotation!=null)
+        {
+            position.Fields["wQuat"]=o.Rotation.W;
+            position.Fields["xQuat"]=o.Rotation.X;
+            position.Fields["yQuat"]=o.Rotation.Y;
+            position.Fields["zQuat"]=o.Rotation.Z;
+        }
+        return position;
     }
+    static Vector4Object Rotation(string[] f,int i)=>new Vector4Object(Number(f[i]),Number(f[i+1]),Number(f[i+2]),Number(f[i+3]));
     internal static void Apply(string[] f)
     {
         var core=CoreManager.Current;
@@ -315,10 +352,30 @@ internal static class Snapshot
         var hooks=core.Actions;
         switch(f[0])
         {
-            case "PROPERTIES":loginProperties=MessageWire.ReadType("CharacterPropertyData",Convert.FromBase64String(f[1]));break;
+            case "ROSTER":player.LoadRoster(f,1,2);break;
+            case "PROPERTIES":
+                loginProperties=MessageWire.ReadType("CharacterPropertyData",Convert.FromBase64String(f[1]));
+                player.Properties.Clear();
+                var ints=loginProperties.Struct("dwords");
+                if(ints!=null)
+                    for(int i=0;i<ints.Count;i++)
+                    {
+                        var entry=ints.Struct(i);
+                        player.Properties[entry.Value<int>("key")]=entry.Value<int>("value");
+                    }
+                break;
             case "LOGINVECTORS":loginVectors=MessageWire.ReadType("CharacterVectorData",Convert.FromBase64String(f[1]));break;
-            case "LOGINOPTIONS":loginOptions=MessageWire.ReadType("CharacterOptionData",Convert.FromBase64String(f[1]));break;
+            case "LOGINOPTIONS":
+                loginOptions=MessageWire.ReadType("CharacterOptionData",Convert.FromBase64String(f[1]));
+                player.LoadBars(loginOptions);
+                break;
             case "WIREON":liveWire=true;break;
+            case "STORAGEBEGIN":storageBatch=liveWire&&TracksWorld;break;
+            case "STORAGEEND":
+                storageBatch=false;
+                foreach(int changedId in storageChanges)core.WorldFilter.StorageChanged(changedId);
+                storageChanges.Clear();
+                break;
             case "WIRE":Wire(f);break;
             case "GROUP":
                 int leader=int.Parse(f[1]);
@@ -366,14 +423,17 @@ internal static class Snapshot
                     int prior,value=int.Parse(f[8+i]);
                     bool changed=hooks.Vital.Values.TryGetValue(i,out prior) && value!=prior;
                     hooks.Vital.Values[i]=value;
-                    if(changed && i<=6)player.Changed(i);
+                    if(changed && player.InWorld && (i==2||i==4||i==6))player.Changed(i,value);
                 }
                 for(int i=1;i<=12;i++)hooks.Attribute.Values[i]=int.Parse(f[17+i]);
                 if(f.Length>40)player.XPToNextLevel=long.Parse(f[40],CultureInfo.InvariantCulture);
                 if(f.Length>30)player.TotalXP=long.Parse(f[30],CultureInfo.InvariantCulture);
                 if(f.Length>36)player.Age=int.Parse(f[36],CultureInfo.InvariantCulture);
                 player.Rank=f.Length>37?int.Parse(f[37],CultureInfo.InvariantCulture):0;
-                player.CharacterOptionFlags=f.Length>38?unchecked((int)uint.Parse(f[38],CultureInfo.InvariantCulture)):0;
+                int options=f.Length>38?unchecked((int)uint.Parse(f[38],CultureInfo.InvariantCulture)):0;
+                int flags=f.Length>41?unchecked((int)uint.Parse(f[41],CultureInfo.InvariantCulture)):
+                    loginOptions?["optionFlags"]!=null?loginOptions.Value<int>("optionFlags"):options;
+                player.Options(options,flags);
                 hooks.ChatState=f.Length>39 && f[39]=="1";
                 if(f.Length>31)core.Container(int.Parse(f[31]));
                 if(f.Length>33)hooks.VendorId=int.Parse(f[33]);
@@ -450,13 +510,24 @@ internal static class Snapshot
                     oldSkill.XP!=nextSkill.XP || oldSkill.Increment!=nextSkill.Increment))player.Modified(PlayerModifyEventType.Skill,id);
                 break;
             case "BOOK":
+                // Once streaming, only the ordered learn/forget messages may change the book.
+                // A periodic snapshot can already include later messages still queued for the host.
+                if(entered && liveWire)break;
                 var book=f.Skip(1).Select(int.Parse).Distinct().ToArray();
                 var previousBook=player.Known.ToArray();
                 player.Known.Clear();player.Known.AddRange(book);
-                if(TracksWorld&&entered)
+                if(entered)
                 {
-                    foreach(int spell in previousBook.Except(book)){var removedSpell=Event(0x1a8);removedSpell.Fields["spell"]=spell;Incoming(removedSpell);}
-                    foreach(int spell in book.Except(previousBook)){var added=Event(0x2c1);added.Fields["spell"]=spell;Incoming(added);}
+                    foreach(int spell in previousBook.Except(book))
+                    {
+                        player.SpellChanged(spell,false);
+                        if(TracksWorld){var removedSpell=Event(0x1a8);removedSpell.Fields["spell"]=spell;Incoming(removedSpell);}
+                    }
+                    foreach(int spell in book.Except(previousBook))
+                    {
+                        player.SpellChanged(spell,true);
+                        if(TracksWorld){var added=Event(0x2c1);added.Fields["spell"]=spell;Incoming(added);}
+                    }
                 }
                 break;
             case "LOOTCLOSE":
@@ -488,6 +559,9 @@ internal static class Snapshot
             case "ENCHANT":
                 player.Enchantments.Values.Clear();
                 for(int i=1;i<f.Length;i++)player.Enchantments.Values[i-1]=new EnchantmentWrapper { SpellId=int.Parse(f[i]) };
+                break;
+            case "IDCOMPLETE":
+                if(entered)core.IDQueue.IdentResponse(int.Parse(f[1]),f[2]=="1");
                 break;
             case "IDENT":
                 var item=core.WorldFilter[int.Parse(f[1])]??core.WorldFilter.OpenVendor?[int.Parse(f[1])];
@@ -558,6 +632,7 @@ internal static class Snapshot
                     moving.Data[218103811]=int.Parse(f[2]);
                     moving.Point=new CoordsObject(Number(f[3]),Number(f[4]));
                     moving.Raw=new Vector3Object {X=Number(f[5]),Y=Number(f[6]),Z=Number(f[7])};
+                    moving.Rotation=f.Length>=12?Rotation(f,8):null;
                     core.WorldFilter.Moved(moving);
                     if(TracksWorld&&entered)Incoming(new Message {Type=0xf748,Fields={["object"]=moving.Id,["position"]=Position(moving)}});
                 }
@@ -577,6 +652,7 @@ internal static class Snapshot
                         o.Data[(int)LongValueKey.Behavior]=o.Behavior;
                         i+=2;
                     }
+                    else if(f[i]=="ROT" && i+4<f.Length){o.Rotation=Rotation(f,i+1);i+=3;}
                     else if(f[i]=="RADIUS")o.UseRadius=Number(f[i+1]);
                     else if(f[i]=="WORK")o.Workmanship=Number(f[i+1]);
                     else if(f[i]=="PLURAL")o.PluralName=DecalHost.Decode(f[i+1]);
@@ -595,9 +671,10 @@ internal static class Snapshot
                 var existing=core.WorldFilter[o.Id];
                 bool create=existing==null;
                 bool moved=!create&&!existing.SamePlacement(o);
-                bool positionChanged=!create && (existing.Raw!=o.Raw||existing.Values((LongValueKey)218103811)!=o.Values((LongValueKey)218103811));
+                bool positionChanged=!create && (existing.Raw!=o.Raw||!Equals(existing.Rotation,o.Rotation)||existing.Values((LongValueKey)218103811)!=o.Values((LongValueKey)218103811));
                 bool resized=!create&&existing.Values(LongValueKey.StackCount)!=o.Values(LongValueKey.StackCount);
                 bool outlineChanged=!create&&existing.Values(LongValueKey.IconOutline)!=o.Values(LongValueKey.IconOutline);
+                if(moved&&storageChanges.Remove(o.Id))core.WorldFilter.StorageChanged(o.Id);
                 core.WorldFilter.Update(o);
                 if(TracksWorld&&entered)
                 {
@@ -618,9 +695,15 @@ internal static class Snapshot
                         if(outlineChanged)Incoming(new Message {Type=0x2ce,Fields={["object"]=o.Id,["key"]=18,["value"]=o.Values(LongValueKey.IconOutline)}});
                     }
                 }
+                if(moved)
+                {
+                    if(storageBatch)storageChanges.Add(o.Id);
+                    else core.WorldFilter.StorageChanged(o.Id);
+                }
                 break;
             case "REMOVE":
                 int removed=int.Parse(f[1]);
+                if(storageChanges.Remove(removed))core.WorldFilter.StorageChanged(removed);
                 core.WorldFilter.Remove(removed);
                 initialAssessments.Remove(removed);packs.Remove(removed);
                 if(TracksWorld&&entered)Incoming(new Message {Type=0xf747,Fields={["object"]=removed}});

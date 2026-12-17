@@ -6,6 +6,7 @@ param(
     [string]$RetailMeta,
     [string]$RetailLoot,
     [switch]$CheckAunLoot,
+    [switch]$CheckRatLoot,
     [ValidateSet('Prompt','Give')][string]$AunTurnIn='Prompt',
     [string]$HostExe = (Join-Path $PSScriptRoot '../../../Binaries/Win64/ACDecalHost.exe')
 )
@@ -39,6 +40,7 @@ function State([int]$selection,[int]$vendor=0,[int]$mode=8,[int]$cell=2095644713
 $state=State 52
 $lootName=if($RetailLoot){[IO.Path]::GetFileName($RetailLoot)}else{'Example.utl'}
 if($CheckAunLoot -and (!$RetailMeta -or !$RetailLoot)){throw 'Supply AunRalirea.met and AunRalirea.utl for the loot replay.'}
+if($CheckRatLoot -and !$RetailLoot){throw 'Supply a Gardener LootSnobV4 profile for the rat tail replay.'}
 $begin='BEGIN',43,(Field 'Alice'),(Field 'Test') -join [char]9
 $player='OBJECT',43,(Field 'Alice'),24,0,0,-21.5,-1.8,31,90,12,218103808,1,'DESC',0,0,4 -join [char]9
 $events=@(
@@ -415,6 +417,73 @@ if($CheckAunLoot){
     )
     if(($sent -join '|') -ne ($expected -join '|')){throw "Unexpected commands from Aun Ralirea's loaded turn-in route. See $work"}
 }
+if($CheckRatLoot){
+    $ratEvents=@(
+        Get-Content (Join-Path $root tables.txt)
+        $begin;$state;$player;'ENTER'
+        'LOOTRULES',[int](Get-Content -LiteralPath $RetailLoot -TotalCount 3)[2] -join [char]9
+        'COMMAND',(Field '/vt opt set EnableLooting true') -join [char]9
+        'COMMAND',(Field '/vt opt set LootOnlyRareCorpses false') -join [char]9
+        'PHASE Rat cave'
+        $cell=2095644713
+        foreach($rat in @('Red','Brown','Other')){
+            $id=@{Red=801;Brown=802;Other=803}[$rat]
+            'OBJECT',$id,(Field "Corpse of $rat Rat"),27,0,0,-21.5,-1.8,31,91,12,218103808,21,218103811,$cell,218103834,512,'DESC',0,0,8213 -join [char]9
+        }
+        'IDENT',803,'S16',(Field 'Killed by Someone Else.') -join [char]9
+        foreach($rat in @('Red','Brown')){
+            $id=if($rat -eq 'Red'){801}else{802}
+            $tail=$id+10
+            'IDENT',$id,'S16',(Field 'Killed by Alice.') -join [char]9
+            'OPENNEXTCORPSE'
+            if($rat -eq 'Brown'){'WIREON'}
+            'LOOTOPEN',$id,"${tail}:0" -join [char]9
+            if($rat -eq 'Brown'){
+                'WIRE',1,1,[Convert]::ToBase64String([Convert]::FromHexString('B0F700002B000000000000009601000022030000010000002C03000000000000')) -join [char]9
+                'TRACK','pendingloot',0,1 -join [char]9
+            }
+            'TRACK','corpse',0,$id -join [char]9
+            'OBJECT',$tail,(Field "$rat Rat Tail"),8,$id,0,0,0,0,0,0,218103810,$id,218103834,128,'DESC',16384,0,18 -join [char]9
+            if($rat -eq 'Brown'){
+                # The separately delivered CreateObject omits the owner. ViewContents
+                # supplies it, and the real DLL must observe both messages in order.
+                $create='45F700002C030000110000000000000000000000' + ('0100' * 9) + '0000' +
+                    '000000000E0042726F776E20526174205461696C620E00008000000012000000'
+                'WIRE',1,1,[Convert]::ToBase64String([Convert]::FromHexString($create)) -join [char]9
+                'TRACK','pendingloot',0,0 -join [char]9
+            }
+            'IDENT',$tail,'I19',1 -join [char]9
+            if($rat -eq 'Brown'){
+                'WIRE',1,1,[Convert]::ToBase64String([Convert]::FromHexString('B0F700002B00000001000000C90000002C0300000100000001000000010020001300000001000000')) -join [char]9
+            }
+            'LOOTSTEP'
+            if($rat -eq 'Brown'){'STORAGEBEGIN'}
+            'OBJECT',$tail,(Field "$rat Rat Tail"),8,43,0,0,0,0,0,0,218103810,43,218103834,128,'DESC',16384,0,18 -join [char]9
+            if($rat -eq 'Brown'){
+                # ACE's PutObjectInContainer receipt for item 812 moving to player 43.
+                'WIRE',1,1,[Convert]::ToBase64String([Convert]::FromHexString('B0F700002B00000001000000220000002C0300002B0000000000000000000000')) -join [char]9
+                'STORAGEEND'
+            }
+            'CLOSELOOTEDCORPSE'
+            'LOOTCLOSE',$id -join [char]9
+            if($rat -eq 'Brown'){
+                'WIRE',1,1,[Convert]::ToBase64String([Convert]::FromHexString('B0F700002B000000020000005200000022030000')) -join [char]9
+            }
+        }
+        'NOELIGIBLECORPSE'
+        'PHASE end Rat cave'
+        'LOGOFF'
+    )
+    $ratRun=Probe 'rats' $Tank $ratEvents
+    $actions=$ratRun[([array]::IndexOf($ratRun,'PHASE Rat cave')+1)..([array]::IndexOf($ratRun,'PHASE end Rat cave')-1)] -match '^ACTION\t43\tUSE\t'
+    $expected=foreach($id in 801,802){
+        "ACTION`t43`tUSE`t$id`t0"
+        "ACTION`t43`tUSE`t$($id+10)`t0"
+        "ACTION`t43`tUSE`t$id`t$id"
+    }
+    if(($actions -join '|') -ne ($expected -join '|')){throw "Unexpected open, pickup or close sequence: $actions. See $work"}
+    Write-Host 'Original vTank opened both owned corpses, picked up both matching tails, and skipped the other kill.'
+}
 $start=[array]::IndexOf($tankRun,'PHASE route commands')
 $end=[array]::IndexOf($tankRun,'PHASE end route commands')
 $commands=@($tankRun[($start+1)..($end-1)] | Where-Object {$_ -like "ACTION`t*"})
@@ -521,6 +590,23 @@ $doorEvents=@(
 $doorRun=Probe 'door' $Tank $doorEvents
 if(@($doorRun -eq "ACTION`t43`tUSE`t78`t0").Count -ne 1){throw "Expected one use from vTank's door rule. See $work"}
 Write-Host "Original vTank used the closed door once and skipped the open door on repeated checks."
+$salvageEvents=@(
+    Get-Content (Join-Path $root tables.txt)
+    $begin;State 0;$player
+    'OBJECT',91,(Field 'Ust'),40,43,0,0,0,0,0,0,218103810,43,218103834,536870912,'DESC',16384,0,0 -join [char]9
+    'OBJECT',92,(Field 'Salvage test item'),8,43,0,0,0,0,0,0,218103810,43,218103834,128,'DESC',16384,0,0 -join [char]9
+    'PACKLIST',43,'91:0','92:0' -join [char]9
+    'ENTER'
+    'COMMAND',(Field '/vt opt set EnableLooting true') -join [char]9
+    'COMMAND',(Field '/vt opt set CombineSalvage false') -join [char]9
+    'SALVAGESTEP',92 -join [char]9
+    'LOGOFF'
+)
+$salvageRun=Probe 'salvage' $Tank $salvageEvents
+$actions=@($salvageRun -match "^ACTION\s+43\s+(USE|SALVAGEADD|SALVAGE)\s")
+$expected=@("ACTION`t43`tUSE`t91`t0","ACTION`t43`tSALVAGEADD`t92`t0","ACTION`t43`tSALVAGE`t0`t0")
+if(($actions -join '|') -cne ($expected -join '|')){throw "Original salvage rule did not use, stage, and submit in order. See $work"}
+Write-Host "Original vTank opened the Ust, staged its loot decision and submitted once."
 function Stone([int]$id,[int]$outline){
     $record=@('OBJECT',$id,(Field 'Major Mana Stone'),16,43,0,0,0,0,0,0,218103810,43,218103834,524288)
     if($outline){$record+=218103824,$outline}

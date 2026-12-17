@@ -115,7 +115,8 @@ internal sealed class VvsSkin
             case "resource" when !custom:
             case "customimage":
                 int? tint=!custom && node.Attribute("tint")!=null ? (int?)Hex((string)node.Attribute("tint")) : null;
-                string key=Image(value,directory,resources,tint);
+                int? outline=tint.HasValue && node.Attribute("outline")!=null ? (int?)Hex((string)node.Attribute("outline")) : null;
+                string key=Image(value,directory,resources,tint,outline);
                 if(key==null)return null;
                 layer["image"]=key;
                 break;
@@ -191,10 +192,28 @@ internal sealed class VvsSkin
         }
     }
 
-    string Image(string value,string directory,ModuleDefinition resources,int? tint)
+    // Stock VVS skins recolor solid black glyph pixels and outline their eight neighbors.
+    static Bitmap OutlineGlyph(Bitmap source,Color ink,Color edge)
+    {
+        var result=new Bitmap(source.Width,source.Height,PixelFormat.Format32bppArgb);
+        for(int y=0;y<source.Height;y++)
+        for(int x=0;x<source.Width;x++)
+        {
+            if(source.GetPixel(x,y).ToArgb()!=Color.Black.ToArgb())continue;
+            for(int row=Math.Max(0,y-1);row<=Math.Min(source.Height-1,y+1);row++)
+            for(int col=Math.Max(0,x-1);col<=Math.Min(source.Width-1,x+1);col++)
+                result.SetPixel(col,row,edge);
+        }
+        for(int y=0;y<source.Height;y++)
+        for(int x=0;x<source.Width;x++)
+            if(source.GetPixel(x,y).ToArgb()==Color.Black.ToArgb())result.SetPixel(x,y,ink);
+        return result;
+    }
+
+    string Image(string value,string directory,ModuleDefinition resources,int? tint,int? outline)
     {
         if(String.IsNullOrEmpty(value))return null;
-        string cacheKey=value+"|"+tint;
+        string cacheKey=value+"|"+tint+"|"+outline;
         if(imageKeys.TryGetValue(cacheKey,out var key))return key;
         if(imageKeys.Count>=128)return null;
         imageKeys[cacheKey]=null;
@@ -209,7 +228,8 @@ internal sealed class VvsSkin
                 if(w<1||h<1||w>512||h>512||imageBytes+w*h*4>1024*1024)return null;
                 source.Position=0;
                 using(var original=new Bitmap(source))
-                using(var bitmap=original.Clone(new Rectangle(0,0,w,h),PixelFormat.Format32bppArgb))
+                using(var bitmap=outline.HasValue ? OutlineGlyph(original,Color.FromArgb(tint.Value),Color.FromArgb(outline.Value)) :
+                    original.Clone(new Rectangle(0,0,w,h),PixelFormat.Format32bppArgb))
                 using(var stream=new MemoryStream())
                 {
                     var data=bitmap.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
@@ -220,7 +240,7 @@ internal sealed class VvsSkin
                             for(int y=0;y<h;y++)
                             {
                                 Marshal.Copy(IntPtr.Add(data.Scan0,y*data.Stride),row,0,row.Length);
-                                if(tint.HasValue)
+                                if(tint.HasValue&&!outline.HasValue)
                                 {
                                     var ink=Color.FromArgb(tint.Value);
                                     for(int x=0;x<row.Length;x+=4)

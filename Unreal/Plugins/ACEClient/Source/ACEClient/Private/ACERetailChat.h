@@ -2,6 +2,13 @@
 #include "CoreMinimal.h"
 #include "ACEOpcodes.h"
 
+struct FACETellLink
+{
+    FIntPoint Range;
+    int32 Id;
+    FString Payload;
+};
+
 namespace ACERetailChat
 {
     // ChatInterface::BuildChatColorLookupTable and retail global_vars.h.
@@ -91,7 +98,7 @@ namespace ACERetailChat
     }
 
     // Use only at presentation time. Decal and Lua filters can match the original markup.
-    FString DisplayText(FString Text);
+    FString DisplayText(FString Text,TArray<FACETellLink>* Links=nullptr);
 
     // HearSpeech and HearDirectSpeech distinguish players by IID, including speakers
     // outside the client's current object list. NPC names are plain text.

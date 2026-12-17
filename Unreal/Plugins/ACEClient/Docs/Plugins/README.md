@@ -36,6 +36,21 @@ sets global and per-plugin background opacity. **Options → Config → Keep UI
 windows on screen** controls placement. **Options → User Interface Options →
 Lua Plugin Text Scale** changes plugin text independently of chat.
 
+### Running with the world hidden
+
+On desktop, press **Alt+H** to hide the 3D world. Change the binding under
+**Keyboard Options → Camera → Show / hide 3D world**. The reminder in the
+center shows the current shortcut. You can also click it to restore the world.
+
+The game keeps processing movement, combat, loot and plugin messages while
+hidden. The desktop controls stay available while the game has focus. Switching
+to another application pauses desktop drawing and Decal panel updates until
+you switch back. Your separate interface visibility setting is preserved.
+
+Hidden play caps the game at 20 FPS and respects lower limits. After two
+seconds outdoors, the client releases distant landscape meshes while keeping
+nearby collision. Distant terrain loads back in as you resume the 3D view.
+
 Type `/acuehelp` for client commands, including `/acueucm`, `/acueitems`,
 `/acueplugin <id> <command>`, `/acueperf` and `/acueobject`. The parser
 also accepts `@`. Older plugin command spellings remain aliases. Use

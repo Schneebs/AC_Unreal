@@ -240,7 +240,7 @@ void FACEWorldBakeDatFile::ReadHeader(FArchive* FileReader, uint32 Offset)
 
 	if (FileReader->TotalSize() != Header.FileSize)
 	{
-		UE_LOG_ACEWORLDBAKEDATTOOLS(Warning, TEXT("FACEWorldBakeDatFile::ReadHeader(fileReader:%s) - Header.FileSize is %d but file size is %d"), *FileReader->GetArchiveName(), Header.FileSize, FileReader->TotalSize());
+		UE_LOG_ACEWORLDBAKEDATTOOLS(Warning, TEXT("FACEWorldBakeDatFile::ReadHeader(fileReader:%s) - Header.FileSize is %u but file size is %lld"), *FileReader->GetArchiveName(), Header.FileSize, FileReader->TotalSize());
 	}
 
 	UE_LOG_ACEWORLDBAKEDATTOOLS(Log, TEXT("FACEWorldBakeDatFile::ReadHeader(fileReader:%s) - Header - Format:0x%08X, Version:%d, Identifier:0x%08X"), *FileReader->GetArchiveName(), Header.Format, Header.Version, Header.Identifier);

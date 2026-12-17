@@ -82,11 +82,18 @@ bool FACEUIInteractionParityTest::RunTest(const FString&)
     FACEBinaryReader JoinedReader(Joined.GetData());Session.HandleWeenieErrorWithString(JoinedReader);
     const FString MagItem = TEXT("<Tell:IIDString:221112:1342177294>-<\\\\Tell> Thwargle, [V 4]");
     Client->ReceiveChatMessage(MagItem, {}, ACEChatMessageType::Channel, ACEChatMessageType::Plugin);
+    const FString Tell=ACERetailChat::Speech(TEXT("hello"),TEXT("Alice"),0x50000031,false,true);
+    Client->ReceiveChatMessage(TEXT("hello"),TEXT("Alice"),ACEChatMessageType::Tell,ACEChatMessageType::Tell,0,{},&Tell);
     auto* Binder=NewObject<UACEUIGameplayBinder>(); Binder->Initialize(Client,Manager,Canvas,nullptr);
     Canvas->SetGameplayBinder(Binder);
     TestTrue(TEXT("Login messages received before HUD creation are replayed"),Binder->ChatDisplayLines[0].ContainsByPredicate([](const auto& Line){return Line.Text.Contains(TEXT("Welcome to Asheron's Call"));}));
     TestTrue(TEXT("Early channel notices survive HUD creation"),Binder->ChatDisplayLines[0].ContainsByPredicate([](const auto& Line){return Line.Text.Contains(TEXT("entered the General"));}));
     const int32 LoginLines=Binder->ChatDisplayLines[0].Num();
+    auto* LoginLog=Binder->GetChatLogWidget(0);
+    auto* TellRow=LoginLog && LoginLog->GetChildrenCount()?Cast<UACERetailTextBlock>(LoginLog->GetChildAt(LoginLog->GetChildrenCount()-1)):nullptr;
+    const int32 NameStart=TellRow?TellRow->GetText().ToString().Find(TEXT("Alice")):INDEX_NONE;
+    TestTrue(TEXT("Replayed player tell keeps the original clickable name and excludes the surrounding text"),
+        NameStart!=INDEX_NONE && TellRow->IsLinkAt(NameStart) && !TellRow->IsLinkAt(NameStart+5));
     const auto IsMagItem = [](const auto& Line) { return Line.Text.EndsWith(TEXT("- Thwargle, [V 4]")) && !Line.Text.Contains(TEXT("<Tell:")); };
     TestTrue(TEXT("HUD replay renders the Mag-Tools label"), Binder->ChatDisplayLines[0].ContainsByPredicate(IsMagItem));
     Client->ReceiveChatMessage(MagItem, {}, ACEChatMessageType::Channel, ACEChatMessageType::Plugin);
@@ -518,10 +525,10 @@ bool FACEUIInteractionParityTest::RunTest(const FString&)
     {
         TGuardValue<uint64> Main(Binder->MainChatTypeFilter, MAX_uint64);
         const int32 Count=Binder->ChatDisplayLines[0].Num();
-        Client->PresentChatMessage(TEXT("Visible in chat"),{},ACEChatMessageType::ChatError,ACEChatMessageType::ChatError,0,{},false,true);
+        Client->PresentChatMessage(TEXT("Visible in chat"),{},ACEChatMessageType::ChatError,ACEChatMessageType::ChatError,0,{},nullptr,false,true);
         TestEqual(TEXT("Status-only veto keeps an enabled chat window"),Binder->ChatDisplayLines[0].Num(),Count+1);
         TestEqual(TEXT("Status veto preserves previous banner"),Binder->TransientInfoText->GetText().ToString(),FString(TEXT("Still a banner")));
-        Client->PresentChatMessage(TEXT("Visible as a notice"),{},ACEChatMessageType::ChatError,ACEChatMessageType::ChatError,0,{},true,false);
+        Client->PresentChatMessage(TEXT("Visible as a notice"),{},ACEChatMessageType::ChatError,ACEChatMessageType::ChatError,0,{},nullptr,true,false);
         TestEqual(TEXT("Chat-only veto suppresses the chat copy"),Binder->ChatDisplayLines[0].Num(),Count+1);
         TestEqual(TEXT("Chat-only veto keeps the banner"),Binder->TransientInfoText->GetText().ToString(),FString(TEXT("Visible as a notice")));
     }

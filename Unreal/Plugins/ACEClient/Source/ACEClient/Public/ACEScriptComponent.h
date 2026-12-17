@@ -218,6 +218,7 @@ private:
 		float MaxDegradeDistance = 100.f;
 		bool bCreatureBodyEffect = false;
 		bool bDegraded = false;
+		bool bResetHiddenOrigin = false;
 		uint32 InstanceId = 0;
 		/** ParticleEmitterInfo DID (0x32…). */
 		uint32 AuthoredEmitterId = 0;

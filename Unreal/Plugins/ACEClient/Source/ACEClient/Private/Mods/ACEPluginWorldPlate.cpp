@@ -241,6 +241,13 @@ void UACEPluginWorldPlateComponent::TickComponent(float DeltaTime,ELevelTick Tic
 {
     bool Visible=false;
     auto* H=Host.Get();auto* GI=H?H->GetGameInstance():nullptr;
+    // World-space widget components otherwise render to a texture even
+    // with world rendering disabled. The plugin's data stays registered.
+    if(H&&H->IsWorldViewHidden())
+    {
+        if(IsVisible())SetVisibility(false);
+        return;
+    }
     auto* C=GI?GI->GetSubsystem<UACEClientSubsystem>():nullptr;
     auto* PC=GI?Cast<AACEPlayerController>(GI->GetFirstLocalPlayerController()):nullptr;
     if(VRPresentation!=bool(PC&&PC->IsVRActive()))UpdatePresentation(PC&&PC->IsVRActive());
@@ -251,13 +258,16 @@ void UACEPluginWorldPlateComponent::TickComponent(float DeltaTime,ELevelTick Tic
     {
         auto* GM=GetWorld()->GetAuthGameMode();auto* Presenter=GM?GM->FindComponentByClass<UACEWorldPresenterComponent>():nullptr;
         auto* Actor=Presenter?Presenter->FindEntityActor(Plate.Id):nullptr;
-        if(C&&PC&&C->GetSessionState()==EACESessionState::InWorld&&Object&&!Object->bDying&&Actor&&!Actor->IsHidden()&&Actor->IsCellVisible()&&!PC->IsWorldTransitionActive()&&!PC->IsDesktopInterfaceHidden())
+        // Coordinate icons have no actor. Their anchor is an absolute world position.
+        const bool Fixed=Plate.Id==0;
+        const bool InSight=Fixed || (Object&&!Object->bDying&&Actor&&!Actor->IsHidden()&&Actor->IsCellVisible());
+        if(C&&PC&&C->GetSessionState()==EACESessionState::InWorld&&InSight&&!PC->IsWorldTransitionActive()&&!PC->IsDesktopInterfaceHidden())
         {
             FVector View;FRotator Rotation;PC->GetPlayerViewPoint(View,Rotation);
             const double Angle=Plate.OrbitPeriod>0?(FPlatformTime::Seconds()+Plate.Phase)*2*PI/Plate.OrbitPeriod:0;
-            const FVector Center=Actor->GetActorLocation()+Plate.AnchorOffset+Plate.OrbitRadius*100*FVector(FMath::Cos(Angle),FMath::Sin(Angle),0);
+            const FVector Center=Fixed?Plate.AnchorOffset:Actor->GetActorLocation()+Plate.AnchorOffset+Plate.OrbitRadius*100*FVector(FMath::Cos(Angle),FMath::Sin(Angle),0);
             if(FVector::DistSquared(View,Center)<FMath::Square(24000.))
-            {SetWorldLocationAndRotation(Center,Plate.FaceCamera?(View-Center).Rotation():Actor->GetActorRotation());SetWorldScale3D(Plate.IconScale*100.f/64.f);Visible=true;}
+            {SetWorldLocationAndRotation(Center,(Fixed||Plate.FaceCamera)?(View-Center).Rotation():Actor->GetActorRotation());SetWorldScale3D(Plate.IconScale*100.f/64.f);Visible=true;}
         }
         if(IsVisible()!=Visible)SetVisibility(Visible);
         Super::TickComponent(DeltaTime,TickType,TickFunction);return;

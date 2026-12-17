@@ -396,6 +396,9 @@ struct FACESpellComponentInfo
 	uint32 Type = 0;
 	uint32 Category = 0;
 	uint32 IconDid = 0;
+	uint32 GestureId = 0;
+	float GestureSpeed = 0;
+	float BurnRate = 0;
 };
 
 struct FACEDatTexture

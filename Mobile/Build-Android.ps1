@@ -1,7 +1,7 @@
 #requires -Version 7.0
 param(
-    [string]$EngineRoot = 'C:/Program Files/Epic Games/UE_5.8',
-    [string]$JavaRoot = 'C:/Program Files/Android/openjdk/jdk-21.0.8',
+    [string]$EngineRoot = 'C:/Program Files/Epic Games/UE_5.9',
+    [string]$JavaRoot = (& (Join-Path $PSScriptRoot '../Quest/Get-AndroidJavaRoot.ps1')),
     [string]$AndroidSdkRoot = (Join-Path $PSScriptRoot '../Quest/AndroidSDK')
 )
 $ErrorActionPreference = 'Stop'
@@ -36,7 +36,7 @@ if ($receipt.BuildPlugins -notcontains 'AndroidDeviceProfileSelector') {
     throw 'Android package is missing the GPU device-profile selector required for Vulkan startup.'
 }
 $apk = Join-Path $output 'Android_Multi/ACUnreal-arm64.apk'
-$aapt = Join-Path $env:ANDROID_HOME 'build-tools/35.0.1/aapt.exe'
+$aapt = & (Join-Path $PSScriptRoot '../Quest/Get-AndroidAapt.ps1') $env:ANDROID_HOME
 $metadata = & $aapt dump badging $apk | Out-String
 if ($LASTEXITCODE -ne 0 -or $metadata -notmatch "package: name='com.acecommunity.acunreal.mobile'" `
     -or $metadata -notmatch "uses-gl-es:\s*'0x30000'" `

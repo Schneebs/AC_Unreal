@@ -43,7 +43,19 @@ namespace Decal.Interop.Filters
     public enum eSkillID {}
     public enum eTrainingType {eTrainUnusable,eTrainUntrained,eTrainTrained,eTrainSpecialized}
     public interface ISkillInfo {int Base {get;} int Buffed {get;} string Name {get;} eTrainingType Training {get;}}
-    public interface ICharacterStats {SkillInfo get_Skill(eSkillID id);}
+    public enum eAttributeID {eAttrStrength=1,eAttrEndurance,eAttrQuickness,eAttrCoordination,eAttrFocus,eAttrSelf,eAttrNULL=255}
+    public interface IAttributeInfo {string Name {get;} int Base {get;} int Buffed {get;} int Creation {get;} int Exp {get;}}
+    public class AttributeInfo : IAttributeInfo
+    {
+        readonly AttributeInfoWrapper data;
+        internal AttributeInfo(AttributeInfoWrapper data){this.data=data;}
+        public string Name=>data.Name;
+        public int Base=>data.Base;
+        public int Buffed=>data.Buffed;
+        public int Creation=>data.Creation;
+        public int Exp=>data.Exp;
+    }
+    public interface ICharacterStats {SkillInfo get_Skill(eSkillID id);AttributeInfo get_Attribute(eAttributeID id);}
     public class SkillInfo : ISkillInfo
     {
         public int Base {get;internal set;} public int Buffed {get;internal set;}
@@ -51,6 +63,11 @@ namespace Decal.Interop.Filters
     }
     public class CharacterStats : ICharacterStats
     {
+        public AttributeInfo get_Attribute(eAttributeID id)
+        {
+            var attributes=CoreManager.Current.CharacterFilter.Attributes;
+            return attributes.Values.TryGetValue((CharFilterAttributeType)id,out var data)?new AttributeInfo(data):null;
+        }
         internal readonly Dictionary<int,SkillInfo> Skills=new Dictionary<int,SkillInfo>();
         public SkillInfo get_Skill(eSkillID id)
         {
@@ -155,6 +172,15 @@ namespace Decal.Interop.Core
 }
 namespace Decal.Interop.Inject
 {
+    public enum ePositionType { ePositionByIndex, ePositionByID }
+    public interface IControl
+    {
+        int get_ID();
+        int get_ChildCount();
+        IControl get_Child(int position,ePositionType type);
+        void DestroyChild(int position,ePositionType type);
+    }
+
     // Item Tool uses the Decal layer interface to read and set a control's bounds.
     public interface ILayer
     {

@@ -22,7 +22,7 @@ namespace Decal.Adapter.Wrappers
         public float SellRate {get;internal set;}
         public float BuyRate {get;internal set;}
         public int Categories {get;internal set;}
-        public WorldObject this[int id]=>this.FirstOrDefault(o=>o.Id==id);
+        public WorldObject this[int id]=>Unfiltered.FirstOrDefault(o=>o.Id==id);
         internal Vendor(IEnumerable<WorldObject> items):base(items){}
     }
     public partial class WorldFilter
@@ -36,21 +36,23 @@ namespace Decal.Adapter.Wrappers
         public event EventHandler<DeclineTradeEventArgs> DeclineTrade;
         public event EventHandler<ResetTradeEventArgs> ResetTrade;
         public event EventHandler<FailToAddTradeItemEventArgs> FailToAddTradeItem;
+        public event EventHandler FailToCompleteTrade;
         public Vendor OpenVendor {get;internal set;}
-        internal void Moved(WorldObject item){MoveObject?.Invoke(this,new MoveObjectEventArgs {Moved=item});}
-        internal void VendorReady(){if(OpenVendor!=null)ApproachVendor?.Invoke(this,new ApproachVendorEventArgs {MerchantId=OpenVendor.MerchantId,Vendor=OpenVendor});}
+        internal void Moved(WorldObject item){MoveObject?.Fire(this,new MoveObjectEventArgs {Moved=item});}
+        internal void VendorReady(){if(OpenVendor!=null)ApproachVendor?.Fire(this,new ApproachVendorEventArgs {MerchantId=OpenVendor.MerchantId,Vendor=OpenVendor});}
         internal void Trade(Message m)
         {
             if(m.Type!=0xf7b0)return;
             switch(m.Value<int>("event"))
             {
-                case 0x1fd:EnterTrade?.Invoke(this,new EnterTradeEventArgs {TraderId=m.Value<int>("trader"),TradeeId=m.Value<int>("tradee")});break;
-                case 0x1ff:EndTrade?.Invoke(this,new EndTradeEventArgs {ReasonId=m.Value<int>("reason")});break;
-                case 0x200:AddTradeItem?.Invoke(this,new AddTradeItemEventArgs {ItemId=m.Value<int>("item"),SideId=m.Value<int>("side")});break;
-                case 0x202:AcceptTrade?.Invoke(this,new AcceptTradeEventArgs {TargetId=m.Value<int>("trader")});break;
-                case 0x203:DeclineTrade?.Invoke(this,new DeclineTradeEventArgs {TraderId=m.Value<int>("trader")});break;
-                case 0x205:ResetTrade?.Invoke(this,new ResetTradeEventArgs {TraderId=m.Value<int>("trader")});break;
-                case 0x207:FailToAddTradeItem?.Invoke(this,new FailToAddTradeItemEventArgs {ItemId=m.Value<int>("item"),ReasonId=m.Value<int>("reason")});break;
+                case 0x1fd:EnterTrade?.Fire(this,new EnterTradeEventArgs {TraderId=m.Value<int>("trader"),TradeeId=m.Value<int>("tradee")});break;
+                case 0x1ff:EndTrade?.Fire(this,new EndTradeEventArgs {ReasonId=m.Value<int>("reason")});break;
+                case 0x200:AddTradeItem?.Fire(this,new AddTradeItemEventArgs {ItemId=m.Value<int>("item"),SideId=m.Value<int>("side")});break;
+                case 0x202:AcceptTrade?.Fire(this,new AcceptTradeEventArgs {TargetId=m.Value<int>("trader")});break;
+                case 0x203:DeclineTrade?.Fire(this,new DeclineTradeEventArgs {TraderId=m.Value<int>("trader")});break;
+                case 0x205:ResetTrade?.Fire(this,new ResetTradeEventArgs {TraderId=m.Value<int>("trader")});break;
+                case 0x207:FailToAddTradeItem?.Fire(this,new FailToAddTradeItemEventArgs {ItemId=m.Value<int>("item"),ReasonId=m.Value<int>("reason")});break;
+                case 0x208:FailToCompleteTrade?.Fire(this,EventArgs.Empty);break;
             }
         }
     }
@@ -80,6 +82,6 @@ namespace Decal.Adapter
     {
         public Wrappers.DecalWrapper Decal {get;}=new Wrappers.DecalWrapper();
         public event EventHandler<EventArgs> RenderFrame;
-        internal void Render(){RenderFrame?.Invoke(this,EventArgs.Empty);}
+        internal void Render(){RenderFrame?.Fire(this,EventArgs.Empty);}
     }
 }

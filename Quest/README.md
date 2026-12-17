@@ -22,7 +22,7 @@ the APK version against `Project/Config/DefaultEngine.ini` before reporting succ
 
 Put the Android toolchain in the ignored `AndroidSDK` directory, or pass
 `-AndroidSdkRoot <path>` to the build script. Installation/test/sharing helpers
-expect `AndroidSDK/platform-tools/adb.exe` and `AndroidSDK/build-tools/35.0.1/aapt.exe`;
+expect `AndroidSDK/platform-tools/adb.exe` and use `aapt.exe` from the newest installed stable Android SDK Build-Tools revision;
 none of these external tools are checked in.
 
 With Developer Mode enabled and USB debugging accepted in the headset:

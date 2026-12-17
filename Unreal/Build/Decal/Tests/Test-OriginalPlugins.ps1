@@ -82,6 +82,8 @@ foreach ($path in @($GoArrow,$Tank)) {
             'TICK'
             "CHECKTANKDB`t1"
         } else {
+            "CLICKQUERY`t413`t110011`t$([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('GoArrow_Example')))"
+            "CLICKQUERY`t414`t1234`tQWxpY2U="
             New-DecalTestCommand '/goarrow help'
             New-DecalTestCommand '/goarrow to 42.0N, 33.6E'
             'TICK'
@@ -120,6 +122,10 @@ foreach ($path in @($GoArrow,$Tank)) {
     $exit = $LASTEXITCODE
     $result | Set-Content -LiteralPath (Join-Path $work ((Split-Path $dll -Leaf) + '.log'))
     if ((Get-FileHash -LiteralPath $dll).Hash -ne $hash) { throw "Original DLL changed at $dll" }
+    if(!$isTank -and ($result -notcontains 'CLICKWANT' -or $result -notcontains "CLICKRESULT`t413`t1" -or
+        $result -notcontains "CLICKRESULT`t414`t0" -or !($result -match 'That was just an example'))){
+        throw "Original GoArrow did not handle its own tagged link and pass through the other link. See $work"
+    }
     if ($exit -or !($result -match '^VIEW .*tabs=[1-9]') -or !($result -contains 'BAR OPEN verified') -or
         ($result -match '^ACTION(?!\t43\tENDATTACK\t0\t0$)|did not handle|Missing(Method|Field)|TypeLoadException|InvalidCastException|^\[VTank\].*Exception "')) {
         throw "Failed compatibility checks for $dll. See $work"

@@ -434,6 +434,55 @@ class Driver
                         throw new Exception("Remaining original item buff "+args[2]+" was "+remaining+"; expected "+args[3]+" seconds.");
                     Console.WriteLine("Item timer verified "+args[2]+" "+remaining);continue;
                 }
+                if(line=="OPENNEXTCORPSE" || line=="NOELIGIBLECORPSE" || line=="CLOSELOOTEDCORPSE")
+                {
+                    const BindingFlags all=BindingFlags.Instance|BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
+                    var tank=AppDomain.CurrentDomain.GetAssemblies().Single(a=>a.GetName().Name=="uTank2");
+                    if(line!="CLOSELOOTEDCORPSE")
+                    {
+                        var rule=tank.GetType("bj");
+                        using(var instance=(IDisposable)Activator.CreateInstance(rule,new object[]{0,5.0/240.0}))
+                        {
+                            bool eligible=(bool)rule.GetMethod("a",all,null,Type.EmptyTypes,null).Invoke(instance,null);
+                            if(line=="NOELIGIBLECORPSE")
+                            {
+                                if(eligible)throw new Exception("The original OpenCorpse rule still selected a corpse.");
+                                continue;
+                            }
+                            if(!eligible)
+                                throw new Exception("The original OpenCorpse rule found no eligible corpse.");
+                            rule.GetMethod("a",all,null,new[]{typeof(bool)},null).Invoke(instance,new object[]{true});
+                        }
+                    }
+                    else
+                    {
+                        var services=tank.GetType("uTank2.PluginCore").GetField("dz",all).GetValue(null);
+                        var loot=services.GetType().GetField("s",all).GetValue(services);
+                        if(!(bool)loot.GetType().GetMethod("f",all,null,Type.EmptyTypes,null).Invoke(loot,null))
+                            throw new Exception("The original looter still has items outstanding.");
+                        var corpses=services.GetType().GetField("r",all).GetValue(services);
+                        corpses.GetType().GetMethod("b",all,null,Type.EmptyTypes,null).Invoke(corpses,null);
+                    }
+                    continue;
+                }
+                if(line.StartsWith("SALVAGESTEP\t"))
+                {
+                    const BindingFlags all=BindingFlags.Instance|BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
+                    var tank=AppDomain.CurrentDomain.GetAssemblies().Single(a=>a.GetName().Name=="uTank2");
+                    var services=tank.GetType("uTank2.PluginCore").GetField("dz",all).GetValue(null);
+                    var salvage=services.GetType().GetField("u",all).GetValue(services);
+                    int item=int.Parse(line.Split('\t')[1]);
+                    // Queue the loot decision, then run the original SalvageItems rule.
+                    salvage.GetType().GetMethod("c",all,null,new[]{typeof(int)},null).Invoke(salvage,new object[]{item});
+                    var rule=tank.GetType("ar");
+                    using(var instance=(IDisposable)Activator.CreateInstance(rule,new object[]{0}))
+                    {
+                        if(!(bool)rule.GetMethod("a",all,null,Type.EmptyTypes,null).Invoke(instance,null))
+                            throw new Exception("Original vTank did not find the Ust and queued inventory item.");
+                        rule.GetMethod("a",all,null,new[]{typeof(bool)},null).Invoke(instance,new object[]{true});
+                    }
+                    continue;
+                }
                 if(line=="LOOTSTEP" || line.StartsWith("METASTEP\t"))
                 {
                     const BindingFlags all=BindingFlags.Instance|BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
@@ -645,10 +694,15 @@ class Driver
                         }
                         finally
                         {
-                            controller.GetMethod("b",all,null,Type.EmptyTypes,null).Invoke(nav,null);
-                            Application.DoEvents();
-                            keyService.SetValue(services,previousKeys);
-                            window.SetValue(null,previous);
+                            // This extra navigator belongs to the probe, outside vTank's rule list.
+                            // Release its timer before PluginTermComplete disposes the timer service.
+                            try{((IDisposable)nav).Dispose();Application.DoEvents();}
+                            finally
+                            {
+                                keyService.SetValue(services,previousKeys);
+                                window.SetValue(null,previous);
+                                ((IDisposable)keys).Dispose();
+                            }
                         }
                     }
                     continue;
@@ -998,14 +1052,10 @@ class Driver
                 return 0;
             }
             var image = host.GetMethod("BindAdapter", flags).Invoke(null, new object[] { File.ReadAllBytes(args[1]) });
-            if(args.Length==4 && args[2]=="registered")
+            bool registered=args.Length==4 && args[2]=="registered";
+            if (args.Length == 2 || probe || registered)
             {
-                host.Assembly.GetType("Legacy.Registry").GetMethod("ReadCatalog",flags).Invoke(null,new object[]{Console.In});
-                host.GetMethod("Run",flags).Invoke(null,new object[]{image,args[1],Console.In,args[3]});
-            }
-            if (args.Length == 2 || probe)
-            {
-                if(probe && args.Length==4)
+                if(args.Length==4)
                     host.Assembly.GetType("Legacy.Registry").GetMethod("ReadCatalog",flags).Invoke(null,new object[]{Console.In});
                 string seed=Environment.GetEnvironmentVariable("AC_TEST_TANK_PROFILES");
                 if(probe&&!String.IsNullOrEmpty(seed))
@@ -1019,7 +1069,7 @@ class Driver
                 var reader=probe?(TextReader)new ProbeReader(host.Assembly):Console.In;
                 var type=args.Length==4?args[3]:null;
                 string fixture=Environment.GetEnvironmentVariable("AC_TEST_VVS_FOLDER");
-                if(probe && !String.IsNullOrEmpty(fixture))
+                if((probe||registered) && !String.IsNullOrEmpty(fixture))
                 {
                     var skins=Activator.CreateInstance(host.Assembly.GetType("SavedVvsSkins"),BindingFlags.Instance|BindingFlags.NonPublic,null,
                         new object[]{Path.Combine(fixture,"vvs.s3db"),fixture,Environment.GetEnvironmentVariable("AC_TEST_VVS_LIBRARY"),"Minimalist",0},null);
@@ -1204,6 +1254,31 @@ static class MagProbe
                 count++;
             }
             if(count<1000)throw new Exception("Missing spell comparison data");
+            var components=files.GetType().GetProperty("ComponentTable").GetValue(files,null);
+            var componentType=retail.Assembly.GetType("Decal.Filters.ComponentTable",true);
+            var data=read.Invoke(null,new object[]{0x0e00000f});
+            var original=Activator.CreateInstance(componentType,BindingFlags.Instance|BindingFlags.NonPublic,null,new object[]{data},null);
+            int componentCount=(int)componentType.GetProperty("Length").GetValue(original,null);
+            if(componentCount==0)throw new Exception("No retail component records.");
+            for(int index=0;index<componentCount;index++)
+            {
+                var entry=componentType.GetProperty("Item").GetValue(original,new object[]{index});
+                int id=(int)entry.GetType().GetProperty("Id").GetValue(entry,null);
+                var actual=components.GetType().GetMethod("GetById").Invoke(components,new object[]{id});
+                if(actual==null)throw new Exception("Missing component "+id);
+                foreach(string property in new[]{"Name","IconId","SortKey","GestureId","GestureSpeed","Word","BurnRate","Type"})
+                {
+                    var left=entry.GetType().GetProperty(property).GetValue(entry,null);
+                    var right=actual.GetType().GetProperty(property).GetValue(actual,null);
+                    if(property=="Type")
+                    {
+                        if(left!=null)left=left.GetType().GetProperty("Id").GetValue(left,null);
+                        if(right!=null)right=right.GetType().GetProperty("Id").GetValue(right,null);
+                    }
+                    if(!object.Equals(left,right))throw new Exception("Component differs from retail: "+id+" "+property+" "+left+" vs "+right);
+                }
+            }
+            Console.WriteLine("COMPONENTS verified "+componentCount);
             Console.WriteLine("MAGSPELLS verified "+count);
         }
         else if(fields[1]=="activity")

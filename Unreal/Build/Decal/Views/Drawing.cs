@@ -21,6 +21,35 @@ namespace VirindiViewService
         void EndText();
         void WriteText(string text,Color color,Color shadow,WriteTextFormats flags,Rectangle rect);
     }
+    public sealed class DxHud : IDisposable
+    {
+        internal static readonly List<DxHud> DrawList=new List<DxHud>();
+        internal static int ListRevision;
+        public DxTexture Texture {get;}
+        public bool Enabled {get;set;}
+        public Point Location {get;set;}
+        public int Alpha {get;set;}=255;
+        int priority;
+        public int ZPriority {get=>priority;set{if(priority!=value)DrawList_Add(value);}}
+        public DxHud(Point location,Size size,int zPriority)
+        {
+            Texture=new DxTexture(size);
+            Location=location;
+            DrawList_Add(zPriority);
+        }
+        public void DrawList_Add(int value)
+        {
+            if(Texture.IsDisposed)return;
+            DrawList.Remove(this);
+            priority=value;
+            int index=DrawList.FindIndex(h=>h.priority>value);
+            DrawList.Insert(index<0?DrawList.Count:index,this);
+            ++ListRevision;
+        }
+        public void MoveToTop()=>DrawList_Add(priority);
+        public void DrawList_Remove(){if(DrawList.Remove(this))++ListRevision;}
+        public void Dispose(){DrawList_Remove();Texture.Dispose();}
+    }
     public sealed class DxTexture : IRenderTarget, IDisposable
     {
         internal Bitmap Bitmap;
@@ -48,7 +77,8 @@ namespace VirindiViewService
         }
         public DxTexture(Bitmap image):this(image.Size){Canvas.DrawImageUnscaled(image,0,0);}
         public void BeginRender(){if(IsDisposed)throw new ObjectDisposedException(nameof(DxTexture));}
-        public void EndRender(){Canvas.Flush();}
+        internal int Revision {get;private set;}
+        public void EndRender(){Canvas.Flush();++Revision;}
         public void Clear()
         {
             if(IsDisposed)throw new ObjectDisposedException(nameof(DxTexture));
@@ -81,6 +111,10 @@ namespace VirindiViewService
                 DrawTextureTinted(image,source,new Rectangle(Point.Empty,source.Size),tint);
             }
             finally{Canvas.Restore(state);}
+        }
+        public void DrawLine(PointF start,PointF end,Color color,float width)
+        {
+            using(var pen=new Pen(color,width))Canvas.DrawLine(pen,start,end);
         }
         public void DrawLines(Microsoft.DirectX.Vector2[] starts,Microsoft.DirectX.Vector2[] ends,Microsoft.DirectX.Matrix transform,Color[] colors,float width)
         {
@@ -151,6 +185,7 @@ namespace VirindiViewService
                 finally{Canvas.Restore(saved);image.Dispose();pending.RemoveAt(i);}
             }
         }
+        public void BeginText(string face,int height,int weight,bool italic)=>BeginText(face,height,weight,italic,0,0);
         public void BeginText(string face,float size,int weight,bool italic,int shadowsize,int shadowalpha)
         {EndText();font=MakeFont(face,size,weight,italic);shadowSize=Math.Max(0,Math.Min(8,shadowsize));shadowAlpha=Math.Max(0,Math.Min(255,shadowalpha));}
         public void EndText(){font?.Dispose();font=null;}
@@ -168,6 +203,7 @@ namespace VirindiViewService
             if((flags&WriteTextFormats.RightToLeftReading)!=0)format.FormatFlags|=StringFormatFlags.DirectionRightToLeft;
             return format;
         }
+        public void WriteText(string text,Color color,WriteTextFormats flags,Rectangle rect)=>WriteText(text,color,Color.Black,flags,rect);
         public void WriteText(string text,Color color,Color shadow,WriteTextFormats flags,Rectangle rect)
         {
             using(var format=Format(flags))
@@ -183,6 +219,13 @@ namespace VirindiViewService
             {var measured=canvas.MeasureString(text??"",font,width>0?width:int.MaxValue,format);return new Rectangle(0,0,(int)Math.Ceiling(measured.Width),(int)Math.Ceiling(measured.Height));}
         }
         public Rectangle MeasureText(string text,WriteTextFormats flags,string face,int height,int weight,bool italic){return Measure(text,flags,face,height,weight,italic,0);}
+        public Rectangle MeasureText(string text,WriteTextFormats flags,string face,float height,int weight,bool italic,int shadowSize)
+        {
+            var result=Measure(text,flags,face,height,weight,italic,0);
+            result.Width+=Math.Max(0,shadowSize);
+            result.Height+=Math.Max(0,shadowSize);
+            return result;
+        }
         public void Dispose(){if(IsDisposed)return;IsDisposed=true;foreach(var image in pending)image.Dispose();pending.Clear();EndText();Canvas.Dispose();Bitmap.Dispose();}
     }
 }

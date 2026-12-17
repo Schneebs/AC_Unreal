@@ -21,6 +21,9 @@ public class MagServicesFixture : PluginBase
             Require(e.MerchantId==55&&object.ReferenceEquals(v,Core.WorldFilter.OpenVendor),"wrong vendor");
             Require(v.Count==1&&v.First==v[200]&&v[200].Name=="Lead Scarab","missing vendor inventory");
             Require(Host.Actions.OpenedContainer==55&&Core.WorldFilter.GetByContainer(55).Count==1,"vendor stock missing from opened container");
+            v.SetFilter(new ByNameFilter("unlisted"));
+            Require(v.Count==0 && v[200]!=null && Core.WorldFilter.GetByContainer(55).Count==1,"vendor display filter hid stock from ID or container lookup");
+            v.SetFilter(new ByAllFilter());
             Require(v.MaxValue==100000&&v.SellRate==1&&v.BuyRate==0.5f&&v.Categories==-1,"wrong vendor rates");vendors++;
         };
         Core.WorldFilter.ChangeObject+=(s,e)=>{

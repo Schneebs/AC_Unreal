@@ -3007,8 +3007,24 @@ void UACEScriptComponent::TickEmitters(float DeltaTime)
 		FActiveEmitter& Emitter = ActiveEmitters[EmitterIndex];
 		const double Dt = bEnvironmentWeather && Emitter.RenderSortPriority < 0 ? SkyDelta : DeltaTime;
 		Emitter.Age += Dt;
+		// A perpetual visual has no lifetime or completion to service while
+		// hidden. Keep the emitter, but don't resolve every bone every frame.
+		// Finite tails, stops and blocking effects still take the normal path.
+		if (bHiddenView && !Emitter.bBlocking && !Emitter.bStopped
+			&& Emitter.Info.TotalSeconds <= 0.0 && Emitter.Info.TotalParticles <= 0)
+		{
+			Emitter.TimeSinceEmit += Dt;
+			SetEmitterDegraded(Emitter, true);
+			Emitter.bResetHiddenOrigin = true;
+			continue;
+		}
 		const FTransform Anchor = GetEmitterTransform(Emitter);
 		const FVector EmitterOrigin = Anchor.GetLocation();
+		if (Emitter.bResetHiddenOrigin)
+		{
+			Emitter.LastOrigin = Emitter.LastEmissionOrigin = EmitterOrigin;
+			Emitter.bResetHiddenOrigin = false;
+		}
 		const FVector ParentDelta = EmitterOrigin - Emitter.LastOrigin;
 		const double DisplacementSquared = FVector::DistSquared(EmitterOrigin, Emitter.LastEmissionOrigin)
 			/ FMath::Square(FMath::Max(1.f, WorldScale));

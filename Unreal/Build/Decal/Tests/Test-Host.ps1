@@ -62,8 +62,84 @@ if ($LASTEXITCODE -or $result -notcontains "READY`tWORLD" -or
 }
 Write-Host 'Verified a character-only plugin receives rank, all option bits and the spellbook before LoginComplete, including a switch to a legacy snapshot.'
 
-$inventoryFixture=Join-Path $root 'InventoryServicesFixture.dll'
+$hookFixture=Join-Path $root 'RetailHookFixture.dll'
 $coreInterop=Join-Path $env:WINDIR 'Microsoft.NET/assembly/GAC_MSIL/Decal.Interop.Core/v4.0_2.9.8.3__481f17d392f1fb65/Decal.Interop.Core.dll'
+& $compiler /nologo /platform:x86 /target:library "/reference:$coreInterop" "/reference:$Adapter" "/out:$hookFixture" (Join-Path $PSScriptRoot 'RetailHookFixture.cs')
+if($LASTEXITCODE){throw 'Could not compile the retail hook fixture.'}
+$state=@('STATE')+(@(0)*41)
+$state[38]=2147549184
+$state[41]=1
+$initial=$state -join [char]9
+$state[6]=77
+$state[9]=100
+$state[10]=73
+$state[38]=0
+$state[41]=65536
+function Encode-HookPacket([string]$hex){[Convert]::ToBase64String([Convert]::FromHexString(($hex -replace '\s','')))}
+$events=@("BEGIN`t43`tQWxpY2U=`tVGVzdA==","LOGINOPTIONS`taQQAAAAAAYABAAAAAgAAAGMAAAAAAAAAAQAAALwCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAQcAAAAqAAAAMwAAAAEAAIA=",
+    $initial,"BOOK`t27",'ENTER','WIREON',($state -join [char]9),"CHATQUERY`t123`t26`t1`t0`tSGVsbG8=",
+    "REGIONS`t800`t600`t0`t0`t800`t600","REGIONS`t800`t600`t0`t0`t700`t500","REGIONS`t900`t600`t0`t0`t700`t500",
+    "IDCOMPLETE`t77`t0","IDCOMPLETE`t7`t0","IDCOMPLETE`t7`t0","IDCOMPLETE`t88`t1",
+    "WIRE`t1`t1`t$(Encode-HookPacket 'B0F70000 2B000000 01000000 8A020000 29050000')",
+    "WIRE`t1`t1`t$(Encode-HookPacket 'B0F70000 2B000000 02000000 8B020000 1B050000 070047656E6572616C000000')",
+    "WIRE`t1`t1`t$(Encode-HookPacket 'B0F70000 2B000000 03000000 07020000 5B000000 01000000')",
+    "WIRE`t1`t1`t$(Encode-HookPacket 'B0F70000 2B000000 04000000 08020000')",
+    "OBJECT`t91`tQmFn`t10`t43`t0`t0`t0`t0`t0`t0","REMOVE`t91","REMOVE`t91",
+    "BOOK`t27`t28","WIRE`t1`t1`t$(Encode-HookPacket 'B0F70000 2B000000 01000000 C1020000 1C000000')","BOOK`t27",
+    "WIRE`t1`t1`t$(Encode-HookPacket 'B0F70000 2B000000 02000000 A8010000 1C000000')",
+    "WIRE`t0`t1`t$(Encode-HookPacket 'B1F70000 01000000 E3010000 BD020000 01000000 00000000')",
+    "WIRE`t0`t1`t$(Encode-HookPacket 'B1F70000 02000000 E4010000 BD020000 00000000')",
+    "WIRE`t0`t1`t$(Encode-HookPacket 'B1F70000 03000000 05000000 06000000 01000000')","CAST`t27`t43","CAST`t27`t0") | & $driver $bridge $hookFixture
+if($LASTEXITCODE){throw "Retail hook plugin failed: $events"}
+$markers=@($events | Where-Object {$_ -like "TEXT`t*"} | ForEach-Object {[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_.Substring(5)))})
+$expectedHooks='binding active','disposed inventory True','login 80010000 00000001 700','selection True 77','vital Health 73','options 0','flags 65536','status Hello True',
+    'graphics reset True','user ID 7','user ID 88','server status 1321 []','server status 1307 [General]','trade item failed','trade failed','releasing 91 True','released wrapper disposed','release done True','book Add 28 True','book Delete 28 False','bar Add 0 1 701 2','bar Delete 0 1 701 1','option 6 1','cast Targetted 43','cast Untargetted 0','shutdown','binding removed'
+if(($markers -join '|') -cne ($expectedHooks -join '|') -or $events -notcontains 'IDWANT' -or $events -notcontains "CHATRESULT`t123`t1`t1"){
+    throw "Unexpected SDK hook sequence: $markers / $($events -like 'CHATRESULT*')"
+}
+Write-Host 'Verified retail SDK callback order, independent subscribers, sticky consumption, attribute cleanup, option words, spell bars, spellbook, casts and vital changes.'
+
+$extension=Join-Path $root 'ExtensionFixture.dll'
+$pia=Join-Path (Split-Path $Adapter) '.NET 4.0 PIA'
+& $compiler /nologo /platform:x86 /target:library "/reference:$Adapter" "/reference:$pia\Decal.Interop.Controls.dll" "/reference:$pia\Decal.Interop.Inject.dll" `
+    "/reference:$pia\Decal.Interop.Filters.dll" `
+    "/resource:$PSScriptRoot\Classic.xml,Classic.xml" "/out:$extension" (Join-Path $PSScriptRoot 'ExtensionFixture.cs')
+if($LASTEXITCODE){throw 'Could not compile the service and classic control fixture with the retail SDK.'}
+function Assert-ExtensionEvents([string]$Entry,[string[]]$Commands,[string[]]$Expected){
+    $events=@('ENDREG')+$Commands | & $driver $bridge $extension registered $Entry
+    if($LASTEXITCODE){throw "Could not start $Entry"}
+    $markers=@($events | Where-Object {$_ -like "TEXT`t*"} | ForEach-Object {[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_.Substring(5)))})
+    if(($markers -join '|') -cne ($Expected -join '|')){throw "Unexpected $Entry callbacks $markers"}
+}
+Assert-ExtensionEvents 'ServiceFixture' @() @('resolved','reply False False','reply True True','service ready','filters ready',
+    'before plugins','plugins ready','plugins stopped','after plugins','filters stopped','shutdown','service stopped')
+Assert-ExtensionEvents 'DataFixture' @("BEGIN`t43`tQWxpY2U=`tVGVzdA==","ROSTER`t43`tQWxpY2U=`t44`tQm9i",
+    "PROPERTIES`t$(Encode-HookPacket '01000000 00000000 01000000 13000000 4D000000')",
+    "ATTRIBUTE`t1`t200`t220`t100`t1000`t10","OBJECT`t51`tQmFn`t10`t43`t0`t0`t0`t0`t0`t0",
+    "OBJECT`t52`tQm9i`t24`t0`t0`t0`t0`t7`t8`t9`tROT`t1`t0`t0`t0`t218103811`t1234",'ENTER','WIREON',
+    "POSITION`t52`t1234`t0`t0`t7`t8`t9`t0`t0`t0`t1","WIRE`t1`t1`t$(Encode-HookPacket 'CD020000 01 13000000 58000000')",
+    'LOGOFFREQUEST','LOGOFF') @('login data','live data','Requested 43','Authorized 43')
+$firstFrame=@('ENDREG','VIEWS') | & $driver $bridge $extension registered ClassicFixture
+if($LASTEXITCODE){throw 'Could not open the classic view.'}
+$wire=($firstFrame | Where-Object {$_ -like "VIEWPART`t*"} | ForEach-Object {($_ -split [char]9)[2]}) -join ''
+$view=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($wire)) | ConvertFrom-Json
+$ids=@{}
+foreach($control in $view.controls){if($control.classic){$ids[$control.name]=$control.id}}
+$viewId=($firstFrame | Where-Object {$_ -like "VIEWSHOW`t*"} | Select-Object -First 1).Split([char]9)[1]
+$classicInputs=@('VIEWS')
+foreach($step in 'push press','push click','push press','push cancel','image press','image cancel','image press','image click',
+    'input focus','input change SGk=','input enter SGk=','input focus','input escape','choice dropdown','VIEWS','choice choice 1'){
+    if($step -eq 'VIEWS'){$classicInputs+='VIEWS';continue}
+    $target,$action=$step.Split(' ',2)
+    if(!$ids.ContainsKey($target)){throw "Missing classic input for $target"}
+    $classicInputs+=@('INPUT',$viewId,$ids[$target],$action.Replace(' ',"`t")) -join [char]9
+}
+Assert-ExtensionEvents 'ClassicFixture' $classicInputs @('hit 12','unhit 12','clicked 12','hit 12','unhit 12','canceled 12',
+    'image hit','image unhit','image canceled','image hit','image unhit','image clicked','begin','text Hi','end True',
+    'begin','end False','opening','picked 123','shutdown','destroy 12')
+Write-Host 'Verified service lifetime, directory lookup, message completion, classic view binding and input callbacks.'
+
+$inventoryFixture=Join-Path $root 'InventoryServicesFixture.dll'
 & $compiler /nologo /platform:x86 /target:library /reference:System.Drawing.dll "/reference:$coreInterop" "/reference:$Adapter" "/out:$inventoryFixture" (Join-Path $PSScriptRoot 'InventoryServicesFixture.cs')
 if($LASTEXITCODE){throw 'Could not compile the inventory/HUD fixture against the retail SDK.'}
 $result=@(
@@ -131,8 +207,47 @@ Write-Host 'Verified retail vendor, movement and trade events, action requests a
 
 if($ViewService) {
     $registered=Join-Path $root 'RegisteredFixture.dll'
-    & $compiler /nologo /platform:x86 /target:library "/reference:$Adapter" "/reference:$ViewService" "/out:$registered" (Join-Path $PSScriptRoot 'RegisteredFixture.cs')
+    & $compiler /nologo /platform:x86 /target:library /reference:System.Drawing.dll "/reference:$pia\Decal.Interop.D3DService.dll" "/reference:$Adapter" "/reference:$ViewService" "/out:$registered" (Join-Path $PSScriptRoot 'RegisteredFixture.cs')
     if($LASTEXITCODE){throw 'Could not compile the registered plugin fixture with the retail SDKs.'}
+    $oldSkinFolder=$env:AC_TEST_VVS_FOLDER
+    try {
+        # Pick the Minimalist skin independently of the user's selected theme.
+        $env:AC_TEST_VVS_FOLDER=Join-Path $root 'ChromeFixture'
+        $firstFrame=@('ENDREG','VIEWS') | & $driver $bridge $registered registered ChromeFixture
+        if($LASTEXITCODE){throw 'Could not open the VVS window fixture.'}
+        $viewId=($firstFrame | Where-Object {$_ -like "VIEWSHOW`t*"} | Select-Object -First 1).Split([char]9)[1]
+        $inputLine="INPUT`t$viewId`t0`t"
+        $frames=@('ENDREG','VIEWS',"${inputLine}alphadown","${inputLine}ghost`t1",'VIEWS',
+            "BEGIN`t43`tQWxpY2U=`tVGVzdA==",'ENTER',"${inputLine}alphaup","${inputLine}ghost`t1",'VIEWS') |
+            & $driver $bridge $registered registered ChromeFixture
+        if($LASTEXITCODE){throw 'Could not exercise VVS window options.'}
+        $wire=''
+        $models=@(foreach($line in $frames){
+            if($line -like "VIEWPART`t$viewId`t*"){$wire+=($line -split [char]9)[2]}
+            if($line -eq "VIEWSHOW`t$viewId"){
+                [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($wire)) | ConvertFrom-Json
+                $wire=''
+            }
+        })
+        if($models.Count -ne 3 -or !$models[0].canAlpha -or !$models[0].canMinimize -or !$models[0].canGhost -or
+           $models[1].alpha -ne 155 -or $models[1].priority -ne -8 -or !$models[1].ghosted -or
+           $models[2].alpha -ne 155 -or $models[2].priority -ne 2 -or $models[2].ghosted -or
+           $models[2].canAlpha -or $models[2].canGhost -or $models[2].canMinimize){
+            throw "Unexpected VVS window options (frames $($models.Count), alpha $($models.alpha), priority $($models.priority))"
+        }
+        Write-Host 'Verified VVS minimize, alpha, ghost and layer options against the retail SDK.'
+    } finally { $env:AC_TEST_VVS_FOLDER=$oldSkinFolder }
+    $drawing=@('ENDREG',"BEGIN`t43`tQWxpY2U=`tVGVzdA==",'ENTER','VIEWS','VIEWS','LOGOFF','VIEWS') |
+        & $driver $bridge $registered registered DrawingFixture
+    $actions=$drawing -like "ACTION`t*"
+    $expectedActions="ACTION`t43`tRAISEATTR`t4`t100","ACTION`t43`tRAISEVITAL`t3`t101","ACTION`t43`tRAISESKILL`t33`t102"
+    if($LASTEXITCODE -or ($actions -join '|') -ne ($expectedActions -join '|') -or
+        !($drawing -like "COORDMARK`t43`t*`tText`t0`t0`t1`t*`t3`tVXBkYXRlZA==`t52") -or
+        !($drawing -like "COORDMARK`t43`t*`tIcon`t4`t5`t6`t*`tMTIz") -or
+        @($drawing -like "VIEWSHOW`t-*").Count -ne 1 -or @($drawing -like "VIEWHIDE`t-*").Count -ne 1){
+        throw "Unexpected SDK overlay, marker or XP action output $($drawing -notlike 'VIEWPART*')"
+    }
+    Write-Host 'Verified focus, cached standalone HUD, attached text, coordinate icon and XP request IDs with an offline SDK plugin.'
     $name=ConvertTo-DecalField 'Registered fixture'
     $type=ConvertTo-DecalField 'RegisteredEntry'
     $assembly=ConvertTo-DecalField 'RegisteredFixture.dll'
@@ -172,15 +287,20 @@ if($ViewService) {
     $result=@('ENDREG',"REGIONS`t1440`t900`t20`t32`t1100`t640","BEGIN`t43`tQWxpY2U=`tVGVzdA==",
         $before,$details,"CHARCLASS`t$(ConvertTo-DecalField 'Warrior')","BOOK`t27","SHORTCUTS`t-123`t0",
         "SKILL`t33`t2`t350`t300`tTWFnaWM=`t20`t54321`t10","ATTRIBUTE`t1`t200`t220`t100`t1000`t10","VITALDETAIL`t2`t400`t325`t420`t75`t123",
-        "OBJECT`t51`tQQ==`t1`t43`t0`t0`t0`t0`t0`t0","OBJECT`t52`tQg==`t2`t43`t0`t0`t0`t0`t0`t0",
-        "OBJECT`t53`tQw==`t1`t77`t0`t0`t0`t0`t0`t0",'ENTER',
+        "OBJECT`t51`t$(ConvertTo-DecalField 'Blade')`t1`t43`t0`t0`t0`t0`t0`t0`t218103834`t1","OBJECT`t52`tQg==`t2`t43`t0`t0`t0`t0`t0`t0",
+        "OBJECT`t77`tUGFjaw==`t10`t0`t0`t0`t0`t0`t0`t0","OBJECT`t53`t$(ConvertTo-DecalField 'Blade Shard')`t1`t77`t0`t0`t0`t0`t0`t240`t218103834`t1"
+        foreach($id in 100..117){
+            $parent=if($id -eq 100){43}else{$id-1}
+            "OBJECT`t$id`tUGFjaw==`t10`t$parent`t0`t0`t0`t0`t0`t0"
+        }
+        "OBJECT`t120`tQQ==`t10`t121`t0`t0`t0`t0`t0`t0","OBJECT`t121`tQg==`t10`t120`t0`t0`t0`t0`t0`t0",'ENTER',
         $after,$after,$details.Replace("`t100`t0","`t90`t0"),"SHORTCUTS`t0`t42","SHORTCUTS`t0`t42",
         "ATTRIBUTE`t1`t200`t225`t100`t1000`t10",'WIREON',"WIRE`t1`t1`t$(Bytes 'B0F70000 2B000000 01000000 C7010000 00000000')",
         "WIRE`t1`t1`t$(Bytes '78563412 FEED')",'LOGOFF') | & $driver $bridge $registered registered RegisteredFilter
     $received=@($result | Where-Object { $_.StartsWith("TEXT`t") } | ForEach-Object {
         [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_.Substring(5)))
     })
-    $expected='filter viewport','filter login snapshot','filter inventory selection','Total XP 123','Unassigned XP -10','Delete shortcut 0 -123 now 0',
+    $expected='filter viewport','filter login snapshot','filter inventory selection','retail world queries and distance','Total XP 123','Unassigned XP -10','Delete shortcut 0 -123 now 0',
         'Add shortcut 1 42 now 42','changed Attribute 1','action complete','registered filter received packet'
     if($LASTEXITCODE -or ($received -join '|') -cne ($expected -join '|')){throw "Incorrect registered FilterBase lifecycle or events: $received"}
     Write-Host 'Verified an original-SDK network filter receives login data, viewport, XP, shortcuts, attribute changes, use completion and raw traffic.'

@@ -15,6 +15,7 @@
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/Texture2D.h"
 #include "GameFramework/PlayerInput.h"
+#include "GameFramework/InputSettings.h"
 #include "Mods/ACEActionDeckSubsystem.h"
 #include "Mods/ACEPluginSubsystem.h"
 #include "Mods/ACEPluginDesktop.h"
@@ -25,6 +26,7 @@
 #include "ACESession.h"
 #include "ACEInputBindings.h"
 #include "ACEGameEngine.h"
+#include "ACEWorldEntityActor.h"
 #include "ACEOpcodes.h"
 #include "Protocol/ACEIsaac.h"
 #include "Protocol/ACEBinaryReader.h"
@@ -91,10 +93,10 @@ bool FACEActionDeckTest::RunTest(const FString&)
     C->Session=MakeShared<FACESession>();auto& S=*C->Session;
     S.State=EACESessionState::InWorld;S.PlayerGuid=1234;S.PlayerVitals.Health=100;
     auto* Deck=GI->GetSubsystem<UACEActionDeckSubsystem>();
-    auto* PC=W->SpawnActor<AACEPlayerController>();PC->Client=C;PC->PlayerInput=NewObject<UPlayerInput>(PC);
-    // This isolated controller deliberately uses the same raw input path as
-    // the client, without an Enhanced Input settings fixture.
-    AddExpectedMessagePlain(TEXT("does not have a valid PlayerInput object"),ELogVerbosity::Warning);
+    // Match APlayerController::InitInputSystem so UE 5.9 can transition
+    // between gameplay and UI input modes on the test local player.
+    auto* PC=W->SpawnActor<AACEPlayerController>();PC->Client=C;
+    PC->PlayerInput=NewObject<UPlayerInput>(PC,UInputSettings::GetDefaultPlayerInputClass());
     auto* LP=NewObject<ULocalPlayer>(GEngine);LP->PlayerController=PC;GI->AddLocalPlayer(LP,FPlatformUserId::CreateFromInternalId(0));PC->SetPlayer(LP);
     W->AddController(PC); // This fixture world has not run actor initialization.
     auto* Canvas=NewObject<UACEUICanvasWidget>();Canvas->Initialize();
@@ -298,6 +300,37 @@ bool FACEActionDeckTest::RunTest(const FString&)
         TestTrue(TEXT("Remapped hotkey hides the world with UCM disabled"),Host->IsWorldViewHidden()&&Viewport->bDisableWorldRendering);
         TestTrue(TEXT("Restore notice displays the committed key"),Host->HiddenWorldLabel&&Host->HiddenWorldLabel->GetText().ToString().Contains(EKeys::Pause.GetDisplayName().ToString()));
         TestTrue(TEXT("Visual subsystems see the local world's hidden state"),ACEBackgroundActivity::IsWorldViewHidden(W));
+        PC->UpdateHiddenPresentation(true,true);
+        TestTrue(TEXT("Background hidden play suspends desktop presentation"),PC->IsDesktopInterfaceHidden());
+        TestFalse(TEXT("Alt-tabbing does not change the player's interface setting"),PC->bDesktopInterfaceHidden);
+        {
+            // A suspended view is no evidence that a plugin's target has left the camera.
+            // The ground container still has a physical range limit in the same tick.
+            TGuardValue<FACEPosition> Position(S.PlayerPosition, FACEPosition());
+            S.PlayerPosition.CellId=0x12340100;
+            FACEWorldObject Distant=Monster;
+            Distant.Guid=501;Distant.bHasPosition=true;Distant.Position=S.PlayerPosition;
+            Distant.Position.Location.X=35.;
+            S.WorldObjects.Add(Distant.Guid,Distant);
+            auto* Actor=W->SpawnActor<AACEWorldEntityActor>();
+            Actor->InitializeFromObject(Distant,PC->WorldScale,false);
+            Actor->SetCellVisible(false);
+            TGuardValue<FACESelectedObject> Selected(S.SelectedObject,FACESelectedObject());
+            S.SelectedObject.Guid=Distant.Guid;S.SelectedObject.bValid=true;
+            TGuardValue<FACESelectedObject> Last(Binder->LastSelection,S.SelectedObject);
+            Binder->SelectionRange.Register(Distant.Guid,25.f);
+            FACEWorldObject Chest=Distant;
+            Chest.Guid=502;Chest.ItemType=ACEItemType::Container;Chest.UseRadius=.5f;
+            S.WorldObjects.Add(Chest.Guid,Chest);
+            S.OpenExternalContainerGuid=Chest.Guid;
+            Binder->ShowExternalContainer(Chest.Guid);
+            Binder->TickObjectRangeChecks(FPlatformTime::Seconds()+2.);
+            TestEqual(TEXT("Hidden rendering preserves the selected monster"),S.GetSelectedObject().Guid,Distant.Guid);
+            TestEqual(TEXT("Hidden gameplay still closes distant loot"),S.GetOpenExternalContainerGuid(),0);
+            Binder->SelectionRange={};
+            Actor->Destroy();
+            S.WorldObjects.Remove(Chest.Guid);S.WorldObjects.Remove(Distant.Guid);
+        }
 #if PLATFORM_WINDOWS
         if(FParse::Param(FCommandLine::Get(),TEXT("TestDecalTransport")))
         {
@@ -322,6 +355,13 @@ bool FACEActionDeckTest::RunTest(const FString&)
             TestTrue(TEXT("The SDK plugin receives and answers a chat event with the world hidden"),Received&&Host->IsWorldViewHidden());
         }
 #endif
+        PC->UpdateHiddenPresentation(true,false);
+        TestFalse(TEXT("Refocusing shows the controls without showing the world"),PC->IsDesktopInterfaceHidden()||!Host->IsWorldViewHidden());
+        PC->SetDesktopInterfaceHidden(true);
+        PC->UpdateHiddenPresentation(true,true);
+        PC->UpdateHiddenPresentation(false,true);
+        TestTrue(TEXT("Restore respects an independently hidden interface"),PC->IsDesktopInterfaceHidden());
+        PC->SetDesktopInterfaceHidden(false);
         if(!GEngine->IsStereoscopic3D()&&FApp::CanEverRender())
         {
             TestEqual(TEXT("Hidden play has a 20 FPS ceiling"),ACEFrontendFrameRate::GetLimit(*GEngine,144,true),20.f);
@@ -716,6 +756,11 @@ bool FACEActionDeckTest::RunTest(const FString&)
     TestTrue(TEXT("Native spell-bar drop copies to deck"),Binder->TryFinishSpellDrag(Canvas->GetCachedGeometry().AbsoluteToLocal(Point(32))));
     TestTrue(TEXT("Copying restores the native spell bar order"),S.SpellBars[0]==TArray<int32>{7,1,13});
     Binder->CombatMode=int32(ACECombatMode::Melee);
+    C->SelectObject(Self.Guid);
+    Deck->Activate(25);
+    TestFalse(TEXT("A deck attack cannot queue against the player"),Binder->bCombatAttackRequestPending);
+    S.WorldObjects[Monster.Guid].ObjectDescriptionFlags|=ACEObjectDescFlag::Attackable;
+    C->SelectObject(Monster.Guid);
     TestTrue(TEXT("Melee slot requests the native charge/attack flow"),Deck->Activate(25));
     TestEqual(TEXT("Melee slot preserves high attack height"),Binder->CombatAttackHeight,uint32(3));
     TestTrue(TEXT("Native attack is queued once"),Binder->bCombatAttackRequestPending);

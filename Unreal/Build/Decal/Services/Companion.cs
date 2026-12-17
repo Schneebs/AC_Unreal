@@ -223,7 +223,7 @@ internal static class Companion
             {
                 int flags=int.Parse(f[5]);
                 var spell=new Decal.Filters.Spell { Id=int.Parse(f[1]),Name=System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(f[2])),
-                    School=Decal.Filters.SpellSchool.FromId(int.Parse(f[3])),Family=int.Parse(f[4]),Flags=flags,IsFellowship=(flags&8192)!=0,
+                    School=Decal.Filters.SpellSchool.GetById(int.Parse(f[3])),Family=int.Parse(f[4]),Flags=flags,IsFellowship=(flags&8192)!=0,
                     IsOffensive=(flags&1)!=0,IsUntargetted=(flags&8)!=0,Difficulty=int.Parse(f[6]),
                     Duration=double.Parse(f[7],System.Globalization.CultureInfo.InvariantCulture) };
                 if(f.Length>=11)
@@ -235,9 +235,18 @@ internal static class Companion
                 files.SpellTable.Rows.Add(spell);
             }
             else if(f[0]=="COMPONENT" && f.Length>=4)
-                files.ComponentTable.Rows.Add(new Decal.Filters.Component { Id=int.Parse(f[1]),Name=DecalHost.Decode(f[2]),
-                    Type=Decal.Filters.ComponentType.FromDat(int.Parse(f[3])),Word=f.Length>=5?DecalHost.Decode(f[4]):string.Empty,
-                    IconId=f.Length>=6?int.Parse(f[5]):0 });
+            {
+                // Older senders supplied only the one-based sort key. The DAT has
+                // a separate, zero-based component category used by FileService.
+                int sortKey=int.Parse(f[3]);
+                files.ComponentTable.Rows.Add(new Decal.Filters.Component {
+                    Id=int.Parse(f[1]),Name=DecalHost.Decode(f[2]),SortKey=sortKey,
+                    Type=Decal.Filters.ComponentType.GetById(f.Length>=7?int.Parse(f[6]):sortKey-1),
+                    Word=f.Length>=5?DecalHost.Decode(f[4]):string.Empty,IconId=f.Length>=6?int.Parse(f[5]):0,
+                    GestureId=f.Length>=8?int.Parse(f[7]):0,
+                    GestureSpeed=f.Length>=9?float.Parse(f[8],System.Globalization.CultureInfo.InvariantCulture):0,
+                    BurnRate=f.Length>=10?float.Parse(f[9],System.Globalization.CultureInfo.InvariantCulture):0 });
+            }
             else if(f[0]=="MATERIAL")
                 files.MaterialTable.Rows.Add(new Decal.Filters.Material {Id=int.Parse(f[1]),Name=DecalHost.Decode(f[2])});
             else if(f[0]=="SPECIES")

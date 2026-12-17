@@ -385,9 +385,12 @@ bool FACEInputBindingsTest::RunTest(const FString&)
  const auto CycleMap=ACEInputBindings::ImportRetailKeymap(TEXT(
   "\"User Defined Keymap\" [ 00000000-0000-0000-0000-000000000000 ] Devices [ Keyboard [ GUID_SysKeyboard ] ] Bindings [ "
   "ItemSelectionCommands [ SelectionPreviousMonster [ \"\" [ 0 DIK_MINUS ] ] SelectionNextMonster [ \"\" [ 0 DIK_EQUALS ] ] "
+  "SelectionUseNextUnopenedCorpse [ \"\" [ 0 DIK_F10 ] ] "
   "SelectionPreviousSelection [ \"\" [ 0 DIK_P ] ] ] ToggleChatEntry [ ToggleChatEntry [ \"\" [ 0 DIK_TAB ] ] ] "
   "MagicCombat [ UseSpellSlot_11 [ \"\" [ 0 DIK_MINUS ] ] UseSpellSlot_12 [ \"\" [ 0 DIK_EQUALS ] ] ] ]"));
  TestTrue(TEXT("Retail selection and chat-entry actions import"),CycleMap.bSuccess && CycleMap.Skipped.IsEmpty());
+ TestEqual(TEXT("Next unopened corpse imports as a separate bindable action"),
+  ACEInputBindings::Get(ACEInputBindings::Action(TEXT("SelectionUseNextUnopenedCorpse")),0).Key,EKeys::F10);
  TestEqual(TEXT("Both monster cycling conflicts are identified"),ACEInputBindings::MonsterCycleConflicts(false).Num(),2);
  ACEInputBindings::MonsterCycleConflicts(true);
  ACEInputBindings::Commit();

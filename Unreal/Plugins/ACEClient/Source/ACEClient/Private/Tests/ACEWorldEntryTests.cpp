@@ -341,7 +341,7 @@ bool FACEPortalCellLookupTest::RunTest(const FString&)
     Invalid.CellId=0xFFFFFFFF;
     TestFalse(TEXT("Missing landblock has no placement"),Dat->ResolveWorldEntryCell(Invalid,Resolved,Complete));
     TestFalse(TEXT("Missing data never qualifies for no-room recall"),Complete);
-    AddInfo(FString::Printf(TEXT("Checked %d distinct reported destinations in %.3fs (raw DAT only)"),
+    AddInfo(FString::Printf(TEXT("Checked %zu distinct reported destinations in %.3fs (raw DAT only)"),
         UE_ARRAY_COUNT(Arrivals),FPlatformTime::Seconds()-Start));
     return !HasAnyErrors();
 }
@@ -1870,15 +1870,16 @@ bool FACERetailWorldEntryTest::RunTest(const FString& Parameters)
         Session->OnMotionUpdate.AddUObject(Controller,&AACEPlayerController::HandleMotionUpdate);
         Session->OnMoveToFailed.AddUObject(Controller,&AACEPlayerController::HandleMoveToFailed);
         uint16 MotionSequence=1;
-        auto ReceiveApproach=[&](float Limit,float Distance=.6f)
+        auto ReceiveApproach=[&](float Limit,float Distance=.6f,uint32 Flags=0x603u,float Minimum=0.f,float Heading=0.f,
+            float Speed=1.f,float RunRate=1.f)
         {
             FACEBinaryWriter W;W.WriteUInt32(SelfObject.Guid);W.WriteUInt16(0);
             W.WriteUInt16(MotionSequence++);W.WriteUInt16(0);W.WriteUInt8(0);W.Align();
             W.WriteUInt8(6);W.WriteUInt8(0);W.WriteUInt16(0);W.WriteUInt32(UseTarget.Guid);
             W.WriteUInt32(UseTarget.Position.CellId);W.WriteFloat(UseTarget.Position.Location.X);
             W.WriteFloat(UseTarget.Position.Location.Y);W.WriteFloat(UseTarget.Position.Location.Z);
-            W.WriteUInt32(0);W.WriteFloat(Distance);W.WriteFloat(0);W.WriteFloat(Limit);
-            W.WriteFloat(1);W.WriteFloat(15);W.WriteFloat(0);W.WriteFloat(1);
+            W.WriteUInt32(Flags);W.WriteFloat(Distance);W.WriteFloat(Minimum);W.WriteFloat(Limit);
+            W.WriteFloat(Speed);W.WriteFloat(15);W.WriteFloat(Heading);W.WriteFloat(RunRate);
             FACEBinaryReader R(W.GetData());Session->HandleUpdateMotion(R);
         };
         // A corpse can already be inside its advertised radius when clicked,
@@ -1893,6 +1894,34 @@ bool FACERetailWorldEntryTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("Corpse range fixture loads retail Setup dimensions"),
             Dat->TryGetSetupPhysics(UseTarget.SetupId,CorpseStep,CorpseHeight,CorpseRadius,CorpseAnim));
         const float InitialOffset=(Controller->PlayerSetupRadiusAc*Controller->GetLocalCreatureScale()+CorpseRadius+.5f)*100.f;
+        using EPhase=AACEPlayerController::EACEUseApproachPhase;
+        ResetApproach(FVector(InitialOffset,0,0));
+        ReceiveApproach(MAX_flt,.6f,0x203u);
+        TestTrue(TEXT("Point MoveTo cannot stop early at the cylinder boundary"),Controller->UseApproachPhase!=EPhase::Holding);
+        ReceiveApproach(MAX_flt,.6f,0x603u);
+        for(int32 Frame=0;Frame<100 && Controller->UseApproachPhase!=EPhase::Holding;++Frame) TickPlayer(.016f);
+        TestEqual(TEXT("UseSpheres echo uses the authored collision surfaces"),Controller->UseApproachPhase,EPhase::Holding);
+        ResetApproach(FVector(InitialOffset,0,0));
+        ReceiveApproach(MAX_flt,3.f,0x703u,1.2f);
+        TestTrue(TEXT("Inside the minimum distance the player must back up"),Controller->UseApproachPhase!=EPhase::Holding);
+        for(int32 Frame=0;Frame<160 && Controller->UseApproachPhase!=EPhase::Holding;++Frame) TickPlayer(.016f);
+        TestTrue(TEXT("Backing up reaches the minimum distance while facing the target"),
+            Controller->UseApproachPhase==EPhase::Holding && Controller->PredictedPose.GetFacingDotUnreal2D(FVector::ForwardVector)>.99f
+            && Controller->GetUseCylinderDistanceCm(UseTarget,Controller->PredictedPose.ToUnrealLocation(100),
+                UseTarget.Position.ToUnrealLocation(100))>=119.99f);
+        TestEqual(TEXT("Server-only motion never attempts a pickup or Use"),CountAction(ACEGameAction::Use),0);
+        ResetApproach(FVector(600,0,0));
+        Controller->InteractWithObject(UseTarget.Guid);
+        ReceiveApproach(MAX_flt,.4f,0x203u);
+        Controller->BeginUseApproach(UseTarget.Guid,.6f);
+        TestTrue(TEXT("Repeated Use preserves server distance mode"),Controller->ServerApproachMotion.IsSet()
+            && Controller->ServerApproachMotion->MoveToFlags==0x203u && Controller->ServerMoveToDistance==.4f);
+        Controller->HandlePhysicsStateUpdate(UseTarget.Guid,ACEPhysicsState::Ethereal);
+        TestTrue(TEXT("An ethereal corpse is not an opened door"),Controller->bServerMoveToActive);
+        Session->WorldObjects.Remove(UseTarget.Guid);TickPlayer(.016f);
+        TestFalse(TEXT("A despawned destination releases movement and the pending world Use"),
+            Controller->bServerMoveToActive || Session->bForcePositionReporting || Client->IsUseBusy());
+        TestEqual(TEXT("Loss of the corpse never replays its Use"),CountAction(ACEGameAction::Use),1);
         for(float EchoDelay:{.0f,.5f,1.5f}) for(float Dt:{1.f/30,1.f/144})
         {
             ResetApproach(FVector(InitialOffset,0,0));
@@ -1961,6 +1990,33 @@ bool FACERetailWorldEntryTest::RunTest(const FString& Parameters)
                 TickPlayer(.016f);TestEqual(TEXT("Later ticks cannot repeat the failure"),ChargeErrors,1);
             }
         }
+        // Point movement to an already close object neither advances nor
+        // rotates unless UseFinalHeading queues a turn. +90 on +X faces +Y.
+        ResetApproach(FVector(100,0,0));ReceiveApproach(15,2.f,0x203u);
+        const FQuat BeforeClose=Controller->PredictedPose.GetAcQuat();
+        for(int32 Frame=0;Frame<10;++Frame)TickPlayer(.016f);
+        TestTrue(TEXT("In-range MoveTo without UseFinalHeading preserves facing"),
+            Controller->PredictedPose.GetAcQuat().Equals(BeforeClose,.0001));
+        ResetApproach(FVector(100,0,0));ReceiveApproach(15,2.f,0x243u,0,90);
+        for(int32 Frame=0;Frame<75;++Frame)TickPlayer(.016f);
+        TestTrue(TEXT("Final heading uses the bearing to the object plus the server offset"),
+            Controller->PredictedPose.GetFacingDotUnreal2D(FVector::YAxisVector)>.999f);
+        UseTarget.ItemType=ACEItemType::Creature;UseTarget.ObjectDescriptionFlags=ACEObjectDescFlag::Attackable;
+        ResetApproach(FVector(1000,0,0));ReceiveApproach(15,.6f,0x7F3u,0,0,1.5f,2.f);
+        for(int32 Frame=0;Frame<120 && Controller->UseApproachPhase!=EPhase::Walking;++Frame) TickPlayer(.016f);
+        const FVector PriorCharge=Controller->PredictedPose.ToUnrealLocation(100);
+        TickPlayer(.05f);
+        TestEqual(TEXT("Charge cadence includes both the server speed and run rate"),App->LocomotionPlayRate,3.f);
+        TestTrue(TEXT("Fast charge travels at the same rate through collision steps"),
+            FMath::IsNearlyEqual(float(FVector::Dist2D(PriorCharge,Controller->PredictedPose.ToUnrealLocation(100))),
+                60.f*Controller->GetLocalCreatureScale(),.25f));
+        ResetApproach(FVector(300,0,0));ReceiveApproach(15,.6f,0x7F3u);
+        for(int32 Frame=0;Frame<180 && !Controller->ServerStickyTargetGuid;++Frame) TickPlayer(.016f);
+        TestEqual(TEXT("Completed charge follows its target before the next swing packet"),Controller->ServerStickyTargetGuid,UseTarget.Guid);
+        TestFalse(TEXT("Sticky follow replaces approach control"),Controller->bServerMoveToActive);
+        Session->WorldObjects[UseTarget.Guid].bDying=true;TickPlayer(.016f);
+        TestEqual(TEXT("A dying target immediately releases sticky movement"),Controller->ServerStickyTargetGuid,0);
+        UseTarget.ObjectDescriptionFlags=ACEObjectDescFlag::Stuck;UseTarget.ItemType=0;
         ResetApproach(FVector(2000,0,0));ReceiveApproach(15);ChargeErrors=0;
         Controller->PredictedPose=UseTarget.Position;TickPlayer(.016f);
         TestEqual(TEXT("Arrival wins over charge distance at target"),ChargeErrors,0);

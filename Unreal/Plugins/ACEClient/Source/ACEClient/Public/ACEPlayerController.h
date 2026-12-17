@@ -6,6 +6,7 @@
 #include "ACETypes.h"
 #include "ACELandingMotion.h"
 #include "ACECollisionBody.h"
+#include "ACERetailUseRange.h"
 #include "ACEPlayerController.generated.h"
 
 class UACEClientSubsystem;
@@ -115,7 +116,7 @@ public:
 	void UpdateFrameRateOverlay();
 	/** Session-only desktop presentation toggle; gameplay and window state remain intact. */
 	void SetDesktopInterfaceHidden(bool bHideInterface);
-	bool IsDesktopInterfaceHidden() const { return bDesktopInterfaceHidden && !IsVRActive(); }
+	bool IsDesktopInterfaceHidden() const { return (bDesktopInterfaceHidden || bBackgroundPresentationPaused) && !IsVRActive(); }
 	TSharedPtr<class FACEKeyboardRouter> KeyboardRouter;
 	TSharedPtr<class FACEDesktopDisplay> DesktopDisplay;
 	void RefreshDesktopDisplayInputMode();
@@ -216,7 +217,7 @@ public:
 	 * do not SendUseItem (that interrupts NPC hand-offs).
 	 */
 	void BeginUseApproach(int32 TargetGuid, float DistanceAc, bool bPickupIntoInventory = false,
-		bool bFireActionWhenInRange = true, int32 PickupAmount = 0);
+		bool bFireActionWhenInRange = true, int32 PickupAmount = 0, const FACEObjectMotionState* Motion = nullptr);
 	/** Explicit pickup (F) also collects portable containers instead of opening them. */
 	void PickupSelectedObject();
 	/** Hand icon / double-click: use containers, or pick up loose non-container loot. */
@@ -259,10 +260,14 @@ public:
     void PollClientUtilityKeys();
     class UACEUIGameplayBinder* GetActionDeckBinder() const { return DatGameplayBinder; }
     friend class FACEActionDeckTest;
+    friend class FACEPanelRangeTest;
     friend class FACERetailCursorTest;
 protected:
 	TSharedPtr<SWidget> ClientHelpPanel;
 	bool bDesktopInterfaceHidden = false;
+	// Separate from the player's interface toggle. Never persist focus changes.
+	bool bBackgroundPresentationPaused = false;
+	void UpdateHiddenPresentation(bool bHiddenWorld, bool bBackground);
 	UPROPERTY()
 	TObjectPtr<UACELoginWidget> LoginWidget = nullptr;
 
@@ -428,9 +433,11 @@ protected:
 	int32 ApproachUseSendCount = 0;
 	/** Seconds held after a vendor Use while waiting for ApproachVendor to arrive. */
 	float VendorOpenWaitSeconds = 0.f;
-	/** Seconds spent nearly stationary while Walking toward a Use target (door mesh block). */
-	float ApproachStallSeconds = 0.f;
-	FVector ApproachStallLastLoc = FVector::ZeroVector;
+	ACERetailUseRange::FApproachProgress ApproachProgress;
+	float ApproachHoldSeconds = 0.f;
+	bool bApproachTargetSeen = false;
+	float GetApproachRemainingAc(const FACEWorldObject& Target, const FVector& SelfLoc,
+		const FVector& TargetLoc, float& DistanceCm) const;
 	float ApproachTurnSeconds = 0.f;
 	double LastLeftClickTime = 0.0;
 	int32 LastLeftClickGuid = 0;

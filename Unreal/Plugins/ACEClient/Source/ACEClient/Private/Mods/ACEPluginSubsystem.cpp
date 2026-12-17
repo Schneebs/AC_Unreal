@@ -1390,7 +1390,8 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::Snapshot(bool bEquipmentManaOnly)
     auto* PC = Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
     if (PC) {PC->TryGetLocallyPredictedPosition(Pos);if(PC->IsWorldTransitionActive())O->SetBoolField(TEXT("ready"),false);
         if(PC->IsUseApproachActive())O->SetBoolField(TEXT("busy"),true);}
-    O->SetObjectField(TEXT("position"), Position(Pos));
+    // Full snapshots publish local and global coordinates together in ExtendSnapshot.
+    if (bEquipmentManaOnly || !C->GetSession()) O->SetObjectField(TEXT("position"), Position(Pos));
     if(RouteMovementTeleport==C->GetTeleportSeq())
     {
         TArray<TSharedPtr<FJsonValue>> Samples;

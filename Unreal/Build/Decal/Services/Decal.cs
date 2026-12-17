@@ -13,12 +13,34 @@ namespace Decal.Adapter
     public abstract class FilterBase : Extension
     {
         protected NetServiceHost Host {get;}=new NetServiceHost();
-        protected event EventHandler<NetworkMessageEventArgs> ServerDispatch {add{Core.EchoFilter.ServerDispatch+=value;}remove{Core.EchoFilter.ServerDispatch-=value;}}
-        protected event EventHandler<NetworkMessageEventArgs> ClientDispatch {add{Core.EchoFilter.ClientDispatch+=value;}remove{Core.EchoFilter.ClientDispatch-=value;}}
+        protected event EventHandler<NetworkMessageEventArgs> ServerDispatch,ClientDispatch;
+        internal void Dispatch(Message message,bool inbound)
+        {
+            var callback=inbound?ServerDispatch:ClientDispatch;
+            callback?.Fire(this,new NetworkMessageEventArgs {Message=message});
+        }
         protected override void Startup() {}
         protected override void Shutdown() {}
     }
-    public class DisposableByRefObject : MarshalByRefObject,IDisposable {public virtual void Dispose(){}}
+    public class DisposableByRefObject : MarshalByRefObject,IDisposable
+    {
+        bool disposed;
+        public event EventHandler Disposing;
+        public void Dispose(){Dispose(true);GC.SuppressFinalize(this);}
+        protected virtual void Dispose(bool userCalled)
+        {
+            if(disposed)return;
+            disposed=true;
+            if(userCalled)
+            {
+                try{Disposing?.Invoke(this,EventArgs.Empty);}catch(Exception){}
+            }
+        }
+        protected void EnforceDisposedOnce()
+        {
+            if(disposed)throw new ObjectDisposedException(GetType().ToString());
+        }
+    }
     public class GenericDisposableWrapper<T> : DisposableByRefObject where T:new()
     {
         public T Underlying {get;}=new T();
@@ -84,7 +106,14 @@ namespace Decal.Adapter
             return bytes;
         }
     }
-    public class Message : MessageStruct {public int Type {get;internal set;}}
+    public class Message : MessageStruct
+    {
+        public int Type {get;internal set;}
+        public Message(){}
+        internal static NetParser.MemberParser GetParser(int type,MessageDirection direction)=>
+            MessageWire.Parser(type,direction==MessageDirection.Inbound);
+        internal Message(byte[] bytes,NetParser.MemberParser parser){MessageWire.Decode(this,bytes,parser);}
+    }
     public class NetworkMessageEventArgs : EventArgs {public Message Message {get;internal set;}}
     public class MessageProcessedEventArgs : EventArgs
     {
@@ -102,7 +131,8 @@ namespace Decal.Adapter
         internal void Finish(){active=false;if(pinned.IsAllocated)pinned.Free();}
     }
     public class ChatParserInterceptEventArgs : EatableEventArgs {public string Text {get;internal set;}}
-    public class ChatClickInterceptEventArgs : ChatParserInterceptEventArgs {public int Id {get;internal set;}}
+    public class StatusTextInterceptEventArgs : EatableEventArgs {public string Text {get;protected set;} internal StatusTextInterceptEventArgs(string text,bool eaten){Text=text;Eat=eaten;}}
+    public class ChatClickInterceptEventArgs : EatableEventArgs {public int Id {get;internal set;} public string Text {get;internal set;}}
     public class WindowMessageEventArgs : EatableEventArgs {public short Msg {get;internal set;} public int WParam {get;internal set;} public int LParam {get;internal set;}}
     public class RegionChange3DEventArgs : EventArgs
     {
@@ -119,13 +149,13 @@ namespace Decal.Adapter
     {
         protected event EventHandler<ChatParserInterceptEventArgs> CommandLineText {add{Core.CommandLineText+=value;}remove{Core.CommandLineText-=value;}}
         protected event EventHandler<WindowMessageEventArgs> WindowMessage {add{Core.WindowMessage+=value;}remove{Core.WindowMessage-=value;}}
-        protected event EventHandler<RegionChange3DEventArgs> RegionChange3D;
-        internal void Resized()
-        {
-            var args=new RegionChange3DEventArgs {Rect=DesktopContext.World};
-            Core.RegionChanged(args);
-            RegionChange3D?.Invoke(this,args);
-        }
+        protected event EventHandler<ChatClickInterceptEventArgs> ChatNameClicked {add{Core.ChatNameClicked+=value;}remove{Core.ChatNameClicked-=value;}}
+        protected event EventHandler<MessageProcessedEventArgs> MessageProcessed {add{Core.MessageProcessed+=value;}remove{Core.MessageProcessed-=value;}}
+        protected event EventHandler<ItemSelectedEventArgs> ItemSelected {add{Core.ItemSelected+=value;}remove{Core.ItemSelected-=value;}}
+        protected event EventHandler<ItemDestroyedEventArgs> ItemDestroyed {add{Core.ItemDestroyed+=value;}remove{Core.ItemDestroyed-=value;}}
+        protected event EventHandler<ContainerOpenedEventArgs> ContainerOpened {add{Core.ContainerOpened+=value;}remove{Core.ContainerOpened-=value;}}
+        protected event EventHandler<RegionChange3DEventArgs> RegionChange3D {add{Core.RegionChange3D+=value;}remove{Core.RegionChange3D-=value;}}
+        internal void Resized(){Core.RegionChanged(new RegionChange3DEventArgs {Rect=DesktopContext.World});}
     }
     public abstract partial class PluginBase
     {
@@ -133,22 +163,24 @@ namespace Decal.Adapter
         protected event EventHandler<NetworkMessageEventArgs> ServerDispatch {add{Core.EchoFilter.ServerDispatch+=value;}remove{Core.EchoFilter.ServerDispatch-=value;}}
         protected event EventHandler<NetworkMessageEventArgs> ClientDispatch {add{Core.EchoFilter.ClientDispatch+=value;}remove{Core.EchoFilter.ClientDispatch-=value;}}
         protected event EventHandler GraphicsReset;
-        internal void ResetGraphics(){GraphicsReset?.Invoke(this,EventArgs.Empty);}
+        internal void ResetGraphics(){GraphicsReset?.Fire(Host.Render,EventArgs.Empty);}
     }
     public partial class CoreManager
     {
-        public T Filter<T>() where T:FilterBase {return FileService as T;}
         public WorldFilter WorldFilter {get;}=new WorldFilter();
         public FilterBase FileService {get;}=new Decal.Filters.FileService();
         public EchoFilter2 EchoFilter {get;}=new EchoFilter2();
         public HotkeySystem HotkeySystem {get;}=new HotkeySystem();
         public D3DService D3DService {get;}=new D3DService();
         public event EventHandler<ChatParserInterceptEventArgs> CommandLineText;
+        public event EventHandler<StatusTextInterceptEventArgs> StatusBoxMessage;
+        internal bool HasStatusListeners=>StatusBoxMessage!=null;
+        internal bool Status(string text,bool eaten)=>StatusBoxMessage.Intercept(this,new StatusTextInterceptEventArgs(text,eaten));
         internal bool HasCommandListener=>CommandLineText!=null;
         public event EventHandler<ChatClickInterceptEventArgs> ChatNameClicked;
         public event EventHandler<WindowMessageEventArgs> WindowMessage;
         public event EventHandler<RegionChange3DEventArgs> RegionChange3D;
-        internal void RegionChanged(RegionChange3DEventArgs args){RegionChange3D?.Invoke(this,args);}
+        internal void RegionChanged(RegionChange3DEventArgs args){RegionChange3D?.Fire(this,args);}
         public event EventHandler<ItemDestroyedEventArgs> ItemDestroyed;
         public event EventHandler<ContainerOpenedEventArgs> ContainerOpened;
         public event EventHandler<ItemSelectedEventArgs> ItemSelected;
@@ -156,41 +188,39 @@ namespace Decal.Adapter
         {
             if(Actions.CurrentSelection==id)return;
             Actions.CurrentSelection=id;
-            ItemSelected?.Invoke(this,new ItemSelectedEventArgs {ItemGuid=id});
+            ItemSelected?.Fire(this,new ItemSelectedEventArgs {ItemGuid=id});
         }
         internal void Container(int id)
         {
             if(Actions.GameContainer==id)return;
             Actions.OpenedContainer=id;
-            if(id!=0)ContainerOpened?.Invoke(this,new ContainerOpenedEventArgs {ItemGuid=id});
+            if(id!=0)ContainerOpened?.Fire(this,new ContainerOpenedEventArgs {ItemGuid=id});
         }
         public event EventHandler<MessageProcessedEventArgs> MessageProcessed;
         public event EventHandler<EventArgs> PluginTermComplete;
         internal bool Command(string line)
         {
             var args=new ChatParserInterceptEventArgs {Text=line};
-            CommandLineText?.Invoke(this,args);
-            return args.Eat;
+            return CommandLineText.Intercept(this,args);
         }
-        internal void Terminate(){PluginTermComplete?.Invoke(this,EventArgs.Empty);}
-        internal void Removed(int id){ItemDestroyed?.Invoke(this,new ItemDestroyedEventArgs {ItemGuid=id});}
-        internal void Click(string text,int id){ChatNameClicked?.Invoke(this,new ChatClickInterceptEventArgs {Text=text,Id=id});}
+        internal void Removed(int id){ItemDestroyed?.Fire(this,new ItemDestroyedEventArgs {ItemGuid=id});}
+        internal bool HasClickListeners=>ChatNameClicked!=null;
+        internal bool Click(string text,int id)=>ChatNameClicked.Intercept(this,new ChatClickInterceptEventArgs {Text=text,Id=id});
         internal bool DispatchKey(short message,int key,int detail)
         {
             var args=new WindowMessageEventArgs {Msg=message,WParam=key,LParam=detail};
-            WindowMessage?.Invoke(this,args);
-            return args.Eat;
+            return WindowMessage.Intercept(this,args);
         }
         internal void Mouse(short msg,int flags,int x,int y)
         {
-            WindowMessage?.Invoke(this,new WindowMessageEventArgs {Msg=msg,WParam=flags,LParam=(x&65535)|(y<<16)});
+            WindowMessage?.Fire(this,new WindowMessageEventArgs {Msg=msg,WParam=flags,LParam=(x&65535)|(y<<16)});
         }
         internal void Process(Message msg)
         {
             if(MessageProcessed==null)return;
             if(msg.Wire.Array==null)MessageWire.EncodeSnapshot(msg);
             var args=new MessageProcessedEventArgs {Message=msg};
-            try{MessageProcessed(this,args);}finally{args.Finish();}
+            try{MessageProcessed.Fire(this,args);}finally{args.Finish();}
         }
     }
 }
@@ -230,8 +260,31 @@ namespace Decal.Adapter.Wrappers
     public enum FellowshipEventType {Create,Quit,Dismiss,Recruit,Disband}
     public class ChangePortalModeEventArgs : EventArgs {public PortalEventType Type {get;internal set;}}
     public class ChangeFellowshipEventArgs : EventArgs {public int Id {get;internal set;} public FellowshipEventType Type {get;internal set;}}
-    public class SpellCastEventArgs : EventArgs {public int SpellId {get;internal set;} public int TargetId {get;internal set;}}
-    public class ChangeVitalEventArgs : EventArgs {public CharFilterVitalType Type {get;internal set;}}
+    public enum CastEventType {Untargetted,Targetted}
+    public class SpellCastEventArgs : EventArgs
+    {
+        public int SpellId {get;internal set;}
+        public int TargetId {get;internal set;}
+        public CastEventType EventType {get;set;}
+    }
+    public class ChangeVitalEventArgs : EventArgs {public CharFilterVitalType Type {get;internal set;} public int Amount {get;internal set;}}
+    public class StatusMessageEventArgs : EventArgs
+    {
+        internal StatusMessageEventArgs(int type,string text){Type=type;Text=text;}
+        public int Type {get;}
+        public string Text {get;}
+    }
+    public class SettingsEventArgs : EventArgs {public int Setting {get;internal set;}}
+    public class ChangeSettingsFlagsEventArgs : EventArgs {public int Settings {get;internal set;}}
+    public class ChangeOptionEventArgs : EventArgs {public int Option {get;internal set;} public int Value {get;internal set;}}
+    public class SpellbookEventArgs : EventArgs {public AddRemoveEventType Type {get;internal set;} public int Spell {get;internal set;}}
+    public class ChangeSpellbarEventArgs : EventArgs
+    {
+        public AddRemoveEventType Type {get;internal set;}
+        public int Tab {get;internal set;}
+        public int Slot {get;internal set;}
+        public int SpellId {get;internal set;}
+    }
     public enum PlayerXPEventType {Total,Unassigned}
     public enum PlayerModifyEventType {Skill,Attribute,Vital,Statistic,Allegiance,Augmentation}
     public class ChangeExperienceEventArgs : EventArgs
@@ -301,16 +354,18 @@ namespace Decal.Adapter.Wrappers
             var previous=stored;
             stored=value;
             if(previous.HasValue && previous!=value && InWorld)
-                ChangeExperience?.Invoke(this,new ChangeExperienceEventArgs {Type=type,Amount=unchecked((int)(value-previous.Value))});
+                ChangeExperience?.Fire(this,new ChangeExperienceEventArgs {Type=type,Amount=unchecked((int)(value-previous.Value))});
         }
         public event EventHandler<ChangeExperienceEventArgs> ChangeExperience;
         public event EventHandler<ChangeShortcutEventArgs> ChangeShortcut;
         public event EventHandler<ChangePlayerEventArgs> ChangePlayer;
         public event EventHandler ActionComplete;
-        internal void Used(){ActionComplete?.Invoke(this,EventArgs.Empty);}
+        public event EventHandler<StatusMessageEventArgs> StatusMessage;
+        internal void NotifyStatus(int type,string text){StatusMessage?.Fire(this,new StatusMessageEventArgs(type,text));}
+        internal void Used(){ActionComplete?.Fire(this,EventArgs.Empty);}
         internal void Modified(PlayerModifyEventType type,int stat)
         {
-            if(InWorld)ChangePlayer?.Invoke(this,new ChangePlayerEventArgs {Type=type,Stat=stat});
+            if(InWorld)ChangePlayer?.Fire(this,new ChangePlayerEventArgs {Type=type,Stat=stat});
         }
         int[] shortcuts;
         public int Shortcut(int slot)=>shortcuts!=null && slot>=0 && slot<shortcuts.Length?shortcuts[slot]:0;
@@ -323,8 +378,8 @@ namespace Decal.Adapter.Wrappers
             {
                 int before=slot<previous.Length?previous[slot]:0,after=Shortcut(slot);
                 if(before==after)continue;
-                if(before!=0)ChangeShortcut?.Invoke(this,new ChangeShortcutEventArgs {Slot=slot,ObjectId=before,Type=AddRemoveEventType.Delete});
-                if(after!=0)ChangeShortcut?.Invoke(this,new ChangeShortcutEventArgs {Slot=slot,ObjectId=after,Type=AddRemoveEventType.Add});
+                if(before!=0)ChangeShortcut?.Fire(this,new ChangeShortcutEventArgs {Slot=slot,ObjectId=before,Type=AddRemoveEventType.Delete});
+                if(after!=0)ChangeShortcut?.Fire(this,new ChangeShortcutEventArgs {Slot=slot,ObjectId=after,Type=AddRemoveEventType.Add});
             }
         }
         public bool IsSpellKnown(int spell)=>Known.Contains(spell);
@@ -340,45 +395,49 @@ namespace Decal.Adapter.Wrappers
         public IndexedCollection<CharFilterIndex,int,EnchantmentWrapper> Enchantments {get;}=new IndexedCollection<CharFilterIndex,int,EnchantmentWrapper>();
         internal readonly List<int> Known=new List<int>();
         public ReadOnlyCollection<int> SpellBook {get{return Known.AsReadOnly();}}
+        public event EventHandler<SpellbookEventArgs> SpellbookChange;
+        internal void SpellChanged(int spell,bool add)
+        {
+            SpellbookChange?.Fire(this,new SpellbookEventArgs {Spell=spell,Type=add?AddRemoveEventType.Add:AddRemoveEventType.Delete});
+        }
         public event EventHandler<ChangePortalModeEventArgs> ChangePortalMode;
         public event EventHandler<SpellCastEventArgs> SpellCast;
         public event EventHandler<ChangeVitalEventArgs> ChangeVital;
         public event EventHandler<DeathEventArgs> Death;
         public event EventHandler<ChangeFellowshipEventArgs> ChangeFellowship;
-        internal void Portal(bool entering){ChangePortalMode?.Invoke(this,new ChangePortalModeEventArgs {Type=entering?PortalEventType.EnterPortal:PortalEventType.ExitPortal});}
+        internal void Portal(bool entering){ChangePortalMode?.Fire(this,new ChangePortalModeEventArgs {Type=entering?PortalEventType.EnterPortal:PortalEventType.ExitPortal});}
         public event EventHandler<ChangeEnchantmentsEventArgs> ChangeEnchantments;
         internal void AuraChanged(EnchantmentWrapper effect,AddRemoveEventType change)
         {
-            ChangeEnchantments?.Invoke(this,new ChangeEnchantmentsEventArgs {Enchantment=effect,Type=change});
+            ChangeEnchantments?.Fire(this,new ChangeEnchantmentsEventArgs {Enchantment=effect,Type=change});
         }
-        internal void Cast(int spell,int target){SpellCast?.Invoke(this,new SpellCastEventArgs {SpellId=spell,TargetId=target});}
-        internal void Changed(int index){ChangeVital?.Invoke(this,new ChangeVitalEventArgs {Type=(CharFilterVitalType)index});}
-        internal void Died(string text){Death?.Invoke(this,new DeathEventArgs {Text=text});}
-        internal void Fellow(int id,int type){ChangeFellowship?.Invoke(this,new ChangeFellowshipEventArgs {Id=id,Type=(FellowshipEventType)type});}
+        internal void Cast(int spell,int target){SpellCast?.Fire(this,new SpellCastEventArgs {SpellId=spell,TargetId=target,EventType=target==0?CastEventType.Untargetted:CastEventType.Targetted});}
+        internal void Changed(int index,int amount){ChangeVital?.Fire(this,new ChangeVitalEventArgs {Type=(CharFilterVitalType)index,Amount=amount});}
+        internal void Died(string text){Death?.Fire(this,new DeathEventArgs {Text=text});}
+        internal void Fellow(int id,int type){ChangeFellowship?.Fire(this,new ChangeFellowshipEventArgs {Id=id,Type=(FellowshipEventType)type});}
     }
     public class EchoFilter2
     {
         public event EventHandler<NetworkMessageEventArgs> ServerDispatch,ClientDispatch;
         internal void Dispatch(Message message,bool inbound)
         {
+            CoreManager.Current.ActiveFilter?.Dispatch(message,inbound);
             var callback=inbound?ServerDispatch:ClientDispatch;
-            callback?.Invoke(this,new NetworkMessageEventArgs {Message=message});
+            callback?.Fire(this,new NetworkMessageEventArgs {Message=message});
         }
     }
     public class DecalWrapper
     {
-        public object GetObject(string service)
+        public object GetObject(string service)=>GetObject(service,new Guid("00020400-0000-0000-C000-000000000046"));
+        public IntPtr Hwnd {get{return Companion.WindowHandle;}}
+        public object GetObject(string service,string id)=>GetObject(service,new Guid(id));
+        public object GetObject(string service,Guid id)
         {
             if(String.Equals(service,@"services\DecalRender.RenderService",StringComparison.OrdinalIgnoreCase))
                 return global::Decal.Interop.Render.RenderService.Instance;
-            throw new NotSupportedException("Unsupported Decal service "+service);
-        }
-        public IntPtr Hwnd {get{return Companion.WindowHandle;}}
-        public object GetObject(string service,string id)
-        {
             if(String.Equals(service,@"services\DecalNet.NetService",StringComparison.OrdinalIgnoreCase) &&
-                String.Equals(id,"{AA405035-E001-4CC3-B43A-156206843D64}",StringComparison.OrdinalIgnoreCase))return this;
-            throw new NotSupportedException("Unsupported Decal service "+service);
+                id==new Guid("AA405035-E001-4CC3-B43A-156206843D64"))return this;
+            return CoreManager.Current.Lookup(service);
         }
     }
     public class NetServiceHost
@@ -467,7 +526,9 @@ namespace Decal.Adapter.Wrappers
         public void UseItem(int id,int state){UseItem(id,state,0);}
         public void UseItem(int id,int state,int method)
         {
-            if(state==0)Companion.Request("USE",id);
+            // Preserve the container this caller saw open. Two queued close
+            // requests must not become an open when the first one succeeds.
+            if(state==0)Companion.Request("USE",id,id==GameContainer?GameContainer:0);
             else Companion.Request("ACTIVATE",id,method!=0?method:CurrentSelection);
         }
         public void ApplyItem(int item,int target){Companion.Request("APPLY",item,target);}
@@ -480,12 +541,14 @@ namespace Decal.Adapter.Wrappers
             string command=line.Trim();
             if(core.Command(command))return;
             var pluginName=VirindiViewService.Service.Plugin?.GetName().Name;
-            if((pluginName=="uTank2"||pluginName=="MagTools"||pluginName=="ChaosHelper")&&core.CharacterFilter.InWorld&&
+            bool tank=pluginName=="uTank2";
+            bool reporterChat=pluginName=="VirindiReporter" &&
+                (command.StartsWith("/a ",StringComparison.OrdinalIgnoreCase)||command.StartsWith("/f ",StringComparison.OrdinalIgnoreCase));
+            if((tank||pluginName=="MagTools"||pluginName=="ChaosHelper"||reporterChat)&&core.CharacterFilter.InWorld&&
                 (command.StartsWith("/")||command.StartsWith("@")))
             {
                 string[] words=command.Substring(1).Split(new[]{' '},3,StringSplitOptions.RemoveEmptyEntries);
                 if(words.Length==0)return;
-                bool tank=VirindiViewService.Service.Plugin?.GetName().Name=="uTank2";
                 if(tank&&words[0].Equals("og",StringComparison.OrdinalIgnoreCase) && words.Length==3 &&
                     words[1].Equals("summon",StringComparison.OrdinalIgnoreCase))
                 {
@@ -548,8 +611,8 @@ namespace Decal.Adapter.Wrappers
         }
         public void MoveItem(int id,int destination){Companion.Request("MOVE",id,destination);}
         public void GiveItem(int id,int target){Companion.Request("GIVE",id,target);}
-        public void SalvagePanelAdd(int id){Companion.Unsupported("salvage");}
-        public void SalvagePanelSalvage(){Companion.Unsupported("salvage");}
+        public void SalvagePanelAdd(int id){Companion.Request("SALVAGEADD",id);}
+        public void SalvagePanelSalvage(){Companion.Request("SALVAGE",0);}
         public void SetAutorun(bool run){Companion.MovementBit(2,run);}
         public bool FaceHeading(double heading,bool option)
         {
