@@ -1018,7 +1018,8 @@ bool FACEVTUBFunctionsTest::RunTest(const FString&)
         RuleMeta(26,1,Expr(TEXT("listpop[listcreate[1,2,3]]==3&&listpop[listcreate[1,2,3],0]==1&&tostring[2]==`2`&&tostring[true]==`True`&&tostring[listcreate[1,2]]==`[1,2]`&&vtmacroenabled[]")
             TEXT("&&getfreeitemslots[]==40&&getfreecontainerslots[]==3&&getfreeitemslots[wobjectfindininventorybyname[Pack]]==12&&getfreecontainerslots[wobjectfindininventorybyname[Pack]]==0")
             TEXT("&&listcount[wobjectfindallinventorybyobjectclass[16]]==1&&listcount[wobjectfindallbytemplatetype[2434]]==2&&listcount[wobjectfindallbynamerx[`^Mana`]]==2&&ustopen[]==1")),StrMeta(TEXT("Read")),TEXT("Default")),
-        RuleMeta(1,7,NumMeta(0),Expr(TEXT("setcombatstate[Magic];uboptset[`VTank.FixPortalLoops`,true];clearallpvars[];ustadd[wobjectfindininventorybyname[`Iron Sword`]];ustsalvage[];vtsetmetastate[Done]")),TEXT("Read"))}),Issues);
+        RuleMeta(1,7,NumMeta(0),Expr(TEXT("setcombatstate[Magic];uboptset[`VTank.FixPortalLoops`,true];clearallpvars[];ustadd[wobjectfindininventorybyname[`Iron Sword`]];ustsalvage[];chatbox[`/ub fellow create Test`];chatbox[`/ub mexec setvar[ubm,7]`];vtsetmetastate[Done]")),TEXT("Read")),
+        RuleMeta(26,1,Expr(TEXT("getvar[ubm]==7")),StrMeta(TEXT("Mexec")),TEXT("Done"))}),Issues);
     if(!TestTrue(TEXT("UB functions compile"),P.IsValid()&&Issues.IsEmpty())){for(const auto& I:Issues)AddError(I);return false;}
     P->SetStringField(TEXT("combat"),TEXT("off"));P->SetBoolField(TEXT("buffing"),false);P->SetBoolField(TEXT("recovery"),false);
     auto S=JSONMeta(TEXT(R"({"time":100,"player":1,"health":100,"max_health":100,"mana":100,"max_mana":100,"nearest":0,"combat_mode":1,"position":{"cell":2139029505,"x":84,"y":84,"z":12},)")
@@ -1033,7 +1034,7 @@ bool FACEVTUBFunctionsTest::RunTest(const FString&)
     FFileHelper::LoadFileToString(Script,*(IPluginManager::Get().FindPlugin(TEXT("ACEClient"))->GetBaseDir()/TEXT("ClientMods/ucm/main.lua")));
     if(!VM.Load(Script,Error)||!VM.Step(S,P,Intent,Error)){AddError(Error);return false;}
     if(!TestEqual(TEXT("Read-only UB functions match retail"),Intent->GetStringField(TEXT("meta_state")),FString(TEXT("Read"))))return false;
-    bool Combat=false,Option=false,Cleared=false,Salvage=false;
+    bool Combat=false,Option=false,Cleared=false,Salvage=false,UBCommand=false,Mexec=false;
     for(int32 i=1;i<8;++i)
     {
         S->SetNumberField(TEXT("time"),100+i);
@@ -1043,6 +1044,8 @@ bool FACEVTUBFunctionsTest::RunTest(const FString&)
         if(Action==TEXT("combat_mode")&&Intent->GetNumberField(TEXT("mode"))==8)Combat=true;
         if(Action==TEXT("plugin_command")&&Intent->GetStringField(TEXT("text"))==TEXT("utilitybelt opt set VTank.FixPortalLoops true"))Option=true;
         if(Action==TEXT("salvage")&&Intent->GetNumberField(TEXT("item"))==303)Salvage=true;
+        if(Action==TEXT("plugin_command")&&Intent->GetStringField(TEXT("text"))==TEXT("utilitybelt fellow create Test"))UBCommand=true;
+        FString State;if(Intent->TryGetStringField(TEXT("meta_state"),State)&&State==TEXT("Mexec"))Mexec=true;
         const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
         if(Intent->TryGetArrayField(TEXT("ucm_pvar_rows"),Rows)&&Rows->Num()==2)
         {
@@ -1055,6 +1058,8 @@ bool FACEVTUBFunctionsTest::RunTest(const FString&)
     TestTrue(TEXT("uboptset sends /ub opt set to the UtilityBelt companion"),Option);
     TestTrue(TEXT("clearallpvars removes every character variable"),Cleared);
     TestTrue(TEXT("ustsalvage queues the panel item for salvage"),Salvage);
+    TestTrue(TEXT("/ub commands in metas go to the UtilityBelt companion"),UBCommand);
+    TestTrue(TEXT("/ub mexec evaluates the expression in UCM"),Mexec);
     return true;
 }
 #endif

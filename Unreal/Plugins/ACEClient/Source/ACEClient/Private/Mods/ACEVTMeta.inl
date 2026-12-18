@@ -78,6 +78,16 @@ J VTCommand(const FString& Source,TArray<FString>& Issues)
     {double Power=0;if(LexTryParseString(Power,*Words[2])&&FMath::IsFinite(Power)&&Power>=0&&Power<=1){Out->SetStringField(TEXT("op"),TEXT("attack_bar"));Out->SetNumberField(TEXT("power"),Power);return Out;}}
     if(Lower==TEXT("/ucm start")||Lower==TEXT("/ucm stop")){Out->SetStringField(TEXT("op"),Lower.EndsWith(TEXT("stop"))?TEXT("stop"):TEXT("start"));return Out;}
     auto Expression=[&](const FString& Text){VTExpression Parser{Text};auto E=Parser.Program();Parser.Space();if(!Parser.Error.IsEmpty()||Parser.At!=Text.Len())Issues.Add(TEXT("Invalid command expression: ")+Parser.Error);Out->SetStringField(TEXT("op"),TEXT("expression"));Out->SetObjectField(TEXT("expression"),E);return Out;};
+    if(Words.Num()>=1&&Words[0].Equals(TEXT("/ub"),ESearchCase::IgnoreCase))
+    {
+        // UtilityBelt commands. "/ub mexec" evaluates a meta expression here, like /ucm mexec;
+        // every other verb goes to the utilitybelt companion, which implements UB's commands.
+        const FString Rest=Command.Mid(Words[0].Len()).TrimStart();
+        if(Words.Num()>=2&&Words[1].Equals(TEXT("mexec"),ESearchCase::IgnoreCase))return Expression(Rest.Mid(Words[1].Len()).TrimStart());
+        if(Rest.Len()>500||Command.Contains(TEXT("\n"))||Command.Contains(TEXT("\r")))
+        {Issues.Add(TEXT("UtilityBelt command must fit on one line of at most 500 characters"));return Out;}
+        Out->SetStringField(TEXT("op"),TEXT("plugin"));Out->SetStringField(TEXT("text"),TEXT("utilitybelt ")+Rest);return Out;
+    }
     if(Words.Num()==3&&Words[0].Equals(TEXT("/ucm"),ESearchCase::IgnoreCase)&&TArray<FString>{TEXT("enablecombat"),TEXT("enablebuffing"),TEXT("enablenav"),TEXT("enablelooting")}.Contains(Words[1].ToLower()))return VTCommand(TEXT("/ucm opt set ")+Words[1]+TEXT(" ")+Words[2],Issues);
     const TMap<FString,FString> Recalls={{TEXT("/mp"),TEXT("marketplace")},{TEXT("/ls"),TEXT("lifestone")},{TEXT("/ah"),TEXT("allegiance")},{TEXT("/hr"),TEXT("house")},{TEXT("/hom"),TEXT("mansion")}};
     if(const FString* Recall=Recalls.Find(Lower)){Out->SetStringField(TEXT("op"),TEXT("recall"));Out->SetStringField(TEXT("destination"),*Recall);return Out;}
