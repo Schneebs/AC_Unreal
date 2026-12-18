@@ -126,8 +126,8 @@ static bool FindInWorld(const FWorld& World,const FString& Operation,uint32 Key,
         Result->SetBoolField(TEXT("valid"),Object&&Object->bHasServerPhysicsDescription&&!Object->bPhysicsDescriptionPending);
         return true;
     }
-    const bool ByClass=Operation==TEXT("class"),Nearest=Operation==TEXT("nearest_wcid"),NearestClass=Operation==TEXT("nearest_class"),ById=Operation==TEXT("id");
-    if(!NamePattern&&!ByClass&&!Nearest&&!NearestClass&&!ById){Error=TEXT("Unknown landscape query");return false;}
+    const bool ByClass=Operation==TEXT("class"),Nearest=Operation==TEXT("nearest_wcid"),NearestClass=Operation==TEXT("nearest_class"),ById=Operation==TEXT("id"),ByWcid=Operation==TEXT("wcid");
+    if(!NamePattern&&!ByClass&&!Nearest&&!NearestClass&&!ById&&!ByWcid){Error=TEXT("Unknown landscape query");return false;}
     const auto& Position=World.Position;
     const auto& Objects=*World.Objects;
     const auto Origin=Position.ToUnrealLocation();
@@ -200,6 +200,17 @@ static bool FindInWorld(const FWorld& World,const FString& Operation,uint32 Key,
                 if(!Best||D<Prev||(D==Prev&&uint32(Item->Guid)<uint32(Best->Guid))){Best=Item;Prev=D;}
             }
             if(Best)Matched.Add(Best);
+        }
+        else if(ByWcid)
+        {
+            // UB wobjectfindallbytemplatetype: every present landscape object with this weenie class.
+            for(const auto& Pair:Objects)
+            {
+                const auto& Item=Pair.Value;
+                if(!Present(Item)||uint32(Item.WeenieClassId)!=Key)continue;
+                if(Matched.Num()>=1024){Error=TEXT("Landscape query exceeds the 1024-item expression list limit");return false;}
+                Matched.Add(&Item);
+            }
         }
         else if(const auto* Class=World.Classes.Find(Key))
         {

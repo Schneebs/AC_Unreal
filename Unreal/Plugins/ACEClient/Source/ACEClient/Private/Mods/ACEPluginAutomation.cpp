@@ -1289,6 +1289,10 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     
     for(const auto& Pack:Packs)if(!OfferedPacks.Contains(Pack.Guid))
         FreeSlots=int32(FMath::Min(int64(MAX_int32),int64(FreeSlots)+Free(Pack.Guid,Pack.ItemsCapacity)));
+    // UB getfreeitemslots[pack] reads one side pack's free slots.
+    auto PackFree=MakeShared<FJsonObject>();
+    for(const auto& Pack:Packs)PackFree->SetNumberField(FString::FromInt(uint32(Pack.Guid)),Free(Pack.Guid,Pack.ItemsCapacity));
+    Out->SetObjectField(TEXT("pack_free_slots"),PackFree);
     Out->SetNumberField(TEXT("meta_unix_time"),(FDateTime::UtcNow()-FDateTime(1970,1,1)).GetTotalSeconds());
     Out->SetNumberField(TEXT("pack_slots"),FreeSlots);Out->SetNumberField(TEXT("combat_mode"),V.CombatMode);
     Out->SetBoolField(TEXT("in_fellowship"),C->GetFellowship().bValid);

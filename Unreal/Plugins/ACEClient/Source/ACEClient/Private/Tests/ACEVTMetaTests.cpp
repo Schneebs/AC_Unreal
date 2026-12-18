@@ -1008,4 +1008,53 @@ bool FACEVTMetaTest::RunTest(const FString&)
     }
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEVTUBFunctionsTest,"ACE.Plugins.UBMetaFunctions",EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
+bool FACEVTUBFunctionsTest::RunTest(const FString&)
+{
+    // UtilityBelt expression functions used by real metas (fellow, salvage and aug metas).
+    auto Expr=[](const FString& Text){auto E=MakeShared<FJsonObject>();E->SetStringField(TEXT("e"),Text);return PropsMeta(E);};
+    TArray<FString> Issues;
+    auto P=ACEVTProfile::Convert(MetaDocument({
+        RuleMeta(26,1,Expr(TEXT("listpop[listcreate[1,2,3]]==3&&listpop[listcreate[1,2,3],0]==1&&tostring[2]==`2`&&tostring[true]==`True`&&tostring[listcreate[1,2]]==`[1,2]`&&vtmacroenabled[]")
+            TEXT("&&getfreeitemslots[]==40&&getfreecontainerslots[]==3&&getfreeitemslots[wobjectfindininventorybyname[Pack]]==12&&getfreecontainerslots[wobjectfindininventorybyname[Pack]]==0")
+            TEXT("&&listcount[wobjectfindallinventorybyobjectclass[16]]==1&&listcount[wobjectfindallbytemplatetype[2434]]==2&&listcount[wobjectfindallbynamerx[`^Mana`]]==2&&ustopen[]==1")),StrMeta(TEXT("Read")),TEXT("Default")),
+        RuleMeta(1,7,NumMeta(0),Expr(TEXT("setcombatstate[Magic];uboptset[`VTank.FixPortalLoops`,true];clearallpvars[];ustadd[wobjectfindininventorybyname[`Iron Sword`]];ustsalvage[];vtsetmetastate[Done]")),TEXT("Read"))}),Issues);
+    if(!TestTrue(TEXT("UB functions compile"),P.IsValid()&&Issues.IsEmpty())){for(const auto& I:Issues)AddError(I);return false;}
+    P->SetStringField(TEXT("combat"),TEXT("off"));P->SetBoolField(TEXT("buffing"),false);P->SetBoolField(TEXT("recovery"),false);
+    auto S=JSONMeta(TEXT(R"({"time":100,"player":1,"health":100,"max_health":100,"mana":100,"max_mana":100,"nearest":0,"combat_mode":1,"position":{"cell":2139029505,"x":84,"y":84,"z":12},)")
+        TEXT(R"("main_pack_slots":40,"free_container_slots":3,"pack_free_slots":{"300":12},"ucm_pvars":{"a":1,"b":"x"},"inventory":[{"id":300,"wcid":166,"name":"Pack","object_class":21},)")
+        TEXT(R"({"id":301,"wcid":2434,"name":"Mana Stone","object_class":16},{"id":302,"wcid":5000,"name":"Ust","object_class":40},{"id":303,"wcid":7000,"name":"Iron Sword","object_class":1,"identified":true,"workmanship":5,"material":61}]})"));
+    TMap<int32,FACEWorldObject> Objects;FACEPosition Pos;Pos.CellId=0x7f7f0001;Pos.Location.X=1;
+    FACEWorldObject Shard;Shard.Guid=500;Shard.WeenieClassId=2434;Shard.Name=TEXT("Mana Shard");Shard.bHasPosition=true;Shard.Position=Pos;Shard.bHasServerPhysicsDescription=true;
+    Objects.Add(Shard.Guid,Shard);
+    const ACEPluginLandscape::FWorld World{&Objects,1,Pos};
+    TGuardValue<const ACEPluginLandscape::FWorld*> Reader(ACEPluginLandscape::Reader,&World);
+    FString Script,Error;J Intent;FACEPluginVM VM;
+    FFileHelper::LoadFileToString(Script,*(IPluginManager::Get().FindPlugin(TEXT("ACEClient"))->GetBaseDir()/TEXT("ClientMods/ucm/main.lua")));
+    if(!VM.Load(Script,Error)||!VM.Step(S,P,Intent,Error)){AddError(Error);return false;}
+    if(!TestEqual(TEXT("Read-only UB functions match retail"),Intent->GetStringField(TEXT("meta_state")),FString(TEXT("Read"))))return false;
+    bool Combat=false,Option=false,Cleared=false,Salvage=false;
+    for(int32 i=1;i<8;++i)
+    {
+        S->SetNumberField(TEXT("time"),100+i);
+        if(!VM.Step(S,P,Intent,Error)){AddError(Error);return false;}
+        if(!Intent)continue;
+        FString Action;Intent->TryGetStringField(TEXT("action"),Action);
+        if(Action==TEXT("combat_mode")&&Intent->GetNumberField(TEXT("mode"))==8)Combat=true;
+        if(Action==TEXT("plugin_command")&&Intent->GetStringField(TEXT("text"))==TEXT("utilitybelt opt set VTank.FixPortalLoops true"))Option=true;
+        if(Action==TEXT("salvage")&&Intent->GetNumberField(TEXT("item"))==303)Salvage=true;
+        const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+        if(Intent->TryGetArrayField(TEXT("ucm_pvar_rows"),Rows)&&Rows->Num()==2)
+        {
+            Cleared=true;
+            for(const auto& Row:*Rows)Cleared&=Row->AsObject()->GetBoolField(TEXT("remove"));
+            S->SetObjectField(TEXT("ucm_pvars"),MakeShared<FJsonObject>());
+        }
+    }
+    TestTrue(TEXT("setcombatstate queues magic mode"),Combat);
+    TestTrue(TEXT("uboptset sends /ub opt set to the UtilityBelt companion"),Option);
+    TestTrue(TEXT("clearallpvars removes every character variable"),Cleared);
+    TestTrue(TEXT("ustsalvage queues the panel item for salvage"),Salvage);
+    return true;
+}
 #endif

@@ -1207,6 +1207,13 @@ meta_expression=function(e,s)
     if list_cycle(args[2],args[1],{},0) then error('Meta lists cannot contain themselves') end
     table.insert(values,n=='listinsert' and index(args[3],true) or count+1,args[2]);return args[1]
    end
+   if n=='listpop' then
+    -- UB: removes and returns the item at index (default -1, the last item).
+    local at=args[2]
+    if at==nil or at==-1 then at=count-1 end
+    local i=index(at)
+    local item=values[i];table.remove(values,i);return item
+   end
    if n=='listremoveat' then table.remove(values,index(args[2]));return args[1] end
    local found=-1
    for i,v in ipairs(values) do if v==args[2] or (type(v)=='table' and v.vt_object and type(args[2])=='table' and args[2].vt_object and v.id==args[2].id) then found=i-1;if n~='listlastindexof' then break end end end
@@ -1735,6 +1742,112 @@ meta_expression=function(e,s)
    local item=object(args[1]);local target=object(args[2]);if not item or (n~='actiontryuseitem' and not target) or s.busy or s.ready==false or meta.pending or #meta.queue>0 then return false end
    if n=='actiontrygiveitem' then local owned=false;for _,i in ipairs(s.inventory or {}) do if i.id==item.id and not i.equipped then owned=true;break end end;if not owned then return false end end
    meta.queue[#meta.queue+1]={op=n=='actiontrygiveitem' and 'give' or 'use',item_id=item.id,target_id=target and target.id};return true
+  end
+  -- UtilityBelt functions (retail UB Tools/*.cs ExpressionMethod semantics).
+  if n=='tostring' then
+   local function text(v,depth)
+    if type(v)=='boolean' then return v and 'True' or 'False' end
+    if type(v)=='number' then return vt_string(v) end
+    if type(v)=='table' and v.vt_list then
+     if depth>8 then error('tostring list nesting is too deep') end
+     local parts={};for i,item in ipairs(v.items) do parts[i]=text(item,depth+1) end
+     return '['..table.concat(parts,',')..']'
+    end
+    if type(v)=='table' and v.vt_object then
+     local o=object(v);local id=string.format('0x%08X',(v.id or 0)%4294967296)
+     return o and (id..': '..(o.name or '')) or (id..' (Invalid)')
+    end
+    if type(v)=='table' and v.cell then local x,y,z=world(v);return string.format('%.4f%s, %.4f%s, %.4fZ',math.abs((y-24468)/240),y>=24468 and 'N' or 'S',math.abs((-x-24468)/240),-x>=24468 and 'E' or 'W',z/240) end
+    return tostring(v)
+   end
+   return text(args[1],0)
+  end
+  if n=='vtmacroenabled' then return true end -- Meta expressions only run while UCM runs the macro.
+  if n=='setcombatstate' then
+   local mode=type(args[1])=='string' and ({peace=1,melee=2,missile=4,magic=8})[string.lower(args[1])]
+   if not mode then return 0 end
+   if #meta.queue>=64 then error('Meta command queue exceeds 64 actions') end
+   meta.queue[#meta.queue+1]={op='combat_mode',mode=mode};return 1
+  end
+  if n=='getfreeitemslots' or n=='getfreecontainerslots' then
+   local o=args[1]~=nil and object(args[1])
+   if args[1]~=nil and not o then return -1 end
+   if not o or o.id==s.player then
+    if n=='getfreeitemslots' then return s.main_pack_slots or -1 end
+    return s.free_container_slots or -1
+   end
+   local free=(s.pack_free_slots or {})[tostring(math.floor(o.id))]
+   if free==nil then return -1 end
+   return n=='getfreeitemslots' and free or 0 -- Side packs hold no containers.
+  end
+  if n=='clearallpvars' then
+   local vars=s.ucm_pvars
+   if type(vars)~='table' then error('Character variables require UtilityBelt for this character') end
+   local keys={};for key in pairs(vars) do keys[#keys+1]=key end
+   s.ucm_pvar_edits=s.ucm_pvar_edits or {}
+   for _,key in ipairs(keys) do vars[key]=nil;s.ucm_pvar_edits[key]={key=key,remove=true} end
+   return true
+  end
+  if n=='uboptset' then
+   -- The UtilityBelt companion owns UB settings; send it the same /ub opt set a player would type.
+   local name,val=args[1],args[2]
+   if type(name)~='string' or name=='' or #name>128 then return 0 end
+   for i=1,#name do
+    local c=name:sub(i,i)
+    if not ((c>='a' and c<='z') or (c>='A' and c<='Z') or (c>='0' and c<='9') or c=='_' or c=='.') then return 0 end
+   end
+   if type(val)=='boolean' then val=val and 'true' or 'false'
+   elseif type(val)=='number' then val=vt_string(val)
+   elseif type(val)~='string' or #val>256 then return 0
+   else for i=1,#val do local c=val:sub(i,i);if c=='\r' or c=='\n' then return 0 end end end
+   if #meta.queue>=64 then error('Meta command queue exceeds 64 actions') end
+   meta.queue[#meta.queue+1]={op='plugin',text='utilitybelt opt set '..name..' '..val}
+   return 1
+  end
+  if n=='wobjectfindallinventorybyobjectclass' or n=='wobjectfindallbynamerx' or n=='wobjectfindallbytemplatetype' then
+   local byname=n=='wobjectfindallbynamerx'
+   if byname and type(args[1])~='string' then error(n..' requires a name regex') end
+   if not byname and type(args[1])~='number' then error(n..' requires a number') end
+   local items,seen={},{}
+   local function add(row)
+    if row and row.id and not seen[row.id] then
+     if #items>=1024 then error('Meta list exceeds 1024 items') end
+     seen[row.id]=true;items[#items+1]=object_ref(row)
+    end
+   end
+   for _,v in ipairs(s.inventory or {}) do
+    if (n=='wobjectfindallinventorybyobjectclass' and v.object_class==args[1]) or (byname and literal_pattern(v.name or '',args[1])) or (n=='wobjectfindallbytemplatetype' and v.wcid==args[1]) then add(v) end
+   end
+   if byname then
+    for _,id in ipairs(metalandscape('names',0,args[1]).ids) do
+     if not seen[id] then local ref=object_ref({id=id});ref.by_id=true;seen[id]=true;items[#items+1]=ref end
+    end
+   elseif n=='wobjectfindallbytemplatetype' then
+    for _,v in ipairs(landscape('wcid',args[1])) do add(v) end
+   end
+   return list_value(items)
+  end
+  if n=='ustopen' then
+   for _,o in ipairs(s.inventory or {}) do if o.name=='Ust' then meta.ust_panel={};return 1 end end
+   return 0
+  end
+  if n=='ustadd' then
+   local o=object(args[1]);if not o then return 0 end
+   meta.ust_panel=meta.ust_panel or {}
+   for _,id in ipairs(meta.ust_panel) do if id==o.id then return 1 end end
+   if #meta.ust_panel<256 then meta.ust_panel[#meta.ust_panel+1]=o.id end
+   return 1
+  end
+  if n=='ustsalvage' then
+   -- Salvage through the loot queue, which checks appraisal, protection and the Ust itself.
+   for _,id in ipairs(meta.ust_panel or {}) do
+    local queued=false;for _,job in ipairs(loot_jobs) do if job.id==id then queued=true;break end end
+    if not queued then for _,item in ipairs(s.inventory or {}) do
+     if item.id==id and not item.equipped then loot_jobs[#loot_jobs+1]={id=item.id,count=item.count or 1,action='salvage',wcid=item.wcid};break end
+    end end
+   end
+   meta.ust_panel={}
+   return 1
   end
   if n=='stopwatchcreate' then return {stopwatch=true,elapsed=0} end
   local w=args[1]
