@@ -659,6 +659,8 @@ struct FACEDatLandblockInfo
 	uint32 NumCells = 0;
 	TArray<FACEDatLandblockStab> Objects;
 	TArray<FACEDatLandblockBuilding> Buildings;
+	/** Outdoor land cell ID to the live object holding its entry permissions. */
+	TMap<uint32, int32> RestrictionObjects;
 };
 
 /** RegionDesc LandSurfaces.TexMerge — terrain type → SurfaceTexture + blend alpha maps. */

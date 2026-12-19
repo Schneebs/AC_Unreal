@@ -20,8 +20,11 @@ internal static class Snapshot
     static readonly List<int> storageChanges=new List<int>();
     static readonly MemoryStream wireParts=new MemoryStream();
     static MessageStruct loginProperties,loginVectors,loginOptions;
-    static readonly HashSet<int> fellows=new HashSet<int>();
-    static bool grouped;
+    internal static readonly Dictionary<int,string> Fellows=new Dictionary<int,string>();
+    internal static int Leader;
+    internal static string GroupName;
+    internal static bool Open,ShareXP,EvenShare;
+    internal static void ResetGroup(){Fellows.Clear();Leader=0;GroupName="";Open=ShareXP=EvenShare=false;}
     static bool entered;
     static readonly Dictionary<int,Message> initialAssessments=new Dictionary<int,Message>();
     static readonly Dictionary<int,Message> packs=new Dictionary<int,Message>();
@@ -38,28 +41,31 @@ internal static class Snapshot
     static readonly List<MessageStruct> stock=new List<MessageStruct>();
     static readonly List<WorldObject> vendorObjects=new List<WorldObject>();
     internal static void Begin(){Legacy.TankGeometry.Reset();Legacy.TankCombat.Power=-1;entered=false;packs.Clear();auras.Clear();skillDetails.Clear();quote=null;stock.Clear();vendorObjects.Clear();initialAssessments.Clear();
-        liveWire=false;storageBatch=false;storageChanges.Clear();wireParts.SetLength(0);fellows.Clear();grouped=false;loginProperties=loginVectors=loginOptions=null;}
+        liveWire=false;storageBatch=false;storageChanges.Clear();wireParts.SetLength(0);ResetGroup();loginProperties=loginVectors=loginOptions=null;}
     static void Incoming(Message m)
     {
         if(liveWire)return; // Real network messages now drive EchoFilter. The projection still updates WorldFilter.
         MessageWire.EncodeSnapshot(m);
         CoreManager.Current.EchoFilter.Dispatch(m,true);
     }
-    static void Join(int id)
+    static void Join(int id,string name)
     {
-        if(id!=0 && fellows.Add(id))CoreManager.Current.CharacterFilter.Fellow(id,(int)FellowshipEventType.Recruit);
+        if(id==0)return;
+        bool added=!Fellows.ContainsKey(id);
+        if(added||!String.IsNullOrEmpty(name))Fellows[id]=name??"";
+        if(added)CoreManager.Current.CharacterFilter.Fellow(id,(int)FellowshipEventType.Recruit);
     }
-    static void Group(int leader)
+    static void Group(int leader,string name,bool open,bool share,bool even)
     {
-        if(grouped)return;
-        grouped=true;
-        CoreManager.Current.CharacterFilter.Fellow(leader,(int)FellowshipEventType.Create);
+        bool created=Leader==0;
+        Leader=leader;GroupName=name??"";Open=open;ShareXP=share;EvenShare=even;
+        if(created)CoreManager.Current.CharacterFilter.Fellow(leader,(int)FellowshipEventType.Create);
     }
     static void Leave(int id,FellowshipEventType type)
     {
         CoreManager.Current.CharacterFilter.Fellow(id,(int)type);
-        fellows.Remove(id);
-        if(id==CoreManager.Current.CharacterFilter.Id || type==FellowshipEventType.Disband){fellows.Clear();grouped=false;}
+        Fellows.Remove(id);
+        if(id==CoreManager.Current.CharacterFilter.Id || type==FellowshipEventType.Disband)ResetGroup();
     }
     static void Fellowship(Message message)
     {
@@ -69,18 +75,22 @@ internal static class Snapshot
             case 0x2be:
                 var list=message.Struct("fellows");
                 if(list==null || message["leader"]==null)break;
-                Group(message.Value<int>("leader"));
+                // Decal's names predate ACE's FullUpdate layout. The words
+                // following leader are ShareXP, EvenShare and Open, in that order.
+                Group(message.Value<int>("leader"),message.Value<string>("name"),message.Value<int>("open")!=0,
+                    message.Value<int>("unknown1")!=0,message.Value<int>("shareXP")!=0);
                 var present=new HashSet<int>();
                 for(int i=0;i<list.Count;++i)
                 {
-                    int id=list.Struct(i).Struct("fellow").Value<int>("fellow");
-                    present.Add(id);Join(id);
+                    var row=list.Struct(i).Struct("fellow");
+                    int id=row.Value<int>("fellow");
+                    present.Add(id);Join(id,row.Value<string>("name"));
                 }
-                foreach(int gone in fellows.Except(present).ToArray())Leave(gone,FellowshipEventType.Quit);
+                foreach(int gone in Fellows.Keys.Except(present).ToArray())Leave(gone,FellowshipEventType.Quit);
                 break;
             case 0x2c0:
                 var member=message.Struct("fellow");
-                if(member!=null)Join(member.Value<int>("fellow"));
+                if(member!=null)Join(member.Value<int>("fellow"),member.Value<string>("name"));
                 break;
             case 0xa3:Leave(message.Value<int>("fellow"),FellowshipEventType.Quit);break;
             case 0xa4:Leave(message.Value<int>("fellow"),FellowshipEventType.Dismiss);break;
@@ -98,9 +108,8 @@ internal static class Snapshot
         bool inbound=f[1]=="1";
         var message=MessageWire.Read(bytes,inbound);
         var character=CoreManager.Current.CharacterFilter;
-        if(inbound && (message.Type==0x2cd || (message.Type==0x2ce && message.Value<int>("object")==character.Id))
-            && message["key"]!=null && message["value"]!=null)
-            character.Properties[message.Value<int>("key")]=message.Value<int>("value");
+        if(inbound && ((message.Type>=0x2cd && message.Type<=0x2d6) || (message.Type>=0x1d1 && message.Type<=0x1d8)))
+            ApplyQuality(message);
         // ICharacterStatsEvents.StatusMessage forwards the server's error code and
         // optional substitution string before the client formats it for display.
         if(inbound && message.Type==0xf7b0 && message["type"]!=null)
@@ -123,14 +132,6 @@ internal static class Snapshot
             if((action==0x1e3||action==0x1e4) && message["spellbar"]!=null)
                 character.EditBar(message.Value<int>("spellbar"),message.Value<int>("position"),message.Value<int>("spell"),action==0x1e3);
         }
-        if(inbound && message.Type==0x2ce)
-        {
-            var item=CoreManager.Current.WorldFilter[message.Value<int>("object")];
-            int key=message.Value<int>("key"),value=message.Value<int>("value");
-            if(item!=null && key==18)item.Data[(int)LongValueKey.IconOutline]=value;
-            if(item!=null && (key==107||key==108))
-                CoreManager.Current.WorldFilter.SetMana(item,(LongValueKey)key,value);
-        }
         if(inbound && message.Type==0xf7b0 && message.Value<int>("event")==0x1c7)
             CoreManager.Current.CharacterFilter.Used();
         if(inbound)CoreManager.Current.WorldFilter.Trade(message);
@@ -138,6 +139,63 @@ internal static class Snapshot
         if(!TracksWorld)return;
         CoreManager.Current.EchoFilter.Dispatch(message,inbound);
         if(inbound)CoreManager.Current.Process(message);
+    }
+    static void ApplyQuality(Message message)
+    {
+        var core=CoreManager.Current;
+        var player=core.CharacterFilter;
+        var world=core.WorldFilter;
+        if(!(message["key"] is int key))return;
+        if(message.Type==0x2cd || message.Type==0x1d1)
+        {
+            if(message.Type==0x1d1)player.Properties.Remove(key);
+            else if(message["value"] is int value)player.Properties[key]=value;
+            return;
+        }
+        if(!(message["object"] is int id))return;
+        // Decal's dictionary describes ACE (key, GUID). UIQueueManager uses
+        // (GUID, key). Resolve against known owners just as ACESession does.
+        // Keep RawData and positional offsets intact for binary subscribers.
+        if(message.Type==0x2d6 && key!=0 && (key==player.Id || world[key]!=null))
+        {
+            id=key;
+            key=(int)message["object"];
+            var owner=message.Layout[1];owner.Name="object";message.Layout[1]=owner;
+            var property=message.Layout[2];property.Name="key";message.Layout[2]=property;
+            message.Fields["object"]=id;message.Fields["key"]=key;
+        }
+        if(id==player.Id)
+        {
+            if(message.Type==0x1d2)player.Properties.Remove(key);
+            else if(message.Type==0x2ce && message["value"] is int updated)player.Properties[key]=updated;
+        }
+        var item=world[id];
+        if(item==null)return;
+        switch(message.Type)
+        {
+            case 0x2ce:
+                if(!(message["value"] is int number))break;
+                if(key==18)item.Data[(int)LongValueKey.IconOutline]=number;
+                if(key==107 || key==108)world.SetMana(item,(LongValueKey)key,number);
+                else if(key!=10 && item.AppraisedInts!=null)item.AppraisedInts[key]=number;
+                break;
+            case 0x1d2:
+                if(key==107 || key==108)world.RemoveMana(item,(LongValueKey)key);
+                else if(key!=10)item.AppraisedInts?.Remove(key);
+                break;
+            case 0x2d2:
+                if(message["value"] is int flag)item.Bools[key]=flag!=0;
+                break;
+            case 0x1d4:item.Bools.Remove(key);break;
+            case 0x2d4:
+                if(message["value"] is double d && !Double.IsNaN(d) && !Double.IsInfinity(d))item.Doubles[key]=d;
+                break;
+            case 0x1d6:item.Doubles.Remove(key);break;
+            case 0x2d6:
+                if(message["value"] is string s)item.Strings[key]=s;
+                break;
+            case 0x1d8:item.Strings.Remove(key);break;
+        }
     }
     static Message Event(int code){return new Message {Type=0xf7b0,Fields={["event"]=code}};}
     static MessageStruct Sequence(IEnumerable<MessageStruct> entries)
@@ -379,7 +437,8 @@ internal static class Snapshot
             case "WIRE":Wire(f);break;
             case "GROUP":
                 int leader=int.Parse(f[1]);
-                if(leader!=0)Group(leader);
+                if(leader!=0)Group(leader,f.Length>3?DecalHost.Decode(f[3]):"",f.Length>4&&f[4]=="1",f.Length>5&&f[5]=="1",f.Length>6&&f[6]=="1");
+                else ResetGroup();
                 if(f[2]=="1" && TracksWorld)
                 {
                     // Replay the already-open panel for a DLL activated mid-session.
@@ -389,7 +448,7 @@ internal static class Snapshot
                 }
                 break;
             case "FELLOW":
-                int fellowId=int.Parse(f[1]);Join(fellowId);
+                int fellowId=int.Parse(f[1]);Join(fellowId,f.Length>10?DecalHost.Decode(f[10]):"");
                 if(f[11]=="1" && TracksWorld)
                 {
                     var fellow=new MessageStruct {Fields={["fellow"]=fellowId,["name"]=DecalHost.Decode(f[10])}};
@@ -625,6 +684,15 @@ internal static class Snapshot
                 var physicsObject=core.WorldFilter[int.Parse(f[1])];
                 if(physicsObject!=null)physicsObject.PhysicsState=int.Parse(f[2]);
                 break;
+            case "OBJSTRING":
+                var changedObject=core.WorldFilter[int.Parse(f[1])];
+                if(changedObject!=null)
+                {
+                    int property=int.Parse(f[2]);
+                    if(f[3]=="0")changedObject.Strings.Remove(property);
+                    else changedObject.Strings[property]=f.Length>4?DecalHost.Decode(f[4]):String.Empty;
+                }
+                break;
             case "POSITION":
                 var moving=core.WorldFilter[int.Parse(f[1])];
                 if(moving!=null)
@@ -654,6 +722,12 @@ internal static class Snapshot
                     }
                     else if(f[i]=="ROT" && i+4<f.Length){o.Rotation=Rotation(f,i+1);i+=3;}
                     else if(f[i]=="RADIUS")o.UseRadius=Number(f[i+1]);
+                    else if(f[i]=="HEIGHT")o.Height=(float)Number(f[i+1]);
+                    else if(f[i]=="REMOVED")
+                    {
+                        if(f[i+1]=="107")o.RemovedMana=true;
+                        if(f[i+1]=="108")o.RemovedMaxMana=true;
+                    }
                     else if(f[i]=="WORK")o.Workmanship=Number(f[i+1]);
                     else if(f[i]=="PLURAL")o.PluralName=DecalHost.Decode(f[i+1]);
                     else if(f[i]=="COOLDOWN")o.CooldownDuration=Number(f[i+1]);

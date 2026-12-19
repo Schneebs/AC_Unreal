@@ -1845,7 +1845,7 @@ void UACEGameHUDWidget::ShowIndicatorPanel(int32 IndicatorIndex)
 	switch (IndicatorIndex)
 	{
 	case 0: // Portal storm
-		Body = TEXT("Portal Storm\n\nWhen a portal storm is active, portals may shift or become unstable. Watch for storm warnings in chat.");
+		Body = TEXT("Portal Storm\n\nIf an area becomes too crowded, a portal storm can teleport you away. Leave the area when a warning appears.");
 		SetPanelPage(EACEHudPanelPage::Options);
 		if (PanelPageTitle) { PanelPageTitle->SetText(FText::FromString(TEXT("Portal Storm"))); }
 		if (PanelPageBody) { PanelPageBody->SetText(FText::FromString(Body)); PanelPageBody->SetVisibility(ESlateVisibility::HitTestInvisible); }

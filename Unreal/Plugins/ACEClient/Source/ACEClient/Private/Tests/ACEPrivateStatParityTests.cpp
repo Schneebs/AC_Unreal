@@ -55,6 +55,39 @@ bool FACEPrivateStatParityTest::RunTest(const FString&)
 
 	FACESession Session;
 	Session.PlayerGuid = 0x50001234;
+	{
+		FACESession Live;
+		Live.PlayerGuid = Session.PlayerGuid;
+		int32 Changes = 0;
+		Live.OnVitalsUpdated.AddLambda([&](const FACEPlayerVitals&) { ++Changes; });
+		auto Public = [](TArray<uint8> Packet, int32 Owner)
+		{
+			// In the public variant the GUID immediately follows the stamp.
+			++Packet[0];
+			Packet.Insert(reinterpret_cast<const uint8*>(&Owner), 4, 5);
+			return Packet;
+		};
+		Live.ReceiveGameMessage(Public(FullAttribute(250,1,20,100,45),Live.PlayerGuid));
+		Live.ReceiveGameMessage(Public(CompactStat(0x2E5,251,1,110),Live.PlayerGuid));
+		Live.ReceiveGameMessage(FullAttribute(249,1,1,1,1));
+		TestEqual(TEXT("Public and private attributes share a stamp"), Live.PlayerVitals.Strength, 130);
+		Live.ReceiveGameMessage(Public(FullSkill(10,24,15,2,1234,5),Live.PlayerGuid));
+		Live.ReceiveGameMessage(Public(CompactStat(0x2DF,11,24,12),Live.PlayerGuid));
+		Live.ReceiveGameMessage(Public(CompactStat(0x2E1,12,24,3),Live.PlayerGuid));
+		Live.ReceiveGameMessage(CompactStat(0x2DF,11,24,1));
+		if (!TestEqual(TEXT("Public skills reach the skills panel"),Live.PlayerVitals.Skills.Num(),1)) return false;
+		TestEqual(TEXT("Public skill level"),Live.PlayerVitals.Skills[0].InitLevel,12);
+		TestEqual(TEXT("Public skill training"),Live.PlayerVitals.Skills[0].AdvancementClass,3);
+		Live.ReceiveGameMessage(Public(FullVital(255,2,0,0,0,85),Live.PlayerGuid));
+		auto Partial = Public(FullVital(5,2,0,0,0,12),Live.PlayerGuid);
+		Partial.Pop();
+		Live.ReceiveGameMessage(Partial);
+		Live.ReceiveGameMessage(Public(CompactStat(0x2E9,1,2,82),Live.PlayerGuid+1));
+		Live.ReceiveGameMessage(Public(CompactStat(0x2E9,0,2,79),Live.PlayerGuid));
+		Live.ReceiveGameMessage(CompactStat(0x2E9,255,2,1));
+		TestEqual(TEXT("Owner isolation, truncation and vital stamp rollover"),Live.PlayerVitals.Health,79);
+		TestEqual(TEXT("Exactly seven accepted player notifications"),Changes,7);
+	}
 	Session.StatResolver = [Dat](auto& V, const auto& E) { Dat->RecomputePlayerStats(V, E); };
 	auto& V = Session.PlayerVitals;
 	int32 Notices = 0;

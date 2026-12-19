@@ -354,21 +354,25 @@ bool FACEObjectCreateParser::ParsePhysicsData(FACEBinaryReader& Reader, FACEDeco
 	return true;
 }
 
-bool FACEObjectCreateParser::SkipRestrictionDB(FACEBinaryReader& Reader)
+bool FACEObjectCreateParser::ReadRestrictions(FACEBinaryReader& Reader, TSharedPtr<const FACEHouseRestrictions>& Out)
 {
-	if (!Reader.CanRead(12)) return false;
+	if (!Reader.CanRead(16)) return false;
 	Reader.ReadUInt32(); // Version
-	Reader.ReadUInt32(); // OpenStatus
-	Reader.ReadUInt32(); // MonarchID
-	if (!Reader.CanRead(4)) return false;
+	const uint32 Flags = Reader.ReadUInt32();
+	const int32 Monarch = Reader.ReadInt32();
 	const uint16 Count = Reader.ReadUInt16();
 	Reader.ReadUInt16(); // NumBuckets
+	if (!Reader.CanRead(int32(Count) * 8)) return false;
+	auto DB = MakeShared<FACEHouseRestrictions>();
+	DB->Flags = Flags;
+	DB->Monarch = Monarch;
+	DB->Guests.Reserve(Count);
 	for (uint16 i = 0; i < Count; ++i)
 	{
-		if (!Reader.CanRead(8)) return false;
-		Reader.ReadUInt32();
-		Reader.ReadUInt32();
+		const int32 Guest = Reader.ReadInt32();
+		DB->Guests.Add(Guest, Reader.ReadUInt32());
 	}
+	Out = MoveTemp(DB);
 	return true;
 }
 
@@ -524,7 +528,7 @@ bool FACEObjectCreateParser::ParseWeenieHeader(FACEBinaryReader& Reader, FACEDec
 		Out.SpellDID = static_cast<int32>(Reader.ReadUInt16());
 	}
 	if (WeenieFlags & HouseOwner) { if (!Need(4)) return false; Out.HouseOwnerId = Reader.ReadUInt32(); }
-	if (WeenieFlags & HouseRestrictions) { if (!SkipRestrictionDB(Reader)) return false; }
+	if (WeenieFlags & HouseRestrictions) { if (!ReadRestrictions(Reader, Out.HouseRestrictions)) return false; }
 	if (WeenieFlags & HookItemTypes)
 	{
 		if (!Need(4)) return false;

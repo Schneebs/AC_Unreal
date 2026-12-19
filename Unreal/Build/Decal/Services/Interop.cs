@@ -24,14 +24,16 @@ namespace Decal.Interop.Core
 {
     public delegate void IACHooksEvents_RenderPreUIEventHandler();
     public delegate void IACHooksEvents_StatusTextInterceptEventHandler(string text,ref bool eat);
-    public interface IACHooks {float ObjectHeight(int id);}
+    public interface IACHooks {float ObjectHeight(int id);int GetPhysicsObjectPtr(int id);}
     public interface IACHooksEvents_Event {event IACHooksEvents_RenderPreUIEventHandler RenderPreUI;event IACHooksEvents_StatusTextInterceptEventHandler StatusTextIntercept;}
     public interface ACHooks : IACHooks,IACHooksEvents_Event {}
     public interface IPluginSite2 {ACHooks Hooks {get;}}
     internal sealed class Site : IPluginSite2,ACHooks
     {
         public ACHooks Hooks {get{return this;}}
-        public float ObjectHeight(int id){return 0;}
+        public float ObjectHeight(int id)=>CoreManager.Current.WorldFilter[id]?.Height??0f;
+        // Same semantics as HooksWrapper.PhysicsObject. No retail memory exists in this process.
+        public int GetPhysicsObjectPtr(int id)=>0;
         public event IACHooksEvents_RenderPreUIEventHandler RenderPreUI;
         public event IACHooksEvents_StatusTextInterceptEventHandler StatusTextIntercept;
         internal bool Status(string text){bool eat=false;StatusTextIntercept?.Invoke(text,ref eat);return eat;}

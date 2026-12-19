@@ -139,11 +139,18 @@ the registered class when a DLL contains multiple entry points. It checks
 the assembly and reports missing dependencies or APIs at startup.
 Native COM registrations appear with their status. Check a missing managed DLL to locate its local copy.
 
-The Windows helper runs one managed extension per process. It supports the
-service, filter and plugin lifecycle callbacks, directory resolution and
-adapter messages inside that process. Calls between helpers require an
-implemented shared service. Arbitrary COM objects and managed references
-cannot pass between helpers.
+The Windows helper starts one managed extension per process. It resolves
+declared managed libraries next to the referring DLL or through the Decal
+catalog, including registered files with a different filename. Each library
+must match the referenced assembly name. Dependencies are included in the
+saved fingerprint. Starting the parent does not activate another plugin.
+
+Any managed consumer can subscribe to the supported vTank and Item Tool
+interfaces. Start the provider in the same AC:Unreal client to see its live
+state. Classic Looter operations use the active vTank helper. Loading a DLL
+as a library gives access to its code and types. Calls to a separate running
+instance still require a shared service. Native COM objects, retail memory
+pointers and arbitrary managed object references cannot cross processes.
 
 The native x86 COM build of Tings needs a COM plugin site. UtilityBelt and
 UBLoader use the original client's Direct3D 9 device and UtilityBelt also
@@ -163,6 +170,13 @@ After changing a theme in retail VVS, close and reopen the window in AC:Unreal
 to pick up the change. These lookups leave the player's VVS settings intact.
 
 The following original Windows DLLs have offline toolbar and interaction coverage.
+
+- **Oracle of Dereth 2.5.0** opens from its toolbar icon. Use `/od vtank`
+  to check the macro, combat, loot, navigation, meta and profile names.
+  The command reports vTank as unavailable when its provider stops. The
+  fellowship and landcell readers use the current character's game data.
+  Features that require raw retail panel or physics pointers, including
+  some screenshot and visibility controls, have limited support.
 
 - **Virindi Item Tool** opens its Give, Buy and Comps tabs. Check its entry in **Decal plugins**. Keep the retail vTank and VTClassic libraries installed. The Give tab takes
   the selected target and item, and Buy uses the open vendor's merchandise.
@@ -361,6 +375,12 @@ profile rejection, Item Tool purchase and busy/idle events, and provider
 logout/reconnect. `-PortalDat <client_portal.dat>` also compares spell metadata
 with the installed retail FileService parser. `Test-Host.ps1` verifies the
 vendor, movement and trade APIs against the retail SDK.
+
+Add `-Oracle <OracleOfDereth.dll>` to the shared test to check the plugin
+bar, fellowship data, `/od vtank` output and provider reconnect. Include
+`-MagTools` to test a change of loot profile during the session.
+`Test-PluginLibraries.ps1` builds unrelated test DLLs and checks a renamed
+Decal registration, a nested dependency and saved fingerprint invalidation.
 
 The host tests run the installed Decal message parser and AC:Unreal's parser
 on the same payloads. Coverage includes both directions, the installed opcode

@@ -4567,7 +4567,7 @@ void UACETerrainPresenterComponent::SyncEnvCells()
 		if (Now - LastEnvProgressLog > 2.0)
 		{
 			LastEnvProgressLog = Now;
-			UE_LOG(LogTemp, Warning,
+			UE_LOG(LogTemp, Display,
 				TEXT("ACE: indoor EnvCell stream cell=0x%08X needed=%d spawned=%d failed=%d pending=%d"),
 				LastKnownCellId, Needed.Num(), SpawnedEnvCells.Num(), FailedEnvCells.Num(), PendingCount);
 		}

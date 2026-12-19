@@ -1208,6 +1208,19 @@ struct ACECLIENT_API FACEChessEvent
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") int32 ToY = -1;
 };
 
+/** RestrictionDB. A table entry grants entry even when its storage bit is clear. */
+struct FACEHouseRestrictions
+{
+	uint32 Flags = 0;
+	int32 Monarch = 0;
+	TMap<int32, uint32> Guests;
+
+	bool Allows(int32 Player, int32 PlayerMonarch) const
+	{
+		return (Flags & 1) || (Monarch && Monarch == PlayerMonarch) || (Player && Guests.Contains(Player));
+	}
+};
+
 /** World object known to the client (from ObjectCreate / updates). */
 USTRUCT(BlueprintType)
 struct ACECLIENT_API FACEWorldObject
@@ -1343,6 +1356,8 @@ struct ACECLIENT_API FACEWorldObject
 	uint32 HookItemTypes = 0;
 	uint16 HookType = 0;
 	int32 HouseOwnerId = 0;
+	TSharedPtr<const FACEHouseRestrictions> HouseRestrictions;
+	TOptional<uint8> HouseRestrictionStamp;
 	float Friction = .95f;
 	float Elasticity = .05f;
 	/** CPhysicsObj::set_elasticity limits restitution to [0, 0.1]. */
@@ -1773,9 +1788,19 @@ struct ACECLIENT_API FACEAppraisalInfo
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") FString Summary;
 	/** PropertyString.Inscription (7) when present. */
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") FString Inscription;
+	// CM_Qualities sends an explicit remove, distinct from an empty string.
+	// The appraisal is independent of the public world object's display name.
+	void ApplyStringQuality(uint32 Key, const FString* Text)
+	{
+		if (Text) StringProperties.Add(Key, *Text);
+		else StringProperties.Remove(Key);
+		if (Key == 7) Inscription = Text ? *Text : FString();
+	}
 	/** Icon DID from world object / appraisal DID props when known. */
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") int32 IconDid = 0;
 };
+
+DECLARE_MULTICAST_DELEGATE_ThreeParams(FACEOnObjectStringQuality, int32, uint32, const FString*);
 
 /** Active enchantment from PlayerDescription / MagicUpdate* (excludes cooldown UI). */
 USTRUCT(BlueprintType)

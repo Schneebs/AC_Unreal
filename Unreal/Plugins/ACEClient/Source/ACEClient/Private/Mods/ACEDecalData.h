@@ -120,7 +120,8 @@ namespace ACEDecalData
     inline FString Fellowship(const FACESession& Session)
     {
         const auto& Group=Session.GetFellowship();
-        FString Rows=FString::Printf(TEXT("GROUP\t%d\t%d\n"),Group.bValid?Group.LeaderGuid:0,Session.FellowshipUpdatesRequested()?1:0);
+        FString Rows=FString::Printf(TEXT("GROUP\t%d\t%d\t%s\t%d\t%d\t%d\n"),Group.bValid?Group.LeaderGuid:0,
+            Session.FellowshipUpdatesRequested()?1:0,*FBase64::Encode(Group.Name),Group.bOpen?1:0,Group.bShareXP?1:0,Group.bEvenShare?1:0);
         if(Group.bValid)
             for(const auto& F:Group.Members)
                 Rows+=FString::Printf(TEXT("FELLOW\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%d\n"),F.Guid,F.Level,

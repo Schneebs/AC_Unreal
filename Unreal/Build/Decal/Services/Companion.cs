@@ -88,6 +88,13 @@ namespace Legacy
     {
         readonly string path;
         public RegistryKey(string name) { path = name; }
+        public static RegistryKey OpenBaseKey(Microsoft.Win32.RegistryHive hive,Microsoft.Win32.RegistryView view)
+        {
+            // The client already merged these hives and both bitness views in its read-only catalog.
+            if(hive==Microsoft.Win32.RegistryHive.LocalMachine)return Registry.LocalMachine;
+            if(hive==Microsoft.Win32.RegistryHive.CurrentUser)return Registry.CurrentUser;
+            return new RegistryKey("Unavailable");
+        }
         public RegistryKey OpenSubKey(string name) { return OpenSubKey(name,false); }
         public RegistryKey OpenSubKey(string name,bool write)
         {

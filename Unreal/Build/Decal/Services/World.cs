@@ -95,6 +95,8 @@ namespace Decal.Adapter.Wrappers
         public int GameDataFlags1 {get;internal set;}
         public int PhysicsDataFlags {get;internal set;}
         internal int? PhysicsState;
+        internal float Height;
+        internal bool RemovedMana,RemovedMaxMana;
         public int LastIdTime {get;internal set;}
         internal CoordsObject Point;
         internal Vector3Object Raw;
@@ -347,6 +349,15 @@ namespace Decal.Adapter.Wrappers
         public double Distance(int id1,int id2){return Distance(id1,id2,false);}
         static bool ManaDiffers(WorldObject old,LongValueKey key,int value)
         {return !old.Exists(key,out var previous)||previous!=value;}
+        static bool ClearMana(WorldObject item,LongValueKey key)
+        {
+            bool removed=item.Data.Remove((int)key);
+            return item.AppraisedInts?.Remove((int)key)==true || removed;
+        }
+        internal void RemoveMana(WorldObject item,LongValueKey key)
+        {
+            if(ClearMana(item,key))ChangeObject?.Fire(this,new ChangeObjectEventArgs {Changed=item,Change=WorldChangeType.ManaChange});
+        }
         internal void SetMana(WorldObject item,LongValueKey key,int value)
         {
             bool changed=ManaDiffers(item,key,value);
@@ -370,9 +381,12 @@ namespace Decal.Adapter.Wrappers
             bool resized=old.Values(LongValueKey.StackCount)!=o.Values(LongValueKey.StackCount);
             bool manaChanged=(o.Exists(LongValueKey.CurrentMana,out var mana)&&ManaDiffers(old,LongValueKey.CurrentMana,mana))||
                 (o.Exists(LongValueKey.MaximumMana,out var maximum)&&ManaDiffers(old,LongValueKey.MaximumMana,maximum));
+            if(o.RemovedMana)manaChanged|=ClearMana(old,LongValueKey.CurrentMana);
+            if(o.RemovedMaxMana)manaChanged|=ClearMana(old,LongValueKey.MaximumMana);
             bool positionChanged=old.Raw!=o.Raw||!Equals(old.Rotation,o.Rotation)||old.Values((LongValueKey)218103811)!=o.Values((LongValueKey)218103811);
             old.Name=o.Name;old.Icon=o.Icon;old.ObjectClass=o.ObjectClass;old.Container=o.Container;
             old.Raw=o.Raw;old.Rotation=o.Rotation;old.Point=o.Point;old.Model=o.Model;
+            old.Height=o.Height;
             old.GameDataFlags1=o.GameDataFlags1;old.PhysicsDataFlags=o.PhysicsDataFlags;old.Behavior=o.Behavior;
             var physicsState=o.PhysicsState;
             if(physicsState.HasValue)old.PhysicsState=physicsState;

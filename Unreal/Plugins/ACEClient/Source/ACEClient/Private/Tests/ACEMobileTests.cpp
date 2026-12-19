@@ -3,6 +3,7 @@
 #include "Misc/ScopeExit.h"
 #include "Misc/Paths.h"
 #include "Misc/FileHelper.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Mobile/ACEMobileSettings.h"
 #include "Mobile/ACEMobileWidget.h"
 #include "ACEPlayerController.h"
@@ -63,7 +64,7 @@ bool FACEMobileLayoutTest::RunTest(const FString&)
         TestFalse(TEXT("Transparent D-pad corners remain available for camera gestures"),ACEMobile::HitControl(Stick,Logical,Center+FVector2D(Stick.Size*.45,Stick.Size*.45)));
     }
     Settings->Controls[2].Action="Shortcut 14";Settings->Controls[2].Position={.5,.7};Settings->Controls[2].Size=80;
-    const FString Config=FPaths::ProjectSavedDir()/TEXT("Automation/MobileLayout.ini");
+    const FString Config=FConfigCacheIni::NormalizeConfigIniPath(FPaths::ProjectSavedDir()/TEXT("Automation/MobileLayout.ini"));
     Settings->SaveConfig(CPF_Config,*Config);
     auto* Restored=NewObject<UACEMobileSettings>();Restored->LoadConfig(nullptr,*Config);
     TestEqual(TEXT("Rebound action survives restart"),Restored->Controls[2].Action,FName("Shortcut 14"));

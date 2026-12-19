@@ -44,6 +44,22 @@ bool FACEVTAdaptersTest::RunTest(const FString&)
         Corpse->SetStringField(TEXT("killer"),TEXT("Stranger"));TestFalse(TEXT("Other corpses require all-corpses option"),Opens());P->SetBoolField(TEXT("loot_all_corpses"),true);TestTrue(TEXT("Unreserved stranger corpse opens"),Opens());
         Corpse->SetNumberField(TEXT("observed_age"),99);TestFalse(TEXT("All-corpses does not ignore reservation"),Opens());
         Corpse->SetNumberField(TEXT("observed_age"),200);Corpse->SetBoolField(TEXT("rare"),true);TestFalse(TEXT("Other player's rare stays excluded"),Opens());
+        auto Candidates=AdapterJSON(TEXT(R"({"corpses":[
+            {"id":11,"name":"Pending","distance":1,"ownership_available":true},
+            {"id":12,"name":"Normal","distance":2,"identified":true,"ownership_available":true,"killer":"Alice"},
+            {"id":13,"name":"Reserved","distance":3,"identified":true,"ownership_available":true,"killer":"Bob","rare":true,"observed_age":120},
+            {"id":14,"name":"Rare","distance":7,"identified":true,"ownership_available":true,"killer":"Alice","rare":true},
+            {"id":15,"name":"Near rare","distance":5,"identified":true,"ownership_available":true,"killer":"Alice","rare":true}
+        ]})"));
+        const auto& Rows=Candidates->GetArrayField(TEXT("corpses"));
+        S->SetArrayField(TEXT("corpses"),Rows);
+        TestTrue(TEXT("Nearest eligible rare outranks closer ordinary, reserved and unassessed corpses"),Opens()&&Intent->GetNumberField(TEXT("item"))==15);
+        Rows[4]->AsObject()->SetBoolField(TEXT("line_of_sight"),false);
+        TestTrue(TEXT("Rare priority respects sight"),Opens()&&Intent->GetNumberField(TEXT("item"))==14);
+        P->SetNumberField(TEXT("loot_range"),6);
+        TestTrue(TEXT("Out of range rare does not prevent ordinary pickup"),Opens()&&Intent->GetNumberField(TEXT("item"))==12);
+        P->SetBoolField(TEXT("loot_only_rare"),true);
+        TestTrue(TEXT("Remaining unknown corpse is assessed before ownership is assumed"),!Opens()&&Intent&&Intent->GetStringField(TEXT("action"))==TEXT("identify")&&Intent->GetNumberField(TEXT("item"))==11);
     }
     for(const FString Args:{TEXT("start"),TEXT("stop"),TEXT("jump 90 true 600 strafeleft"),TEXT("tapjump"),TEXT("forcebuff"),TEXT("cancelforcebuff"),TEXT("echo Some message"),TEXT("setmetastate Test state"),TEXT("mexec 1+2"),TEXT("opt set AttackDistance 0.2"),TEXT("enablecombat true"),TEXT("enablebuffing false"),TEXT("enablenav true"),TEXT("enablelooting false"),TEXT("nav load Walk home"),TEXT("meta load Example"),TEXT("loot load Rings"),TEXT("looting load Rings"),TEXT("settings load Mage")})
     {
@@ -343,6 +359,44 @@ bool FACEVTAdaptersTest::RunTest(const FString&)
         Buff.Step(Snap,Profile,Intent,Error);if(Intent)TestEqual(TEXT("Initial buff attempt"),Intent->GetStringField(TEXT("action")),FString(TEXT("cast")));
         Snap->SetNumberField(TEXT("action_serial"),1);Snap->SetNumberField(TEXT("last_spell"),20);Snap->SetNumberField(TEXT("action_error"),1024);Snap->SetNumberField(TEXT("time"),105);
         Buff.Step(Snap,Profile,Intent,Error);if(Intent)TestFalse(TEXT("Unavailable buff tier does not stop the scheduler"),Intent->HasField(TEXT("action")));
+    }
+    {
+        FACEPluginVM Crossing;
+        TestTrue(TEXT("Portal follow policy loads"),Crossing.Load(Script,Error));
+        auto Profile=AdapterJSON(TEXT(R"({"buffing":false,"recovery":false,"combat":"off","navigation":true,"follow_id":8})"));
+        auto Snap=AdapterJSON(TEXT(R"({"time":100,"health":100,"max_health":100,"mana":100,"max_mana":100,"position":{"cell":2139029505,"x":0,"y":0,"z":12},"route_objects":[],"follow_portal":{"leader_id":8,"leader_name":"Friend","id":1879048193,"name":"Departure","cell":2139029505,"x":5,"y":6,"z":12}})"));
+        auto Step=[&]()
+        {
+            Snap->SetNumberField(TEXT("time"),Snap->GetNumberField(TEXT("time"))+1);
+            if(!TestTrue(*Error,Crossing.Step(Snap,Profile,Intent,Error))||!Intent)return FString(TEXT("error"));
+            FString Action;Intent->TryGetStringField(TEXT("action"),Action);return Action;
+        };
+        TestTrue(TEXT("Disabled by default"),Step().IsEmpty());
+        Profile->SetBoolField(TEXT("follow_portals"),true);
+        Profile->SetNumberField(TEXT("follow_id"),9);
+        TestTrue(TEXT("Other players cannot cause portal use"),Step().IsEmpty());
+        Profile->SetNumberField(TEXT("follow_id"),8);
+        TestEqual(TEXT("Direct follow uses the source portal"),Step(),FString(TEXT("use_world")));
+        if(Intent)TestEqual(TEXT("Uses the observed portal ID"),Intent->GetNumberField(TEXT("item")),1879048193.);
+        Snap->RemoveField(TEXT("follow_portal"));
+        TestTrue(TEXT("A missing leader alone does not trigger use"),Step().IsEmpty());
+        Profile->SetStringField(TEXT("follow_name"),TEXT("Friend"));
+        Profile->SetBoolField(TEXT("follow_corners"),true);
+        auto Leader=AdapterJSON(TEXT(R"({"id":8,"object_class":24,"name":"Friend","distance":5,"cell":2139029505,"x":5,"y":0,"z":12})"));
+        Snap->SetArrayField(TEXT("route_objects"),{MakeShared<FJsonValueObject>(Leader)});
+        TestEqual(TEXT("Follow starts on the approach leg"),Step(),FString(TEXT("move")));
+        Snap->SetArrayField(TEXT("route_objects"),{});
+        Snap->SetObjectField(TEXT("follow_portal"),AdapterJSON(TEXT(R"({"leader_id":8,"leader_name":"Friend","id":1879048193,"name":"Departure","cell":2139029505,"x":5,"y":6,"z":12})")));
+        TestEqual(TEXT("The follower finishes the bend before entering"),Step(),FString(TEXT("move")));
+        if(Intent)TestEqual(TEXT("Corner preserved"),Intent->GetNumberField(TEXT("y")),0.);
+        Snap->GetObjectField(TEXT("position"))->SetNumberField(TEXT("x"),5);
+        TestEqual(TEXT("Name-based corner follow hands off to Use"),Step(),FString(TEXT("use_world")));
+        Snap->RemoveField(TEXT("follow_portal"));
+        Snap->SetNumberField(TEXT("teleport_sequence"),1);
+        TestTrue(TEXT("The old trail is discarded after arrival"),Step().IsEmpty());
+        Leader->SetNumberField(TEXT("y"),9);
+        Snap->SetArrayField(TEXT("route_objects"),{MakeShared<FJsonValueObject>(Leader)});
+        TestEqual(TEXT("Follows again after the leader materializes"),Step(),FString(TEXT("move")));
     }
     {
         FACEPluginVM Follow;Follow.Load(Script,Error);

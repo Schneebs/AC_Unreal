@@ -179,6 +179,7 @@ namespace Decal.Adapter.Wrappers
         public int Alpha {set{int next=Math.Max(0,Math.Min(255,value));if(alpha!=next){alpha=next;Dirty=true;}}}
         public bool Enabled
         {
+            get { return !Lost && Active.ContainsKey(SurfaceId); }
             set
             {
                 if(value&&!Lost)Active[SurfaceId]=this;

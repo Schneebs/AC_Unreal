@@ -1487,21 +1487,30 @@ bool FACEPluginHostTest::RunTest(const FString&)
             TArray<TSharedRef<SCheckBox>> Toggles;
             TFunction<void(TSharedRef<SWidget>)> Visit=[&](TSharedRef<SWidget> Widget)
             {if(Widget->GetTypeAsString()==TEXT("SCheckBox"))Toggles.Add(StaticCastSharedRef<SCheckBox>(Widget));auto* Children=Widget->GetChildren();for(int I=0;I<Children->Num();++I)Visit(Children->GetChildAt(I));};
-            Visit(Micro);TestEqual(TEXT("Micro includes ten activities plus Follow Character and Corners"),Toggles.Num(),12);
+            Visit(Micro);TestEqual(TEXT("Micro includes ten activities and three follow controls"),Toggles.Num(),13);
             const auto Labels=VisibleText(Micro);
             for(const TCHAR* Label:{TEXT("F"),TEXT("CF"),TEXT("FC"),TEXT("C"),TEXT("Current status")})
                 TestTrue(FString(TEXT("Micro includes quick control/status: "))+Label,Labels.Contains(Label));
-            const auto* LootToggle=Toggles.FindByPredicate([&](const auto& Toggle){return VisibleText(Toggle).Contains(TEXT("Looting"));});
-            if(TestNotNull(TEXT("Micro has a looting control"),LootToggle))
+            auto CheckToggle=[&](const TCHAR* Label,const TCHAR* Key)
             {
-                auto Loot=*LootToggle;const bool Before=Loot->IsChecked();const auto Geometry=Loot->GetCachedGeometry();const FVector2D At=Geometry.LocalToAbsolute(Geometry.GetLocalSize()*.5);
-                Loot->OnMouseButtonDown(Geometry,FPointerEvent(0,At,At,{EKeys::LeftMouseButton},EKeys::LeftMouseButton,0,FModifierKeysState()));
-                Loot->OnMouseButtonUp(Geometry,FPointerEvent(0,At,At,{},EKeys::LeftMouseButton,0,FModifierKeysState()));
-                bool Enabled=false;P->Profile->TryGetBoolField(TEXT("looting"),Enabled);
-                TestEqual(TEXT("Micro changes the actual active loot setting"),Enabled,!Before);
-                const FString Name=P->ProfileName;TestTrue(TEXT("Micro setting persists across profile reload"),H->LoadProfile(TEXT("ucm"),Name));
-                TestEqual(TEXT("Micro follows reloaded profile instead of retaining a stale copy"),Loot->IsChecked(),!Before);
-            }
+                const auto* Found=Toggles.FindByPredicate([&](const auto& Toggle){return VisibleText(Toggle).Contains(Label);});
+                if(!TestNotNull(FString(TEXT("Micro checkbox: "))+Label,Found))return;
+                auto Box=*Found;
+                const bool Before=Box->IsChecked();
+                if(FString(Key)==TEXT("follow_portals"))TestFalse(TEXT("Following portals is opt-in"),Before);
+                const auto Geometry=Box->GetCachedGeometry();
+                const FVector2D At=Geometry.LocalToAbsolute(Geometry.GetLocalSize()*.5);
+                Box->OnMouseButtonDown(Geometry,FPointerEvent(0,At,At,{EKeys::LeftMouseButton},EKeys::LeftMouseButton,0,FModifierKeysState()));
+                Box->OnMouseButtonUp(Geometry,FPointerEvent(0,At,At,{},EKeys::LeftMouseButton,0,FModifierKeysState()));
+                bool Enabled=false;
+                TestTrue(FString(TEXT("Micro writes "))+Label,P->Profile->TryGetBoolField(Key,Enabled));
+                TestEqual(FString(TEXT("Micro changes the active setting for "))+Label,Enabled,!Before);
+                const FString Name=P->ProfileName;
+                TestTrue(TEXT("Micro setting persists across profile reload"),H->LoadProfile(TEXT("ucm"),Name));
+                TestEqual(FString(TEXT("Micro follows the reloaded profile for "))+Label,Box->IsChecked(),!Before);
+            };
+            CheckToggle(TEXT("Looting"),TEXT("looting"));
+            CheckToggle(TEXT("Follow portals"),TEXT("follow_portals"));
             Pixels.Reset();MicroTarget->GameThread_GetRenderTargetResource()->ReadPixels(Pixels,ReadFlags);
             Png.Reset();FImageUtils::PNGCompressImageArray(270,360,Pixels,Png);
             FFileHelper::SaveArrayToFile(Png,*(FPaths::ProjectSavedDir()/TEXT("Automation/UCM-Micro.png")));MicroTarget->ReleaseResource();

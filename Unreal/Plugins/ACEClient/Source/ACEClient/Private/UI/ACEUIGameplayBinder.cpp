@@ -480,6 +480,13 @@ void UACEUIGameplayBinder::Initialize(UACEClientSubsystem* InClient, UACEUIEleme
 		Client->OnRoutedChatMessage.AddDynamic(this, &UACEUIGameplayBinder::HandleChatMessage);
 		Client->OnStatusText.AddUObject(this, &UACEUIGameplayBinder::ShowTransientInfo);
 		Client->OnAppraisal.AddDynamic(this, &UACEUIGameplayBinder::HandleAppraisal);
+		Client->OnObjectStringQuality.AddWeakLambda(this, [this](int32 Guid, uint32 Key, const FString* Value)
+		{
+			if (LastAppraisal.ObjectGuid != Guid || !LastAppraisal.bSuccess) return;
+			LastAppraisal.ApplyStringQuality(Key, Value);
+			// Never submit a draft or open the panel for a background update.
+			if (Key == 7 || Key == 8 || Key == 23) RefreshExaminationOverlay();
+		});
 		Client->OnSelectionChanged.AddDynamic(this, &UACEUIGameplayBinder::HandleSelectionChanged);
 		Client->OnVitalsUpdated.AddDynamic(this, &UACEUIGameplayBinder::HandleVitalsUpdated);
 		Client->OnExternalContainerOpened.AddDynamic(this, &UACEUIGameplayBinder::HandleExternalContainerOpened);
@@ -605,6 +612,7 @@ void UACEUIGameplayBinder::Shutdown()
 		Client->OnRoutedChatMessage.RemoveDynamic(this, &UACEUIGameplayBinder::HandleChatMessage);
 		Client->OnStatusText.RemoveAll(this);
 		Client->OnAppraisal.RemoveDynamic(this, &UACEUIGameplayBinder::HandleAppraisal);
+		Client->OnObjectStringQuality.RemoveAll(this);
 		Client->OnSelectionChanged.RemoveDynamic(this, &UACEUIGameplayBinder::HandleSelectionChanged);
 		Client->OnVitalsUpdated.RemoveDynamic(this, &UACEUIGameplayBinder::HandleVitalsUpdated);
 		Client->OnExternalContainerOpened.RemoveDynamic(this, &UACEUIGameplayBinder::HandleExternalContainerOpened);

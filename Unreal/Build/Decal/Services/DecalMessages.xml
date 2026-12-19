@@ -703,6 +703,165 @@
       <field name="range" type="float"></field>
       <field name="type" type="DWORD"></field>
     </message>
+    <!-- Additional CM_Qualities packets dispatched by the retail UI queue. -->
+    <message type="01D1">
+      <field name="sequence" type="BYTE" />
+      <field name="key" type="DWORD" />
+    </message>
+    <message type="01D2">
+      <field name="sequence" type="BYTE" />
+      <field name="object" type="DWORD" />
+      <field name="key" type="DWORD" />
+    </message>
+    <message type="01D3">
+      <field name="sequence" type="BYTE" />
+      <field name="key" type="DWORD" />
+    </message>
+    <message type="01D4">
+      <field name="sequence" type="BYTE" />
+      <field name="object" type="DWORD" />
+      <field name="key" type="DWORD" />
+    </message>
+    <message type="01D5">
+      <field name="sequence" type="BYTE" />
+      <field name="key" type="DWORD" />
+    </message>
+    <message type="01D6">
+      <field name="sequence" type="BYTE" />
+      <field name="object" type="DWORD" />
+      <field name="key" type="DWORD" />
+    </message>
+    <message type="01D7">
+      <field name="sequence" type="BYTE" />
+      <field name="key" type="DWORD" />
+    </message>
+    <message type="01D8">
+      <field name="sequence" type="BYTE" />
+      <field name="object" type="DWORD" />
+      <field name="key" type="DWORD" />
+    </message>
+    <message type="01D9">
+      <field name="sequence" type="BYTE" />
+      <field name="key" type="DWORD" />
+    </message>
+    <message type="01DA">
+      <field name="sequence" type="BYTE" />
+      <field name="object" type="DWORD" />
+      <field name="key" type="DWORD" />
+    </message>
+    <message type="01DB">
+      <field name="sequence" type="BYTE" />
+      <field name="key" type="DWORD" />
+    </message>
+    <message type="01DC">
+      <field name="sequence" type="BYTE" />
+      <field name="object" type="DWORD" />
+      <field name="key" type="DWORD" />
+    </message>
+    <message type="01DD">
+      <field name="sequence" type="BYTE" />
+      <field name="key" type="DWORD" />
+    </message>
+    <message type="01DE">
+      <field name="sequence" type="BYTE" />
+      <field name="object" type="DWORD" />
+      <field name="key" type="DWORD" />
+    </message>
+    <message type="02B8">
+      <field name="sequence" type="BYTE" />
+      <field name="key" type="DWORD" />
+    </message>
+    <message type="02B9">
+      <field name="sequence" type="BYTE" />
+      <field name="object" type="DWORD" />
+      <field name="key" type="DWORD" />
+    </message>
+    <message type="02D0">
+      <field name="sequence" type="BYTE" />
+      <field name="object" type="DWORD" />
+      <field name="key" type="DWORD" />
+      <field name="value" type="QWORD" />
+    </message>
+    <message type="02D3">
+      <field name="sequence" type="BYTE" />
+      <field name="key" type="DWORD" />
+      <field name="value" type="double" />
+    </message>
+    <message type="02D4">
+      <field name="sequence" type="BYTE" />
+      <field name="object" type="DWORD" />
+      <field name="key" type="DWORD" />
+      <field name="value" type="double" />
+    </message>
+    <message type="02D5">
+      <field name="sequence" type="BYTE" />
+      <field name="key" type="DWORD" />
+      <align type="DWORD" />
+      <field name="value" type="String" />
+    </message>
+    <message type="02D7">
+      <field name="sequence" type="BYTE" />
+      <field name="key" type="DWORD" />
+      <field name="value" type="DWORD" />
+    </message>
+    <message type="02DC">
+      <field name="sequence" type="BYTE" />
+      <field name="object" type="DWORD" />
+      <field name="key" type="DWORD" />
+      <field name="value" type="Position0" />
+    </message>
+    <message type="02DE">
+      <field name="sequence" type="BYTE" />
+      <field name="object" type="DWORD" />
+      <field name="key" type="DWORD" />
+      <field name="value" type="SkillData" />
+    </message>
+    <message type="02DF">
+      <field name="sequence" type="BYTE" />
+      <field name="key" type="DWORD" />
+      <field name="value" type="DWORD" />
+    </message>
+    <message type="02E0">
+      <field name="sequence" type="BYTE" />
+      <field name="object" type="DWORD" />
+      <field name="key" type="DWORD" />
+      <field name="value" type="DWORD" />
+    </message>
+    <message type="02E2">
+      <field name="sequence" type="BYTE" />
+      <field name="object" type="DWORD" />
+      <field name="key" type="DWORD" />
+      <field name="value" type="DWORD" />
+    </message>
+    <message type="02E4">
+      <field name="sequence" type="BYTE" />
+      <field name="object" type="DWORD" />
+      <field name="key" type="DWORD" />
+      <field name="value" type="AttributeData" />
+    </message>
+    <message type="02E5">
+      <field name="sequence" type="BYTE" />
+      <field name="key" type="DWORD" />
+      <field name="value" type="DWORD" />
+    </message>
+    <message type="02E6">
+      <field name="sequence" type="BYTE" />
+      <field name="object" type="DWORD" />
+      <field name="key" type="DWORD" />
+      <field name="value" type="DWORD" />
+    </message>
+    <message type="02E8">
+      <field name="sequence" type="BYTE" />
+      <field name="object" type="DWORD" />
+      <field name="key" type="DWORD" />
+      <field name="value" type="VitalData" />
+    </message>
+    <message type="02EA">
+      <field name="sequence" type="BYTE" />
+      <field name="object" type="DWORD" />
+      <field name="key" type="DWORD" />
+      <field name="value" type="DWORD" />
+    </message>
     <message type="02CD">
       <field name="sequence" type="BYTE"></field>
       <field name="key" type="DWORD"></field>

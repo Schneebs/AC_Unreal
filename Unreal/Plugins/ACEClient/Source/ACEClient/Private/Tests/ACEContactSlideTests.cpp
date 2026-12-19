@@ -19,6 +19,7 @@ bool FACEContactSlideTest::RunTest(const FString&)
  auto& Context=GEngine->CreateNewWorldContext(EWorldType::Game);
  auto* GI=NewObject<UGameInstance>(GEngine);World->SetGameInstance(GI);
  Context.OwningGameInstance=GI;Context.SetCurrentWorld(World);GI->Init();
+ ON_SCOPE_EXIT { GI->Shutdown(); World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
  auto* Dat=GI->GetSubsystem<UACEDatSubsystem>();
  if(!Dat->LoadDatDirectory(TEXT("C:/Turbine/Asheron's Call")))return false;
  FACEPosition Seed;Seed.CellId=0x7D63000D;Seed.Location=FVector(25.6875,97.013672,12);
@@ -72,7 +73,7 @@ bool FACEContactSlideTest::RunTest(const FString&)
  TestTrue(TEXT("All four creature fixtures exercise contacts"),Cases>20000);
  TestEqual(TEXT("Authored creature contacts retain available tangential movement"),Stopped,0);
  TestEqual(TEXT("Continuous creature sliding never tunnels into a body"),TooDeep,0);
- World->DestroyWorld(false);GEngine->DestroyWorldContext(World);return true;
+ return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACERefinedContactOrderingTest,"ACE.Collision.RefinedContactOrdering",
  EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)

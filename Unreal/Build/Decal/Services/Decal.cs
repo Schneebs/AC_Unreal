@@ -455,6 +455,7 @@ namespace Decal.Adapter.Wrappers
     }
     public partial class HooksWrapper
     {
+        public global::Decal.Interop.Core.IACHooks Underlying {get;}=new global::Decal.Interop.Core.Site();
         internal void Reset()
         {
             CurrentSelection=Landcell=OpenedContainer=VendorId=BusyState=BusyStateId=0;

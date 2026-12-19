@@ -218,6 +218,7 @@ public:
 	FACEAppraisalDyn OnAppraisal;
 	/** All appraisal responses, including background plugin requests. */
 	UPROPERTY() FACEAppraisalDyn OnAppraisalObserved;
+	FACEOnObjectStringQuality OnObjectStringQuality;
 	void RequestBackgroundAppraisal(int32 Guid);
 	TSet<int32> BackgroundAppraisals;
 

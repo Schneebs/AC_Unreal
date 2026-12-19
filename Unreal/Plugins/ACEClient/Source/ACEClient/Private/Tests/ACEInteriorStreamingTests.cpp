@@ -1,4 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/ScopedCVar.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "HAL/IConsoleManager.h"
@@ -62,21 +63,9 @@ namespace
 
     struct FScopedEffectLightSettings
     {
-        IConsoleVariable* Budget = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightBudget"));
-        IConsoleVariable* MobileBudget = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightBudgetMobile"));
-        IConsoleVariable* Distance = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightMaxDistance"));
-        int32 SavedBudget = Budget->GetInt(), SavedMobileBudget = MobileBudget->GetInt();
-        float SavedDistance = Distance->GetFloat();
-        FScopedEffectLightSettings()
-        {
-            Budget->Set(8, ECVF_SetByCode); MobileBudget->Set(8, ECVF_SetByCode);
-            Distance->Set(3500.f, ECVF_SetByCode);
-        }
-        ~FScopedEffectLightSettings()
-        {
-            Budget->Set(SavedBudget, ECVF_SetByCode); MobileBudget->Set(SavedMobileBudget, ECVF_SetByCode);
-            Distance->Set(SavedDistance, ECVF_SetByCode);
-        }
+        FScopedCVar<int32> Budget{TEXT("ace.FXLightBudget"),8};
+        FScopedCVar<int32> MobileBudget{TEXT("ace.FXLightBudgetMobile"),8};
+        FScopedCVar<float> Distance{TEXT("ace.FXLightMaxDistance"),3500.f};
     };
 
     struct FInteriorTestWorld

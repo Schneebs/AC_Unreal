@@ -928,6 +928,7 @@ namespace ACEUCMPanelPrivate
                     Options->AddSlot(LootNarrow?0:OptionIndex%2,LootNarrow?OptionIndex:OptionIndex/2)[Toggle(Key,Label,Help,Default)];++OptionIndex;};
                 Option(TEXT("open_doors"),TEXT("Open doors along route"),TEXT("Use a closed door only when it lies on the current walking segment."),true);
                 Option(TEXT("follow_corners"),TEXT("Follow around corners"),TEXT("Follow the selected player's observed footsteps in order, retaining bends and elevation changes."));
+                Option(TEXT("follow_portals"),TEXT("Follow leader through portals"),TEXT("Use the same portal when the leader enters it. If the portal is unclear, wait for the leader instead."));
                 Option(TEXT("loop_route"),TEXT("Loop route"),TEXT("Repeat from the first point when the route finishes."));
                 Option(TEXT("reverse_route"),TEXT("Reverse at route ends"),TEXT("VT Linear mode: walk back along the same points. Takes priority over Loop."));Add(Options);
                 auto Follow=SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(5,5));

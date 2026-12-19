@@ -9,6 +9,7 @@
 #include "Dat/ACEDatTextLayout.h"
 #include "Components/ScrollBox.h"
 #include "ACEClientSubsystem.h"
+#include "ACESession.h"
 #include "ACEDatSubsystem.h"
 #include "ACETypes.h"
 #include "ACEPlayerController.h"
@@ -556,6 +557,11 @@ void UACEUIGameplayBinder::RefreshStatusIndicators()
 	}
 	SetIndicatorLit(Manager, TEXT("PositiveEffectsIndicator"), PosCount > 0, DidPosLit, DidPosDark);
 	SetIndicatorLit(Manager, TEXT("NegativeEffectsIndicator"), NegCount > 0, DidNegLit, DidNegDark);
+
+	// gmUIElement_PortalStormIndicator uses state 1 while active and 13 after 120s.
+	const TSharedPtr<FACESession> Session = Client->GetSession();
+	SetIndicatorLit(Manager, TEXT("PortalStormIndicator"), Session && Session->IsPortalStormActive(FPlatformTime::Seconds()),
+		0x060016D1, 0x060016D0);
 
 	// Retail indicator tracks participation even when another panel is open.
 	const bool bChess = bChessActive;

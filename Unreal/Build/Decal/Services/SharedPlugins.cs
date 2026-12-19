@@ -24,14 +24,26 @@ internal sealed partial class SharedPlugins : IDisposable
     long next;
     string lastError;
     internal const string Tank="uTank2", Items="VirindiItemTool", Huds="VirindiHUDs", Mag="MagTools", Target="TargetHUD";
+    internal static readonly string[] Contracts={Tank,Items,"VTClassic"};
+    static readonly string[] ProfileNames={"Settings","Nav","Loot","Meta"};
     internal static readonly string[] Settings={"EnableBuffing","EnableCombat","EnableNav","EnableLooting","EnableMeta","FollowAroundCorners","TargetLock"};
     internal readonly Dictionary<string,Dictionary<string,object>> State=new Dictionary<string,Dictionary<string,object>>();
 
-    internal SharedPlugins(object pluginInstance)
+    readonly HashSet<string> subscriptions;
+    internal static string[] References(Mono.Cecil.ModuleDefinition module)
+    {
+        // BindModule redirects supported peers to the adapter. Private library
+        // references retain their own assembly scope and must not be forwarded.
+        var host=typeof(SharedPlugins).Assembly.GetName().Name;
+        var types=module.GetTypeReferences().Where(t=>t.Scope?.Name==host).ToArray();
+        return Contracts.Where(id=>types.Any(t=>t.Namespace==id || t.Namespace.StartsWith(id+".",StringComparison.Ordinal))).ToArray();
+    }
+    internal SharedPlugins(object pluginInstance,string[] peers)
     {
         plugin=pluginInstance;assembly=plugin.GetType().Assembly;role=assembly.GetName().Name;Current=this;
+        subscriptions=new HashSet<string>(peers.Select(p=>p=="VTClassic"?Tank:p));
         Companion.Frame+=Tick;
-        if(role==Huds||role==Mag)CoreManager.Current.CharacterFilter.LoginComplete+=CharacterReady;
+        if(subscriptions.Count!=0)CoreManager.Current.CharacterFilter.LoginComplete+=CharacterReady;
         if(role==Tank)
         {
             foreach(string name in new[]{"ProfileChanged","MacroStateChanged"})
@@ -44,13 +56,28 @@ internal sealed partial class SharedPlugins : IDisposable
             }
         }
     }
+    internal void Subscribe()
+    {
+        foreach(var service in subscriptions)DecalHost.Output.WriteLine("SHAREDWANT\t"+service);
+    }
+    internal void BeginLogin()
+    {
+        // PluginInitComplete can be raised again after a character switch.
+        // Let consumers reattach before publishing availability at LoginComplete.
+        if(subscriptions.Contains(Tank))uTank2.PluginCore.Prepare();
+    }
+    internal void EndLogin()
+    {
+        State.Clear();ClearQueries();ClearProfiles();
+        if(subscriptions.Contains(Tank))uTank2.PluginCore.PC=null;
+    }
     // Read after the original plugin has finished handling the change on its STA.
     void TankChanged(){next=0;}
     void CharacterReady(object sender,EventArgs args)
     {
         // HUDs creates its saved views on Login, before Read can expose the
         // character's state. The broker only sends a snapshot when it changes.
-        if(Read(Tank)!=null)uTank2.PluginCore.PC.Refresh();
+        if(subscriptions.Contains(Tank))uTank2.PluginCore.Update(Read(Tank)!=null);
         if(Read(Items)!=null)VirindiItemTool.PluginCore.Refresh();
     }
     public void Dispose()
@@ -59,12 +86,12 @@ internal sealed partial class SharedPlugins : IDisposable
         CoreManager.Current.CharacterFilter.LoginComplete-=CharacterReady;
         Companion.Frame-=Tick;ClearQueries();ClearProfiles();if(Current==this)Current=null;
     }
-    internal static void InstallDiscovery()
+    internal static void InstallDiscovery(string[] peers)
     {
         // Original HUDs checks loaded assembly identities before using its peers.
         // These forwarding assemblies describe the live service contracts; they
         // do not start duplicate vTank or Item Tool instances.
-        foreach(var name in new[]{Tank,Items,"VTClassic"})
+        foreach(var name in peers)
         {
             using(var facade=Mono.Cecil.AssemblyDefinition.CreateAssembly(new Mono.Cecil.AssemblyNameDefinition(name,new Version(1,0,0,99)),name,Mono.Cecil.ModuleKind.Dll))
             using(var stream=new System.IO.MemoryStream())
@@ -96,6 +123,15 @@ internal sealed partial class SharedPlugins : IDisposable
                 var settings=new Dictionary<string,object>();
                 foreach(var name in Settings)settings[name]=Invoke("GetSetting",name);
                 data["settings"]=settings;
+                // Report only the active profile names from the running relay.
+                // Older vTank builds may not implement every profile getter.
+                foreach(var profile in ProfileNames)
+                {
+                    var getter=tank.GetType().GetMethod("Get"+profile+"Profile",Type.EmptyTypes);
+                    if(getter==null)continue;
+                    try{data[profile]=System.IO.Path.GetFileName(getter.Invoke(tank,null) as string);}
+                    catch(TargetInvocationException){ /* Profile service still initializing. */ }
+                }
             }
             if(role==Items&&character.InWorld)
             {
@@ -131,15 +167,19 @@ internal sealed partial class SharedPlugins : IDisposable
         if(f.Length==2&&f[0]=="SHAREDERROR")
         {
             DecalHost.Display(DecalHost.Decode(f[1]));
-            if(role==Huds)uTank2.PluginCore.PC.Refresh();
+            if(subscriptions.Contains(Tank))uTank2.PluginCore.NotifyConsumers();
             return;
         }
-        if(f.Length==4&&f[0]=="SHAREDSTATE"&&(role==Huds||role==Mag||role==Target))
+        if(f.Length==4&&f[0]=="SHAREDSTATE"&&subscriptions.Contains(f[1]))
         {
             if(f[1]!=Tank&&f[1]!=Items)return;
             var data=json.Deserialize<Dictionary<string,object>>(DecalHost.Decode(f[3]));
             data["provider"]=f[2];State[f[1]]=data;
-            if(f[1]==Tank)uTank2.PluginCore.PC.Refresh();else VirindiItemTool.PluginCore.Refresh();
+            if(f[1]==Tank)
+            {
+                if(CoreManager.Current.CharacterFilter.InWorld)uTank2.PluginCore.Update(Read(Tank)!=null);
+            }
+            else VirindiItemTool.PluginCore.Refresh();
             return;
         }
         if(f.Length!=3||f[0]!="SHAREDCALL"||role!=Tank)return;
@@ -179,7 +219,7 @@ internal sealed partial class SharedPlugins : IDisposable
         if(state==null)
         {
             DecalHost.Display("Start Virindi Tank for this character to use MiniRemote.");
-            if(role==Huds)uTank2.PluginCore.PC.Refresh();
+            if(subscriptions.Contains(Tank))uTank2.PluginCore.NotifyConsumers();
             return;
         }
         var request=new Dictionary<string,object>{{"op",op},{"epoch",state["epoch"]}};
@@ -188,20 +228,42 @@ internal sealed partial class SharedPlugins : IDisposable
     }
 }
 
-// Binary-compatible peer contracts used only by the HUDs binding. The actual
+// Binary-compatible peer contracts for managed consumers. The actual
 // vTank assembly keeps its own types and executes all mutations in its host.
 namespace uTank2
 {
     [Flags] public enum eExternalsPermissionLevel {None=0,ReadSettings=1,WriteSettings=2,FullUnderlying=4,LogicObject=8}
     public partial class PluginCore
     {
-        public static readonly PluginCore PC=new PluginCore();
+        // Early startup may attach event listeners before the first session
+        // snapshot. Preserve those listeners across provider stops/restarts.
+        static readonly PluginCore proxy=new PluginCore();
+        public static PluginCore PC=proxy;
+        internal static void Prepare(){PC=proxy;}
+        internal static void Update(bool available){PC=available?proxy:null;NotifyConsumers();}
+        // A cached relay still needs a repaint after a failed offline click.
+        internal static void NotifyConsumers(){proxy.Refresh();}
         public delegate void EmptyDelegate();
         public event EmptyDelegate ProfileChanged,MacroStateChanged;
         public cExternalInterfaceTrustedRelay GetExternalInterface(string signature,string key){return new cExternalInterfaceTrustedRelay();}
         internal void Refresh(){ProfileChanged?.Invoke();MacroStateChanged?.Invoke();}
+        static string Profile(string key)
+        {
+            var data=SharedPlugins.Current?.Read(SharedPlugins.Tank);
+            return data!=null && data.TryGetValue(key,out var value)?value as string??"":"";
+        }
+        // Some consumers reflect the non-public members that back the public relay.
+        internal bool MacroEnabled=>new cExternalInterfaceTrustedRelay().MacroEnabled;
+        internal string at()=>Profile("Settings");
+        internal string ar()=>Profile("Nav");
+        internal string al()=>Profile("Loot");
+        internal string av()=>Profile("Meta");
         public class cExternalInterfaceTrustedRelay
         {
+            public string GetSettingsProfile()=>Profile("Settings");
+            public string GetNavProfile()=>Profile("Nav");
+            public string GetLootProfile()=>Profile("Loot");
+            public string GetMetaProfile()=>Profile("Meta");
             public eExternalsPermissionLevel PermissionLevel {get{return eExternalsPermissionLevel.ReadSettings|eExternalsPermissionLevel.WriteSettings|eExternalsPermissionLevel.FullUnderlying;}}
             public object GetSetting(string name)
             {
@@ -222,6 +284,17 @@ namespace uTank2
             public void NavRouteClear(){SharedPlugins.Current?.Call("NavRouteClear");}
             public void NavSetFollowTarget(int id,string name){SharedPlugins.Current?.Call("NavSetFollowTarget","id",id,"name",name);}
         }
+    }
+}
+// Legacy reflection path for vTank's boolean option reader (f3.e(name).c()).
+internal static class f3
+{
+    internal static Setting e(string name)=>new Setting(name);
+    internal sealed class Setting
+    {
+        readonly string name;
+        internal Setting(string name){this.name=name;}
+        internal bool c()=>new uTank2.PluginCore.cExternalInterfaceTrustedRelay().GetSetting(name) is bool enabled && enabled;
     }
 }
 namespace VirindiItemTool.Windows

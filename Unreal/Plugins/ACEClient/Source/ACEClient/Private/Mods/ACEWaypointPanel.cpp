@@ -1203,6 +1203,7 @@ bool FACEWaypointOverlayTest::RunTest(const FString&)
     TSharedPtr<FACEClientPlugin> Plugin;
     for(const auto& Entry:Host->Plugins)if(Entry->Id==TEXT("waypoint"))Plugin=Entry;
     if(!Plugin||!C->GetSession())return false;
+    if(!TestTrue(TEXT("Pinned map starts with the bundled Waypoint enabled"),Host->IsWaypointEnabled()))return false;
     Plugin->Profile=MakeShared<FJsonObject>();
     auto Map=SNew(SWaypointMap).Host(Host).Overlay(true);
     Plugin->Profile->SetBoolField(TEXT("towns"),true);

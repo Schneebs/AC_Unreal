@@ -139,6 +139,7 @@ Assert-ExtensionEvents 'ClassicFixture' $classicInputs @('hit 12','unhit 12','cl
     'begin','end False','opening','picked 123','shutdown','destroy 12')
 Write-Host 'Verified service lifetime, directory lookup, message completion, classic view binding and input callbacks.'
 
+function Packet([string]$hex){[Convert]::ToBase64String([Convert]::FromHexString(($hex -replace '\s','')))}
 $inventoryFixture=Join-Path $root 'InventoryServicesFixture.dll'
 & $compiler /nologo /platform:x86 /target:library /reference:System.Drawing.dll "/reference:$coreInterop" "/reference:$Adapter" "/out:$inventoryFixture" (Join-Path $PSScriptRoot 'InventoryServicesFixture.cs')
 if($LASTEXITCODE){throw 'Could not compile the inventory/HUD fixture against the retail SDK.'}
@@ -148,19 +149,34 @@ $result=@(
     "CHARINFO`t1700000000`t84`t25200`t3`t7`tTWFsZQ==`tQWx1dmlhbg==`t12`t5000000000`t5"
     "OBJECT`t51`tU3dvcmQ=`t1`t43`t0`t0`t0`t0`t0`t0"
     "OBJECT`t52`tU2hpZWxk`t2`t43`t0`t0`t0`t0`t0`t0"
+    "OBJECT`t53`tUmF0`t5`t0`t0`t0`t0`t0`t0`t0`tHEIGHT`t2.25"
+    "IDENT`t52`tI107`t75`tI108`t100"
+    "OBJECT`t52`tU2hpZWxk`t2`t43`t0`t0`t0`t0`t0`t0`tREMOVED`t107"
+    "OBJSTRING`t52`t7`t1`tTGl2ZQ=="
     'ENTER'
     "INPUT`t-1`t0`tabsolute-down`t120`t220`t1"
     "INPUT`t-1`t0`tabsolute-move`t140`t240`t1"
     "INPUT`t-1`t0`tabsolute-move`t160`t260`t1"
     "INPUT`t-1`t0`tabsolute-up`t160`t260`t1"
-    "IDENT`t51`tI19`t100"
+    "IDENT`t51`tI19`t100`tI107`t75`tI108`t100"
+    'WIREON'
+    "WIRE`t1`t1`t$(Packet 'D6020000 01 33000000 07000000 000000 02004869')"
+    "WIRE`t1`t1`t$(Packet 'D6020000 02 07000000 33000000 000000 02004F4B')"
+    "WIRE`t1`t1`t$(Packet 'D8010000 03 33000000 07000000')"
+    "WIRE`t1`t1`t$(Packet 'CE020000 01 33000000 6B000000 19000000')"
+    "WIRE`t1`t1`t$(Packet 'D2010000 02 33000000 6B000000')"
+    "WIRE`t1`t1`t$(Packet 'CD020000 01 19000000 32000000')"
+    "WIRE`t1`t1`t$(Packet 'D1010000 02 19000000')"
+    "WIRE`t1`t1`t$(Packet 'E8020000 01 2B000000 02000000 00000000 00000000 00000000 4F000000')"
+    "WIRE`t1`t1`t$(Packet 'D4020000 01 33000000 A7000000 000000000000F83F')"
+    "WIRE`t1`t1`t$(Packet 'D6010000 02 33000000 A7000000')"
     "CHAT`t3`t$(ConvertTo-DecalField 'verify ID')"
     'LOGOFF'
     "BEGIN`t44`tQm9i`tVGVzdA=="
     'ENTER';'LOGOFF'
 ) | & $driver $bridge $inventoryFixture
 if($LASTEXITCODE){throw "Inventory services/HUD test failed: $result"}
-foreach($message in 'fair ID scheduling verified','absolute HUD drag verified','ID completion and cancellation verified','inventory services reset verified'){
+foreach($message in 'fair ID scheduling verified','absolute HUD drag verified','live quality and height hooks verified','ID completion and cancellation verified','inventory services reset verified'){
     if($result -notcontains "TEXT`t$(ConvertTo-DecalField $message)"){throw "Missing inventory services check: $message"}
 }
 Write-Host 'Verified fair ID scheduling, completion, cancellation, login reset, and stable absolute HUD dragging with retail SDK calls.'
@@ -168,7 +184,6 @@ Write-Host 'Verified fair ID scheduling, completion, cancellation, login reset, 
 $magFixture=Join-Path $root 'MagServicesFixture.dll'
 & $compiler /nologo /platform:x86 /target:library "/reference:$Adapter" "/out:$magFixture" (Join-Path $PSScriptRoot 'MagServicesFixture.cs')
 if($LASTEXITCODE){throw 'Could not compile the MagTools services fixture against the retail SDK.'}
-function Packet([string]$hex){[Convert]::ToBase64String([Convert]::FromHexString(($hex -replace '\s','')))}
 $sdkItem="OBJECT`t51`tU3dvcmQ=`t1`t43`t0`t0`t0`t10`t0`t0`t218103826`t16`t218103843`t655368`t218103825`t4`t218103821`t512`t218103814`t4`t19`t25`t91`t10`t92`t3`tRADIUS`t2.5`tPLURAL`tU3dvcmRz"
 $result=@(
     "BEGIN`t43`tQWxpY2U=`tVGVzdA=="

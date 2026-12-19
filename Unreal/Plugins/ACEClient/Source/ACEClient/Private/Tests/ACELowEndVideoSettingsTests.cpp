@@ -50,13 +50,12 @@ bool FACELowEndVideoSettingsTest::RunTest(const FString&)
     const auto PreviousQuality=Settings->ScalabilityQuality;
     const auto PreviousAppliedQuality=Scalability::GetQualityLevels();
     const FString PreviousIni=GGameUserSettingsIni;
-    // Other rendering fixtures override budgets with SetByCode. Exercise the
-    // user preference at its real priority, independently of test order.
+    // A leaked test override would silently disable the player's slider.
     auto* EffectBudget=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightBudget"));
     if(!TestNotNull(TEXT("Desktop effect budget exists"),EffectBudget))return false;
     const int32 PreviousBudget=EffectBudget->GetInt();
     const auto PreviousBudgetPriority=static_cast<EConsoleVariableFlags>(EffectBudget->GetFlags()&ECVF_SetByMask);
-    EffectBudget->ClearFlags(ECVF_SetByMask);
+    if(!TestTrue(TEXT("Effect lighting is writable by game settings"),PreviousBudgetPriority<=ECVF_SetByGameSetting))return false;
     GGameUserSettingsIni=FPaths::ProjectSavedDir()/TEXT("Automation/LowEndVideoPreferences.ini");
     FConfigFile Config; Config.NoSave=false; Config.bCanSaveAllSections=true;
     GConfig->SetFile(GGameUserSettingsIni,&Config);
@@ -70,6 +69,22 @@ bool FACELowEndVideoSettingsTest::RunTest(const FString&)
     };
     Settings->SetOverallScalabilityLevel(3);
     ACERuntimeOptions::Apply();
+    // Engine presets also write keys explicitly owned by the AC renderer and
+    // the separate anisotropy slider. Check that those overrides win instead
+    // of treating every scalability warning (including unrelated keys) alike.
+    TMap<FString,IConsoleVariable*> Overrides;
+    for(const TCHAR* Name : {TEXT("r.DistanceFieldShadowing"),TEXT("r.Lumen.DiffuseIndirect.Allow"),
+        TEXT("r.Lumen.Reflections.Allow"),TEXT("r.MaxAnisotropy"),TEXT("r.ScreenPercentage"),
+        TEXT("r.EyeAdaptationQuality"),TEXT("r.BloomQuality")})
+    {
+        auto* Var=IConsoleManager::Get().FindConsoleVariable(Name);
+        if(!Var)continue;
+        const auto Priority=static_cast<EConsoleVariableFlags>(Var->GetFlags()&ECVF_SetByMask);
+        if(Priority!=ECVF_SetByCode && Priority!=ECVF_SetByGameSetting)continue;
+        Overrides.Add(Name,Var);
+        AddExpectedMessagePlain(FString::Printf(TEXT("Setting the console variable '%s' with 'SetByScalability' was ignored as it is lower priority than the previous 'SetBy%s'"),
+            Name,GetConsoleVariableSetByName(Priority)),ELogVerbosity::Warning,EAutomationExpectedMessageFlags::Contains,0);
+    }
     TestEqual(TEXT("Existing installs retain full effect lighting by default"),ACERuntimeOptions::DynamicLightingQuality(),2);
 
     const auto Init=UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(true)
@@ -131,8 +146,13 @@ bool FACELowEndVideoSettingsTest::RunTest(const FString&)
     TestEqual(TEXT("Effect lighting defaults to Full"),Dynamic->GetSelectedOption(),FString(TEXT("Full")));
     auto Apply=[&]() {
         // Same rendering preference path as ApplyVideo, without changing the test host's display.
-        Options->ApplyRenderingOptions(); Scalability::SetQualityLevels(Settings->ScalabilityQuality);
+        Options->ApplyRenderingOptions();
+        TMap<FString,FString> Before;
+        for(const auto& Pair:Overrides)Before.Add(Pair.Key,Pair.Value->GetString());
+        Scalability::SetQualityLevels(Settings->ScalabilityQuality);
         IConsoleManager::Get().CallAllConsoleVariableSinks();
+        for(const auto& Pair:Overrides)
+            TestEqual(TEXT("Preset respects ")+Pair.Key,Pair.Value->GetString(),Before.FindChecked(Pair.Key));
         // SaveSettings redirects editor scalability to EditorSettings.ini and
         // reloads the global GameUserSettings path for window positions. Save
         // rendering state directly into this isolated fixture instead.

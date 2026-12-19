@@ -6764,7 +6764,7 @@ bool UACEDatSubsystem::ConsumeLandMeshReloadRequest(bool* bOutClearEnvCells)
 	}
 	if (AppliedLandMeshFormatVersion != LandMeshFormatVersion)
 	{
-		UE_LOG(LogTemp, Warning,
+		UE_LOG(LogTemp, Display,
 			TEXT("ACEDat: landmesh format %u → %u — land + EnvCell + Setup rebuild (keep shared textures)"),
 			AppliedLandMeshFormatVersion, LandMeshFormatVersion);
 		AppliedLandMeshFormatVersion = LandMeshFormatVersion;

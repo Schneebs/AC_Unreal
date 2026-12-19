@@ -45,6 +45,7 @@ struct ACECLIENT_API FACEDecodedObject
 	uint32 HookItemTypes = 0;
 	uint16 HookType = 0;
 	int32 HouseOwnerId = 0;
+	TSharedPtr<const FACEHouseRestrictions> HouseRestrictions;
 	int32 SetupId = 0;
 	int32 MotionTableId = 0;
 	int32 SoundTableId = 0;
@@ -101,6 +102,7 @@ struct ACECLIENT_API FACEDecodedObject
 struct ACECLIENT_API FACEObjectCreateParser
 {
 	static bool Parse(FACEBinaryReader& Reader, FACEDecodedObject& Out);
+	static bool ReadRestrictions(FACEBinaryReader& Reader, TSharedPtr<const FACEHouseRestrictions>& Out);
 	/** Vendor ApproachVendor merchandise: Guid + PublicWeenieDesc only (no model/physics). */
 	static bool ParseGameDataOnly(FACEBinaryReader& Reader, FACEDecodedObject& Out);
 	static bool ParseModelData(FACEBinaryReader& Reader, FACEObjDesc& Out);
@@ -110,5 +112,4 @@ struct ACECLIENT_API FACEObjectCreateParser
 private:
 	static bool ParsePhysicsData(FACEBinaryReader& Reader, FACEDecodedObject& Out);
 	static bool ParseWeenieHeader(FACEBinaryReader& Reader, FACEDecodedObject& Out);
-	static bool SkipRestrictionDB(FACEBinaryReader& Reader);
 };

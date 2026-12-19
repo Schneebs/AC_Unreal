@@ -246,6 +246,10 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	{
 		OnObjectHealth.Broadcast(Guid, Fraction);
 	});
+	Session->OnObjectStringQuality.AddLambda([this](int32 Guid, uint32 Key, const FString* Value)
+	{
+		OnObjectStringQuality.Broadcast(Guid, Key, Value);
+	});
 	Session->OnAppraisal.AddLambda([this](const FACEAppraisalInfo& Info)
 	{
 		OnAppraisalObserved.Broadcast(Info);
@@ -976,7 +980,18 @@ void UACEClientSubsystem::SendSetSingleCharacterOption(int32 Option, bool bValue
 
 void UACEClientSubsystem::SendCharacterOptions(uint32 Options1, uint32 Options2)
 {
-	ACECameraSettings::SetUseMouseTurning((Options2 & ACECharacterOptions::MouseTurningFlag) != 0);
+	// GetCharacterOptions2 overlays the local camera preference. Applying an
+	// unrelated checkbox must preserve the server's original mouse-turning bit.
+	constexpr uint32 MouseTurning = ACECharacterOptions::MouseTurningFlag;
+	const bool bTurning = (Options2 & MouseTurning) != 0;
+	if (bTurning != ACECameraSettings::GetUseMouseTurning())
+	{
+		ACECameraSettings::SetUseMouseTurning(bTurning);
+	}
+	else if (Session)
+	{
+		Options2 = (Options2 & ~MouseTurning) | (Session->GetCharacterOptions2() & MouseTurning);
+	}
 	if (Session)
 	{
 		Session->SendCharacterOptions(Options1, Options2);

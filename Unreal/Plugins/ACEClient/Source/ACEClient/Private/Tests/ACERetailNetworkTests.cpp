@@ -210,6 +210,54 @@ bool FACERetailNetworkTest::RunTest(const FString& Parameters)
     FACEBinaryWriter Missing; Missing.WriteUInt32(0x042C);
     FACEBinaryReader MissingReader(Missing.GetData()); ChatSession.HandleWeenieError(MissingReader);
     TestEqual(TEXT("Missing combat target has readable text"),LastChat,FString(TEXT("Target not acquired.")));
+    {
+        auto Emote = [&](uint32 Opcode, uint32 Speaker, const TCHAR* Text)
+        {
+            FACEBinaryWriter W;
+            W.WriteUInt32(Opcode); W.WriteUInt32(Speaker); W.WriteString16L(TEXT("Player")); W.WriteString16L(Text);
+            ChatSession.HandleGameMessage(W.GetData());
+        };
+        Emote(0x01E0, 0x50000002, TEXT("waves."));
+        TestEqual(TEXT("Ordinary emote reaches chat"), LastChat, FString(TEXT("waves.")));
+        TestEqual(TEXT("Emote filter category"), ChatType, ACEChatMessageType::Emote);
+        Emote(0x01E0, ChatSession.PlayerGuid, TEXT("nods."));
+        Emote(0x01E2, ChatSession.PlayerGuid, TEXT("duplicate"));
+        TestEqual(TEXT("Only local soul emote echoes are suppressed"), LastChat, FString(TEXT("nods.")));
+
+        int32 Effects = 0;
+        float Intensity = -1.f;
+        const FDelegateHandle EffectHandle = ChatSession.OnPlayEffect.AddLambda([&](int32 Guid, int32 Script, float Strength)
+        {
+            TestEqual(TEXT("Storm targets local player"), Guid, ChatSession.PlayerGuid);
+            TestEqual(TEXT("Storm script"), Script, 0x73);
+            ++Effects; Intensity = Strength;
+        });
+        auto Storm = [&](uint32 Type, double At, TOptional<float> Extent = {})
+        {
+            FACEBinaryWriter W;
+            W.WriteUInt32(ChatSession.PlayerGuid); W.WriteUInt32(1); W.WriteUInt32(Type);
+            if (Extent.IsSet()) W.WriteFloat(Extent.GetValue());
+            FACEBinaryReader R(W.GetData()); ChatSession.HandleGameEvent(R, At);
+        };
+        Storm(0x02C9, 1.);
+        TestEqual(TEXT("Truncated warning is ignored"), LastChat, FString(TEXT("nods.")));
+        Storm(0x02C9, 10., 0.4f);
+        TestEqual(TEXT("Brewing uses the transient error channel"), ChatType, ACEChatMessageType::ChatError);
+        TestEqual(TEXT("Brewing plays the weak script"), Intensity, 0.f);
+        TestTrue(TEXT("Indicator stays on for two minutes"), ChatSession.IsPortalStormActive(129.9));
+        TestFalse(TEXT("Indicator times out without a clear packet"), ChatSession.IsPortalStormActive(130.));
+        Storm(0x02CA, 100., 0.6f);
+        TestTrue(TEXT("Imminent refreshes the timeout"), ChatSession.IsPortalStormActive(131.));
+        TestEqual(TEXT("Imminent plays the strong script"), Intensity, 1.f);
+        Storm(0x02CC, 132.);
+        TestFalse(TEXT("Subsided clears the indicator"), ChatSession.IsPortalStormActive(132.));
+        Storm(0x02C9, 140., 0.4f);
+        Storm(0x02CB, 141.);
+        TestFalse(TEXT("Forced teleport clears the indicator"), ChatSession.IsPortalStormActive(141.));
+        TestEqual(TEXT("Forced teleport uses scroll text"), ChatType, ACEChatMessageType::Broadcast);
+        TestEqual(TEXT("Only complete warnings play effects"), Effects, 3);
+        ChatSession.OnPlayEffect.Remove(EffectHandle);
+    }
     // Full wire event: healing at full health must substitute the target name,
     // then UseDone(success) must release the interaction without a second message.
     int32 FailureMessages = 0;
@@ -972,6 +1020,56 @@ bool FACERetailNetworkTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Delayed server materialization refreshes the ignored arrival pose"),CountPositions(),++Reports);
     Materialize(2);Sender.TickPositionReporting(2.f);
     TestEqual(TEXT("Repeated visible-state updates do not create a reporting loop"),CountPositions(),Reports);
+    {
+        // CM_Admin wraps each response in a normal ordered WeenieQueue action.
+        struct FTestProvider final : IACEPluginQueryProvider
+        {
+            FString QueryPluginList() const override { return TEXT("Example"); }
+            void QueryPluginInformation(const FString& Name,FString& Author,FString& Email,FString& Webpage) const override
+            {
+                Author=Name+TEXT(" author"); Email=TEXT("test@example.invalid"); Webpage=TEXT("https://example.invalid");
+            }
+        };
+        const auto Query = [&](uint32 Event, bool IncludeName)
+        {
+            FACEBinaryWriter W;
+            W.WriteUInt32(Sender.PlayerGuid); W.WriteUInt32(1); W.WriteUInt32(Event); W.WriteUInt32(0xf0123456u);
+            if(IncludeName) W.WriteString16L(TEXT("Example"));
+            FACEBinaryReader R(W.GetData()); Sender.HandleGameEvent(R);
+        };
+        const auto CheckQuery = [&](bool List, bool Active)
+        {
+            const uint32 Seq=Sender.NextPacketSequence;
+            Query(List?0x02ae:0x02b1,!List);
+            const auto* Reply=Sender.CachedC2SPackets.Find(Seq);
+            if (!TestNotNull(TEXT("Admin request receives a reply"),Reply))return;
+            FACEBinaryReader R(Reply->Payload); R.Skip(14);
+            TestEqual(TEXT("Admin response uses WeenieQueue"),R.ReadUInt16(),uint16(3));
+            TestEqual(TEXT("Admin response uses GameAction"),R.ReadUInt32(),uint32(0xf7b1));
+            R.ReadUInt32();
+            TestEqual(TEXT("Response opcode"),R.ReadUInt32(),List?0x02afu:0x02b2u);
+            TestEqual(TEXT("Opaque context round-trips"),R.ReadUInt32(),0xf0123456u);
+            if (List)
+                TestEqual(TEXT("API list or retail fallback"),R.ReadString16L(),FString(Active?TEXT("Example"):TEXT("3rd party API not in use.")));
+            else
+            {
+                TestEqual(TEXT("Success follows API readiness"),R.ReadUInt32(),Active?1u:0u);
+                TestEqual(TEXT("Requested name is echoed"),R.ReadString16L(),FString(TEXT("Example")));
+                TestEqual(TEXT("Author"),R.ReadString16L(),FString(Active?TEXT("Example author"):TEXT("Unknown")));
+                TestEqual(TEXT("Contact"),R.ReadString16L(),FString(Active?TEXT("test@example.invalid"):TEXT("Unknown")));
+                TestEqual(TEXT("Webpage"),R.ReadString16L(),FString(Active?TEXT("https://example.invalid"):TEXT("Unknown")));
+            }
+            TestEqual(TEXT("No extra reply fields"),R.Remaining(),0);
+        };
+        CheckQuery(true,false); CheckQuery(false,false);
+        TSharedPtr<IACEPluginQueryProvider> Provider=MakeShared<FTestProvider>();
+        Sender.PluginQueryProvider=Provider;
+        CheckQuery(true,true); CheckQuery(false,true);
+        Provider.Reset(); CheckQuery(false,false);
+        const uint32 After=Sender.NextPacketSequence;
+        Query(0x02b1,false); Query(0x02b3,true);
+        TestEqual(TEXT("Incomplete queries and replies provoke no response"),Sender.NextPacketSequence,After);
+    }
     const uint32 BeforeLogout=Sender.NextPacketSequence;
     Sender.bAutoPosContact=false;Sender.RequestLogOff();
     bool LogoutPosition=false,AirbornePosition=false;

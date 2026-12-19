@@ -162,12 +162,15 @@ void UACEPluginSubsystem::ObserveAppraisal(const FACEAppraisalInfo& Info)
 }
 void UACEPluginSubsystem::UnbindCombatEvents()
 {
+    FollowPortal={};
     if(auto S=ObservedSession.Pin())
     {
         S->OnObjectHealth.Remove(TargetHealthHandle);S->OnMotionUpdate.Remove(TargetMotionHandle);
         S->OnObjectDeleted.Remove(TargetDeletedHandle);S->OnObjectCreated.Remove(TargetCreatedHandle);
         S->OnVitalsUpdated.Remove(CombatVitalsHandle);
         S->OnPositionUpdate.Remove(FollowPositionHandle);
+        S->OnPhysicsStateUpdate.Remove(FollowStateHandle);
+        S->OnRemotePlayerTeleport.Remove(FollowDepartureHandle);
         S->OnAttackDone.Remove(AttackDoneHandle);
         S->OnInventoryStateChanged.Remove(InventoryStateHandle);
     }
@@ -267,12 +270,29 @@ void UACEPluginSubsystem::ObserveTargetHealth(int32 Guid,float Fraction)
 }
 void UACEPluginSubsystem::ObserveTargetMotion(int32 Guid,const FACEObjectMotionState& Motion)
 {
+    if(Motion.MovementType==6 && Motion.MoveToTargetGuid)
+    {
+        const auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
+        const auto* Leader=C->FindWorldObject(Guid);
+        if(Leader && Leader->bIsPlayer && FollowsThroughPortals(Guid,Leader->Name))
+        {
+            FollowPortal.ApproachLeader=Guid;
+            const auto* Target=C->FindWorldObject(Motion.MoveToTargetGuid);
+            FollowPortal.Approach=Target && ((Target->ItemType & ACEItemType::Portal) ||
+                (Target->ObjectDescriptionFlags & ACEObjectDescFlag::Portal)) ? Target->Guid : 0;
+            FollowPortal.ApproachExpires=FPlatformTime::Seconds()+10.;
+        }
+    }
     FACEWorldObject Object;
     if(Motion.IsDeathMotion()&&GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->GetWorldObject(Guid,Object)&&Object.bDying)
         {RecordCombatDeath(Guid);ReleaseCombatTarget(Guid);}
 }
 void UACEPluginSubsystem::ObserveTargetDeleted(int32 Guid)
 {
+    // The leader normally leaves awareness during transit. The source portal
+    // itself must remain live, even if its ID is subsequently reused.
+    if(Guid==FollowPortal.Id) ResetFollowPortal();
+    if(Guid==FollowPortal.Approach || Guid==FollowPortal.ApproachLeader) FollowPortal.Approach=0;
     // PickupEvent also removes a held visual on every missile shot and on
     // unequip. The retained owned stack/item has not been deleted or changed.
     FACEWorldObject Item;
@@ -652,6 +672,8 @@ void UACEPluginSubsystem::RefreshAutomationData()
         TargetHealthHandle=Session->OnObjectHealth.AddUObject(this,&UACEPluginSubsystem::ObserveTargetHealth);
         TargetMotionHandle=Session->OnMotionUpdate.AddUObject(this,&UACEPluginSubsystem::ObserveTargetMotion);
         FollowPositionHandle=Session->OnPositionUpdate.AddUObject(this,&UACEPluginSubsystem::ObserveFollowPosition);
+        FollowStateHandle=Session->OnPhysicsStateUpdate.AddUObject(this,&UACEPluginSubsystem::ObserveFollowState);
+        FollowDepartureHandle=Session->OnRemotePlayerTeleport.AddUObject(this,&UACEPluginSubsystem::ObserveFollowDeparture);
         TargetDeletedHandle=Session->OnObjectDeleted.AddUObject(this,&UACEPluginSubsystem::ObserveTargetDeleted);
         TargetCreatedHandle=Session->OnObjectCreated.AddUObject(this,&UACEPluginSubsystem::ObserveTargetCreated);
         CombatVitalsHandle=Session->OnVitalsUpdated.AddUObject(this,&UACEPluginSubsystem::ObserveCombatVitals);
@@ -1300,6 +1322,9 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
         const bool Monster=Obj.IsAttackable()&&!Obj.bIsPlayer&&!Obj.PetOwnerId&&(Obj.ItemType&ACEItemType::Creature);
         if(!Monster&&!Obj.IsCorpse())
         {
+            // A traveling player may remain in awareness at the departure point.
+            if(Obj.bIsPlayer && ((Obj.PhysicsState & ACEPhysicsState::Hidden)
+                || (Following && Obj.Guid==FollowPortal.Leader && FollowPortal.Teleport==C->GetTeleportSeq()))) continue;
             if(Obj.bIsPlayer || ACEInventoryRules::IsUsable(Obj.ItemUseable))
             {auto R=Pos(Obj.Position);R->SetNumberField(TEXT("id"),uint32(Obj.Guid));R->SetNumberField(TEXT("wcid"),Obj.WeenieClassId);R->SetStringField(TEXT("name"),Obj.Name);R->SetNumberField(TEXT("object_class"),ACEVTObjectClass::Classify(Obj));
                 // The physics update is authoritative for passage. Motion can
@@ -1374,7 +1399,8 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
                     const FString PlayerName=S(CharStrings,TEXT("1"));
                     if(Matches(PlayerName)||Matches(PlayerObject.Name))Killer=PlayerName.IsEmpty()?PlayerObject.Name:PlayerName;
                     else for(const auto& M:Fellowship.Members)if(Matches(M.Name)){Killer=M.Name;break;}
-                    J->SetStringField(TEXT("killer"),Killer);J->SetBoolField(TEXT("rare"),Description.Contains(TEXT("generated"),ESearchCase::IgnoreCase));
+                    // vTank matches the generation notice after the killer's name.
+                    J->SetStringField(TEXT("killer"),Killer);J->SetBoolField(TEXT("rare"),Description.Find(TEXT("generated"),ESearchCase::IgnoreCase,ESearchDir::FromStart,End+1)!=INDEX_NONE);
                 }
                 else {J->SetStringField(TEXT("killer"),TEXT(""));J->SetBoolField(TEXT("rare"),true);}
             }
@@ -1945,6 +1971,10 @@ bool UACEPluginSubsystem::ExecuteInventory(FACEClientPlugin& P,const TSharedPtr<
     }
     if(Action==TEXT("use_world")||Action==TEXT("open_corpse"))
     {
+        // Recheck after any deferred switch to peace mode. The player can
+        // disable follow or the source can vanish while the server responds.
+        const bool FollowingPortal=B(I,TEXT("follow_portal"));
+        if(FollowingPortal && (!PendingFollowPortal() || FollowPortal.Id!=Id)) return true;
         if(Found&&Item.IsSelectableWorldObject() && (Action!=TEXT("open_corpse")||Item.IsCorpse()))
         {
             if(auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController()))
@@ -1952,6 +1982,7 @@ bool UACEPluginSubsystem::ExecuteInventory(FACEClientPlugin& P,const TSharedPtr<
                 // Corpse Use/loot is valid while armed. Preserve the player's
                 // stance for both the loot action and a recorded corpse Use.
                 if(!Item.IsCorpse()&&!PrepareCombatAction(P,I,1))return true;
+                if(FollowingPortal) FollowPortal.Submitted=true;
                 PC->BeginUseApproach(Id,Item.UseRadius);UseApproachOwner=P.Id;
                 TrackActionWait(P,Item.IsCorpse()?TEXT("open_corpse"):TEXT("use"),Id);
                 P.NextAction=Now+2;

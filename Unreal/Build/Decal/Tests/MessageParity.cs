@@ -88,8 +88,43 @@ internal static class MessageParity
     }
 
     static void Store(byte[] bytes,int offset,int value){Buffer.BlockCopy(BitConverter.GetBytes(value),0,bytes,offset,4);}
+    // The installed dictionary omits these packets. Exercise them separately from
+    // the DLL comparison, with an unaligned key and an unsigned high-bit GUID.
+    static void CheckQualityExtensions()
+    {
+        const int owner=unchecked((int)0x81234567);
+        var removals=Enumerable.Range(0x1d1,14).Concat(new[]{0x2b8,0x2b9});
+        var updates=new[]{0x2d0,0x2d3,0x2d4,0x2d5,0x2d7,0x2dc,0x2de,0x2df,0x2e0,0x2e2,0x2e4,0x2e5,0x2e6,0x2e8,0x2ea};
+        foreach(int op in removals.Concat(updates))
+        {
+            sample=op.ToString("X4")+" quality";
+            bool hasOwner=op==0x2b9 || (op!=0x2b8 && (op&1)==0);
+            int keyOffset=hasOwner?9:5;
+            int size=op<0x2cd?0:op==0x2dc?32:op==0x2de?28:op==0x2e4?12:op==0x2e8?16:
+                op==0x2d5?7:op==0x2d0 || op==0x2d3 || op==0x2d4?8:4;
+            var bytes=new byte[keyOffset+4+size];
+            Store(bytes,0,op);bytes[4]=254;
+            if(hasOwner)Store(bytes,5,owner);
+            Store(bytes,keyOffset,107);
+            if(op==0x2d5){bytes[12]=2;bytes[14]=65;bytes[15]=67;}
+            else if(size!=0)Store(bytes,keyOffset+4,123);
+            var message=(UnrealMessage)Read.Invoke(null,new object[]{bytes,true});
+            Require(message.RawData.SequenceEqual(bytes) && (byte)message["sequence"]==254,"sequence and packet");
+            Require(hasOwner?Object.Equals(message["object"],owner):message["object"]==null,"owner");
+            Require(Object.Equals(message["key"],107),"key");
+            if(size==0)Require(message["value"]==null,"removal without value");
+            else
+            {
+                int offset=op==0x2d5?12:keyOffset+4;
+                Require(message.RawValue("value").SequenceEqual(bytes.Skip(offset)),"value boundaries");
+                if(op==0x2d5)Require(Object.Equals(message["value"],"AC"),"aligned text");
+            }
+        }
+        Console.WriteLine("Verified 31 additional quality update and removal layouts.");
+    }
     static int Main(string[] args)
     {
+        CheckQualityExtensions();
         typeof(RetailMessage).GetMethod("Initialize",PrivateStatic).Invoke(null,new object[]{args[0]});
         var messages=XDocument.Load(args[0]).Root.Element("messages").Elements().ToArray();
         foreach(var schema in messages)

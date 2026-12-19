@@ -325,6 +325,7 @@ void FACESession::Disconnect()
 	PendingEchoTimes.Reset();
 	for (auto& Bucket : LinkTraffic) Bucket = FLinkTrafficBucket();
 	PlayerGuid = 0;
+	PortalStormExpiresAt = 0.0;
 	bLocalPlayerIsAdmin = false;
 	CurrentStance = ACEMotion::StanceNonCombat;
 	CurrentForwardCommand = ACEMotion::Ready;
@@ -512,6 +513,7 @@ void FACESession::ClearWorldState()
 	PendingEchoTimes.Reset();
 	for (auto& Bucket : LinkTraffic) Bucket = FLinkTrafficBucket();
 	PlayerGuid = 0;
+	PortalStormExpiresAt = 0.0;
 	bLocalPlayerIsAdmin = false;
 	PlayerPosition = FACEPosition();
 	PlayerVitals = FACEPlayerVitals();
@@ -1844,7 +1846,10 @@ void FACESession::HandleGameMessage(const TArray<uint8>& MessageBytes, double Re
 	const uint32 Opcode = Reader.ReadUInt32();
 
 	if (State == EACESessionState::InWorld) OnWorldMessage.Broadcast(true,MessageBytes);
-	switch (Opcode)
+	// Keep the original opcode and GUID on the Decal wire. Only the local
+	// stat handlers share their payload readers with the private variants.
+	const bool bPublicStat = ACEOpcode::IsPublicStat(Opcode);
+	switch (bPublicStat ? Opcode - 1 : Opcode)
 	{
 	case ACEOpcode::AdminEnvirons:
 		if (Reader.Remaining() >= 4)
@@ -1854,11 +1859,11 @@ void FACESession::HandleGameMessage(const TArray<uint8>& MessageBytes, double Re
 			if (Option <= 6 || Option == 9999) bEnvironmentFogOverride = Option != 0;
 		}
 		break;
-	case 0xF643:
+	case ACEOpcode::CharacterVerificationResponse:
 		if (PendingCharacterMutation && bRestoringCharacter) HandleCharacterRestored(Reader);
 		else HandleCharacterCreated(Reader);
 		break;
-	case 0xF655:
+	case ACEOpcode::CharacterDeleteResponse:
 		// Delete acknowledgement has no roster. Wait for CharacterList.
 		break;
 	case ACEOpcode::CharacterList:
@@ -2007,8 +2012,9 @@ void FACESession::HandleGameMessage(const TArray<uint8>& MessageBytes, double Re
 	case ACEOpcode::HearRangedSpeech:
 		HandleHearRangedSpeech(Reader);
 		break;
+	case ACEOpcode::EmoteText:
 	case ACEOpcode::SoulEmote:
-		HandleSoulEmote(Reader);
+		HandleEmote(Reader, Opcode == ACEOpcode::SoulEmote);
 		break;
 	case ACEOpcode::TurbineChat:
 		HandleTurbineChat(Reader);
@@ -2017,25 +2023,25 @@ void FACESession::HandleGameMessage(const TArray<uint8>& MessageBytes, double Re
 		HandleGameEvent(Reader, ReceivedAt);
 		break;
 	case ACEOpcode::PrivateUpdateAttribute:
-		HandlePrivateUpdateAttribute(Reader);
+		HandlePrivateUpdateAttribute(Reader, bPublicStat);
 		break;
 	case ACEOpcode::PrivateUpdateAttributeLevel:
-		HandlePrivateUpdateAttributeLevel(Reader);
+		HandlePrivateUpdateAttributeLevel(Reader, bPublicStat);
 		break;
 	case ACEOpcode::PrivateUpdateVital:
-		HandlePrivateUpdateVital(Reader);
+		HandlePrivateUpdateVital(Reader, bPublicStat);
 		break;
 	case ACEOpcode::PrivateUpdateAttribute2ndLevel:
-		HandlePrivateUpdateAttribute2ndLevel(Reader);
+		HandlePrivateUpdateAttribute2ndLevel(Reader, bPublicStat);
 		break;
 	case ACEOpcode::PrivateUpdateSkill:
-		HandlePrivateUpdateSkill(Reader);
+		HandlePrivateUpdateSkill(Reader, bPublicStat);
 		break;
 	case ACEOpcode::PrivateUpdateSkillLevel:
-		HandlePrivateUpdateSkillValue(Reader, false);
+		HandlePrivateUpdateSkillValue(Reader, false, bPublicStat);
 		break;
 	case ACEOpcode::PrivateUpdateSkillAC:
-		HandlePrivateUpdateSkillValue(Reader, true);
+		HandlePrivateUpdateSkillValue(Reader, true, bPublicStat);
 		break;
 	case ACEOpcode::PrivateUpdatePropertyInt:
 		HandlePrivateUpdatePropertyInt(Reader);
@@ -2174,6 +2180,7 @@ void FACESession::HandleCharacterList(FACEBinaryReader& Reader)
 
 void FACESession::HandlePlayerCreate(FACEBinaryReader& Reader)
 {
+	PortalStormExpiresAt = 0.0;
 	PlayerGuid = static_cast<int32>(Reader.ReadUInt32());
 	Log(FString::Printf(TEXT("PlayerCreate guid=0x%08X"), PlayerGuid));
 	ApplyPlayerInventoryProfile();
@@ -2466,6 +2473,13 @@ void FACESession::HandleObjectCreate(FACEBinaryReader& Reader, bool bForceRecrea
 	Obj.HookItemTypes = Decoded.HookItemTypes;
 	Obj.HookType = Decoded.HookType;
 	Obj.HouseOwnerId = Decoded.HouseOwnerId;
+	Obj.HouseRestrictions = Decoded.HouseRestrictions;
+	if (bSameInstance)
+	{
+		Obj.HouseRestrictionStamp = Existing->HouseRestrictionStamp;
+		if (!bForceRecreate && Existing->HouseRestrictionStamp.IsSet())
+			Obj.HouseRestrictions = Existing->HouseRestrictions;
+	}
 	Obj.Scale = Decoded.Scale > 0.f ? Decoded.Scale : 1.f;
 	Obj.Friction = FMath::IsFinite(Decoded.Friction) ? FMath::Clamp(Decoded.Friction,0.f,1.f) : .95f;
 	Obj.Elasticity = Decoded.Elasticity;
@@ -3101,18 +3115,16 @@ void FACESession::HandleHearRangedSpeech(FACEBinaryReader& Reader)
 	EmitChatMessage(Text, Sender, Type, INDEX_NONE, ACERetailChat::Speech(Text, Sender, SenderGuid, false, false));
 }
 
-void FACESession::HandleSoulEmote(FACEBinaryReader& Reader)
+void FACESession::HandleEmote(FACEBinaryReader& Reader, bool bSoulEmote)
 {
-	// GameMessageSoulEmote: senderId, senderName, emoteText (OtherEmote fragment).
-	uint32 SenderGuid = 0;
-	if (Reader.CanRead(4))
-	{
-		SenderGuid = Reader.ReadUInt32();
-	}
+	// CM_Communication::DispatchUI_HearEmote and HearSoulEmote share this layout.
+	if (!Reader.CanRead(8)) return;
+	const uint32 SenderGuid = Reader.ReadUInt32();
 	FString Sender = Reader.ReadString16L();
 	const FString Text = Reader.ReadString16L();
-	// Local player already appended "You …" — skip self echo.
-	if (SenderGuid != 0 && SenderGuid == static_cast<uint32>(PlayerGuid))
+	if (Text.IsEmpty()) return;
+	// Only soul emotes already appended their local "You …" line.
+	if (bSoulEmote && SenderGuid != 0 && SenderGuid == static_cast<uint32>(PlayerGuid))
 	{
 		return;
 	}
@@ -3134,6 +3146,34 @@ bool FACESession::RespondToConfirmation(uint32 Type, uint32 Context, bool Accept
 	return true;
 }
 
+bool FACESession::CanEnterRestrictedCell(int32 RestrictionGuid) const
+{
+	if (!RestrictionGuid) return true;
+	const auto* Self = WorldObjects.Find(PlayerGuid);
+	constexpr int32 BypassFlags = ACEObjectDescFlag::Admin | ACEObjectDescFlag::ImmuneCellRestrictions;
+	if (Self && (Self->ObjectDescriptionFlags & BypassFlags) == BypassFlags) return true;
+	// CObjCell::check_entry_restrictions waits for the referenced object to arrive.
+	const auto* Owner = WorldObjects.Find(RestrictionGuid);
+	if (!Owner) return false;
+	return !Owner->HouseOwnerId || Owner->HouseOwnerId == PlayerGuid || !Owner->HouseRestrictions
+		|| Owner->HouseRestrictions->Allows(PlayerGuid, Self ? Self->MonarchGuid : 0);
+}
+
+bool FACESession::TryEnterRestrictedCell(int32 RestrictionGuid, float SpeedMetresPerSecond)
+{
+	if (CanEnterRestrictedCell(RestrictionGuid)) return true;
+	// ACCWeenieObject::CanMoveInto (0055f0a0): the house selects the script,
+	// the mover plays it, and the option suppresses only the visual effect.
+	const auto* Controller = WorldObjects.Find(RestrictionGuid);
+	if (PlayerGuid && Controller && Controller->PublicPhysicsScript && !IsCharacterOptionSet(0x16))
+	{
+		const float Strength = FMath::IsFinite(SpeedMetresPerSecond)
+			? FMath::Clamp(SpeedMetresPerSecond * .1f, 0.f, 1.f) : 0.f;
+		OnPlayEffect.Broadcast(PlayerGuid, Controller->PublicPhysicsScript, Strength);
+	}
+	return false;
+}
+
 void FACESession::HandleGameEvent(FACEBinaryReader& Reader, double ReceivedAt)
 {
 	if (!Reader.CanRead(12))
@@ -3146,8 +3186,84 @@ void FACESession::HandleGameEvent(FACEBinaryReader& Reader, double ReceivedAt)
 
 	switch (EventType)
 	{
-	case 0x021D: HandleHouseProfile(Reader); break;
-	case 0x0271: HandleAvailableHouses(Reader); break;
+	case ACEGameEvent::AdminQueryPluginList:
+	case ACEGameEvent::AdminQueryPlugin:
+	{
+		// ClientAdminSystem::Handle_Admin__Recv_QueryPlugin[List] and CM_Admin.
+		// Context is opaque, including zero. Never scan local files or the registry.
+		if (State != EACESessionState::InWorld || !Reader.CanRead(4)) break;
+		const uint32 Context = Reader.ReadUInt32();
+		const auto Provider = PluginQueryProvider.Pin();
+		FACEBinaryWriter Response;
+		Response.WriteUInt32(Context);
+		if (EventType == ACEGameEvent::AdminQueryPluginList)
+		{
+			if (Reader.Remaining()) break;
+			Response.WriteString16L(Provider ? Provider->QueryPluginList() : FString(TEXT("3rd party API not in use.")));
+			SendGameAction(ACEGameAction::QueryPluginListResponse, Response.GetData(), ACEQueue::WeenieQueue);
+			break;
+		}
+		if (!Reader.CanRead(2)) break;
+		const int32 Start = Reader.Tell();
+		const int32 Length = Reader.ReadUInt16();
+		Reader.Seek(Start);
+		if (Reader.Remaining() != Align(Length + 2, 4)) break;
+		const FString Name = Reader.ReadString16L();
+		FString Author = TEXT("Unknown"), Email = TEXT("Unknown"), Webpage = TEXT("Unknown");
+		if (Provider) Provider->QueryPluginInformation(Name, Author, Email, Webpage);
+		Response.WriteUInt32(Provider ? 1u : 0u);
+		Response.WriteString16L(Name);
+		Response.WriteString16L(Author);
+		Response.WriteString16L(Email);
+		Response.WriteString16L(Webpage);
+		SendGameAction(ACEGameAction::QueryPluginResponse, Response.GetData(), ACEQueue::WeenieQueue);
+		break;
+	}
+	case ACEGameEvent::AdminQueryPluginResponse:
+		// Retail consumes the five-string response without printing it or replying.
+		break;
+	case ACEGameEvent::PortalStormBrewing:
+	case ACEGameEvent::PortalStormImminent:
+	{
+		// ClientUISystem uses the extent for the indicator, not for PS_PortalStorm.
+		if (!Reader.CanRead(4)) break;
+		const float Extent = Reader.ReadFloat();
+		if (!FMath::IsFinite(Extent)) break;
+		const bool bImminent = EventType == ACEGameEvent::PortalStormImminent;
+		PortalStormExpiresAt = Extent > 0.f ? ReceivedAt + 120.0 : 0.0;
+		EmitChatMessage(bImminent ? TEXT("A Portal Storm is imminent - leave this crowded area!")
+			: TEXT("This area is getting too crowded - a Portal Storm is brewing."), TEXT(""), ACEChatMessageType::ChatError);
+		if (PlayerGuid) OnPlayEffect.Broadcast(PlayerGuid, 0x73, bImminent ? 1.f : 0.f);
+		break;
+	}
+	case ACEGameEvent::PortalStorm:
+		PortalStormExpiresAt = 0.0;
+		EmitChatMessage(TEXT("The Portal Storm has teleported you away from the crowded area!"), TEXT(""), ACEChatMessageType::Broadcast);
+		break;
+	case ACEGameEvent::PortalStormSubsided:
+		PortalStormExpiresAt = 0.0;
+		EmitChatMessage(TEXT("The Portal Storm has subsided"), TEXT(""), ACEChatMessageType::ChatError);
+		break;
+	case ACEGameEvent::HouseUpdateRestrictions:
+	{
+		if (!Reader.CanRead(5)) break;
+		const uint8 Stamp = Reader.ReadUInt8();
+		const int32 Guid = Reader.ReadInt32();
+		if (!Guid || Guid == PlayerGuid) break;
+		auto* Owner = WorldObjects.Find(Guid);
+		if (!Owner) break;
+		if (Owner->HouseRestrictionStamp.IsSet())
+		{
+			// WTimeStamper::UpdateHouseRestrictionTS accepts equal stamps.
+			const uint8 Previous = Owner->HouseRestrictionStamp.GetValue();
+			if (FMath::Abs(int32(Stamp) - int32(Previous)) > 127 ? Previous < Stamp : Stamp < Previous) break;
+		}
+		if (FACEObjectCreateParser::ReadRestrictions(Reader, Owner->HouseRestrictions))
+			Owner->HouseRestrictionStamp = Stamp;
+		break;
+	}
+	case ACEGameEvent::HouseProfile: HandleHouseProfile(Reader); break;
+	case ACEGameEvent::AvailableHouses: HandleAvailableHouses(Reader); break;
 	case 0x0075: // StartBarber: publish only a complete retail appearance.
 		if(Reader.CanRead(FACEBarberProfile::Count*4))
 		{
@@ -3155,7 +3271,7 @@ void FACESession::HandleGameEvent(FACEBinaryReader& Reader, double ReceivedAt)
 			bBarberOpen=true; ++BarberRevision;
 		}
 		break;
-	case 0x0259: // FailedHouseTransaction: retail refreshes the active slumlord offer.
+	case ACEGameEvent::HouseTransaction: // FailedHouseTransaction: retail refreshes the active slumlord offer.
 		if (Reader.CanRead(4))
 		{
 			Reader.ReadUInt32();
@@ -3164,7 +3280,7 @@ void FACESession::HandleGameEvent(FACEBinaryReader& Reader, double ReceivedAt)
 		}
 		break;
 	case ACEGameEvent::PopupString:
-	case 0x0274: // CharacterConfirmationRequest
+	case ACEGameEvent::ConfirmationRequest:
 	case 0x0276: // CharacterConfirmationDone
 		HandleServerDialog(EventType, Reader);
 		break;
@@ -4321,14 +4437,17 @@ void FACESession::HandlePlayerDescription(FACEBinaryReader& Reader)
 	OnEnchantmentsChanged.Broadcast();
 }
 
-void FACESession::HandlePrivateUpdateAttribute(FACEBinaryReader& Reader)
+bool FACESession::ReadPlayerStatHeader(FACEBinaryReader& Reader, bool bPublic, int32 PayloadBytes) const
+{
+	if (!Reader.CanRead(1 + (bPublic ? 4 : 0) + PayloadBytes)) return false;
+	Reader.ReadUInt8(); // stamp already checked against the owner and stat
+	return !bPublic || (PlayerGuid && Reader.ReadInt32() == PlayerGuid);
+}
+
+void FACESession::HandlePrivateUpdateAttribute(FACEBinaryReader& Reader, bool bPublic)
 {
 	// byte sequence, attribute enum u32, ranks u32, startingValue u32, xp u32
-	if (!Reader.CanRead(17))
-	{
-		return;
-	}
-	Reader.ReadUInt8();
+	if (!ReadPlayerStatHeader(Reader, bPublic, 16)) return;
 	const uint32 Attribute = Reader.ReadUInt32();
 	const int32 Ranks = static_cast<int32>(Reader.ReadUInt32());
 	const int32 Start = static_cast<int32>(Reader.ReadUInt32());
@@ -4379,11 +4498,10 @@ void FACESession::HandlePrivateUpdateAttribute(FACEBinaryReader& Reader)
 	NotifyVitalsChanged();
 }
 
-void FACESession::HandlePrivateUpdateAttributeLevel(FACEBinaryReader& Reader)
+void FACESession::HandlePrivateUpdateAttributeLevel(FACEBinaryReader& Reader, bool bPublic)
 {
 	// AttributeCache::SetAttribute(stype, value) changes _init_level only.
-	if (!Reader.CanRead(9)) return;
-	Reader.ReadUInt8();
+	if (!ReadPlayerStatHeader(Reader, bPublic, 8)) return;
 	const uint32 Attribute = Reader.ReadUInt32();
 	const uint32 Value = Reader.ReadUInt32();
 	if (Value > MAX_int32) return;
@@ -4402,15 +4520,11 @@ void FACESession::HandlePrivateUpdateAttributeLevel(FACEBinaryReader& Reader)
 	NotifyVitalsChanged();
 }
 
-void FACESession::HandlePrivateUpdateSkill(FACEBinaryReader& Reader)
+void FACESession::HandlePrivateUpdateSkill(FACEBinaryReader& Reader, bool bPublic)
 {
 	// byte sequence, skillId u32, ranks u16, adjustPP u16, sac u32, xp u32, init u32,
 	// resistance u32, lastUsed f64 — matches GameMessagePrivateUpdateSkill / PlayerDescription.
-	if (!Reader.CanRead(33))
-	{
-		return;
-	}
-	Reader.ReadUInt8();
+	if (!ReadPlayerStatHeader(Reader, bPublic, 32)) return;
 	const int32 SkillId = static_cast<int32>(Reader.ReadUInt32());
 	const int32 Ranks = static_cast<int32>(Reader.ReadUInt16());
 	Reader.ReadUInt16(); // adjustPP
@@ -4431,10 +4545,9 @@ void FACESession::HandlePrivateUpdateSkill(FACEBinaryReader& Reader)
 	NotifyVitalsChanged();
 }
 
-void FACESession::HandlePrivateUpdateSkillValue(FACEBinaryReader& Reader, bool bAdvancementClass)
+void FACESession::HandlePrivateUpdateSkillValue(FACEBinaryReader& Reader, bool bAdvancementClass, bool bPublic)
 {
-	if (!Reader.CanRead(9)) return;
-	Reader.ReadUInt8();
+	if (!ReadPlayerStatHeader(Reader, bPublic, 8)) return;
 	const uint32 SkillId = Reader.ReadUInt32();
 	const uint32 Value = Reader.ReadUInt32();
 	if (!SkillId || SkillId > MAX_int32 || Value > (bAdvancementClass ? 3u : uint32(MAX_int32))) return;
@@ -4511,14 +4624,10 @@ void FACESession::UpdatePlayerSkillFallback(FACESkillInfo& Skill)
 	if (Skill.SkillId == 22) PlayerVitals.JumpSkillCurrent = Skill.Current;
 }
 
-void FACESession::HandlePrivateUpdateVital(FACEBinaryReader& Reader)
+void FACESession::HandlePrivateUpdateVital(FACEBinaryReader& Reader, bool bPublic)
 {
 	// byte sequence, vital (PropertyAttribute2nd Max*) u32, ranks u32, start u32, xp u32, current u32
-	if (!Reader.CanRead(21))
-	{
-		return;
-	}
-	Reader.ReadUInt8();
+	if (!ReadPlayerStatHeader(Reader, bPublic, 20)) return;
 	const uint32 Vital = Reader.ReadUInt32();
 	const int32 Ranks = static_cast<int32>(Reader.ReadUInt32());
 	const int32 Start = static_cast<int32>(Reader.ReadUInt32());
@@ -4565,14 +4674,10 @@ void FACESession::HandlePrivateUpdateVital(FACEBinaryReader& Reader)
 	NotifyVitalsChanged();
 }
 
-void FACESession::HandlePrivateUpdateAttribute2ndLevel(FACEBinaryReader& Reader)
+void FACESession::HandlePrivateUpdateAttribute2ndLevel(FACEBinaryReader& Reader, bool bPublic)
 {
 	// Odd IDs change _init_level; even IDs change _current_level (AttributeCache).
-	if (!Reader.CanRead(9))
-	{
-		return;
-	}
-	Reader.ReadUInt8();
+	if (!ReadPlayerStatHeader(Reader, bPublic, 8)) return;
 	const uint32 Vital = Reader.ReadUInt32();
 	const uint32 Value = Reader.ReadUInt32();
 	if (Value > MAX_int32) return;
@@ -4807,7 +4912,11 @@ void FACESession::HandleUpdatePropertyString(FACEBinaryReader& Reader, bool bPub
 	uint32 Key;
 	if (!ReadStringPropertyHeader(Reader, bPublic, Guid, Key)) return;
 	const FString Value = Reader.ReadString16L();
-	if (Guid != PlayerGuid) return;
+	if (Guid != PlayerGuid)
+	{
+		if (WorldObjects.Contains(Guid)) OnObjectStringQuality.Broadcast(Guid, Key, &Value);
+		return;
+	}
 	PlayerVitals.QualityStrings.Add(Key, Value);
 	if (Key == 5) PlayerVitals.TemplateName = Value;
 	NotifyVitalsChanged();
@@ -7403,6 +7512,7 @@ void FACESession::HandleApproachVendor(FACEBinaryReader& Reader)
 		Obj.HookItemTypes = Decoded.HookItemTypes;
 		Obj.HookType = Decoded.HookType;
 		Obj.HouseOwnerId = Decoded.HouseOwnerId;
+		Obj.HouseRestrictions = Decoded.HouseRestrictions;
 		Obj.Value = Decoded.Value;
 		Obj.Burden = Decoded.Burden;
 		// Retail gmVendorUI::BuySingleItem requests one when the shop entry has
@@ -9056,6 +9166,7 @@ bool FACESession::GetWorldObject(int32 Guid, FACEWorldObject& Out) const
 
 void FACESession::HandleUpdatePosition(FACEBinaryReader& Reader)
 {
+	TOptional<FACEPosition> Departure;
 	const int32 PayloadStart = Reader.Tell();
 	if (!Reader.CanRead(8)) return;
 	const int32 Guid = static_cast<int32>(Reader.ReadUInt32());
@@ -9125,6 +9236,11 @@ void FACESession::HandleUpdatePosition(FACEBinaryReader& Reader)
 				const bool bForceSelf = Guid == PlayerGuid && ACEPhysicsTimeStamp::IsNewer(
 					Obj->PhysicsTimestamps[ACEPhysicsTimeStamp::ForcePosition], IncomingForce);
 				if (!bNewPosition && !bForceSelf) return;
+				// ACE can broadcast the destination before the hidden state. Keep
+				// the last accepted source pose for observers of the transition.
+				if (Guid != PlayerGuid && Obj->bIsPlayer && Obj->bHasPosition
+					&& ACEPhysicsTimeStamp::IsNewer(Obj->PhysicsTimestamps[ACEPhysicsTimeStamp::Teleport], IncomingTeleport))
+					Departure = Obj->Position;
 			}
 			// POSITION_TS can advance while an older FORCE_POSITION_TS is still
 			// in flight. Retail newer_event never rolls the force epoch backwards.
@@ -9169,6 +9285,7 @@ void FACESession::HandleUpdatePosition(FACEBinaryReader& Reader)
 		MaybeEnterWorldComplete();
 	}
 
+	if (Departure) OnRemotePlayerTeleport.Broadcast(Guid, *Departure);
 	OnPositionUpdate.Broadcast(Guid, Pos);
 }
 

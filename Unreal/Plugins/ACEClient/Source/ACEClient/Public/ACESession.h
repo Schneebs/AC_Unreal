@@ -75,6 +75,15 @@ DECLARE_MULTICAST_DELEGATE_TwoParams(FACEOnNPCSpeech, int32, const FString&);
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FACEOnHealthFeedback, int32, int32, uint32);
 DECLARE_MULTICAST_DELEGATE_FourParams(FACEOnCombatFeedback, const FString&, int32, bool, bool);
 
+/** Retail APIManager queries the active ACPlugin provider, separate from Decal and Lua. */
+class IACEPluginQueryProvider
+{
+public:
+	virtual ~IACEPluginQueryProvider() = default;
+	virtual FString QueryPluginList() const = 0;
+	virtual void QueryPluginInformation(const FString& Name, FString& Author, FString& Email, FString& Webpage) const = 0;
+};
+
 /**
  * Retail-compatible ACE UDP session (client version "1802").
  * Ports: C2S = Port, S2C = Port+1 after ConnectResponse.
@@ -217,6 +226,9 @@ public:
 	FACESession();
 	~FACESession();
 
+	/** Only bound for the lifetime of a ready IACPlugin implementation. */
+	TWeakPtr<IACEPluginQueryProvider> PluginQueryProvider;
+
 	FACEOnSessionStateChanged OnStateChanged;
 	FACEOnCharacterList OnCharacterList;
 	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnCharacterCreated, uint32, const FACECharacterInfo&);
@@ -233,6 +245,8 @@ public:
 	int32 GetRetryableEnterCharacter() const { return RetryableEnterCharacter; }
 	FACEOnEnteredWorld OnEnteredWorld;
 	FACEOnPositionUpdate OnPositionUpdate;
+	/** Last observed source position before an accepted remote player teleport. */
+	FACEOnPositionUpdate OnRemotePlayerTeleport;
 	FACEOnMotionUpdate OnMotionUpdate;
 	FACEOnVectorUpdate OnVectorUpdate;
 	FACEOnObjectCreated OnObjectCreated;
@@ -257,6 +271,7 @@ public:
 	void NotifyVitalsChanged();
 	FACEOnObjectHealth OnObjectHealth;
 	FACEOnAppraisal OnAppraisal;
+	FACEOnObjectStringQuality OnObjectStringQuality;
 	FACEOnSelectionChanged OnSelectionChanged;
 	FACEOnLogMessage OnLog;
 	FACEOnViewContentsExternal OnViewContentsExternal;
@@ -341,6 +356,7 @@ public:
 	int32 GetPreferredCharacterId() const { return PreferredCharacterId; }
 	void SetPreferredCharacterId(int32 Id) { PreferredCharacterId = Id; }
 	int32 GetPlayerGuid() const { return PlayerGuid; }
+	bool IsPortalStormActive(double Now) const { return Now < PortalStormExpiresAt; }
 	const FACEPosition& GetPlayerPosition() const { return PlayerPosition; }
 	/** Server position qualities, including retail LastOutsideDeath (14). */
 	const FACEPosition* GetPlayerPositionQuality(uint32 Key) const { return PlayerPositionQualities.Find(Key); }
@@ -674,6 +690,8 @@ public:
 	void SendAbandonContract(int32 ContractId);
 	/** Housing panel state from GameEvent HouseData / HouseStatus. */
 	const FACEHouseInfo& GetHouseInfo() const { return House; }
+	bool CanEnterRestrictedCell(int32 RestrictionGuid) const;
+	bool TryEnterRestrictedCell(int32 RestrictionGuid, float SpeedMetresPerSecond);
 	const FACEHouseProfile& GetHouseProfile() const { return HouseOffer; }
 	const FACEBarberProfile& GetBarberProfile() const { return BarberProfile; }
 	bool IsBarberOpen() const { return bBarberOpen; }
@@ -903,7 +921,7 @@ private:
 	void HandleServerMessage(FACEBinaryReader& Reader);
 	void HandleHearSpeech(FACEBinaryReader& Reader);
 	void HandleHearRangedSpeech(FACEBinaryReader& Reader);
-	void HandleSoulEmote(FACEBinaryReader& Reader);
+	void HandleEmote(FACEBinaryReader& Reader, bool bSoulEmote);
 	void HandleTurbineChat(FACEBinaryReader& Reader);
 	void HandleSetTurbineChatChannels(FACEBinaryReader& Reader);
 	void HandleGameEvent(FACEBinaryReader& Reader, double ReceivedAt = FPlatformTime::Seconds());
@@ -918,12 +936,13 @@ private:
 	void HandleTransientString(FACEBinaryReader& Reader);
 	void HandleTell(FACEBinaryReader& Reader);
 	void HandlePlayerDescription(FACEBinaryReader& Reader);
-	void HandlePrivateUpdateAttribute(FACEBinaryReader& Reader);
-	void HandlePrivateUpdateAttributeLevel(FACEBinaryReader& Reader);
-	void HandlePrivateUpdateVital(FACEBinaryReader& Reader);
-	void HandlePrivateUpdateAttribute2ndLevel(FACEBinaryReader& Reader);
-	void HandlePrivateUpdateSkill(FACEBinaryReader& Reader);
-	void HandlePrivateUpdateSkillValue(FACEBinaryReader& Reader, bool bAdvancementClass);
+	bool ReadPlayerStatHeader(FACEBinaryReader& Reader, bool bPublic, int32 PayloadBytes) const;
+	void HandlePrivateUpdateAttribute(FACEBinaryReader& Reader, bool bPublic = false);
+	void HandlePrivateUpdateAttributeLevel(FACEBinaryReader& Reader, bool bPublic = false);
+	void HandlePrivateUpdateVital(FACEBinaryReader& Reader, bool bPublic = false);
+	void HandlePrivateUpdateAttribute2ndLevel(FACEBinaryReader& Reader, bool bPublic = false);
+	void HandlePrivateUpdateSkill(FACEBinaryReader& Reader, bool bPublic = false);
+	void HandlePrivateUpdateSkillValue(FACEBinaryReader& Reader, bool bAdvancementClass, bool bPublic = false);
 	FACESkillInfo& FindOrAddPlayerSkill(int32 SkillId);
 	void UpdatePlayerSkillFallback(FACESkillInfo& Skill);
 	void HandlePrivateUpdatePropertyInt(FACEBinaryReader& Reader);
@@ -1303,6 +1322,7 @@ private:
 	/** Connection count supplied by ServerName, not an estimate from visible players. */
 	int32 ServerPopulation = 0;
 	int32 PlayerGuid = 0;
+	double PortalStormExpiresAt = 0.0;
 	FACEPosition PlayerPosition;
 	TMap<uint32, FACEPosition> PlayerPositionQualities;
 	FACEPlayerVitals PlayerVitals;

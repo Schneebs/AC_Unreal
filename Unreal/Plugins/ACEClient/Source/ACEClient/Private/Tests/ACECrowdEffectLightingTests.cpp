@@ -1,4 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/ScopedCVar.h"
 #include "Misc/AutomationTest.h"
 #include "Async/TaskGraphInterfaces.h"
 #include "ACEEffectLightSubsystem.h"
@@ -64,26 +65,13 @@ namespace ACECrowdLightingTests
         IConsoleVariable* Desktop = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightBudget"));
         IConsoleVariable* Mobile = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightBudgetMobile"));
         IConsoleVariable* Distance = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightMaxDistance"));
-        int32 PreviousDesktop = Desktop ? Desktop->GetInt() : 0;
-        int32 PreviousMobile = Mobile ? Mobile->GetInt() : 0;
-        float PreviousDistance = Distance ? Distance->GetFloat() : 0.f;
-
-        FBudgetScope()
-        {
-            if (Distance) Distance->Set(3500.f, ECVF_SetByCode);
-        }
-
-        ~FBudgetScope()
-        {
-            if (Desktop) Desktop->Set(PreviousDesktop, ECVF_SetByCode);
-            if (Mobile) Mobile->Set(PreviousMobile, ECVF_SetByCode);
-            if (Distance) Distance->Set(PreviousDistance, ECVF_SetByCode);
-        }
+        FScopedCVar<float> MaxDistance{TEXT("ace.FXLightMaxDistance"),3500.f};
+        TOptional<FScopedCVar<int32>> DesktopOverride, MobileOverride;
         bool IsValid() const { return Desktop && Mobile && Distance; }
-        void Set(int32 Value) const
+        void Set(int32 Value)
         {
-            Desktop->Set(Value, ECVF_SetByCode);
-            Mobile->Set(Value, ECVF_SetByCode);
+            DesktopOverride.Emplace(TEXT("ace.FXLightBudget"), Value);
+            MobileOverride.Emplace(TEXT("ace.FXLightBudgetMobile"), Value);
         }
     };
 
@@ -346,7 +334,7 @@ bool FACEDungeonHeadingLightTest::RunTest(const FString&)
     Pawn->SetRootComponent(Root); Root->RegisterComponent();
     Pawn->SetActorLocation(FACEPosition::AceVectorToUnreal(Pose.Location,100));
     F.PC->Possess(Pawn); F.PC->SetViewTarget(F.View);
-    Budget.Distance->Set(1900.f,ECVF_SetByCode);
+    FScopedCVar<float> NearDistance(TEXT("ace.FXLightMaxDistance"),1900.f,TEXT("NearDistance"));
     for (const int32 Mode : {0,2})
     {
         Preferences.Mode->Set(Mode,ECVF_SetByCode);
@@ -376,6 +364,13 @@ bool FACEDungeonHeadingLightTest::RunTest(const FString&)
         }
     }
     auto* ShadowQuality=IConsoleManager::Get().FindConsoleVariable(TEXT("sg.ShadowQuality"));
+    // Scalability presets also request distance-field shadows. The AC renderer
+    // keeps those disabled while allowing individual torch shadows to change.
+    auto* DistanceFields=IConsoleManager::Get().FindConsoleVariable(TEXT("r.DistanceFieldShadowing"));
+    const bool bFixedShadows=DistanceFields && (DistanceFields->GetFlags() & ECVF_SetByMask)==ECVF_SetByCode;
+    if (bFixedShadows)
+        AddExpectedMessagePlain(TEXT("Setting the console variable 'r.DistanceFieldShadowing' with 'SetByScalability' was ignored as it is lower priority than the previous 'SetByCode'. Value remains '0'"),
+            ELogVerbosity::Warning,EAutomationExpectedMessageFlags::Contains,0);
     const int32 PreviousShadowQuality=ShadowQuality->GetInt();
     ON_SCOPE_EXIT { ShadowQuality->SetWithCurrentPriority(PreviousShadowQuality); };
     Preferences.Mode->Set(-1,ECVF_SetByCode);
@@ -383,6 +378,8 @@ bool FACEDungeonHeadingLightTest::RunTest(const FString&)
     for (const int32 Quality : {0,1,2,3,4})
     {
         ShadowQuality->SetWithCurrentPriority(Quality);
+        if (bFixedShadows)
+            TestEqual(TEXT("Shadow presets respect the renderer's distance-field override"),DistanceFields->GetInt(),0);
         F.Lights->RefreshLights(.1f);
         const auto Lamps=F.ActualLights();
         TestEqual(TEXT("Shadow quality preserves every fixture"),Lamps.Num(),11);

@@ -1,4 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/ScopedCVar.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "HAL/IConsoleManager.h"
@@ -35,11 +36,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACECrowdWeaponLightingTest, "ACE.Rendering.Cro
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FACECrowdWeaponLightingTest::RunTest(const FString&)
 {
-    auto* Budget = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightBudget"));
-    auto* Mobile = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightBudgetMobile"));
-    const int32 SavedBudget = Budget->GetInt(), SavedMobile = Mobile->GetInt();
-    Budget->Set(8, ECVF_SetByCode); Mobile->Set(8, ECVF_SetByCode);
-    ON_SCOPE_EXIT { Budget->Set(SavedBudget, ECVF_SetByCode); Mobile->Set(SavedMobile, ECVF_SetByCode); };
+    FScopedCVar<int32> Budget(TEXT("ace.FXLightBudget"),8);
+    FScopedCVar<int32> Mobile(TEXT("ace.FXLightBudgetMobile"),8);
     const auto Values = UWorld::InitializationValues().AllowAudioPlayback(false).RequiresHitProxies(false)
         .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
     auto* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Values);
@@ -180,11 +178,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEDualWieldLightingTest, "ACE.Rendering.DualW
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FACEDualWieldLightingTest::RunTest(const FString&)
 {
-    auto* Budget = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightBudget"));
-    auto* Mobile = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightBudgetMobile"));
-    const int32 SavedBudget = Budget->GetInt(), SavedMobile = Mobile->GetInt();
-    Budget->Set(8, ECVF_SetByCode); Mobile->Set(8, ECVF_SetByCode);
-    ON_SCOPE_EXIT { Budget->Set(SavedBudget, ECVF_SetByCode); Mobile->Set(SavedMobile, ECVF_SetByCode); };
+    FScopedCVar<int32> Budget(TEXT("ace.FXLightBudget"),8);
+    FScopedCVar<int32> Mobile(TEXT("ace.FXLightBudgetMobile"),8);
     const auto Values = UWorld::InitializationValues().AllowAudioPlayback(false).RequiresHitProxies(false)
         .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
     auto* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Values);

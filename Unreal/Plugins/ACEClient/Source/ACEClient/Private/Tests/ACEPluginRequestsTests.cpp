@@ -111,6 +111,31 @@ bool FACEPluginRequestsTest::RunTest(const FString&)
         Session.UpsertWorldObject(Wand);
         FACEAppraisalInfo A; A.ObjectGuid = Wand.Guid; A.bSuccess = true;
         H->ObserveAppraisal(A);
+        {
+            auto Inscription=[&](uint8 Sequence,bool RetailOrder,const FString& Text)
+            {
+                FACEBinaryWriter W;W.WriteUInt32(0x2D6);W.WriteUInt8(Sequence);
+                W.WriteInt32(RetailOrder?Wand.Guid:7);W.WriteInt32(RetailOrder?7:Wand.Guid);
+                W.Align();W.WriteString16L(Text);Session.ReceiveGameMessage(W.GetData());
+            };
+            auto Handle=Session.OnObjectStringQuality.AddLambda([&](int32 Guid,uint32 Key,const FString* Value)
+            {
+                if(Guid==A.ObjectGuid)A.ApplyStringQuality(Key,Value);
+            });
+            Inscription(254,true,TEXT("Retail"));
+            TestEqual(TEXT("Retail live inscription updates examination"),A.Inscription,FString(TEXT("Retail")));
+            Inscription(255,false,TEXT("ACE"));
+            Inscription(254,true,TEXT("Old"));
+            TestEqual(TEXT("ACE order uses same stamp"),A.Inscription,FString(TEXT("ACE")));
+            FACEBinaryWriter Remove;Remove.WriteUInt32(0x1D8);Remove.WriteUInt8(0);Remove.WriteInt32(Wand.Guid);Remove.WriteUInt32(7);
+            Session.ReceiveGameMessage(Remove.GetData());
+            Inscription(255,false,TEXT("Stale"));
+            TestTrue(TEXT("Remove clears text and key"),A.Inscription.IsEmpty()&&!A.StringProperties.Contains(7));
+            Inscription(1,true,TEXT(""));
+            TestTrue(TEXT("An explicitly empty string remains present"),A.StringProperties.Contains(7));
+            TestEqual(TEXT("The public descriptor is unchanged"),Session.WorldObjects[Wand.Guid].Name,Wand.Name);
+            Session.OnObjectStringQuality.Remove(Handle);
+        }
         auto Snapshot = MakeShared<FJsonObject>(); H->ExtendInventorySnapshot(Snapshot);
         const auto First = Snapshot->GetArrayField(TEXT("inventory"));
         if (!TestEqual(TEXT("Metadata fixture starts with one owned item"), First.Num(), 1)) return false;
@@ -2639,6 +2664,90 @@ bool FACEPluginRequestsTest::RunTest(const FString&)
         }
         TestEqual(TEXT("Follow records network footsteps during a pending cast"),H->FollowMovementSamples.Num(),3);
         TestEqual(TEXT("Pending footsteps reach the policy snapshot"),H->Snapshot()->GetArrayField(TEXT("follow_motion")).Num(),3);
+        {
+            constexpr int32 Transit=ACEPhysicsState::Hidden|ACEPhysicsState::IgnoreCollisions;
+            FACEWorldObject Portal;
+            Portal.Guid=0x701A0011;Portal.ItemType=ACEItemType::Portal;Portal.bHasPosition=true;
+            Portal.Name=TEXT("Departure");Portal.Position=Friend.Position;Portal.UseRadius=-.1f;
+            Session.WorldObjects.Add(Portal.Guid,Portal);
+            auto State=[&](int32 Flags)
+            {
+                Session.WorldObjects[Friend.Guid].PhysicsState=Flags;
+                Session.OnPhysicsStateUpdate.Broadcast(Friend.Guid,Flags);
+            };
+            State(Transit);
+            TestNull(TEXT("Portal follow is opt-in"),H->PendingFollowPortal());
+            State(0);
+            P->Profile->SetBoolField(TEXT("follow_portals"),true);
+            TestTrue(TEXT("Follow portals saves to the route profile"),H->SaveCurrentProfile(P->Id,false));
+            TestTrue(TEXT("Portal follow survives the profile save"),P->Profile->GetBoolField(TEXT("follow_portals")));
+            State(ACEPhysicsState::Hidden);
+            TestNull(TEXT("Hidden alone does not prove portal entry"),H->PendingFollowPortal());
+            State(0);
+            Session.WorldObjects[Portal.Guid].Position.Location.Z+=5;
+            State(Transit);
+            TestNull(TEXT("A portal on a different floor is not a match"),H->PendingFollowPortal());
+            State(0);
+            Session.WorldObjects[Portal.Guid].Position=Portal.Position;
+            auto Other=Portal;Other.Guid+=1;
+            Session.WorldObjects.Add(Other.Guid,Other);
+            State(Transit);
+            TestNull(TEXT("A second overlapping portal prevents guessing"),H->PendingFollowPortal());
+            State(0);
+            FACEObjectMotionState Motion;Motion.MovementType=6;Motion.MoveToTargetGuid=Other.Guid;
+            Session.OnMotionUpdate.Broadcast(Friend.Guid,Motion);
+            TestNull(TEXT("Approaching a portal alone is not a crossing"),H->PendingFollowPortal());
+            State(Transit);
+            TestEqual(TEXT("Server movement disambiguates the portal"),H->FollowPortal.Id,Other.Guid);
+            Session.WorldObjects.Remove(Other.Guid);
+            TestNull(TEXT("Missing source cancels the handoff"),H->PendingFollowPortal());
+            State(0);
+            State(Transit);
+            Session.WorldObjects.Remove(Friend.Guid);
+            TestNotNull(TEXT("A walk-in portal is retained across removal of the leader during combat"),H->PendingFollowPortal());
+            H->FollowPortal.Submitted=true;
+            TestNull(TEXT("A submitted use is not repeated"),H->PendingFollowPortal());
+            Session.WorldObjects.Add(Friend.Guid,Friend);
+            State(0);
+            State(Transit);
+            H->FollowPortal.Expires=0;
+            TestNull(TEXT("Old departures time out"),H->PendingFollowPortal());
+            State(0);
+            State(Transit);
+            H->FollowPortal.Teleport++;
+            TestNull(TEXT("Follower teleport drops the old portal"),H->PendingFollowPortal());
+            State(0);
+            State(Transit);
+            P->Profile->SetBoolField(TEXT("follow_portals"),false);
+            TestNull(TEXT("Switching off cancels pending portal use"),H->PendingFollowPortal());
+            State(0);
+            P->Profile->SetBoolField(TEXT("follow_portals"),true);
+            // ACE sends a destination update before setting Hidden. The portal
+            // must be matched to the departure, not to the newly decoded pose.
+            auto& Source=Session.WorldObjects[Friend.Guid];
+            Source.bHasPhysicsTimestamps=true;
+            Source.PhysicsTimestamps[ACEPhysicsTimeStamp::Instance]=1;
+            Source.PhysicsTimestamps[ACEPhysicsTimeStamp::Position]=3;
+            Source.PhysicsTimestamps[ACEPhysicsTimeStamp::Teleport]=7;
+            auto Move=[&](uint16 PositionSeq,uint16 TeleportSeq)
+            {
+                FACEBinaryWriter W;W.WriteUInt32(Friend.Guid);W.WriteUInt32(0x74);
+                W.WriteUInt32(Friend.Position.CellId);W.WriteFloat(Friend.Position.Location.X+60.f);
+                W.WriteFloat(Friend.Position.Location.Y);W.WriteFloat(Friend.Position.Location.Z);W.WriteFloat(1.f);
+                W.WriteUInt16(1);W.WriteUInt16(PositionSeq);W.WriteUInt16(TeleportSeq);W.WriteUInt16(0);
+                FACEBinaryReader Reader(W.GetData());Session.HandleUpdatePosition(Reader);
+            };
+            Move(2,8);
+            TestNull(TEXT("A stale packet cannot trigger portal following"),H->PendingFollowPortal());
+            const int32 Samples=H->FollowMovementSamples.Num();
+            Move(4,8);
+            TestEqual(TEXT("Destination-first movement matches the old portal"),H->FollowPortal.Id,Portal.Guid);
+            TestEqual(TEXT("No footstep across the portal"),H->FollowMovementSamples.Num(),Samples);
+            P->Profile->SetBoolField(TEXT("follow_portals"),false);
+            H->ResetFollowPortal();
+            Session.WorldObjects[Friend.Guid]=Friend;
+            Session.WorldObjects.Remove(Portal.Guid);
+        }
         {
             // The player must survive the global route-object limit and get
             // a sight result even when idle helper buffs are turned off.

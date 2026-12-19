@@ -193,6 +193,7 @@ public:
 	/** Movement-only target, excluding any pending Use/Give/pickup acknowledgment. */
 	int32 GetCombatApproachTarget() const;
 	bool IsUseApproachActive() const { return bServerMoveToActive; }
+	bool IsApproachingObject(int32 Guid) const { return bServerMoveToActive && ServerMoveToTargetGuid==Guid; }
 	bool IsInventoryInteractionActive() const;
 	/** GameEvent UseDone — release local approach so idle StopMovement cannot cancel the chain. */
 	void HandleUseDone(uint32 Error);

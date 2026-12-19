@@ -113,6 +113,13 @@ void UACEUICharGenBinder::SetPage(int32 InPage)
     if(Client&&Client->GetSession()&&Client->GetSession()->IsCharacterCreationPending())return;
     InPage=FMath::Clamp(InPage,1,6);if(Model.Selection.Heritage>=12&&(InPage==2||InPage==3||InPage==5))InPage=InPage>Page?(InPage==5?6:4):(InPage==5?4:1);
     if(Page==6)Model.Selection.Name=FACECharacterCreation::FormatName(Model.Selection.Name);
+    if(Page!=InPage && (Page==4 || InPage==4))
+    {
+        // The appearance and summary viewports each start facing the camera.
+        RotateDirection=0;
+        PreviewYaw=180.f;
+        bPreviewDrag=false;
+    }
     Page=InPage;if(Page==2||Page==6)Model.FitProfession();
     NameCaret=NameAnchor=Model.Selection.Name.Len();NameDisplayStart=0;bNameDrag=false;bPreviewDirty=true;Message.Reset();bConfirmCredits=false;bNameFocus=Page==6;bSelectName=false;bHelp=false;DescriptionScroll=0;bDirty=true;
     for(int I=1;I<=6;++I)Show(CharGenPages[I],I==Page);
@@ -163,6 +170,8 @@ void UACEUICharGenBinder::Refresh()
         const bool SpecialBody=Model.Selection.Heritage==6||Model.Selection.Heritage>=12;
         if(SpecialBody&&bClothes){bClothes=false;ColorField=0;Zoom=0;bPreviewDirty=true;}
         Selected(TEXT("FemaleButton"),Model.Selection.Sex==2);Selected(TEXT("MaleButton"),Model.Selection.Sex==1);Selected(TEXT("FaceButton"),!bClothes);Selected(TEXT("ClothesButton"),bClothes);
+        Selected(TEXT("RotateClockwise"),RotateDirection==1);
+        Selected(TEXT("RotateCounterClockwise"),RotateDirection==-1);
         Show(TEXT("FaceChoices"),!bClothes);Show(TEXT("ClothesChoices"),bClothes);
         Show(TEXT("ClothesButton"),!SpecialBody);Show(TEXT("NoseSpin"),!SpecialBody);Show(TEXT("MouthSpin"),!SpecialBody);
         if(auto Skin=Find(TEXT("SkinSpin")))Skin->Y=SpecialBody?(bBarber?88:90):(bBarber?176:180);
@@ -398,7 +407,13 @@ void UACEUICharGenBinder::Activate(TSharedPtr<FACEUIElement> E)
         if(Name==TEXT("FaceButton")||Name==TEXT("ClothesButton")){bClothes=Name==TEXT("ClothesButton");Zoom=bClothes?1:0;ColorField=bClothes?5:0;bPreviewDirty=bDirty=true;return;}
         for(int I=0;I<9;++I)if(Name==SpinNames[I]){Spin(I,E->ElementName.Contains(TEXT("LeftArrow"))?-1:E->ElementName.Contains(TEXT("RightArrow"))?1:0);return;}
         if(Name.StartsWith(TEXT("ColorSpot"))){int Index=FCString::Atoi(*Name.Mid(9))-1;if(Index<0)return;if(ColorField==0&&Model.Sex()->HairColors.IsValidIndex(Index))Model.Selection.HairColor=Index;if(ColorField==1&&Model.Sex()->EyeColors.IsValidIndex(Index))Model.Selection.EyeColor=Index;if(ColorField>=5){auto Colors=Model.GearColors(ColorField-5);if(Colors.IsValidIndex(Index))Model.Selection.GearColor[ColorField-5]=Colors[Index];}bDirty=bPreviewDirty=true;return;}
-        if(Name==TEXT("RotateClockwise")||Name==TEXT("RotateCounterClockwise")){const int Dir=Name==TEXT("RotateClockwise")?1:-1;if(bBarber)RotateDirection=RotateDirection==Dir?0:Dir;else PreviewYaw+=Dir*15;return;}
+        if(Name==TEXT("RotateClockwise")||Name==TEXT("RotateCounterClockwise"))
+        {
+            // gmCGAppearancePage::Rotate toggles on a click, including after release.
+            const int Dir=Name==TEXT("RotateClockwise")?1:-1;
+            RotateDirection=RotateDirection==Dir?0:Dir;
+            return;
+        }
         if(Name==TEXT("ZoomIn")||Name==TEXT("ZoomOut")){Zoom=Name==TEXT("ZoomIn")?0:1;return;}
         for(int I=0;I<4;++I)if(Name==Model.StartAreas[I]){Model.Selection.StartArea=I;bDirty=true;return;}
         if(Name.StartsWith(TEXT("CreationSkill"))){int Id=FCString::Atoi(*Name.Mid(13));if(Id<0)return;if(SelectedSkill!=Id)DescriptionScroll=0;SelectedSkill=Id;if(E->bActivatable&&E->ElementId==0x10000304)Model.SetSkill(Id,Model.Selection.Skills[Id]+1);if(E->bActivatable&&E->ElementId==0x10000305)Model.SetSkill(Id,Model.Selection.Skills[Id]-1);bDirty=true;return;}
@@ -414,7 +429,6 @@ bool UACEUICharGenBinder::MouseDown(FVector2D P)
     if(Client&&Client->GetSession()&&Client->GetSession()->IsCharacterCreationPending())return true;
     if(DialogAction)return false;
     LastMouse=P;
-    if(Page==4&&!bBarber){if(Contains(Find(TEXT("RotateClockwise")),P)){RotateDirection=1;return true;}if(Contains(Find(TEXT("RotateCounterClockwise")),P)){RotateDirection=-1;return true;}}
     if(auto Hit=Manager->HitTestCanvas(P.X,P.Y))for(auto E=Hit;E;E=E->Parent.Pin())if(E->Type==ACEUI::ElementType::Scrollbar&&E->ElementName!=TEXT("GradientScroll")&&E->ElementName!=TEXT("AttribSlider")&&Hit->ElementName!=TEXT("ScrollBar_Up")&&Hit->ElementName!=TEXT("ScrollBar_Down")){DragScrollbar=E;MouseMove(P);return true;}
     if(Page==2)for(int I=0;I<6;++I){FString N=FString(AttrNames[I])+TEXT("Slider");if(Contains(Under(*N,TEXT("Locker")),P)){Model.Selection.Locked[I]=!Model.Selection.Locked[I];bDirty=true;return true;}if(Contains(Under(*N,TEXT("AttribSlider")),P)){DragAttribute=I;MouseMove(P);return true;}}
     if(Page==4&&Contains(Find(TEXT("GradientScroll")),P)){bGradientDrag=true;MouseMove(P);return true;}
@@ -431,7 +445,7 @@ void UACEUICharGenBinder::MouseMove(FVector2D P)
     if(bPreviewDrag)PreviewYaw+=(P.X-LastMouse.X);LastMouse=P;
     if(bNameDrag)NameCaret=NamePosition(P);
 }
-void UACEUICharGenBinder::MouseUp(){DragAttribute=-1;bGradientDrag=false;bPreviewDrag=false;bNameDrag=false;if(!bBarber)RotateDirection=0;DragScrollbar.Reset();}
+void UACEUICharGenBinder::MouseUp(){DragAttribute=-1;bGradientDrag=false;bPreviewDrag=false;bNameDrag=false;DragScrollbar.Reset();}
 int32 UACEUICharGenBinder::NamePosition(FVector2D P) const
 {
     auto E=Find(TEXT("NameTextBox"));if(!E)return 0;FACEDatFont Font;int Position=NameDisplayStart;
@@ -558,7 +572,7 @@ void UACEUICharGenBinder::RefreshPreview(float Delta)
     }
     auto El=Find(Page==4?TEXT("3DViewport"):TEXT("Summary3DViewport"));if(!El)return;
     Canvas->PlaceWidgetAtElement(PreviewImage,El,900);PreviewImage->SetVisibility(ESlateVisibility::HitTestInvisible);
-    PreviewYaw+=RotateDirection*120.f*Delta;
+    PreviewYaw=FRotator::ClampAxis(PreviewYaw+RotateDirection*120.f*Delta);
     if(App&&App->GetMeshRoot())App->GetMeshRoot()->SetRelativeRotation(FRotator(0,PreviewYaw,0));
     const uint32 Heritage=Model.Selection.Heritage;
     FVector Close(0,-55,165),Far(0,-250,95);

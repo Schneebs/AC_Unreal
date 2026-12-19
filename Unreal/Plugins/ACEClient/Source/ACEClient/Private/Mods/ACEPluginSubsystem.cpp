@@ -310,9 +310,26 @@ void UACEPluginSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     UE_LOG(LogTemp,Display,TEXT("Client plugin capability: ACE.LocalCosmetics/1"));
     Collection.InitializeDependency<UACEClientSubsystem>();
     GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->OnAppraisalObserved.AddDynamic(this,&UACEPluginSubsystem::ObserveAppraisal);
+    GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->OnObjectStringQuality.AddWeakLambda(this,
+        [this](int32 Guid,uint32 Key,const FString* Value)
+        {
+            // A quality delta is not an ID receipt and must not complete an outstanding request.
+            if(auto* Info=Appraisals.Find(Guid))
+            {
+                Info->ApplyStringQuality(Key,Value);
+                DirtyInventoryAppraisals.Add(Guid);
+                ++DataRevision;
+            }
+        });
     GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->OnChatMessage.AddDynamic(this,&UACEPluginSubsystem::ObservePluginChat);
     GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->OnVitalsUpdated.AddDynamic(this,&UACEPluginSubsystem::ObserveLedgerVitals);
     if(!GIsAutomationTesting)LegacyRestore=ACEPluginCatalog::FLegacyRestore::Prepare(*this);
+#if WITH_DEV_AUTOMATION_TESTS
+    // Each automation game instance starts with its own settings. Tests that
+    // pan the map or save profiles must never modify a player's active files.
+    if(GIsAutomationTesting && StorageRoot.IsEmpty())
+        StorageRoot=FPaths::ProjectSavedDir()/TEXT("Automation/ClientPlugins")/FGuid::NewGuid().ToString(EGuidFormats::Digits);
+#endif
     Settings = Read(UserDirectory() / TEXT("settings.json"));
     if (!Settings) Settings = MakeShared<FJsonObject>();
     Settings->TryGetBoolField(TEXT("ucm.reduce_logging"), bReduceUCMLogging);
@@ -344,6 +361,7 @@ void UACEPluginSubsystem::Deinitialize()
     if(WorldPlateActor){WorldPlateActor->Destroy();WorldPlateActor=nullptr;WorldPlateComponents.Reset();}
     ClearPluginTerrain();
     GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->OnAppraisalObserved.RemoveDynamic(this,&UACEPluginSubsystem::ObserveAppraisal);
+    GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->OnObjectStringQuality.RemoveAll(this);
     GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->OnChatMessage.RemoveDynamic(this,&UACEPluginSubsystem::ObservePluginChat);
     GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->OnVitalsUpdated.RemoveDynamic(this,&UACEPluginSubsystem::ObserveLedgerVitals);
     if(auto S=ObservedSession.Pin()){S->OnItemUseRequested.Remove(ItemUseHandle);S->OnUseDone.Remove(UseDoneHandle);S->OnSpellCastRequested.Remove(SpellCastHandle);S->OnPlayerTell.Remove(TellHandle);S->OnChatMessage.Remove(MetaChatHandle);S->OnCombatFeedback.Remove(CombatFeedbackHandle);}
@@ -777,7 +795,7 @@ void UACEPluginSubsystem::Stop(const FString& Id, const FString& Reason, bool Pr
         P->ChatInbox.Empty();P->ChatInboxBytes=0;P->ChatInboxDropped=0;
         const bool OwnsPolicy=P->IsPolicy()&&(P->Running||PolicyPlugin()==P);
         if(OwnsPolicy){bTrackRouteMovement=false;RouteMovementSamples.Reset();bRouteMovementOverflow=false;
-            FollowMovementSamples.Reset();FollowMovementTarget=0;bFollowMovementOverflow=false;}
+            FollowMovementSamples.Reset();FollowMovementTarget=0;bFollowMovementOverflow=false;FollowPortal={};}
         if(P->Companion){StopCompanion(*P,Reason);return;}
         if(P->HasPresentation()){FlushPluginState(*P);P->Terrain={};P->Markers.Reset();P->WorldPlates.Reset();++P->WorldPlateRevision;P->PanelRows.Reset();P->PluginEvents.Reset();++P->PanelRevision;}
         P->TargetingStatus.Empty();
@@ -860,6 +878,8 @@ bool UACEPluginSubsystem::SaveProfileData(const FString& Id, const FString& Name
     else if (!Write(UserDirectory() / TEXT("Profiles") / Id / (Name + TEXT(".json")), O)) { Notice = TEXT("Profile could not be saved"); return false; }
     if(bStopRunning) Stop(Id, TEXT("Profile changed; press Start to resume")); P->Profile = O; P->ProfileName = Id==TEXT("ucm")?ACEUCMProfiles::ActiveName():Name;
     if (Id == TEXT("ucm")) { P->ProfileLinks = Links; P->ProfileBaseline = ACEUCMProfiles::Copy(O); }
+    if(Id==TEXT("ucm") && FollowPortal.Id && !FollowsThroughPortals(FollowPortal.Leader,FollowPortal.LeaderName))
+        ResetFollowPortal();
     Settings->SetStringField(Id + TEXT(".profile"), P->ProfileName); SaveSettings(); Notice = TEXT("Profile saved"); return true;
 }
 bool UACEPluginSubsystem::LoadProfile(const FString& Id, const FString& Name)
@@ -1874,6 +1894,15 @@ bool UACEPluginSubsystem::Tick(float)
             // Manager tells belong only to UCM, not to unrelated data snapshots.
             PolicySnapshot=MakeShared<FJsonObject>(*PolicySnapshot);
             PolicySnapshot->SetArrayField(TEXT("fellowship_tells"),FellowshipTells);
+            if(const auto* Portal=PendingFollowPortal())
+            {
+                auto Crossing=Position(Portal->Position);
+                Crossing->SetNumberField(TEXT("id"),uint32(Portal->Guid));
+                Crossing->SetStringField(TEXT("name"),Portal->Name);
+                Crossing->SetNumberField(TEXT("leader_id"),uint32(FollowPortal.Leader));
+                Crossing->SetStringField(TEXT("leader_name"),FollowPortal.LeaderName);
+                PolicySnapshot->SetObjectField(TEXT("follow_portal"),Crossing);
+            }
             ExtendUCMCraftSnapshot(PolicySnapshot);
             ExtendUCMCombatSnapshot(PolicySnapshot);
         }

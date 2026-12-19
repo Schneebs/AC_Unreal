@@ -400,6 +400,8 @@ namespace VirindiViewService.HudBar
     }
     public class cHudBarHud
     {
+        // AC:Unreal stacks the shared plugin toolbar vertically.
+        public bool Horizontal => false;
         public delegate void ClickedDelegate(int id);
         public event ClickedDelegate Clicked;
         private int next;

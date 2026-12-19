@@ -1,5 +1,91 @@
 # Retail client replacement: acceptance and evidence
 
+## Network events, plugin data and corpse choices (2026-12-18)
+
+- `UIQueueManager`, `CM_Qualities` and `WTimeStamper` pair private and public
+  skill, attribute and vital updates. AC:Unreal orders them per owner, shares
+  stamps between related updates and preserves the original bytes for Decal.
+  Only the player's records update their HUD. Inscription and author changes
+  refresh an existing appraisal without completing an unrelated ID request.
+- `ClientCommunicationSystem` handles both ordinary and soul emotes. Only the
+  soul emote has a locally generated first-person line. `ClientUISystem`
+  and `gmUIElement_PortalStormIndicator` distinguish crowd warnings, forced
+  teleport and all-clear. A positive warning lights the indicator for up to
+  120 seconds. Storm severity and player script strength are separate.
+- `ClientHousingSystem`, `RestrictionDB`, `CObjCell` and `ACCWeenieObject`
+  determine who can cross a restricted cell. Room caches and landblock
+  tables retain the controller GUID. Its current access list comes from
+  object descriptions and ordered 0x0248 updates. A guest with a zero
+  storage bit still has entry. The movement check only applies to local
+  prediction. A viewer crossing does not move the player.
+- UCM follows the corpse ordering in vTank's `fo` class. Eligible rare
+  corpses take precedence, then distance breaks ties. Ownership, fellowship
+  sharing, reservations, visibility and range still apply. A pending ID
+  request on one corpse does not prevent opening another eligible corpse.
+- The Decal bridge exposes the scaled setup height through both hook
+  interfaces. It propagates live property changes and removals, and drops
+  old Virindi HUD input and view references on logout. The SDK comparison
+  covers 182 cases across 47 installed schemas. A separate test covers the
+  31 extra quality packet layouts absent from that dictionary.
+
+Regression coverage includes `ACE.Network.PrivateStatParity`,
+`ACE.RetailParity.NetworkTransport`, `ACE.RetailParity.CustomObjectReplication`,
+`ACE.RetailParity.EntranceTransitions`, `ACE.Plugins.LegacyAdapters` and
+`ACE.Plugins.RouteAndTellRequests`. Decal tests use the SDK and installed DLLs
+with simulated game events. They do not establish live-server equivalence.
+
+### Follow-up checks
+
+- `gmCGAppearancePage::Rotate` and `DoRotation` use a three-second revolution.
+  Click a rotation arrow to start, then click it again to stop. The ranged
+  Olthoi's brow hides the eyes at the default 180-degree heading. At 45
+  degrees to either side the original swatches changed 486 and 485 preview
+  pixels. The controls test uses mouse clicks and compares stationary frames.
+  The retail model, palette ranges and initial camera are unchanged.
+- `ClientAdminSystem`, `APIManager` and `CM_Admin` query a ready `IACPlugin`
+  provider. List and detail requests 0x02AE and 0x02B1 receive ordered
+  WeenieQueue replies 0x02AF and 0x02B2. With no native provider the list
+  reports “3rd party API not in use.” and detail returns failure with three
+  “Unknown” fields. The client ignores 0x02B3. The test uses a fixture for
+  the ready branch and verifies the fallback after the provider expires.
+  Decal and Lua installations are never scanned for these replies.
+- The release-client decompile of `ACCWeenieObject::CanMoveInto` at
+  `0055f0a0` gives the script modifier missing from the other listing.
+  A denied crossing plays the controller's public script on the mover
+  with strength clamped to [0, 1] from speed in m/s divided by ten.
+  Character option 0x16 suppresses only the effect. The movement test
+  crosses a restricted land cell from the mansion area in the local DATs.
+
+### Live ACE verification
+
+An offscreen Win64 client connected over UDP to a private local ACE server
+using disposable characters. The test server assigned a mansion owner and
+sent the administrative events because stock ACE lacks those query handlers.
+Across three world entries the server decoded six ordered replies with matching
+contexts and no trailing data. The first entry used the normal fallback. A
+test provider supplied the plugin metadata on the two subsequent entries.
+No third-party plugin installation was queried.
+
+At the boundary between `A9A10015` and `A9A10016`, a player with a 0.48 m
+collision radius stopped at Y = 119.50 m. The earlier center-only check let
+the player reach Y = 119.92 m, where ACE rejected the next spawn. Movement
+now checks overlapping outdoor cells from the transit list, following
+`CLandCell::check_add_cell_boundary` and `CObjCell::check_entry_restrictions`.
+The player stayed outside with **Disable house restriction effects** unchecked,
+checked and unchecked again. Script `0x98` produced peak counts of 25, 0 and
+25 particles on the visitor. Both checkbox states and the safe position
+survived logout and re-entry. Applying the checkbox preserved the server's
+mouse-turning bit even when the local camera preference differed.
+
+The initial 304-test run had nine failures. The focused offscreen rerun
+covered all 35 cases in the earlier focused run plus the barber and two
+more character-creation screens. After the live fixes, those 38 cases
+plus `CameraAndEdges` and `PlayerModuleOptions` passed with zero test
+warnings. The full 304-test suite was not rerun during this check.
+The packet tests used loopback and the house effect test observed the
+player script event. Live server queries and particle rendering at an
+occupied house were not exercised.
+
 ## UCM follow and vTank pickups (2026-12-16)
 
 - UCM tracks player footsteps separately from waypoint detours. A saved
@@ -177,12 +263,9 @@ shared desktop, VR, and mobile paths.
   blend and prefix captures pass in isolation but fail after other rendering
   suites run in the same process. Synchronous pipeline compilation and material
   uniform updates did not resolve those failures in the test process.
-- The character creation fixture for the ranged Olthoi reproduces an eye-color
-  preview issue. The local retail `ACCharGenData` reference applies indices
-  256 through 319. The authored head mesh samples 448 texels in that range,
-  and all 448 changed in the decoded AC:Unreal texture. Neither the full model
-  nor the isolated head changed pixels at the four tested headings. This
-  leaves a preview rendering issue open while preserving the retail palette.
+- The December 18 follow-up resolved the ranged Olthoi eye preview check.
+  All 448 texels in the authored eye range (256 through 319) change.
+  The original four cardinal headings all hide that part of the head.
 
 See the [UCM verification record](Plugins/VirindiCompatibility.md#ucm-compatibility-verification-2026-11-22)
 for the automation and profile import changes. The reports are under
@@ -689,8 +772,8 @@ Compared retail `ClientHousingSystem::Handle_House__Recv_UpdateHAR`,
   bounded by the payload instead of an arbitrary 256-payment cutoff.
 
 Malformed-message rejection is defensive validation around the retail wire
-format. This does not implement world-object restriction replication (`0x0248`)
-or certify every housing operation.
+format. The December 18 review above adds world-object restriction
+replication (`0x0248`) and checks guest entry separately from storage access.
 
 Validation: Win64 Development Editor build passed. All seven selected suites
 passed: `ACE.Network.HousingParity`, `ACE.Network.BookContainerParity`,

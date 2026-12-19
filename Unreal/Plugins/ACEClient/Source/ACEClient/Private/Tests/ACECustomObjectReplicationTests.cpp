@@ -5,6 +5,8 @@
 #include "Protocol/ACEObjectCreateParser.h"
 #include "UI/ACEAppraisalUsage.h"
 #include "ACEInventoryRules.h"
+#include "Dat/ACEEnvCellTileCache.h"
+#include "Dat/ACEEnvCellMeshBuilder.h"
 
 namespace
 {
@@ -28,6 +30,8 @@ struct FObjectPacket
 	uint16 HookType = 0;
 	uint32 HookItems = 0;
 	uint32 HouseOwner = 0;
+	bool Restricted = false;
+	uint16 HouseScript = 0;
 	TArray<uint8> Movement;
 	int32 MotionTable = 0;
 	uint32 ItemType = ACEItemType::Misc;
@@ -78,13 +82,20 @@ TArray<uint8> ObjectPacket(const FObjectPacket& P, uint32 Opcode = ACEOpcode::Ob
 	W.Align();
 	W.WriteUInt32((P.Container ? 0x4000u : 0u) | (P.Workmanship>=0 ? 0x01000000u : 0u)
 		| (P.HouseHook ? 0x20000000u : 0u) | (P.HookType ? 0x10000000u : 0u)
-		| (P.HouseOwner ? 0x02000000u : 0u));
+		| (P.HouseOwner ? 0x02000000u : 0u) | (P.Restricted ? 0x04000000u : 0u)
+		| (P.HouseScript ? 0x08000000u : 0u));
 	W.WriteString16L(TEXT("Server-authored object"));
 	W.WriteUInt16(1); W.WriteUInt16(1); // WCID and icon have packed known type prefixes.
 	W.WriteUInt32(P.ItemType); W.WriteUInt32(P.DescriptionFlags); W.Align();
 	if (P.Container) W.WriteUInt32(P.Container);
+	if (P.HouseScript) W.WriteUInt16(P.HouseScript);
 	if (P.Workmanship>=0) W.WriteFloat(P.Workmanship);
 	if (P.HouseOwner) W.WriteUInt32(P.HouseOwner);
+	if (P.Restricted)
+	{
+		W.WriteUInt32(0x10000002); W.WriteUInt32(0); W.WriteUInt32(0);
+		W.WriteUInt16(0); W.WriteUInt16(768);
+	}
 	if (P.HouseHook) W.WriteUInt32(P.HookItems);
 	if (P.HookType) W.WriteUInt16(P.HookType);
 	W.Align();
@@ -148,6 +159,73 @@ bool FACECustomObjectReplicationTest::RunTest(const FString&)
 		P.Elasticity=.08f;
 		PhysicsSession.HandleGameMessage(ObjectPacket(P));
 		TestEqual(TEXT("Duplicate create cannot overwrite existing physics constants"),PhysicsSession.WorldObjects[P.Guid].Elasticity,.1f);
+	}
+	{
+		FACESession Visitor;
+		Visitor.PlayerGuid = 0x50000001;
+		Visitor.WorldObjects.FindOrAdd(Visitor.PlayerGuid).Guid = Visitor.PlayerGuid;
+		FObjectPacket House; House.Restricted = true; House.HouseOwner = 0x50000002;
+		House.HouseScript = 0x99; // PS_RestrictionEffectGreen
+		TArray<float> Strengths;
+		Visitor.OnPlayEffect.AddLambda([&](int32 Mover, int32 Script, float Strength)
+		{
+			TestEqual(TEXT("House effect plays on visitor"), Mover, Visitor.PlayerGuid);
+			TestEqual(TEXT("Script is from the house descriptor"), Script, int32(House.HouseScript));
+			Strengths.Add(Strength);
+		});
+		TestFalse(TEXT("Restricted landing waits for its controller"), Visitor.CanEnterRestrictedCell(House.Guid));
+		Visitor.HandleGameMessage(ObjectPacket(House));
+		TestFalse(TEXT("Private house starts closed to the visitor"), Visitor.CanEnterRestrictedCell(House.Guid));
+		TestTrue(TEXT("Pure permission queries have no effects"), Strengths.IsEmpty());
+		TestFalse(TEXT("Closed house rejects a walking visitor"), Visitor.TryEnterRestrictedCell(House.Guid, 5.f));
+		TestFalse(TEXT("Closed house rejects a running visitor"), Visitor.TryEnterRestrictedCell(House.Guid, 14.f));
+		TestTrue(TEXT("Restriction strength follows speed with a cap"), Strengths == TArray<float>({.5f, 1.f}));
+		Visitor.CharacterOptions1 |= 0x02000000;
+		TestFalse(TEXT("Suppressing effects does not grant entry"), Visitor.TryEnterRestrictedCell(House.Guid, 8.f));
+		Visitor.CharacterOptions1 &= ~0x02000000u;
+		TestFalse(TEXT("Missing controller blocks without inventing a script"), Visitor.TryEnterRestrictedCell(999, 8.f));
+		const auto Update = [&](uint8 Stamp, uint32 Flags, int32 Monarch, bool Guest, bool Truncated = false)
+		{
+			FACEBinaryWriter W;
+			W.WriteUInt32(Visitor.PlayerGuid); W.WriteUInt32(1); W.WriteUInt32(0x248);
+			W.WriteUInt8(Stamp); W.WriteUInt32(House.Guid); W.WriteUInt32(0x10000002);
+			W.WriteUInt32(Flags); W.WriteUInt32(Monarch); W.WriteUInt16(Guest ? 1 : 0); W.WriteUInt16(768);
+			if (Guest)
+			{
+				W.WriteUInt32(Visitor.PlayerGuid);
+				if (!Truncated) W.WriteUInt32(0);
+			}
+			FACEBinaryReader R(W.GetData()); Visitor.HandleGameEvent(R);
+		};
+		Update(255, 0, 0, true);
+		TestTrue(TEXT("Admitted guest triggers no rejection effect"), Visitor.TryEnterRestrictedCell(House.Guid, 8.f));
+		TestEqual(TEXT("Only actual, enabled rejections play effects"), Strengths.Num(), 2);
+		TestTrue(TEXT("Guest without storage rights is allowed inside"), Visitor.CanEnterRestrictedCell(House.Guid));
+		Update(0, 0, 0, false);
+		Update(255, 1, 0, false);
+		TestFalse(TEXT("Revoke survives wrap and stale grant"), Visitor.CanEnterRestrictedCell(House.Guid));
+		Update(3, 1, 0, true, true);
+		TestFalse(TEXT("Truncated table cannot partially open the house"), Visitor.CanEnterRestrictedCell(House.Guid));
+		Update(1, 1, 0, false);
+		TestTrue(TEXT("Open access after malformed higher stamp"), Visitor.CanEnterRestrictedCell(House.Guid));
+		Update(1, 0, 0x50000003, false);
+		TestFalse(TEXT("Equal stamp replaces public access"), Visitor.CanEnterRestrictedCell(House.Guid));
+		auto& Self = Visitor.WorldObjects[Visitor.PlayerGuid];
+		Self.MonarchGuid = 0x50000003;
+		TestTrue(TEXT("Allegiance access compares monarch IDs"), Visitor.CanEnterRestrictedCell(House.Guid));
+		Self.MonarchGuid = 0;
+		Self.ObjectDescriptionFlags = ACEObjectDescFlag::ImmuneCellRestrictions;
+		TestFalse(TEXT("Immunity flag by itself is insufficient"), Visitor.CanEnterRestrictedCell(House.Guid));
+		Visitor.WorldObjects[House.Guid].HouseOwnerId = Visitor.PlayerGuid;
+		TestTrue(TEXT("Owner always has entry"), Visitor.CanEnterRestrictedCell(House.Guid));
+
+		FACEBuiltEnvCellMesh Mesh, Reloaded;
+		Mesh.EnvCellId = 0x7c630100; Mesh.Flags = EACEEnvCellFlags::HasRestrictionObj; Mesh.RestrictionObj = House.Guid;
+		const FString CacheFile = FPaths::CreateTempFilename(*FPaths::ProjectSavedDir(), TEXT("TestRestrictedCell"), TEXT(".tile"));
+		TestTrue(TEXT("Write restricted room cache"), ACEEnvCellTileCache::Save(CacheFile, Mesh, 100.f, 123));
+		TestTrue(TEXT("Load restricted room cache"), ACEEnvCellTileCache::Load(CacheFile, Reloaded, 100.f, 123));
+		TestEqual(TEXT("Room cache retains entry controller"), Reloaded.RestrictionObj, Mesh.RestrictionObj);
+		IFileManager::Get().Delete(*CacheFile);
 	}
 	{
 		FACESession HookSession;

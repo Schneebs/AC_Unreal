@@ -219,7 +219,7 @@ void AACEPlayerController::BeginPlay()
 		GEditor->ShouldDisableCPUThrottlingDelegates.Add(MoveTemp(Delegate));
 	}
 #endif
-	UE_LOG(LogTemp, Warning, TEXT("ACE: AACEPlayerController::BeginPlay — IsLocalController=%d"), IsLocalController());
+	UE_LOG(LogTemp, Verbose, TEXT("ACE: AACEPlayerController::BeginPlay — IsLocalController=%d"), IsLocalController());
 	if (UGameInstance* GI = GetGameInstance())
 	{
 		Client = GI->GetSubsystem<UACEClientSubsystem>();
@@ -248,7 +248,7 @@ void AACEPlayerController::BeginPlay()
 		}
 	}
 
-	UE_LOG(LogTemp, Warning, TEXT("ACE: AACEPlayerController::BeginPlay — IsGameWorld=%d HasLocalPlayer=%d"),
+	UE_LOG(LogTemp, Verbose, TEXT("ACE: AACEPlayerController::BeginPlay — IsGameWorld=%d HasLocalPlayer=%d"),
 		GetWorld() ? GetWorld()->IsGameWorld() : -1, GetLocalPlayer() ? 1 : 0);
 
 	if (IsLocalController())
@@ -460,7 +460,7 @@ void AACEPlayerController::ShowLoginUI()
 		}
 	}
 
-	UE_LOG(LogTemp, Warning, TEXT("ACE: ShowLoginUI called (existing LoginWidget=%s, InViewport=%d, HasLocalPlayer=%d, HasGameViewport=%d)"),
+	UE_LOG(LogTemp, Verbose, TEXT("ACE: ShowLoginUI called (existing LoginWidget=%s, InViewport=%d, HasLocalPlayer=%d, HasGameViewport=%d)"),
 		LoginWidget ? TEXT("valid") : TEXT("NULL"),
 		LoginWidget ? LoginWidget->IsInViewport() : 0,
 		GetLocalPlayer() ? 1 : 0,
@@ -475,7 +475,7 @@ void AACEPlayerController::ShowLoginUI()
 		{
 			ClassToUse = UACELoginWidget::StaticClass();
 		}
-		UE_LOG(LogTemp, Warning, TEXT("ACE: ShowLoginUI — creating widget of class %s"), *ClassToUse->GetName());
+		UE_LOG(LogTemp, Verbose, TEXT("ACE: ShowLoginUI — creating widget of class %s"), *ClassToUse->GetName());
 
 		LoginWidget = CreateWidget<UACELoginWidget>(this, ClassToUse);
 		if (!LoginWidget)
@@ -502,7 +502,7 @@ void AACEPlayerController::ShowLoginUI()
 	if (LoginWidget->IsInViewport())
 	{
 		// Widget is already actually on screen — re-assert visibility/input and viewport slot.
-		UE_LOG(LogTemp, Warning, TEXT("ACE: ShowLoginUI — widget already in viewport, re-asserting visibility/input"));
+		UE_LOG(LogTemp, Verbose, TEXT("ACE: ShowLoginUI — widget already in viewport, re-asserting visibility/input"));
 		LoginWidget->SetVisibility(ESlateVisibility::Visible);
 		LoginWidget->SetUseDatIntroBackdrop(true);
 		DesiredSizeRetryAttempts = 0;
@@ -517,7 +517,7 @@ void AACEPlayerController::ShowLoginUI()
 	// after BeginPlay in "Play Standalone" while the game window is still being created.
 	if (!bHasGameViewport)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("ACE: ShowLoginUI — no GameViewport yet, will retry"));
+		UE_LOG(LogTemp, Verbose, TEXT("ACE: ShowLoginUI — no GameViewport yet, will retry"));
 		ScheduleShowLoginUIRetry();
 		return;
 	}
@@ -526,7 +526,7 @@ void AACEPlayerController::ShowLoginUI()
 	{
 		ApplyLoginUIInputMode();
 		ShowLoginUIRetryAttempts = 0;
-		UE_LOG(LogTemp, Warning, TEXT("ACE: ShowLoginUI — widget attached to player screen (ZOrder=9999) — IsInViewport=%d DesiredSize=%s"),
+		UE_LOG(LogTemp, Verbose, TEXT("ACE: ShowLoginUI — widget attached to player screen (ZOrder=9999) — IsInViewport=%d DesiredSize=%s"),
 			LoginWidget->IsInViewport() ? 1 : 0, *LoginWidget->GetDesiredSize().ToString());
 
 		if (bShowACEDebug && GEngine)
@@ -617,7 +617,7 @@ void AACEPlayerController::ApplyViewportSizeToLoginWidget()
 	const bool bViewportSizeValid = ViewportSizePx.X > 1.f && ViewportSizePx.Y > 1.f;
 	if (!bViewportSizeValid)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("ACE: ApplyViewportSizeToLoginWidget — viewport size not ready yet"));
+		UE_LOG(LogTemp, Verbose, TEXT("ACE: ApplyViewportSizeToLoginWidget — viewport size not ready yet"));
 		ScheduleDesiredSizeRetry();
 		return;
 	}
@@ -637,7 +637,7 @@ void AACEPlayerController::ApplyViewportSizeToLoginWidget()
 
 	const FVector2D ContentDesiredSize = LoginWidget->GetDesiredSize();
 	const FVector2D CachedGeomSize = LoginWidget->GetCachedGeometry().GetLocalSize();
-	UE_LOG(LogTemp, Warning,
+	UE_LOG(LogTemp, Verbose,
 		TEXT("ACE: ApplyViewportSizeToLoginWidget — ViewportSizePx=%s ContentDesiredSize=%s CachedGeom=%s"),
 		*ViewportSizePx.ToString(),
 		*ContentDesiredSize.ToString(),
@@ -936,7 +936,8 @@ void AACEPlayerController::UpdateFrameRateOverlay()
 	const bool Desktop=!IsVRActive();
 	bool Added=false;
 	if(!Desktop) { if(FrameRateWidget->IsInViewport())FrameRateWidget->RemoveFromParent(); }
-	else if(!FrameRateWidget->IsInViewport())
+	// Only desktop attachment needs a viewport. VR samples the same widget on a world surface.
+	else if(!FrameRateWidget->IsInViewport() && GetWorld() && GetWorld()->GetGameViewport())
 	{
 		FrameRateWidget->AddToViewport(10000);Added=true;
 	}
@@ -3331,10 +3332,20 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
 					// outdoor↔indoor every tick and fight shell collision.
 					const FVector TestPos(Desired.X, Desired.Y, Desired.Z + CapsuleHalfHeight);
 					const FVector PathStart = Current; // already the capsule center
-					uint32 ResolvedCell = static_cast<uint32>(Pred.CellId);
+					// Normalizing the desired outdoor position can already name the
+					// destination cell. Start the sweep in the last accepted cell.
+					uint32 ResolvedCell = bLocalPredicting ? SupportedStartCell : static_cast<uint32>(Pred.CellId);
 					if (ACECellTransit::ResolvePathCellId(
 							*Dat, ResolvedCell, PathStart, TestPos,
-							FMath::Max(8.f, CapsuleRadius), WorldScale, ResolvedCell))
+							FMath::Max(8.f, CapsuleRadius), WorldScale, ResolvedCell,
+							[this, &GroundVelocityAc](int32 Restriction)
+							{
+								if (!bLocalPredicting) return true;
+								const auto Session = Client->GetSession();
+								const double Speed = bJumpAirborne ? JumpWorldAceVelocity.Size()
+									: GroundVelocityAc.Size() * GetLocalCreatureScale();
+								return Session && Session->TryEnterRestrictedCell(Restriction, static_cast<float>(Speed));
+							}))
 					{
 						// Retail CTransition::validate_transition commits the accepted cell
 						// in the air too. Deferring until landing loses thin window/door
@@ -3342,6 +3353,13 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
 						// The terrain presenter prepares occupied PhysicsBSP on the same
 						// frame; collision readiness must not discard a valid transit.
 						Pred.CellId = static_cast<int32>(ResolvedCell);
+						Pred.SetLocationFromUnreal(Desired, WorldScale);
+					}
+					else
+					{
+						// Reject the predicted crossing without changing server placement.
+						Desired = Current - FVector(0, 0, CapsuleHalfHeight);
+						Pred.CellId = static_cast<int32>(SupportedStartCell);
 						Pred.SetLocationFromUnreal(Desired, WorldScale);
 					}
 				}
@@ -4950,7 +4968,7 @@ void AACEPlayerController::ShowGameHUD()
 			Manager->SetDesktopWorldViewEnabled(!bVR && !bMobile);
 		auto AttachCanvas = [&]()
 		{
-			if (bVR || DatCanvasWidget->IsInViewport()) return;
+			if (bVR || DatCanvasWidget->IsInViewport() || !GetWorld()->GetGameViewport()) return;
 			if (bMobile) DatCanvasWidget->AddToPlayerScreen(9000);
 			else DatCanvasWidget->AddToViewport(100);
 		};
@@ -6601,7 +6619,7 @@ void AACEPlayerController::TickWorldTransition()
 		{
 			LastPortalGateLog = Now;
 			const FACEPosition Destination = Client ? Client->GetPlayerPosition() : FACEPosition();
-			UE_LOG(LogTemp, Warning,
+			UE_LOG(LogTemp, Display,
 				TEXT("ACE: portal-space holding (%.1fs, %s, cell=0x%08X pos=%s)"),
 				EnterWorldLoadElapsed, BlockingGate.IsEmpty() ? TEXT("unknown") : *BlockingGate,
 				static_cast<uint32>(Destination.CellId), *Destination.Location.ToString());
@@ -8750,14 +8768,13 @@ void AACEPlayerController::PollObjectHover()
 		HideTip(); return;
 	}
 
-	EnsureHoverTooltipWidget();
-
 	float MouseX = 0.f, MouseY = 0.f;
 	if (!GetWorldPointerPosition(MouseX, MouseY))
 	{
 		HideTip();
 		return;
 	}
+	EnsureHoverTooltipWidget();
 	HoverCursorPixels = FVector2D(MouseX, MouseY);
 	uint32 TooltipTemplate = UACEHoverTooltipWidget::OptionsTemplate;
 	if (!IsDesktopInterfaceHidden() && DatGameplayBinder && FSlateApplication::IsInitialized()

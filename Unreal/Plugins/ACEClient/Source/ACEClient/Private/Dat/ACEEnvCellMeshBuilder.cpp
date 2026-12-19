@@ -321,6 +321,7 @@ bool FACEEnvCellMeshBuilder::BuildEnvCell(uint32 EnvCellId, float WorldScale, FA
 	OutMesh.Origin = EnvCell.Origin;
 	OutMesh.Orientation = EnvCell.Orientation;
 	OutMesh.Flags = EnvCell.Flags;
+	OutMesh.RestrictionObj = EnvCell.RestrictionObj;
 	OutMesh.StaticObjects = EnvCell.StaticObjects;
 	OutMesh.VisibleCells = EnvCell.VisibleCells;
 	OutMesh.CellPortals = EnvCell.CellPortals;

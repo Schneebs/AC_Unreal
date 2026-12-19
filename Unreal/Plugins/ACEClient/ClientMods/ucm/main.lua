@@ -2011,6 +2011,16 @@ local function tick(s,p)
    local leader=follow.visible
    local corners=option('follow_corners',false)
    local aim=corners and follow.path[1] or leader
+   -- The host offers the departure portal only until Use starts. Retain
+   -- earlier bends, then let the normal use approach handle contact.
+   local portal=option('follow_portals',false) and s.follow_portal
+   if portal and not leader and not s.portal_space
+    and (portal.leader_id==follow.key or portal.leader_name==follow.key)
+    and (not follow.id or portal.leader_id==follow.id)
+    and (not aim or (#follow.path==1 and distance(aim,portal)<=1.5)) then
+    local door=route_door(portal);if door then return door end
+    return {action='use_world',item=portal.id,follow_portal=true,status='Following leader through '..portal.name}
+   end
    if not aim then return result(nil,'Waiting for follow target to enter range') end
    -- Being close through a wall is not the same as reaching the next footstep.
    if leader and (not corners or (#follow.path<=1 and leader.line_of_sight~=false)) and leader.distance<=option('follow_distance',3) then return result(nil,'Following '..leader.name) end
@@ -3036,22 +3046,42 @@ local function tick(s,p)
   end
  else inventory_salvage_scan={} end
  if not loot_full and option('looting',false) and (#(p.loot_rules or {})>0 or option('read_unknown_scrolls',false) or need_mana_source) then
-  for _,c in ipairs(s.corpses or {}) do if not c.looted and c.line_of_sight~=false and c.distance<=option('loot_range',15) and s.time>=(corpses[c.id] or 0) then
-   if (c.ownership_available or option('loot_only_rare',false)) and not c.identified then return assess(c) end
-   local permitted=true
-   if c.ownership_available then
-    local name=corpse_owner_name((s.char_strings or {})['1']);local killer=corpse_owner_name(c.killer)
-    permitted=killer==name and name~=''
-    if not permitted and not c.rare then
-     local fellow
-     for _,m in ipairs((s.fellowship or {}).members or {}) do if killer~='' and corpse_owner_name(m.name)==killer then fellow=m;break end end
-     if fellow then permitted=option('loot_fellow_corpses',false) and (fellow.share_loot or (c.observed_age or 0)>=100)
-     else permitted=option('loot_all_corpses',false) and (c.observed_age or 0)>=100 end
+  -- vTank fo.a ranks eligible rare corpses first, then distance. An ID
+  -- request in flight must not block another corpse that is ready to open.
+  local best,unknown
+  local rare_only=option('loot_only_rare',false)
+  local range=option('loot_range',15)
+  local name=corpse_owner_name((s.char_strings or {})['1'])
+  local function permitted(c)
+   if rare_only and not c.rare then return false end
+   if not c.ownership_available then return true end
+   local killer=corpse_owner_name(c.killer)
+   if killer==name and name~='' then return true end
+   if c.rare then return false end
+   local expired=(c.observed_age or 0)>=100
+   for _,m in ipairs((s.fellowship or {}).members or {}) do
+    if killer~='' and corpse_owner_name(m.name)==killer then
+     return option('loot_fellow_corpses',false) and (m.share_loot or expired)
     end
    end
-   if permitted and (not option('loot_only_rare',false) or c.rare) then
-   item_attempts['corpse'..c.id]=(item_attempts['corpse'..c.id] or 0)+1
-   corpse_pending={id=c.id,started=s.time,deadline=s.time+20,serial=s.action_serial or 0};return {action='open_corpse',item=c.id,status='Opening '..c.name} end end end
+   return option('loot_all_corpses',false) and expired
+  end
+  for _,c in ipairs(s.corpses or {}) do
+   if not c.looted and c.line_of_sight~=false and c.distance<=range and s.time>=(corpses[c.id] or 0) then
+    if (c.ownership_available or rare_only) and not c.identified then
+     local key='id'..c.id
+     if s.time>=(until_time[key] or 0) and (item_attempts[key] or 0)<3 and (not unknown or c.distance<unknown.distance) then unknown=c end
+    elseif permitted(c) and (not best or (c.rare and not best.rare)
+       or ((not c.rare)==(not best.rare) and c.distance<best.distance)) then best=c end
+   end
+  end
+  if best then
+   local key='corpse'..best.id
+   item_attempts[key]=(item_attempts[key] or 0)+1
+   corpse_pending={id=best.id,started=s.time,deadline=s.time+20,serial=s.action_serial or 0}
+   return {action='open_corpse',item=best.id,status='Opening '..best.name}
+  end
+  if unknown then return assess(unknown) end
  end
  end
  -- VT cLogic puts corpse approach and loot actions before attack only with

@@ -122,7 +122,9 @@ void Apply()
   if (IsValid(*It) && It->GetWorld() && It->GetWorld()->IsGameWorld())
    It->ApplyLandscapeDrawRadius(LandscapeDrawRadius(), WasClassic != bClassicRendering);
  const int32 LightingQuality=bClassicRendering ? 1 : FMath::RoundToInt(Get(TEXT("DynamicLightingQuality")));
- if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightBudget")))
+ // An explicit renderer override takes precedence over a preferences refresh.
+ if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightBudget"));
+     C && (C->GetFlags() & ECVF_SetByMask)<=ECVF_SetByGameSetting)
   C->Set(bClassicRendering ? ClassicDynamicLightLimit : FMath::RoundToInt(Get(TEXT("EffectLightLimit"))),ECVF_SetByGameSetting);
  const bool bUniform=!bClassicRendering && Get(TEXT("UniformDungeonLighting"))>.5f;
  const bool bUniformChanged=bUniform!=bUniformDungeonLighting;

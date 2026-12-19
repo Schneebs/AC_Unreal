@@ -33,6 +33,7 @@ class SharedDriver
         internal readonly Dictionary<int,string> Parts=new Dictionary<int,string>();
         internal readonly List<string> Log=new List<string>();
         internal readonly HashSet<string> Bars=new HashSet<string>();
+        internal readonly HashSet<string> Wants=new HashSet<string>();
         internal bool Ready;
         internal Peer(string driver,string host,string dll,string role,string entry)
         {
@@ -71,10 +72,17 @@ class SharedDriver
                 if(f[0]=="VIEWSHOW")
                 {int id=int.Parse(f[1]);var v=Json.Deserialize<Dictionary<string,object>>(Decode(peer.Parts[id]));v["id"]=id;if(!v.ContainsKey("skin")&&peer.Views.ContainsKey(id)&&peer.Views[id].ContainsKey("skin"))v["skin"]=peer.Views[id]["skin"];peer.Views[id]=v;peer.Parts.Remove(id);}
                 if(f[0]=="VIEWHIDE")peer.Views.Remove(int.Parse(f[1]));
+                if(f[0]=="SHAREDWANT"&&f.Length==2&&peer.Ready)
+                {
+                    peer.Wants.Add(f[1]);
+                    var source=Peers.FirstOrDefault(p=>p.Role==f[1]);
+                    if(source!=null&&States.ContainsKey(f[1]))
+                        peer.Send("SHAREDSTATE\t"+f[1]+"\t"+source.Process.Id+"\t"+Encode(Json.Serialize(States[f[1]])));
+                }
                 if(f[0]=="SHAREDSTATE"&&f.Length==3)
                 {
                     States[f[1]]=Json.Deserialize<Dictionary<string,object>>(Decode(f[2]));
-                    foreach(var hud in Peers.Where(p=>p.Role=="VirindiHUDs"||p.Role=="MagTools"||p.Role=="TargetHUD"))hud.Send("SHAREDSTATE\t"+f[1]+"\t"+peer.Process.Id+"\t"+f[2]);
+                    foreach(var consumer in Peers.Where(p=>p.Wants.Contains(f[1])))consumer.Send("SHAREDSTATE\t"+f[1]+"\t"+peer.Process.Id+"\t"+f[2]);
                 }
                 if(f[0]=="SHAREDCALL"&&f.Length==4)
                 {
@@ -121,6 +129,20 @@ class SharedDriver
     static Dictionary<string,object>[] Controls(Dictionary<string,object> view)
     {return view==null?new Dictionary<string,object>[0]:((IEnumerable)view["controls"]).Cast<Dictionary<string,object>>().ToArray();}
     static bool Setting(string key){return States.ContainsKey("uTank2")&&States["uTank2"].ContainsKey("settings")&&(bool)((Dictionary<string,object>)States["uTank2"]["settings"])[key];}
+    static void CheckOracle(Peer oracle,bool online)
+    {
+        if(oracle==null)return;
+        var start=oracle.Log.Count;
+        string expected="VTank: not loaded";
+        if(online)
+        {
+            Func<bool,string> flag=value=>value?"ON":"off";
+            expected="VTank: macro "+flag((bool)States["uTank2"]["macro"])+"   combat "+flag(Setting("EnableCombat"))+
+                "   loot "+flag(Setting("EnableLooting"))+"   nav "+flag(Setting("EnableNav"))+"   meta "+flag(Setting("EnableMeta"));
+        }
+        oracle.Send("COMMAND\t"+Encode("/od vtank"));
+        Wait(()=>oracle.Log.Skip(start).Any(l=>l.StartsWith("TEXT\t") && Decode(l.Substring(5)).Contains(expected)),"Oracle sees "+expected);
+    }
     const string MainWindow="Virindi Tank v.1.0.0.0", RemoteWindow="VT MiniRemote";
     static bool Shows(Peer peer,string title,string caption,bool value)
     {
@@ -189,6 +211,23 @@ class SharedDriver
             Wait(()=>hud.Log.Any(s=>s.StartsWith("TEXT\t")&&Decode(s.Substring(5)).Contains("Start Virindi Tank")),"offline remote feedback");
             Refresh(hud);
             Wait(()=>Shows(hud,RemoteWindow,"On",false),"offline click restores the stopped macro indicator");
+            Peer oracle=null;
+            if(args.Length>9&&!String.IsNullOrEmpty(args[9]))
+            {
+                oracle=new Peer(args[0],args[1],args[9],"OracleOfDereth","OracleOfDereth.PluginCore");
+                Initialize(oracle,args[4],true);
+                Wait(()=>oracle.Bars.Contains("Oracle Of Dereth")&&oracle.Wants.SetEquals(new[]{"uTank2"})&&
+                    oracle.Log.Contains("COMMANDWANT\tod"),"Oracle bar, command and subscription");
+                if(oracle.Log.Contains("COMMANDWANT\tmyquests"))throw new Exception("Oracle stole a monitored server command");
+                oracle.Send("OPEN\t1");Refresh(oracle);
+                Wait(()=>oracle.Views.Count>0,"Oracle opens from toolbar");
+                CheckOracle(oracle,false);
+                oracle.Send("GROUP\t43\t1\t"+Encode("Example")+"\t1\t1\t0");
+                oracle.Send("FELLOW\t43\t30\t100\t90\t80\t12\t13\t14\t1\tQWxpY2U=\t1");
+                oracle.Send("FELLOW\t44\t30\t100\t90\t80\t12\t13\t14\t1\tQm9i\t1");
+                oracle.Send("CHECKFELLOWS");
+                Wait(()=>oracle.Log.Contains("FELLOWS verified"),"Oracle reads the party and landcell without client pointers");
+            }
             var tank=new Peer(args[0],args[1],args[2],"uTank2",null);
             Initialize(tank,args[4],false);
             Wait(()=>States.ContainsKey("uTank2")&&States["uTank2"].ContainsKey("settings"),"live vTank service");
@@ -222,6 +261,7 @@ class SharedDriver
                 Console.WriteLine("Verified original remote -> real vTank -> remote: "+pair[1]);
             }
             Click(hud,"On");Wait(()=>(bool)States["uTank2"]["macro"],"MiniRemote starts real macro");
+            CheckOracle(oracle,true);
             Refresh(hud);Wait(()=>Controls(View(hud,"VT MiniRemote")).Any(c=>(string)c["text"]=="On"&&(bool)c["on"]),"macro indicator");
             Click(hud,"On");Wait(()=>!(bool)States["uTank2"]["macro"],"MiniRemote stops real macro");
             Click(hud,"F");Wait(()=>tank.Log.Any(s=>s.StartsWith("TEXT\t")&&Decode(s.Substring(5)).Contains("Force buff enabled")),"Force Buff");
@@ -289,6 +329,12 @@ class SharedDriver
                 // Refresh the original file selector without restarting the macro.
                 tank.Send("COMMAND\t"+Encode("/vt loot load Shared.utl"));
                 Wait(()=>tank.Log.Any(s=>s.StartsWith("TEXT\t")&&Decode(s.Substring(5)).Contains("Shared.utl successful")),"vTank loads test loot rule");
+                if(oracle!=null)
+                {
+                    Wait(()=>States["uTank2"].ContainsKey("Loot") && (string)States["uTank2"]["Loot"]=="Shared.utl","vTank publishes loot profile");
+                    CheckOracle(oracle,true);
+                    Wait(()=>oracle.Log.Any(l=>l.StartsWith("TEXT\t")&&Decode(l.Substring(5)).Contains("loot Shared.utl")),"Oracle sees changed loot profile");
+                }
                 foreach(var p in new[]{tank,mag})
                 {
                     p.Send("OBJECT\t51\t"+Encode("Clay Figurine")+"\t16\t0\t0\t-21.5\t-1.8\t32\t90\t12\t218103808\t1");
@@ -349,11 +395,19 @@ class SharedDriver
             }
             tank.Send("LOGOFF");tank.Send("TICK");
             Wait(()=>!(bool)States["uTank2"]["online"],"vTank logout clears shared availability");
+            CheckOracle(oracle,false);
             if(mag!=null){mag.Send("MAGTEST\toffline");Wait(()=>mag.Log.Contains("MAGOFFLINE verified"),"MagTools rejects offline provider");}
-            hud.Send("LOGOFF");Refresh(hud);Wait(()=>View(hud,"VT MiniRemote")==null,"HUDs logout releases views");
+            hud.Send("LOGOFF");Wait(()=>View(hud,"VT MiniRemote")==null,"HUDs logout releases views before another repaint");
+            int completed=hud.Log.Count(s=>s=="VIEWSEND");
+            Refresh(hud);
+            Wait(()=>hud.Log.Count(s=>s=="VIEWSEND")>completed,"offline HUDs frame completion");
+            if(View(hud,"VT MiniRemote")!=null)throw new Exception("Previous character's MiniRemote reappeared while logged out");
             Initialize(hud,args[4],false);Refresh(hud);
             Wait(()=>View(hud,"VT MiniRemote")!=null,"saved MiniRemote activation restored on relog");
             Initialize(tank,args[4],false);Wait(()=>(bool)States["uTank2"]["online"],"provider reconnect");
+            CheckOracle(oracle,true);
+            if(oracle!=null && oracle.Log.Any(l=>l.StartsWith("TEXT\t")&&Decode(l.Substring(5)).Contains("Exception")))
+                throw new Exception("Oracle caught an exception. Inspect OracleOfDereth.log.");
             if(mag!=null)
             {
                 tank.Send("OBJECT\t51\t"+Encode("Clay Figurine")+"\t16\t0\t0\t-21.5\t-1.8\t32\t90\t12\t218103808\t1");

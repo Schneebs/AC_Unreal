@@ -2207,6 +2207,10 @@ bool FACERetailWorldEntryTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("Slow loading within grace does not recall"), Controller->TickWorldEntryRecovery(.016f, TEXT("cell-collision")));
     Controller->EnterWorldLoadElapsed = 46;
     TestFalse(TEXT("Visual scenery wait does not trigger recall"), Controller->TickWorldEntryRecovery(.016f, TEXT("near-scenery")));
+    // These are the two deliberately unsafe arrivals and the two terminal failures below.
+    AddExpectedMessagePlain(TEXT("unsafe world entry (spawn-placement) -- requesting one lifestone recall"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 2);
+    AddExpectedMessagePlain(TEXT("world entry failed: The lifestone destination could not load a safe spawn"), ELogVerbosity::Warning);
+    AddExpectedMessagePlain(TEXT("world entry failed: The spawn location is blocked and the server did not complete lifestone recall"), ELogVerbosity::Warning);
     TestTrue(TEXT("Unsafe destination requests recovery"), Controller->TickWorldEntryRecovery(.016f, TEXT("spawn-placement")));
     for (int32 I = 0; I < 120; ++I) Controller->TickWorldEntryRecovery(1.f / 60.f, TEXT("cell-collision"));
     int32 Recalls = 0;

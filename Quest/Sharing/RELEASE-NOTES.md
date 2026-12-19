@@ -1,56 +1,39 @@
-# AC:Unreal / AC:VR v185
+# AC:Unreal / AC:VR v186
 
-Windows, PC VR, Linux, Quest and Android share version **2026.12.16.185**.
+Windows, PC VR, Linux, Android and Quest share version **2026.12.19.186**.
 
-## UCM 0.7.2 and Follow Corners
+## UCM 0.7.3
 
-- On the login screen, open **Plugin Manager → Update all** to get UCM. The plugin updates separately from the client.
-- Follow retries after a five-second stall and stays on through long fights, looting and blocked doors. Keeping a route loaded while following no longer builds up a second combat detour.
-- If the leader disappears, you finish the trail to their last known position, wait there and resume when they return. Catching up in clear view clears old turns. A leader across a wall won’t pull you through it.
-- Crowded rooms keep the leader in the player list. Changing leaders, stopping follow or teleporting clears the old trail.
-- Normal routes reset the obstruction count after 0.6 m of progress toward the waypoint. Three consecutive stalls still pause a blocked route.
-- UCM applies minimum range, acquisition range and ignore rules even with only one nearby target reported. Leaving range ends the attack so navigation can resume.
+Update the client, then choose **Plugin Manager → Update all** on the login screen. UCM updates separately from the client.
 
-## Windows Decal and vTank
+- **Follow leader through portals** is a new checkbox under Route behavior. In Micro, look for **Follow portals**. It starts off, saves with the route and works with or without Follow around corners.
+- The follower watches for the leader to teleport and uses the portal at the departure point. This also covers a destination update arriving before the leader disappears. If portals overlap, UCM needs to see which one the leader targeted. Losing sight of someone alone won't trigger portal use. Your character still has to meet the portal requirements.
+- UCM checks eligible rare corpses first, then prefers the nearest. It respects ownership, fellowship sharing, reservations, distance and visibility. Waiting on one corpse's identification no longer holds up another ready corpse.
 
-- vTank gets door state, kill ownership and item details in the order it needs to open gates and check corpses. Late replies no longer toggle a newly opened corpse closed or revive loot that already merged into a stack.
-- Improved **VT MiniRemote** checkmarks on different VVS skins and resync after failed actions or reconnects. **Virindi Reporter** can send fellowship and allegiance reports.
-- Plugins can open the salvage panel with an owned Ust, add eligible items and submit the batch using the game’s normal checks.
+## Windows Decal plugins
 
-## Live in Yaraq’s Red Rat Cave
+- **Oracle of Dereth 2.5.0** can open from the plugin bar. With vTank running in the same client, use `/od vtank` to see macro, combat, loot, navigation and meta settings and the active profile names. Oracle can read fellowship and landcell data. It recognizes when vTank stops or reconnects.
+- Managed plugins can load declared DLL dependencies from their folder or the Decal catalog, including nested libraries and registrations where the filename differs from the assembly name. The host checks assembly identity and includes dependencies in its saved fingerprint. Loading a library does not start a second plugin.
+- Any managed consumer can request the supported vTank and Item Tool services. The bridge shares only the requested services and refreshes subscriptions after login or a provider restart. Classic Looter queries reach the active vTank instance. Plugin command families can register without claiming normal game or chat commands.
+- Fixed fellowship roster, leader, open status and XP-sharing data. Plugins receive scaled object heights, item property changes, removals and updated mana values. Virindi HUDs release stale controls and input when switching characters.
+- Native COM plugins, arbitrary calls between processes and features that depend on retail memory or graphics pointers still have limits. This includes some Oracle screenshot and visibility controls.
 
-- vTank used three gates, opened **20/20** rat corpses and picked up four tails with Gardener LootSnobV4.
-- In a separate two-client hunt, the UCM follower completed **11/11** corpses, collected both tail types and resumed on its own after the leader disappeared for about 17 seconds.
+## Housing and character options
 
-## Movement, combat and loot
+- House entry now checks the full character collision radius at outdoor boundaries and restricted rooms. The client tracks access changes for owners, guests, allegiance members and the public. A guest can enter without storage permission.
+- A rejected crossing plays the house effect on the visitor, scaled by movement speed. **Disable house restriction effects** hides that effect only. Applying other character options preserves the server's mouse-turning preference.
+- Character creation rotation arrows now start and stop continuous rotation with a click. The preview takes three seconds per turn and keeps its angle when you pick an eye color. Turn a ranged Olthoi slightly to see the eyes under the brow.
 
-- Improved approach, retreat, charge speed, steering and final facing. Losing a target or reaching a dying opponent releases movement. Auto-attack errors stop repeat attacks without canceling a newer manual attack.
-- Combat checks the selected creature when you click an attached part. Radar respects visibility flags and the same ranges in desktop and VR. Target cycling accounts for elevation, allies and fellowship order.
-- Bind **Use next unopened corpse** to cycle through bodies. Closing a container clears stale contents and selections while keeping your pickups. Loot, trade, vendor, book and housing windows respect reach and elevation.
-- UCM and Item Tools use the same position for routes, looting and buffs. Chat links can trigger plugin actions or start a tell.
+## Network, chat and interface
 
-## Windows plugin compatibility
+- Public and private skill, attribute and vital updates are ordered per character. Other characters' stats stay off your HUD. Decal receives the original packet data, including the owner ID.
+- Open examinations refresh when inscriptions or authors change. A property update won't count as an unrelated identification reply, submit an unsaved draft or reopen the panel.
+- Corrected ordinary emote delivery and duplicate local soul emotes. Portal storm warnings now distinguish crowding, imminent danger, forced teleport and all-clear. The indicator clears after two minutes without a new warning. Updated its help text and visual effects.
+- Administrative plugin queries use the retail response format and report only a ready native provider. The fallback leaves local Decal and Lua installations private.
+- Improved hover tooltip initialization and preserved explicit effects-lighting limits when graphics preferences refresh.
 
-- Improved startup and cleanup for managed services, filters and plugins, callback order, item identification, inventory and equipment updates, character options, spell bars, spell components, XP requests, status, trade and vendor events.
-- Fixed classic control bindings, dropdown refresh and HUD dragging. VVS honors layering, pinning, minimize and opacity settings. Labels and icons follow their objects.
+## Verification
 
-## Performance and platforms
-
-- **Alt+H** releases distant terrain after two seconds outdoors, keeps nearby collision and preserves your HUD settings. Switching apps pauses background drawing and panel refresh while UCM and Decal keep running. Lower FPS caps still apply.
-- In one local hidden-world comparison, draws fell from **190 to 2**, with **322 MiB less working memory** and **192 MiB less VRAM** used.
-- Moved Windows, PC VR, Linux, Android and Quest to **Unreal Engine 5.9**. Updated materials, mesh support and Android build tools.
-
-## Compatibility checks
-
-- Tested 121 Mag-Tools chat and status cases through 29 original filter controls. The local Windows checks included the original Virindi HUDs, vTank, Item Tool, GoArrow, TreeStats, AC+, TargetHUD, ChaosHelper, Global Inventory, Integrator2, Window Tool, Mag-Filter and ThwargFilter.
-- New tests cover plugin callbacks, target selection, route recovery, inventory, UI behavior and the Quest keyboard.
-
-## More details for players and plugin authors
-
-- Follow Corners keeps the next turns first when its 512 samples fill up. A close pass clears a stale loop only in clear view and within both the configured follow distance and 2.4 m. Once the leader is outside client awareness, UCM cannot record unseen steps.
-- Movement uses the server's point or cylinder distance, minimum retreat distance and final turn. Radar checks 25 m indoors and 75 m outdoors. A distant selection can remain while visible. The closest and next unopened corpse actions use confirmed opens.
-- Trade closes beyond 5 m and housing beyond 9 m. Loot, vendor and book windows use the object's reach. Carried books stay accessible.
-- Managed Decal plugins receive updated identification, status, skill, spellbook, cast, vital, death, movement and chat events. Services can resolve their own directories and exchange adapter messages. Classic views support more keyboard, mouse, focus and dropdown events. Updated VVS glyph colors and outlines improve contrast on light and dark skins.
-- This update covers managed Windows plugins. Plugins requiring the original game's process memory, Direct3D 9 device or a native COM plugin site still need the retail client.
-- Hidden mode respects lower frame limits up to 20 FPS. Distant terrain returns when you restore the view. Memory and drawing measurements are from one local comparison and will vary by system.
-- The UE 5.9 migration includes updated procedural meshes, world baking, materials and Android SDK and JDK discovery. The official plugin publisher now accepts the same 512 KiB Lua entry point limit as the client.
+- Added coverage for portal departure order, rare-corpse selection, guest permissions, house effects, character options and preview rotation. Automation now isolates plugin profiles and map settings, and distinguishes AC1 terrain and sky fixtures from imported Legions artwork.
+- Compared 182 message cases across 47 installed Decal schemas and tested 31 additional update and removal layouts. Checked Oracle, vTank, Item Tool, MiniRemote, Mag-Tools, GoArrow and other original DLLs in local fixtures.
+- A private ACE server test verified administrative replies and house rejection with effects on, off and on again. Packaging and automated checks do not establish physical headset or phone compatibility.

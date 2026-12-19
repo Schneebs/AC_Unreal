@@ -4,6 +4,7 @@
 #include "ACEClientSubsystem.h"
 #include "ACEDatSubsystem.h"
 #include "ACESkyDomeActor.h"
+#include "ACERuntimeOptions.h"
 #include "Sky/ACESkyMotion.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
@@ -23,6 +24,15 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACERetailNetworkWeatherTest, "ACE.RetailParity
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FACERetailNetworkWeatherTest::RunTest(const FString& Parameters)
 {
+    // This case inspects the actual AC1 star mesh. An imported backdrop
+    // intentionally replaces it once the asynchronous load completes.
+    const FString SavedIni=GGameUserSettingsIni;
+    GGameUserSettingsIni=FPaths::ProjectSavedDir()/TEXT("Automation/NetworkWeatherPreferences.ini");
+    FConfigFile WeatherSettings;
+    GConfig->SetFile(GGameUserSettingsIni,&WeatherSettings);
+    ON_SCOPE_EXIT { GGameUserSettingsIni=SavedIni; ACERuntimeOptions::Apply(); };
+    ACERuntimeOptions::Set(TEXT("LegionsSky"),0.f);
+    ACERuntimeOptions::Apply();
     const auto Values = UWorld::InitializationValues().AllowAudioPlayback(false)
         .RequiresHitProxies(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
     auto* World = UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Values);

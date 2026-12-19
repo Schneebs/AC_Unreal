@@ -1,4 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/ScopeExit.h"
 #include "Misc/AutomationTest.h"
 #include "ACEBodySweep.h"
 #include "ACEDatSubsystem.h"
@@ -17,6 +18,7 @@ bool FACECreatureSwarmTest::RunTest(const FString&)
  auto& Context=GEngine->CreateNewWorldContext(EWorldType::Game);
  auto* GI=NewObject<UGameInstance>(GEngine);World->SetGameInstance(GI);
  Context.OwningGameInstance=GI;Context.SetCurrentWorld(World);GI->Init();
+ ON_SCOPE_EXIT { GI->Shutdown(); World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
  auto* Dat=GI->GetSubsystem<UACEDatSubsystem>();
  if(!Dat->LoadDatDirectory(TEXT("C:/Turbine/Asheron's Call")))return false;
  const FVector Base(-3870000,2700000,10000);
@@ -90,6 +92,6 @@ bool FACECreatureSwarmTest::RunTest(const FString&)
   WallActor->Destroy();for(auto* Mob:Mobs)Mob->Destroy();
  }
  AddInfo(FString::Printf(TEXT("Completed %d airborne swarm cases with real low/mid/high creature setups"),Cases));
- World->DestroyWorld(false);GEngine->DestroyWorldContext(World);return true;
+ return true;
 }
 #endif

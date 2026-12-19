@@ -29,6 +29,7 @@
 #include "ACEDatSubsystem.h"
 #include "HAL/PlatformApplicationMisc.h"
 #include "Misc/ScopeExit.h"
+#include "Misc/ScopedCVar.h"
 #include "Dat/ACEDatTextLayout.h"
 #include "Slate/WidgetRenderer.h"
 #include "Misc/App.h"
@@ -126,6 +127,9 @@ bool FACEChatParityTest::RunTest(const FString&)
     auto Type = [&](const FString& Text)
     { for (TCHAR C : Text) Slate.ProcessKeyCharEvent(FCharacterEvent(C,FModifierKeysState(),0,false)); };
     {
+        // Exercise the Slate shortcuts without racing clipboard listeners or
+        // replacing the player's system clipboard (including non-text data).
+        FScopedCVar<bool> LocalClipboard(TEXT("Platform.UseInProcessClipboard"),true);
         FString PreviousClipboard; FPlatformApplicationMisc::ClipboardPaste(PreviousClipboard);
         ON_SCOPE_EXIT { FPlatformApplicationMisc::ClipboardCopy(*PreviousClipboard); };
         auto Ctrl=[&](FKey K)
@@ -136,14 +140,7 @@ bool FACEChatParityTest::RunTest(const FString&)
         };
         auto ReadClipboard=[](FString& Value)
         {
-            // Clipboard listeners can briefly own the Windows clipboard just
-            // after SetClipboardData. Model the delay between real key presses.
-            for (int32 Try=0; Try<20; ++Try)
-            {
-                FPlatformProcess::Sleep(.01f);
-                FPlatformApplicationMisc::ClipboardPaste(Value);
-                if (!Value.IsEmpty()) break;
-            }
+            FPlatformApplicationMisc::ClipboardPaste(Value);
         };
         Slate.SetUserFocus(0,Output->TakeWidget()); Ctrl(EKeys::A); Ctrl(EKeys::C);
         FString Copied; ReadClipboard(Copied);
@@ -603,7 +600,7 @@ bool FACEChatParityTest::RunTest(const FString&)
             Ranged.WriteInt32(BlockedGuid);Ranged.WriteFloat(30);Ranged.WriteInt32(ACEChatMessageType::Speech);
             FACEBinaryReader RR(Ranged.GetData());Session.HandleHearRangedSpeech(RR);
             FACEBinaryWriter Emote;Emote.WriteInt32(BlockedGuid);Emote.WriteString16L(TEXT("Blocked Player"));Emote.WriteString16L(TEXT("waves."));
-            FACEBinaryReader ER(Emote.GetData());Session.HandleSoulEmote(ER);
+            FACEBinaryReader ER(Emote.GetData());Session.HandleEmote(ER, true);
             FACEBinaryWriter Tell;Tell.WriteString16L(TEXT("hidden"));Tell.WriteString16L(TEXT("Blocked Player"));
             Tell.WriteInt32(BlockedGuid);Tell.WriteInt32(Session.PlayerGuid);Tell.WriteInt32(ACEChatMessageType::Tell);Tell.WriteUInt32(0);
             FACEBinaryReader TR(Tell.GetData());Session.HandleTell(TR);

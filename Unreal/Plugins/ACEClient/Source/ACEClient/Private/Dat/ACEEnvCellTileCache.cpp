@@ -312,6 +312,9 @@ namespace ACEEnvCellTileCache
 				WritePod(Buf, Node.PosChild);
 				WritePod(Buf, Node.NegChild);
 			}
+			// Only legacy entries for restricted rooms need a rebuild.
+			if (EnumHasAnyFlags(Mesh.Flags, EACEEnvCellFlags::HasRestrictionObj))
+				WritePod(Buf, Mesh.RestrictionObj);
 			return true;
 		}
 
@@ -476,6 +479,8 @@ namespace ACEEnvCellTileCache
 				}
 				Node.bLeaf = Leaf != 0;
 			}
+			if (EnumHasAnyFlags(Out.Flags, EACEEnvCellFlags::HasRestrictionObj)
+				&& !ReadPod(Ar, Out.RestrictionObj)) return false;
 			return !Ar.IsError();
 		}
 	}

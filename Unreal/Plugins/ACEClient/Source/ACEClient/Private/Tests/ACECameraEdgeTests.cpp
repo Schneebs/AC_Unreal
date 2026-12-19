@@ -23,6 +23,7 @@
 #include "ACESession.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/GameInstance.h"
+#include "Engine/Engine.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "GameFramework/PlayerInput.h"
 #include "InputKeyEventArgs.h"
@@ -74,6 +75,7 @@ bool FACECameraEdgeTest::RunTest(const FString& Parameters)
     const auto Values=UWorld::InitializationValues().AllowAudioPlayback(false).RequiresHitProxies(false)
         .CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
     auto* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Values);
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
     {
         auto* Camera=NewObject<UCameraComponent>();
         ACECameraRetail::ApplyFovToCamera(Camera,1920,1080,120.f);
@@ -748,6 +750,7 @@ bool FACECameraEdgeTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Logout saves requested zoom without waiting for camera smoothing"),ZoomAc*Controller->GetCameraScaleCm(),LogoutZoom,.01f);
     Controller->Client=nullptr;
     World->DestroyWorld(false);
+    GEngine->DestroyWorldContext(World);
     for (float Yaw : {0.f, 45.f, 180.f, 270.f, 450.f})
     {
         const float Turn=ACECameraRetail::FollowTurnDegrees(Yaw,1.f/60,true,true);

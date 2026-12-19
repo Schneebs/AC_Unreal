@@ -221,6 +221,18 @@ internal sealed class GameViews
         DecalHost.Output.WriteLine("VIEWSHOW\t"+id);
     }
 
+    // The HUD plugin is stopped between characters. Its old controls can be
+    // disposed before another frame arrives, so retire the published IDs
+    // directly without walking the old control tree or waiting for a repaint.
+    internal void EndSession()
+    {
+        foreach(int id in sent.Keys)DecalHost.Output.WriteLine("VIEWHIDE\t"+id);
+        sent.Clear();
+        active.Clear();
+        activation.Clear();
+        pressed.Clear();
+    }
+
     internal void Publish()
     {
         var seen=new HashSet<int>();

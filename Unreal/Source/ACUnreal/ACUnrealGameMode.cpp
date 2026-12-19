@@ -186,7 +186,7 @@ void AACUnrealGameMode::StartPlay()
 	// The engine restores GameUserSettings before creating the window.
 	// Do not overwrite the saved mode and resolution at every StartPlay.
 
-	UE_LOG(LogTemp, Warning, TEXT("ACE: AACUnrealGameMode::StartPlay — DefaultPlayerControllerClass=%s"),
+	UE_LOG(LogTemp, Verbose, TEXT("ACE: AACUnrealGameMode::StartPlay — DefaultPlayerControllerClass=%s"),
 		PlayerControllerClass ? *PlayerControllerClass->GetName() : TEXT("NULL"));
 
 	if (UWorld* World = GetWorld())
@@ -625,7 +625,7 @@ void AACUnrealGameMode::TryForceShowLoginUI()
 	APlayerController* PC = UGameplayStatics::GetPlayerController(GetWorld(), 0);
 	AACEPlayerController* AcePC = Cast<AACEPlayerController>(PC);
 
-	UE_LOG(LogTemp, Warning, TEXT("ACE: TryForceShowLoginUI attempt %d — PC=%s AcePC=%s LoginUIVisible=%d"),
+	UE_LOG(LogTemp, Verbose, TEXT("ACE: TryForceShowLoginUI attempt %d — PC=%s AcePC=%s LoginUIVisible=%d"),
 		ForceLoginUIAttempts,
 		PC ? *PC->GetClass()->GetName() : TEXT("NULL"),
 		AcePC ? TEXT("valid") : TEXT("NULL"),

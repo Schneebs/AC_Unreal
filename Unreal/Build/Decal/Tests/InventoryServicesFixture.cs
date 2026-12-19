@@ -17,6 +17,7 @@ public class InventoryServicesFixture : PluginBase
     }
     Hud hud;
     int pointers;
+    int checkedQualities;
     static void Require(bool ok,string message){if(!ok)throw new Exception(message);}
     protected override void Startup()
     {
@@ -45,6 +46,30 @@ public class InventoryServicesFixture : PluginBase
         queue.ClearAll();
         Require(queue.CallerCount==0 && queue.ActionCount==0,"queue clear");
         Host.Actions.AddChatText("fair ID scheduling verified",3);
+        ServerDispatch+=CheckQuality;
+    }
+    void CheckQuality(object sender,NetworkMessageEventArgs e)
+    {
+        var msg=e.Message;
+        var item=Core.WorldFilter[51];
+        switch(msg.Type)
+        {
+            case 0x2d6:
+                Require(msg.Value<int>("object")==51 && msg.Value<int>("key")==7,"string owner and key");
+                Require(BitConverter.ToInt32(msg.RawValue("object"),0)==51 && BitConverter.ToInt32(msg.RawValue("key"),0)==7,"string raw field offsets");
+                Require(item.Values((StringValueKey)7)==msg.Value<string>("value"),"string state before dispatch");
+                break;
+            case 0x1d8:Require(!item.Exists((StringValueKey)7),"stale inscription");break;
+            case 0x2ce:Require(item.Values((LongValueKey)107)==25,"current mana");break;
+            case 0x1d2:Require(!item.Exists((LongValueKey)107) && item.Values((LongValueKey)108)==100,"mana removal");break;
+            case 0x2cd:Require(Core.CharacterFilter.GetCharProperty(25)==50,"character level");break;
+            case 0x1d1:Require(Core.CharacterFilter.GetCharProperty(25)==0,"removed character property");break;
+            case 0x2e8:Require(msg.Value<int>("object")==43 && msg.Struct("value").Value<int>("current")==79,"public vital");break;
+            case 0x2d4:Require(item.Values((DoubleValueKey)167)==1.5,"floating quality");break;
+            case 0x1d6:Require(!item.Exists((DoubleValueKey)167),"removed float");break;
+            default:return;
+        }
+        ++checkedQualities;
     }
     protected override void Shutdown(){if(hud!=null)hud.Dispose();}
     [BaseEvent("LoginComplete","CharacterFilter")]
@@ -79,6 +104,12 @@ public class InventoryServicesFixture : PluginBase
     void Chat(object sender,ChatTextInterceptEventArgs e)
     {
         if(e.Text!="verify ID")return;
+        Require(checkedQualities==10,"missing quality callbacks");
+        Require(Host.Underlying.Hooks.ObjectHeight(53)==2.25f && Core.Actions.Underlying.ObjectHeight(53)==2.25f &&
+            Core.Actions.Underlying.ObjectHeight(54)==0f,"physical height hooks");
+        Require(!Core.WorldFilter[52].Exists((LongValueKey)107) && Core.WorldFilter[52].Values((LongValueKey)108)==100,"header-only mana removal");
+        Require(Core.WorldFilter[52].Values((StringValueKey)7)=="Live","header-only string delta");
+        Host.Actions.AddChatText("live quality and height hooks verified",3);
         Require(Core.IDQueue.ActionCount==1 && Core.IDQueue.GetCallersForAction(51).Count==0,"identify response did not complete queued ID");
         Core.IDQueue.DeleteCaller(Assembly.GetExecutingAssembly());
         Require(Core.IDQueue.ActionCount==0,"plugin cancellation left requests behind");

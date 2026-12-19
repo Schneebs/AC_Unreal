@@ -5,6 +5,7 @@
 #include "Containers/Deque.h"
 #include "ACEProfiling.h"
 #include "ACERetailTurn.h"
+#include "ACERetailCommandHelp.h"
 #include "ACEWorldPresenterComponent.h"
 #include "ACEWorldEntityActor.h"
 #include "GameFramework/GameModeBase.h"
@@ -211,6 +212,14 @@ struct FACEDecalHost
         }
     }
     FString Command;
+    TSet<FString> CommandPrefixes;
+    void RegisterCommandPrefix(const FString& Prefix)
+    {
+        if(!Command.IsEmpty()||Prefix.Len()<2||Prefix.Len()>24||CommandPrefixes.Num()>=8)return;
+        for(TCHAR Ch:Prefix)if(!FChar::IsAlnum(Ch))return;
+        if(Prefix.StartsWith(TEXT("acue"))||ACERetailCommandHelp::Find(Prefix))return;
+        CommandPrefixes.Add(Prefix);
+    }
     TMap<int32,TSharedPtr<ACEDecalBar::FEntry>> Entries;
     TMap<int32,TSharedPtr<FACEDecalSurface>> Surfaces;
     FString ViewData;
@@ -228,7 +237,7 @@ struct FACEDecalHost
     // records must remain FIFO, but occupy a separate write budget.
     FString SharedReplies;
     int32 SharedEpoch=0;
-    bool SharedConsumer=false;
+    TSet<FString> SharedSubscriptions;
     TMap<FString,FString> SharedSent;
     void QueueSharedReply(const FString& Provider,const FString& Request,const FString& Body)
     {
@@ -241,8 +250,8 @@ struct FACEDecalHost
     }
     void SyncShared(const TMap<FString,TSharedPtr<FACEDecalHost>>& Hosts)
     {
-        if(!Ready||!SharedConsumer||Pending.Len()>=24000)return;
-        for(const FString Role:{TEXT("uTank2"),TEXT("VirindiItemTool")})
+        if(!Ready||SharedSubscriptions.IsEmpty()||Pending.Len()>=24000)return;
+        for(const FString& Role:SharedSubscriptions)
         {
             FString Record=TEXT("SHAREDSTATE\t")+Role+TEXT("\t0\t")+FBase64::Encode(TEXT("{\"online\":false,\"player\":0}"))+TEXT("\n");
             for(const auto& Pair:Hosts)
@@ -265,6 +274,14 @@ struct FACEDecalHost
     {
         if(!Ready||Line.Len()>256*1024)return;
         TArray<FString> Fields;Line.ParseIntoArray(Fields,TEXT("\t"),false);
+        // The helper reports the service contracts used by its loaded assemblies.
+        // Do not infer them from the plugin name or expose unrelated peer state.
+        if(Fields.Num()==2&&Fields[0]==TEXT("SHAREDWANT"))
+        {
+            if(Fields[1]!=SharedRole&&(Fields[1]==TEXT("uTank2")||Fields[1]==TEXT("VirindiItemTool")))
+                SharedSubscriptions.Add(Fields[1]);
+            return;
+        }
         if(Fields.Num()==5&&Fields[0]==TEXT("SHAREDRESULT")&&!SharedRole.IsEmpty())
         {
             FGuid RequestId;if(!FGuid::ParseExact(Fields[3],EGuidFormats::Digits,RequestId))return;
@@ -276,13 +293,13 @@ struct FACEDecalHost
             for(const auto& Pair:Hosts)
             {
                 const auto& Target=Pair.Value;
-                if(Target&&Target->Ready&&Target->SharedConsumer&&Target->ProcessId==Recipient&&Target->SharedEpoch==RecipientEpoch&&
+                if(Target&&Target->Ready&&Target->SharedSubscriptions.Contains(SharedRole)&&Target->ProcessId==Recipient&&Target->SharedEpoch==RecipientEpoch&&
                     Player&&Target->Player==Player&&Target->Server==Server&&FPlatformProcess::IsProcRunning(Target->Process))
                 {Target->QueueSharedReply(FString::FromInt(ProcessId),Fields[3],Fields[4]);return;}
             }
             return;
         }
-        if(Fields.Num()==5&&Fields[0]==TEXT("SHAREDQUERY")&&SharedConsumer)
+        if(Fields.Num()==5&&Fields[0]==TEXT("SHAREDQUERY")&&!SharedSubscriptions.IsEmpty())
         {
             FGuid RequestId;if(!FGuid::ParseExact(Fields[3],EGuidFormats::Digits,RequestId))return;
             uint32 Provider=0;int32 Character=0,ProviderEpoch=0;
@@ -299,7 +316,7 @@ struct FACEDecalHost
             for(const auto& Pair:Hosts)
             {
                 const auto& Target=Pair.Value;
-                if(Target&&Target->Ready&&!Target->SharedRole.IsEmpty()&&Target->ProcessId==Provider&&Target->SharedEpoch==ProviderEpoch&&
+                if(Target&&Target->Ready&&SharedSubscriptions.Contains(Target->SharedRole)&&Target->ProcessId==Provider&&Target->SharedEpoch==ProviderEpoch&&
                     Target->Player==Player&&Target->Server==Server&&Target->Pending.Len()+Forward.Len()<65536&&FPlatformProcess::IsProcRunning(Target->Process))
                 {Target->Pending+=Forward;return;}
             }
@@ -315,7 +332,7 @@ struct FACEDecalHost
             return;
         }
         uint32 Provider=0;int32 Character=0;
-        if(!SharedConsumer||Fields.Num()!=4||Fields[0]!=TEXT("SHAREDCALL")||!LexTryParseString(Provider,*Fields[1])||
+        if(!SharedSubscriptions.Contains(TEXT("uTank2"))||Fields.Num()!=4||Fields[0]!=TEXT("SHAREDCALL")||!LexTryParseString(Provider,*Fields[1])||
             !LexTryParseString(Character,*Fields[2])||Character==0||Character!=Player)return;
         const FString Forward=TEXT("SHAREDCALL\t")+Fields[2]+TEXT("\t")+Fields[3]+TEXT("\n");
         for(const auto& Pair:Hosts)
@@ -441,7 +458,15 @@ struct FACEDecalHost
     uint64 LastManualIdentifySerial=0;
     bool WantsIdCompletion=false;
     bool WantsChatClicks=false;
-    FDelegateHandle SpellHandle, HealthHandle, ContentsHandle, CreateHandle, CloseHandle, DeathHandle, PhysicsStateHandle, AppraisalHandle;
+    FDelegateHandle SpellHandle, HealthHandle, ContentsHandle, CreateHandle, CloseHandle, DeathHandle, PhysicsStateHandle, AppraisalHandle, StringHandle;
+
+    void OnObjectString(int32 Guid,uint32 Key,const FString* Value)
+    {
+        // WorldFilter-only plugins don't request the full network stream.
+        if(!Player || !Sent.Contains(Guid) || (WantsWire && !Entering))return;
+        Pending+=FString::Printf(TEXT("OBJSTRING\t%d\t%d\t%d\t%s\n"),Guid,int32(Key),Value?1:0,
+            Value?*FBase64::Encode(*Value):TEXT(""));
+    }
 
     void OnPhysicsState(int32 Guid,int32 State)
     {
@@ -478,6 +503,7 @@ struct FACEDecalHost
             Session->OnContainerContentsReceived.Remove(ContentsHandle);
             Session->OnObjectCreated.Remove(CreateHandle);
             Session->OnAppraisal.Remove(AppraisalHandle);
+            Session->OnObjectStringQuality.Remove(StringHandle);
             Session->OnCloseGroundContainer.Remove(CloseHandle);
             Session->OnPlayerDeath.Remove(DeathHandle);
             Session->OnWorldMessage.Remove(WireHandle);
@@ -624,7 +650,7 @@ struct FACEDecalHost
         FMemory::Memcpy(Meta,Values,sizeof(Values));
     }
 
-    void AppendObjectRecord(const FACEWorldObject& O,int32 Class,const FHeaderValues& Meta,const FACEPosition& P,bool Stock=false)
+    void AppendObjectRecord(const FACEWorldObject& O,int32 Class,const FHeaderValues& Meta,const FACEPosition& P,bool Stock=false,float Height=0.f)
     {
         if(!Stock && !Entering && WantsWire && !StorageBatch && !WireQueue.IsEmpty())
         {
@@ -647,8 +673,11 @@ struct FACEDecalHost
                 Pending+=FString::Printf(TEXT("\t%d\t%d"),HeaderKeys[I].Key,Meta[I]);
         if(O.ItemCurrentMana>=0)Pending+=FString::Printf(TEXT("\t107\t%d"),O.ItemCurrentMana);
         if(O.ItemMaximumMana>=0)Pending+=FString::Printf(TEXT("\t108\t%d"),O.ItemMaximumMana);
+        if(O.ItemCurrentMana==-2)Pending+=TEXT("\tREMOVED\t107");
+        if(O.ItemMaximumMana==-2)Pending+=TEXT("\tREMOVED\t108");
         if(O.CreateFlags1&1)Pending+=TEXT("\tPLURAL\t")+FBase64::Encode(O.PluralName.Left(256));
         if(O.CreateFlags1&0x20)Pending+=FString::Printf(TEXT("\tRADIUS\t%.9g"),O.UseRadius);
+        if(Height>0.f&&FMath::IsFinite(Height))Pending+=FString::Printf(TEXT("\tHEIGHT\t%.9g"),Height);
         if(O.CreateFlags1&0x1000000)Pending+=FString::Printf(TEXT("\tWORK\t%.9g"),O.SalvageWorkmanship);
         if(O.CreateFlags2&4)Pending+=FString::Printf(TEXT("\tCOOLDOWN\t%.17g"),O.CooldownDuration);
         if(O.CreateFlags2&8)Pending+=FString::Printf(TEXT("\tPETOWNER\t%d"),O.PetOwnerId);
@@ -729,6 +758,8 @@ struct FACEDecalHost
         HeaderFields(O,Meta);
         uint32 Hash=FCrc::MemCrc32(Meta,sizeof(Meta),GetTypeHash(O.Name));
         Hash=HashCombineFast(Hash,GetTypeHash(Class));
+        Hash=HashCombineFast(Hash,HashCombineFast(GetTypeHash(O.SetupId),GetTypeHash(O.GetValidObjectScale())));
+        Hash=HashCombineFast(Hash,GetTypeHash(P.IsValid()));
         Hash=HashCombineFast(Hash,HashCombineFast(O.ItemCurrentMana,O.ItemMaximumMana));
         if(O.CreateFlags1&1)Hash=HashCombineFast(Hash,GetTypeHash(O.PluralName));
         if(O.CreateFlags1&0x20)Hash=HashCombineFast(Hash,GetTypeHash(O.UseRadius));
@@ -749,7 +780,18 @@ struct FACEDecalHost
         Sent.Add(O.Guid,FSentObject{Hash,O.PhysicsState});
         SentPositions.Add(O.Guid,P);
         Meta[3]=P.CellId;
-        AppendObjectRecord(O,Class,Meta,P);
+        // CPhysicsObj::GetHeight delegates to CPartArray, which uses the
+        // authored setup height times Z scale. Resolve only on header changes.
+        float Height=0.f;
+        if(O.SetupId && !O.ContainerId && !O.WielderId && P.IsValid())
+            if(auto* GI=Plugins.GetGameInstance())
+                if(auto* Dat=GI->GetSubsystem<UACEDatSubsystem>())
+                {
+                    float Step,BaseHeight,Radius;uint32 Anim;
+                    if(Dat->TryGetSetupPhysics(O.SetupId,Step,BaseHeight,Radius,Anim))
+                        Height=BaseHeight*O.GetValidObjectScale();
+                }
+        AppendObjectRecord(O,Class,Meta,P,false,Height);
         if(IsNew)
             if(const auto* Info=Plugins.GetPluginAppraisals().Find(O.Guid))Appraisal(*Info,&O);
     }
@@ -921,6 +963,7 @@ struct FACEDecalHost
                 DeathHandle=Session->OnPlayerDeath.AddRaw(this,&FACEDecalHost::OnPlayerDeath);
                 HealthHandle=Session->OnObjectHealth.AddRaw(this,&FACEDecalHost::OnHealth);
                 PhysicsStateHandle=Session->OnPhysicsStateUpdate.AddRaw(this,&FACEDecalHost::OnPhysicsState);
+                StringHandle=Session->OnObjectStringQuality.AddRaw(this,&FACEDecalHost::OnObjectString);
                 SpellHandle=Session->OnSpellCastRequested.AddRaw(this,&FACEDecalHost::OnCast);
                 ContentsHandle=Session->OnContainerContentsReceived.AddRaw(this,&FACEDecalHost::OnContents,&Plugins);
                 CreateHandle=Session->OnObjectCreated.AddRaw(this,&FACEDecalHost::OnObjectCreated,&Plugins);
@@ -1776,7 +1819,8 @@ bool UACEPluginSubsystem::SendDecalCommand(const FString& Command,const FString&
     for(const auto& Pair:DecalHosts)
     {
         const auto& Bridge=Pair.Value;
-        if(!Bridge||!Bridge->Ready||Bridge->Command!=(Command==TEXT("sssort")?TEXT("sort"):Command))continue;
+        if(!Bridge||!Bridge->Ready||(Bridge->Command!=(Command==TEXT("sssort")?TEXT("sort"):Command)
+            && !Bridge->CommandPrefixes.Contains(Command)))continue;
         Notice.Reset();
         auto& Client=*GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
         Bridge->SyncPlayer(Client);
@@ -2111,7 +2155,6 @@ bool UACEPluginSubsystem::TickDecalHost(float)
                 if(Line==TEXT("READY\tACPlus"))Bridge->Command=TEXT("ac+");
                 if(Line==TEXT("READY\tTargetHUD"))Bridge->Command=TEXT("thud");
                 Bridge->KeyEditor=Line==TEXT("READY\tKEYS");
-                Bridge->SharedConsumer=Line==TEXT("READY\tHUDS")||Line==TEXT("READY\tMAG")||Line==TEXT("READY\tTargetHUD");
                 Bridge->SharedRole=Line==TEXT("READY\tuTank2")?TEXT("uTank2"):Line==TEXT("READY\tVIT")?TEXT("VirindiItemTool"):TEXT("");
                 if(Line.EndsWith(TEXT("\tuTank2")))Bridge->Command=TEXT("vt");
                 if(Line.EndsWith(TEXT("\tGoArrow")))Bridge->Command=TEXT("goarrow");
@@ -2122,6 +2165,11 @@ bool UACEPluginSubsystem::TickDecalHost(float)
                 if(!Bridge->PluginPath.IsEmpty()&&!Bridge->Fingerprint.IsEmpty()&&
                     !RememberDecalStart(UserDirectory()/TEXT("Decal/Started"),It.Key(),Bridge->PluginPath,Bridge->EntryType,Bridge->Fingerprint))
                     Notice=TEXT("Plugin started, but its startup choice could not be saved.");
+                continue;
+            }
+            if(Bridge->Ready && Line.StartsWith(TEXT("COMMANDWANT\t")))
+            {
+                Bridge->RegisterCommandPrefix(Line.RightChop(12).ToLower());
                 continue;
             }
             if(Bridge->Ready && Line.StartsWith(TEXT("CHATOUT\t")))
@@ -2250,7 +2298,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEDecalSharedServicesTest,"ACE.Plugins.Decal.
 bool FACEDecalSharedServicesTest::RunTest(const FString&)
 {
     auto Provider=MakeShared<FACEDecalHost>();auto Consumer=MakeShared<FACEDecalHost>();
-    Provider->Ready=Consumer->Ready=true;Provider->SharedRole=TEXT("uTank2");Consumer->SharedConsumer=true;
+    Provider->Ready=Consumer->Ready=true;Provider->SharedRole=TEXT("uTank2");
+    for(const TCHAR* Prefix:{TEXT("od"),TEXT("tell"),TEXT("acueplugin"),TEXT("bad token")})Consumer->RegisterCommandPrefix(Prefix);
+    TestTrue(TEXT("Managed command families leave client and chat commands alone"),
+        Consumer->CommandPrefixes.Num()==1&&Consumer->CommandPrefixes.Contains(TEXT("od")));
     Provider->Player=Consumer->Player=43;Provider->Server=Consumer->Server=TEXT("World");Provider->SharedEpoch=2;
     Provider->ProcessId=FPlatformProcess::GetCurrentProcessId();Provider->Process=FPlatformProcess::OpenProcess(Provider->ProcessId);
     // The test only queries liveness. Release our borrowed handle before the
@@ -2260,7 +2311,11 @@ bool FACEDecalSharedServicesTest::RunTest(const FString&)
     auto State=[](int32 Player,int32 Epoch){return TEXT("SHAREDSTATE\tuTank2\t")+FBase64::Encode(FString::Printf(TEXT("{\"player\":%d,\"epoch\":%d,\"online\":true}"),Player,Epoch));};
     Provider->ReceiveShared(State(43,1),Peers);TestTrue(TEXT("Reject state from the previous login"),Provider->SharedState.IsEmpty());
     Provider->ReceiveShared(State(44,2),Peers);TestTrue(TEXT("Reject state for another player"),Provider->SharedState.IsEmpty());
-    Provider->ReceiveShared(State(43,2),Peers);Consumer->SyncShared(Peers);
+    Provider->ReceiveShared(State(43,2),Peers);
+    Consumer->ReceiveShared(TEXT("SHAREDWANT\tUnknown"),Peers);Consumer->SyncShared(Peers);
+    TestTrue(TEXT("Unsubscribed helpers receive no peer state"),Consumer->Pending.IsEmpty());
+    Consumer->ReceiveShared(TEXT("SHAREDWANT\tuTank2"),Peers);Consumer->SyncShared(Peers);
+    TestFalse(TEXT("A Tank-only reference does not expose Item Tool"),Consumer->Pending.Contains(TEXT("VirindiItemTool")));
     TestTrue(TEXT("Same-client provider discovered"),Consumer->Pending.Contains(TEXT("SHAREDSTATE\tuTank2\t")+FString::FromInt(Provider->ProcessId)+TEXT("\t")));
     Consumer->Pending.Reset();Consumer->SyncShared(Peers);TestTrue(TEXT("Unchanged services do not resend"),Consumer->Pending.IsEmpty());
     const FString Call=TEXT("SHAREDCALL\t")+FString::FromInt(Provider->ProcessId)+TEXT("\t43\t")+FBase64::Encode(TEXT("{\"op\":\"ForceBuff\",\"epoch\":2}"));
@@ -2833,6 +2888,19 @@ bool FACEDecalCombatSceneTest::RunTest(const FString&)
     {
         auto* Dat=GI->GetSubsystem<UACEDatSubsystem>();
         if(!TestTrue(TEXT("Load retail spell definitions before casting"),Dat&&Dat->LoadDatDirectory(DatFolder)))return false;
+        {
+            FACEDecalHost Observer;
+            FACEWorldObject Body=Monster;Body.SetupId=0x02000001;Body.Scale=1.5f;
+            float Step,Height,Radius;uint32 Anim;
+            if(!TestTrue(TEXT("Retail human setup height"),Dat->TryGetSetupPhysics(Body.SetupId,Step,Height,Radius,Anim)))return false;
+            Observer.SyncObject(Body,Body.Position,*Plugins);
+            TestTrue(TEXT("HUD receives scaled physical height"),Observer.Pending.Contains(FString::Printf(TEXT("\tHEIGHT\t%.9g\t"),Height*Body.Scale)));
+            Observer.Pending.Reset();
+            Observer.SyncObject(Body,Body.Position,*Plugins);
+            TestTrue(TEXT("Unchanged height is not resent"),Observer.Pending.IsEmpty());
+            Body.Scale=.75f;Observer.SyncObject(Body,Body.Position,*Plugins);
+            TestTrue(TEXT("Rescaling invalidates the object header"),Observer.Pending.Contains(FString::Printf(TEXT("\tHEIGHT\t%.9g\t"),Height*Body.Scale)));
+        }
         Session->KnownSpells.Add(27); // Flame Bolt I
         Action(TEXT("CAST"),27,Monster.Guid);
         ExpectPacket(ACEGameAction::CastTargetedSpell,{uint32(Monster.Guid),27});

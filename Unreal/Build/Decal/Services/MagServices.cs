@@ -59,6 +59,9 @@ namespace Decal.Adapter.Wrappers
     public enum UIElementType {Smartbox=268436634,Chat=268436993,FloatChat1=268436741,FloatChat2=268436750,FloatChat3=268436751,FloatChat4=268436752,Examination=268436983,Vitals=268436986,EnvPack=268436989,Panels=268436991,TBar=268436995,Indicators=268437009,ProgressBar=268437011,Combat=268437173,Radar=268437202}
     public partial class HooksWrapper
     {
+        // UIElementLookup is a raw retail UI pointer. Unreal's panels live in
+        // another process, so use the SDK's "not found" result for pointer users.
+        public IntPtr UIElementLookup(UIElementType type)=>IntPtr.Zero;
         public Rectangle UIElementRegion(UIElementType type)=>type==UIElementType.Smartbox?Region3D:DesktopContext.Region((int)type);
         public void UIElementMove(UIElementType type,int x,int y)=>DesktopContext.SetBounds((int)type,false,x,y);
         public void UIElementResize(UIElementType type,int width,int height)=>DesktopContext.SetBounds((int)type,true,width,height);

@@ -1,4 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/ScopedCVar.h"
 #include "Misc/AutomationTest.h"
 #include "Components/PointLightComponent.h"
 #include "Misc/ScopeExit.h"
@@ -23,23 +24,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACESceneryParticleLightingTest, "ACE.RetailPar
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FACESceneryParticleLightingTest::RunTest(const FString&)
 {
-    auto* Batches = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.Particles.Batched"));
-    auto* Culling = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.Particles.DistanceCulling"));
-    auto* Budget = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightBudget"));
-    auto* MobileBudget = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightBudgetMobile"));
-    auto* Distance = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightMaxDistance"));
-    const int32 SavedBatch = Batches->GetInt(), SavedCulling = Culling->GetInt();
-    const int32 SavedBudget = Budget->GetInt(), SavedMobileBudget = MobileBudget->GetInt();
-    const float SavedDistance = Distance->GetFloat();
-    ON_SCOPE_EXIT
-    {
-        Batches->Set(SavedBatch, ECVF_SetByCode); Culling->Set(SavedCulling, ECVF_SetByCode);
-        Budget->Set(SavedBudget, ECVF_SetByCode); MobileBudget->Set(SavedMobileBudget, ECVF_SetByCode);
-        Distance->Set(SavedDistance, ECVF_SetByCode);
-    };
-    Culling->Set(1, ECVF_SetByCode);
-    Budget->Set(8, ECVF_SetByCode); MobileBudget->Set(8, ECVF_SetByCode);
-    Distance->Set(3500.f, ECVF_SetByCode);
+    FScopedCVar<int32> Culling(TEXT("ace.Particles.DistanceCulling"),1);
+    FScopedCVar<int32> Budget(TEXT("ace.FXLightBudget"),8);
+    FScopedCVar<int32> MobileBudget(TEXT("ace.FXLightBudgetMobile"),8);
+    FScopedCVar<float> Distance(TEXT("ace.FXLightMaxDistance"),3500.f);
+    TOptional<FScopedCVar<int32>> Batches;
     const auto Values = UWorld::InitializationValues().AllowAudioPlayback(false).RequiresHitProxies(false)
         .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
     auto* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Values);
@@ -113,7 +102,7 @@ bool FACESceneryParticleLightingTest::RunTest(const FString&)
 
     for (int32 Batch : {0, 1}) for (const auto& Snow : Cases)
     {
-        Batches->Set(Batch, ECVF_SetByCode);
+        Batches.Emplace(TEXT("ace.Particles.Batched"),Batch);
         auto* Owner = World->SpawnActor<AACERegionSceneryActor>();
         if (!TestTrue(TEXT("Actual region scenery snow initializes"), Owner->InitializeFromSetup(Snow.Setup, 1.f, 100.f, false, true))) return false;
         auto* FX = Owner->ScriptComponent.Get();
@@ -212,7 +201,7 @@ bool FACESceneryParticleLightingTest::RunTest(const FString&)
         FX->StopAllEffects(); Owner->Destroy();
     }
 
-    Batches->Set(1, ECVF_SetByCode);
+    Batches.Emplace(TEXT("ace.Particles.Batched"),1);
     TArray<AACERegionSceneryActor*> Dense;
     for (int32 Index = 0; Index < 64; ++Index)
     {

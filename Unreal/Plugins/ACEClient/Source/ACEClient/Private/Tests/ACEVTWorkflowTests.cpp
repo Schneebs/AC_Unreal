@@ -44,10 +44,15 @@ bool FACEVTWorkflowTest::RunTest(const FString&)
   TestFalse(TEXT("Healing error cannot fail or repeat a purchase"),Step(VM,S,P)->HasField(TEXT("action")));
   auto Items=S->GetArrayField(TEXT("inventory"));auto Scarabs=Json(TEXT(R"({"id":600,"wcid":300,"name":"Scarab","count":100})"));
   Items.Add(MakeShared<FJsonValueObject>(Scarabs));S->SetArrayField(TEXT("inventory"),Items);
-  I=Step(VM,S,P);TestEqual(TEXT("Inventory confirmation permits next batch"),Action(I),FString(TEXT("buy")));
+  TestFalse(TEXT("Inventory alone cannot repeat a purchase while payment is pending"),Step(VM,S,P)->HasField(TEXT("action")));
+  S->SetNumberField(TEXT("pyreals"),9000);
+  I=Step(VM,S,P);TestEqual(TEXT("Inventory and payment confirmation permit next batch"),Action(I),FString(TEXT("buy")));
   TestEqual(TEXT("Second batch is bounded"),I->GetNumberField(TEXT("count")),100.);
+  S->SetNumberField(TEXT("pyreals"),8000);
+  TestFalse(TEXT("Payment alone cannot repeat a purchase while delivery is pending"),Step(VM,S,P)->HasField(TEXT("action")));
   Scarabs->SetNumberField(TEXT("count"),200);I=Step(VM,S,P);TestEqual(TEXT("Final batch is only shortfall"),I->GetNumberField(TEXT("count")),50.);
   TestFalse(TEXT("Does not close vendor before final purchase replicates"),Step(VM,S,P)->HasField(TEXT("action")));
+  S->SetNumberField(TEXT("pyreals"),7500);
   Scarabs->SetNumberField(TEXT("count"),250);I=Step(VM,S,P);
   TestEqual(TEXT("Satisfied restock advances to Close Vendor"),Action(I),FString(TEXT("close_vendor")));
   TestEqual(TEXT("Closes exact current vendor"),I->GetNumberField(TEXT("vendor")),500.);

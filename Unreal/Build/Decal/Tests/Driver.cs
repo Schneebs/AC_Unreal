@@ -76,6 +76,21 @@ class Driver
                     Console.WriteLine("Verified "+line);
                     continue;
                 }
+                if(line=="CHECKFELLOWS")
+                {
+                    var dll=AppDomain.CurrentDomain.GetAssemblies().Single(a=>a.GetName().Name=="OracleOfDereth");
+                    var party=dll.GetType("OracleOfDereth.Fellowship",true);
+                    const BindingFlags query=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
+                    Func<string,object> read=key=>party.GetMethod(key,query,null,Type.EmptyTypes,null).Invoke(null,null);
+                    var members=(System.Collections.Generic.Dictionary<int,string>)read("Fellows");
+                    if((string)read("Name")!="Example" || (uint)read("LeaderId")!=43 || (string)read("LeaderName")!="Alice" ||
+                        (int)read("FellowCount")!=2 || members[44]!="Bob" || !(bool)read("IsInFellowship") ||
+                        !(bool)read("IsOpen") || !(bool)read("IsShareXp") || (bool)read("IsEvenXPSplit") ||
+                        (int)dll.GetType("OracleOfDereth.Util",true).GetMethod("CurrentLandblockId",query).Invoke(null,null)!=2095644713)
+                        throw new Exception("Wrong fellowship or landcell");
+                    Console.WriteLine("FELLOWS verified");
+                    continue;
+                }
                 if(line=="CHECKTARGETELEMENT")
                 {
                     var dll=AppDomain.CurrentDomain.GetAssemblies().Single(a=>a.GetName().Name=="TargetHUD");
@@ -1031,6 +1046,14 @@ class Driver
         try
         {
             var flags = BindingFlags.Static | BindingFlags.NonPublic;
+            if(args.Length==4 && args[2]=="fingerprint")
+            {
+                host.Assembly.GetType("Legacy.Registry").GetMethod("ReadCatalog",flags).Invoke(null,new object[]{Console.In});
+                var check=new object[]{Path.GetFullPath(args[1]),args[3]=="-"?null:args[3],null};
+                host.GetMethod("PreparePlugin",flags).Invoke(null,check);
+                Console.WriteLine(check[2]);
+                return 0;
+            }
             if(args.Length==3 && args[2]=="discovery")
             {
                 var file=Path.GetFullPath(args[1]);
@@ -1051,12 +1074,14 @@ class Driver
                 catch(TargetInvocationException e){if(!(e.InnerException is InvalidDataException))throw;}
                 return 0;
             }
-            var image = host.GetMethod("BindAdapter", flags).Invoke(null, new object[] { File.ReadAllBytes(args[1]) });
             bool registered=args.Length==4 && args[2]=="registered";
+            if(args.Length==4 && (probe||registered))
+                host.Assembly.GetType("Legacy.Registry").GetMethod("ReadCatalog",flags).Invoke(null,new object[]{Console.In});
+            var image = args[1].EndsWith(".dll",StringComparison.OrdinalIgnoreCase)
+                ? host.GetMethod("PreparePlugin",flags).Invoke(null,new object[]{Path.GetFullPath(args[1]),null,null})
+                : host.GetMethod("BindAdapter",flags).Invoke(null,new object[]{File.ReadAllBytes(args[1])});
             if (args.Length == 2 || probe || registered)
             {
-                if(args.Length==4)
-                    host.Assembly.GetType("Legacy.Registry").GetMethod("ReadCatalog",flags).Invoke(null,new object[]{Console.In});
                 string seed=Environment.GetEnvironmentVariable("AC_TEST_TANK_PROFILES");
                 if(probe&&!String.IsNullOrEmpty(seed))
                 {
@@ -1091,6 +1116,7 @@ class Driver
 
 static class MagProbe
 {
+    static object lastTank;
     sealed class Viewport : NativeWindow, IMessageFilter
     {
         public readonly System.Collections.Generic.List<string> Seen=new System.Collections.Generic.List<string>();
@@ -1203,6 +1229,7 @@ static class MagProbe
             Console.WriteLine("Original MagTools scoped viewport input verified");return true;
         }
         var tank=host.GetType("uTank2.PluginCore");var pc=tank.GetField("PC").GetValue(null);
+        if(pc!=null)lastTank=pc;
         var itemTool=host.GetType("VirindiItemTool.PluginCore");
         if(fields[1]=="checkpoint")Console.WriteLine("MAGCHECK "+fields[2]);
         else if(fields[1]=="rule")
@@ -1289,7 +1316,8 @@ static class MagProbe
         else if(fields[1]=="buy")Console.WriteLine("MAGBUY "+itemTool.GetMethod("BeginSellBuy").Invoke(null,new object[]{"",fields[2],int.Parse(fields[3])}));
         else if(fields[1]=="offline")
         {
-            try{tank.GetMethod("FLootPluginQueryNeedsID").Invoke(pc,new object[]{51});throw new Exception("Offline vTank query was accepted");}
+            if(pc!=null||lastTank==null)throw new Exception("Offline vTank must disappear from PC after a live session");
+            try{tank.GetMethod("FLootPluginQueryNeedsID").Invoke(lastTank,new object[]{51});throw new Exception("Offline vTank query was accepted");}
             catch(TargetInvocationException e){if(!(e.InnerException is InvalidOperationException)||!e.InnerException.Message.StartsWith("Start Virindi Tank"))throw;Console.WriteLine("MAGOFFLINE verified");}
         }
         return true;
