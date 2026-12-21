@@ -50,8 +50,10 @@ J VTCommand(const FString& Source,TArray<FString>& Issues)
         Out->SetStringField(TEXT("op"),TEXT("retail_quest_tracker"));
         Out->SetBoolField(TEXT("enabled"),Lower.StartsWith(TEXT("/ubs script start ")));return Out;
     }
-    if(Lower==TEXT("/mt quit")||Lower==TEXT("/mt exit"))
+    if(Lower==TEXT("/mt quit")||Lower==TEXT("/mt exit")||Lower==TEXT("/ub quit"))
     {Out->SetStringField(TEXT("op"),TEXT("client_quit"));return Out;}
+    // UB's client commands need permissions a companion plugin cannot hold, so UCM runs them.
+    if(Lower==TEXT("/ub logout")||Lower==TEXT("/ub logoff")){Out->SetStringField(TEXT("op"),TEXT("logout"));return Out;}
     if(Command.IsEmpty()){Out->SetStringField(TEXT("op"),TEXT("noop"));return Out;}
     if(Words.Num() >= 2 && Words[0].Equals(TEXT("/plugin"), ESearchCase::IgnoreCase))
     {
