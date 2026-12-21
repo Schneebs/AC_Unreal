@@ -1295,7 +1295,10 @@ namespace
             }
 		}
 
-		if (!bLegionsGrass && (Kind == EACEAceMaterialKind::Opaque || Kind == EACEAceMaterialKind::Masked))
+		// EnvCell owns the room/furniture depth priority. World objects never
+		// supply that bias. Even an offset of zero makes the renderer run a
+		// material-specific pixel shader for otherwise identical depth draws.
+		if (!bWorldObject && !bLegionsGrass && (Kind == EACEAceMaterialKind::Opaque || Kind == EACEAceMaterialKind::Masked))
 		{
 			// Per-primitive PixelDepthOffset (CustomPrimitiveData.0). EnvCell outdoor peeks
 			// push interiors behind Setup shells; default 0 leaves characters/furniture alone.
@@ -1549,7 +1552,21 @@ TArray<UMaterialInterface*> UACEDatSubsystem::GetRuntimeMaterialParents()
 bool UACEDatSubsystem::PrepareRuntimeMaterials()
 {
 #if WITH_EDITORONLY_DATA
-	// The editor constructs transient material graphs instead of using cooked parents.
+	// Editor -game builds construct transient parents on first use. Spread the
+	// four graphs across loading ticks so the first combat effect doesn't have
+	// to build both its source and its batch parent while playing the script.
+	if (ParticlePreloadStep < 4 && IsRunningGame() && !IsRunningCommandlet() && FApp::CanEverRender())
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_PrepareParticleParent);
+		switch (ParticlePreloadStep++)
+		{
+		case 0: EnsureAceParticleAdditiveMaterialBase(); break;
+		case 1: EnsureAceBatchedParticleMaterialBase(true); break;
+		case 2: EnsureAceParticleTranslucentMaterialBase(); break;
+		case 3: EnsureAceBatchedParticleMaterialBase(false); break;
+		}
+		return ParticlePreloadStep == 4;
+	}
 	return true;
 #else
 	check(IsInGameThread());
@@ -2217,6 +2234,11 @@ bool UACEDatSubsystem::EnsureLoaded()
 			AdditiveMaterialBase = nullptr;
 			ParticleAdditiveMaterialBase = nullptr;
 			ParticleTranslucentMaterialBase = nullptr;
+			BatchedParticleAdditiveBase = nullptr;
+			BatchedParticleTranslucentBase = nullptr;
+#if WITH_EDITORONLY_DATA
+			ParticlePreloadStep = 0;
+#endif
 			// v87: 13bd InstOpac was compiled into Sky*/Weather* — must rebuild or PIE
 			// samples PerInstanceCustomData[0] on meshes with an empty custom-data array.
 			SkyTranslucentMaterialBase = nullptr;
@@ -3742,9 +3764,12 @@ UMaterialInterface* UACEDatSubsystem::EnsureAceUnlitAdditiveMaterialBase()
 
 UMaterialInterface* UACEDatSubsystem::EnsureAceBatchedParticleMaterialBase(bool bAdditive)
 {
-	return CreateAceOverlayMaterial(bAdditive ? TEXT("M_ACEBatchedParticleAdditive_v3") : TEXT("M_ACEBatchedParticleTranslucent_v1"),
+	auto& Parent = bAdditive ? BatchedParticleAdditiveBase : BatchedParticleTranslucentBase;
+	if (Parent) return Parent;
+	Parent = CreateAceOverlayMaterial(bAdditive ? TEXT("M_ACEBatchedParticleAdditive_v3") : TEXT("M_ACEBatchedParticleTranslucent_v1"),
 		bAdditive ? EACEAceMaterialKind::Additive : EACEAceMaterialKind::Translucent,
 		false, false, false, false, false, false, bAdditive, false, false, false, false, false, bAdditive, true);
+	return Parent;
 }
 
 UMaterialInterface* UACEDatSubsystem::EnsureAceParticleTranslucentMaterialBase()
@@ -9551,7 +9576,7 @@ const UACEDatSubsystem::FSetupRuntimeMetadata* UACEDatSubsystem::FindSetupRuntim
 			for (const auto& Point : Setup.Lights)
 				if (Point.Value.Intensity > 0.f && Point.Value.Falloff > 0.f && (Point.Value.Color & 0xFFFFFFu))
 				{
-					Value.bHasPointLight = true;
+					Value.FixtureLight = Point.Value;
 					break;
 				}
 			Value.StepUp = Setup.StepUpHeight > 0.f ? Setup.StepUpHeight : .5f;
@@ -9625,11 +9650,19 @@ bool UACEDatSubsystem::TryGetSetupRuntimeMetadata(
 {
 	OutDefaultScriptId = OutScriptTableId = OutSoundTableId = 0;
 	const auto* Data = FindSetupRuntimeMetadata(SetupId);
-	if (OutHasPointLight) *OutHasPointLight = Data && Data->bHasPointLight;
+	if (OutHasPointLight) *OutHasPointLight = Data && Data->FixtureLight.Intensity > 0.f;
 	if (!Data) return false;
 	OutDefaultScriptId = Data->Script;
 	OutScriptTableId = Data->ScriptTable;
 	OutSoundTableId = Data->SoundTable;
+	return true;
+}
+
+bool UACEDatSubsystem::TryGetSetupFixtureLight(uint32 SetupId, FACEDatLightInfo& OutLight)
+{
+	const auto* Data = FindSetupRuntimeMetadata(SetupId);
+	if (!Data || Data->FixtureLight.Intensity <= 0.f) return false;
+	OutLight = Data->FixtureLight;
 	return true;
 }
 

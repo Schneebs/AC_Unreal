@@ -39,7 +39,7 @@ namespace Decal.Adapter
     {
         // Delegates are immutable. Keep the ordered list for frequent frame and packet hooks.
         static readonly ConditionalWeakTable<Delegate,Delegate[]> subscribers=new ConditionalWeakTable<Delegate,Delegate[]>();
-        static Delegate[] List(Delegate callback)=>subscribers.GetValue(callback,d=>d.GetInvocationList());
+        internal static Delegate[] List(Delegate callback)=>subscribers.GetValue(callback,d=>d.GetInvocationList());
 
         internal static void Fire(this EventHandler callback,object sender,EventArgs args)
         {

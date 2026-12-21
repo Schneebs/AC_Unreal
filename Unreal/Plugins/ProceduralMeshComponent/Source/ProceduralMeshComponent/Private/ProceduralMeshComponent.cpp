@@ -9,6 +9,7 @@
 #include "PrimitiveSceneInfo.h"
 #include "Engine/World.h"
 #include "MaterialDomain.h"
+#include "MaterialShared.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "Engine/Engine.h"
@@ -29,6 +30,9 @@
 
 static TAutoConsoleVariable<int32> GACETraceProxyRebuilds(TEXT("ace.Render.TraceProxyRebuilds"), 0,
 	TEXT("Add procedural-mesh component paths to CPU traces when their render proxies are rebuilt."));
+
+static TAutoConsoleVariable<int32> GACERigidDepthBatches(TEXT("ace.Render.RigidDepthBatches"), 1,
+	TEXT("Share a depth/shadow draw across compatible opaque sections of a rigid part. Set before spawning."));
 
 static TAutoConsoleVariable<int32> GACEReusePrimitiveBuffers(TEXT("ace.Render.ReusePrimitiveBuffers"), 1,
 	TEXT("Reuse scene-owned primitive uniforms across procedural mesh sections, views and frames."), ECVF_RenderThreadSafe);
@@ -168,6 +172,10 @@ struct FProcMeshProxySection
 	UMaterialInterface* Material = nullptr;
 	bool bSectionVisible = true;
 	int32 RenderIndexCount = 0;
+	int32 FirstIndex = 0;
+	int32 FirstVertex = 0;
+	int32 NumVertices = 0;
+	int32 PackedCount = 1;
 #if RHI_RAYTRACING
 	FRayTracingGeometry RayTracingGeometry;
 #endif
@@ -235,8 +243,21 @@ public:
 		const bool bShareGeometry = Component->bShareRigidPartGeometry && Component->bPreferCachedDraws;
 		const int32 NumSections = Component->ProcMeshSections.Num();
 		Sections.AddZeroed(NumSections);
+		// Only immutable, cached rigid geometry can share a buffer. Mutable
+		// particle uploads and ray tracing both require per-section buffers.
+		if (bShareGeometry && bCachedDraws && NumSections > 1 && GACERigidDepthBatches.GetValueOnGameThread()
+			&& GetScene().GetShadingPath() == EShadingPath::Deferred
+			&& (CastsDynamicShadow() || (!IsMovable() && ShouldUseAsOccluder()))
+#if RHI_RAYTRACING
+			&& !IsRayTracingEnabled()
+#endif
+			)
+		{
+			PackOpaqueSections(Component);
+		}
 		for (int SectionIdx = 0; SectionIdx < NumSections; SectionIdx++)
 		{
+			if (Sections[SectionIdx]) continue;
 			FProcMeshSection& SrcSection = Component->ProcMeshSections[SectionIdx];
 			if (!SrcSection.bCollisionOnly && SrcSection.ProcIndexBuffer.Num() > 0 && SrcSection.ProcVertexBuffer.Num() > 0)
 			{
@@ -244,6 +265,7 @@ public:
 
 				// Copy data from vertex buffer
 				const int32 NumVerts = SrcSection.ProcVertexBuffer.Num();
+				NewSection->NumVertices = NumVerts;
 
 				// Allocate verts
 
@@ -459,9 +481,85 @@ public:
 		return FPrimitiveSceneProxy::GetDesiredLODLevel_RenderThread(View);
 	}
 
+	// Keep material slots, triangle order, and individual LODs intact. Back
+	// adjacent opaque slots with one buffer so depth can span them without
+	// storing or uploading a second copy of the mesh.
+	void PackOpaqueSections(UProceduralMeshComponent* Component)
+	{
+		auto Eligible = [&](int32 Index)
+		{
+			const auto& S = Component->ProcMeshSections[Index];
+			if (!S.bSectionVisible || S.bCollisionOnly || S.ProcVertexBuffer.IsEmpty()
+				|| S.ProcIndexBuffer.IsEmpty() || S.GetRenderIndexCount() != S.ProcIndexBuffer.Num()) return false;
+			const auto* Mat = Component->GetMaterial(Index);
+			return Mat && Mat->GetBlendMode() == BLEND_Opaque && !Mat->IsTwoSided();
+		};
+		for (int32 First = 0; First < Sections.Num(); )
+		{
+			if (!Eligible(First)) { ++First; continue; }
+			const int32 Level = DistanceLevels.IndexOfByPredicate([First](const FProcMeshDistanceLevel& L)
+				{ return ProceduralMeshDistanceLOD::ContainsSection(L, First); });
+			if (IsViewFacingLevel(Level) || (Level == INDEX_NONE && !DistanceLevels.IsEmpty()))
+			{ ++First; continue; }
+			int32 End = First + 1;
+			while (End < Sections.Num() && (Level == INDEX_NONE || ProceduralMeshDistanceLOD::ContainsSection(DistanceLevels[Level], End))
+				&& Eligible(End)) ++End;
+			if (End == First + 1) { First = End; continue; }
+
+			TArray<FDynamicMeshVertex> Vertices;
+			TArray<uint32> Indices;
+			int32 TotalVertices = 0, TotalIndices = 0;
+			for (int32 I = First; I < End; ++I)
+			{
+				TotalVertices += Component->ProcMeshSections[I].ProcVertexBuffer.Num();
+				TotalIndices += Component->ProcMeshSections[I].ProcIndexBuffer.Num();
+			}
+			Vertices.Reserve(TotalVertices);
+			Indices.Reserve(TotalIndices);
+			for (int32 I = First; I < End; ++I)
+			{
+				const auto& S = Component->ProcMeshSections[I];
+				auto* Part = Sections[I] = new FProcMeshProxySection;
+				Part->Material = Component->GetMaterial(I);
+				Part->NumVertices = S.ProcVertexBuffer.Num();
+				Part->FirstVertex = Vertices.AddZeroed(Part->NumVertices);
+				Part->FirstIndex = Indices.Num();
+				Part->RenderIndexCount = S.GetRenderIndexCount();
+				for (int32 V = 0; V < Part->NumVertices; ++V)
+					ConvertProcMeshToDynMeshVertex(Vertices[Part->FirstVertex + V], S.ProcVertexBuffer[V]);
+				for (uint32 V : S.ProcIndexBuffer) Indices.Add(Part->FirstVertex + V);
+			}
+			auto Geometry = GetSectionGeometry(GetScene().GetFeatureLevel(), Vertices, Indices, true);
+			for (int32 I = First; I < End; ++I) Sections[I]->Geometry = Geometry;
+			Sections[First]->PackedCount = End - First;
+			First = End;
+		}
+	}
+
+	bool CanShareDepth(int32 First, int32 Count) const
+	{
+		for (int32 I = First; I < First + Count; ++I)
+		{
+			const auto* Part = Sections[I];
+			const FMaterial* Mat = Part->Material->GetRenderProxy()->GetMaterialNoFallback(GetScene().GetFeatureLevel());
+			if (!Part->bSectionVisible || !Mat || !Mat->GetRenderingThreadShaderMap()
+				|| Mat->GetMaterialDomain() != MD_Surface || Mat->GetBlendMode() != BLEND_Opaque
+				|| Mat->IsTwoSided() || Mat->IsThinSurface() || Mat->IsSky() || Mat->IsDitheredLODTransition()
+				|| Mat->GetShadingModels().HasShadingModel(MSM_SingleLayerWater)
+				|| !Mat->WritesEveryPixel() || !Mat->WritesEveryPixel(true)
+				|| Mat->MaterialUsesPixelDepthOffset_RenderThread() || Mat->MaterialModifiesMeshPosition_RenderThread())
+				return false;
+		}
+		return true;
+	}
+
 	virtual void DrawStaticElements(FStaticPrimitiveDrawInterface* PDI) override
 	{
 		if (!bCachedDraws) return;
+		// As in FStaticMeshSceneProxy, keep movable depth on the color
+		// sections. UE skips their prepass when velocity already writes depth.
+		const bool bSharePrepass = !IsMovable() && ShouldUseAsOccluder();
+		int32 DepthEnd = 0;
 		PDI->ReserveMemoryForMeshes(Sections.Num());
 		for (int32 Index = 0; Index < Sections.Num(); ++Index)
 		{
@@ -484,10 +582,32 @@ public:
 			auto& Element = Mesh.Elements[0];
 			Element.IndexBuffer = &Section->Geometry->IndexBuffer;
 			Element.PrimitiveUniformBuffer = GetUniformBuffer();
-			Element.FirstIndex = 0;
+			Element.FirstIndex = Section->FirstIndex;
 			Element.NumPrimitives = Section->RenderIndexCount / 3;
-			Element.MinVertexIndex = 0;
-			Element.MaxVertexIndex = Section->Geometry->VertexBuffers.PositionVertexBuffer.GetNumVertices() - 1;
+			Element.MinVertexIndex = Section->FirstVertex;
+			Element.MaxVertexIndex = Section->FirstVertex + Section->NumVertices - 1;
+			if (Section->PackedCount > 1 && CanShareDepth(Index, Section->PackedCount))
+			{
+				DepthEnd = Index + Section->PackedCount;
+				FMeshBatch Depth = Mesh;
+				Depth.MeshIdInPrimitive = Sections.Num() + Index;
+				Depth.bUseForMaterial = false;
+				Depth.bUseForDepthPass = bSharePrepass;
+				Depth.bUseAsOccluder = bSharePrepass;
+				const auto* Last = Sections[DepthEnd - 1];
+				Depth.Elements[0].NumPrimitives = (Last->FirstIndex + Last->RenderIndexCount) / 3;
+				Depth.Elements[0].MaxVertexIndex = Section->Geometry->VertexBuffers.PositionVertexBuffer.GetNumVertices() - 1;
+				PDI->DrawMesh(Depth, 1.f);
+			}
+			if (Index < DepthEnd)
+			{
+				Mesh.CastShadow = false;
+				if (bSharePrepass)
+				{
+					Mesh.bUseForDepthPass = false;
+					Mesh.bUseAsOccluder = false;
+				}
+			}
 			PDI->DrawMesh(Mesh, 1.f);
 		}
 	}
@@ -569,10 +689,10 @@ public:
 							BatchElement.PrimitiveUniformBufferResource = &DynamicPrimitiveUniformBuffer.UniformBuffer;
 						}
 
-						BatchElement.FirstIndex = 0;
+						BatchElement.FirstIndex = Section->FirstIndex;
 						BatchElement.NumPrimitives = Section->RenderIndexCount / 3;
-						BatchElement.MinVertexIndex = 0;
-						BatchElement.MaxVertexIndex = Section->Geometry->VertexBuffers.PositionVertexBuffer.GetNumVertices() - 1;
+						BatchElement.MinVertexIndex = Section->FirstVertex;
+						BatchElement.MaxVertexIndex = Section->FirstVertex + Section->NumVertices - 1;
 						Mesh.ReverseCulling = IsLocalToWorldDeterminantNegative();
 						Mesh.Type = PT_TriangleList;
 						Mesh.DepthPriorityGroup = SDPG_World;

@@ -5513,6 +5513,36 @@ the final fixture consumes that initialization before measuring timer cadence.
 Individual synchronous uploads/collision/scene installation can still exceed a
 frame budget; this pass does not establish that every loading hitch is eliminated.
 
+## Remote player placement and airborne positions
+
+The retail client separates a received position from the local physics frame.
+The object report shows the last received coordinates. Add the displayed actor
+delta in Z to recover the visible height.
+
+- `SmartBox::HandleCreateObject` calls `CPhysicsObj::enter_world` before
+  replaying queued messages. A missing cell stores the frame through
+  `CObjectMaint::GotoLostCell`. When collision becomes available,
+  `CPhysicsObj::reenter_visibility` runs placement again.
+- `CTransition::find_placement_position` tries a step down using the setup
+  spheres and scaled step height. If that fails it restores the original
+  frame and clears contact. `enter_world` activates a dynamic body even at
+  rest. `calc_acceleration` and `UpdatePhysicsInternal` advance the fall.
+- `CPhysicsObj::SetPositionInternal` takes contact from the resolved transition.
+  The Unreal adapter uses the same `ACEBodySweep::MoveAirborne` solver as
+  the local player. A ceiling against the upper sphere can block movement
+  but cannot establish walkable contact for the feet.
+- `SmartBox::HandleReceivedPosition` consumes the position timestamp before
+  `CPhysicsObj::MoveOrTeleport` checks the teleport timestamp, cell and
+  contact. A new teleport or missing cell accepts placement. A resident
+  player ignores same-epoch airborne coordinates and sampled velocity.
+  `SmartBox::DoVectorUpdate` supplies independent velocity changes.
+
+`RemoteSupport` replays the A9B40003 caster reports against outdoor DAT
+terrain and exercises a raised indoor floor. `SpawnSupport` streams the
+reported landblock, checks delayed scenery and queued positions, and
+exercises a Yaraq ceiling overlap during a fall onto a raised platform.
+`NetworkTransport` checks position sequence ordering and wire diagnostics.
+
 ## Network positions, turn poses, and emotes (2026-10-25)
 
 Reviewed the local retail decompile's `SmartBox::HandleReceivedPosition`,

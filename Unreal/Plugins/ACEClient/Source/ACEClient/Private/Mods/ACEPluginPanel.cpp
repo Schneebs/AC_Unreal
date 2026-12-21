@@ -304,10 +304,21 @@ namespace ACEPluginPanelPrivate
                     return SNew(SBox).MaxDesiredHeight(240)[SNew(SScrollBox)+SScrollBox::Slot()[Menu]];
                 })]; Add(Profiles);
             const TArray<TSharedPtr<FJsonValue>>* Fields=nullptr;
-            if (P->Manifest->TryGetArrayField(TEXT("settings"),Fields)) for (const auto& Field:*Fields)
+            P->Manifest->TryGetArrayField(TEXT("settings"),Fields);
+            const bool DeathOption=!P->Companion&&!P->LocalService;
+            if(DeathOption)
+            {
+                Add(SNew(SCheckBox).Style(&FACEPluginStyle::Current()->Check).Padding(FMargin(6,10))
+                    .IsChecked_Lambda([P](){return P->StopsOnDeath()?ECheckBoxState::Checked:ECheckBoxState::Unchecked;})
+                    .OnCheckStateChanged_Lambda([this,P](ECheckBoxState State){P->Profile->SetBoolField(TEXT("stop_on_death"),State==ECheckBoxState::Checked);Save(P);})
+                    .ToolTip(FACEPluginStyle::Tooltip(FText::FromString(TEXT("Uncheck to keep the script running through death. Game actions resume after resurrection."))))
+                    [Label(TEXT("Stop on death"))]);
+            }
+            if(Fields) for (const auto& Field:*Fields)
             {
                 const auto O=Field->AsObject(); if(!O)continue;
                 const FString Key=Text(O,TEXT("key")), Kind=Text(O,TEXT("type")), Caption=Text(O,TEXT("label"));
+                if(DeathOption&&Key==TEXT("stop_on_death"))continue;
                 if(Kind==TEXT("bool"))
                 {
                     Add(SNew(SCheckBox).Style(&FACEPluginStyle::Current()->Check).Padding(FMargin(6,10)).IsChecked_Lambda([P,Key](){bool V=false;P->Profile->TryGetBoolField(Key,V);return V?ECheckBoxState::Checked:ECheckBoxState::Unchecked;})

@@ -99,6 +99,8 @@ struct FACEClientPlugin
     bool WaitingAttackCancel = false, CombatTransitionRequested = false;
     bool Enabled = false;
     bool Running = false;
+    bool bWaitingForResurrection = false;
+    bool StopsOnDeath() const;
     bool LocalService = false, LocalServiceStopped = false;
     bool Companion = false, CompanionStopped = false, StateDirty = false;
     int32 Api = 1;
@@ -631,6 +633,8 @@ private:
     TSharedPtr<class STextBlock> HiddenWorldLabel;
     uint32 HiddenBindingRevision=0;
     bool Tick(float DeltaTime);
+    void ClearAutomationActions(FACEClientPlugin& Plugin, bool OwnsPolicy);
+    void TickDeadAutomation(FACEClientPlugin& Plugin);
     void TickIdleEquipmentMana();
     void Execute(FACEClientPlugin& Plugin, const TSharedPtr<FJsonObject>& Intent);
     void ReportActivityFailure(FACEClientPlugin& Plugin, const TSharedPtr<FJsonObject>& Intent, const FString& Reason, bool NotifyPolicy = true);

@@ -2,6 +2,7 @@
 #include "Misc/AutomationTest.h"
 #include "VR/ACEVRWidgetComponent.h"
 #include "VR/ACEVRWidgetInteraction.h"
+#include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Widgets/Layout/SBorder.h"
@@ -23,6 +24,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEVRWidgetFilteringTest,"ACE.VR.WidgetFilteri
 bool FACEVRWidgetFilteringTest::RunTest(const FString&)
 {
  auto* World=UWorld::CreateWorld(EWorldType::Game,false);
+ GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
  auto* Owner=World->SpawnActor<AActor>();
  auto* Panel=NewObject<UACEVRWidgetComponent>(Owner);Owner->SetRootComponent(Panel);
  Panel->SetWidgetSpace(EWidgetSpace::World);Panel->SetTwoSided(true);
@@ -72,7 +74,7 @@ bool FACEVRWidgetFilteringTest::RunTest(const FString&)
     TestFalse(TEXT("View sharpening does not reintroduce HUD shimmer"),Sample->AutomaticViewMipBias);
    }
 #endif
- Owner->Destroy();World->DestroyWorld(false);
+ Owner->Destroy();GEngine->DestroyWorldContext(World);World->DestroyWorld(false);
  return !HasAnyErrors();
 }
 
@@ -81,6 +83,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEVRWidgetLayeringTest,"ACE.VR.WidgetLayering
 bool FACEVRWidgetLayeringTest::RunTest(const FString&)
 {
  auto* World=UWorld::CreateWorld(EWorldType::Game,false);
+ GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
  auto* Owner=World->SpawnActor<AActor>();
  auto* Root=NewObject<USceneComponent>(Owner);Owner->SetRootComponent(Root);Root->RegisterComponent();
  auto MakePanel=[&](float Distance)
@@ -130,7 +133,7 @@ bool FACEVRWidgetLayeringTest::RunTest(const FString&)
   TestTrue(TEXT("Packaged widgets load the prepared overlay shader"),Material->GetPathName().Contains(TEXT("/Game/ACE/RuntimeMaterials/M_ACEVRWidgetFiltered_v3")));
 #endif
  }
- Owner->Destroy();World->DestroyWorld(false);
+ Owner->Destroy();GEngine->DestroyWorldContext(World);World->DestroyWorld(false);
  return !HasAnyErrors();
 }
 #endif

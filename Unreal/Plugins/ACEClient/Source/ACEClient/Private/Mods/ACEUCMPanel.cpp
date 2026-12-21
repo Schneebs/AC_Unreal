@@ -282,6 +282,9 @@ namespace ACEUCMPanelPrivate
             Add(Toggle(TEXT("loot_priority"),TEXT("Prioritize loot"),TEXT("Finish nearby corpses before selecting another combat target.")));
             Add(Toggle(TEXT("nav_priority"),TEXT("Prioritize navigation"),TEXT("Prefer route navigation over combat. Recovery, buffs and prioritized looting still take precedence.")));
             Add(Toggle(TEXT("idle_peace"),TEXT("Peace mode when idle"),TEXT("Enter peace mode when no nearby mobs need attention.")));
+            Add(Toggle(TEXT("stop_on_death"),TEXT("Stop on death"),
+                TEXT("Uncheck to let metas handle death and resume automatically after resurrection. Saves to the Character profile."),
+                Plugin->StopsOnDeath()));
         }
         TSharedRef<SWidget> Header()
         {

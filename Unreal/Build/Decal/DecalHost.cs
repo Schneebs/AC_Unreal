@@ -118,6 +118,7 @@ internal static class DecalHost
             string name = module.Assembly.Name.Name;
             bool extended = (name=="uTank2" || name=="GoArrow") && module.GetType(name+".PluginCore")!=null;
             string[] services = { "Decal.FileService","Decal.Interop.Filters","Decal.Interop.Core","Decal.Interop.Input","Decal.Interop.Render",
+                "Decal.Interop.Net","Decal.Interop.SpellFilter",
                 "VirindiViewService","VirindiHotkeySystem","VirindiHUDs","VCS5","ICSharpCode.SharpZipLib","Interop.RenderHookLib" };
             var runtimes=module.AssemblyReferences.Where(r=>r.Name=="Microsoft.DirectX.DirectInput" || r.Name=="Microsoft.DirectX").ToArray();
             foreach(var runtime in runtimes)
@@ -517,7 +518,7 @@ internal static class DecalHost
             var refs=meta.GetTypeReferences().ToArray();
             peers=pluginLibraries?.Peers.ToArray()??SharedPlugins.References(meta);
             commands=CommandPrefixes(meta);
-            needsTables=name=="uTank2" || refs.Any(t=>t.Namespace=="Decal.Filters" &&
+            needsTables=name=="uTank2" || refs.Any(t=>t.Namespace=="Decal.Interop.SpellFilter" || t.Namespace=="Decal.Filters" &&
                 (t.Name=="SpellTable" || t.Name=="ComponentTable" || t.Name=="MaterialTable" || t.Name=="SpeciesTable" || t.Name=="SkillTable" || t.Name=="Spell"));
             var members=meta.GetMemberReferences().ToArray();
             readsRoster=members.Any(m=>m.DeclaringType.FullName=="Decal.Adapter.Wrappers.CharacterFilter" && m.Name=="get_Characters");
@@ -530,6 +531,7 @@ internal static class DecalHost
                 (e.Event=="ServerDispatch" || e.Event=="ClientDispatch")));
             Snapshot.TracksWorld=name=="uTank2" || name=="VirindiItemTool" || echoEvents || events.Any(e=>e.Event=="MessageProcessed") || members.Any(m=>
                 (m.Name=="get_EchoFilter" && m.DeclaringType.FullName=="Decal.Adapter.CoreManager") ||
+                (m.DeclaringType.Namespace=="Decal.Interop.Filters" && (m.Name=="add_EchoServer" || m.Name=="add_EchoClient")) ||
                 m.Name=="add_ServerDispatch" || m.Name=="add_ClientDispatch" || m.Name=="add_MessageProcessed");
             Snapshot.TracksFellows=Snapshot.TracksWorld || refs.Any(t=>t.FullName=="Legacy.ClientQueries") || events.Any(e=>e.Event=="ChangeFellowship") ||
                 members.Any(m=>m.Name=="add_ChangeFellowship");

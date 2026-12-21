@@ -1,9 +1,6 @@
 #include "Dat/ACELandblockMeshCache.h"
 #include "Dat/ACEDiskTileCache.h"
-#include "HAL/FileManager.h"
-#include "HAL/PlatformFileManager.h"
 #include "Misc/Compression.h"
-#include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
@@ -368,45 +365,13 @@ namespace ACELandblockMeshCache
 		WritePod(FileBytes, static_cast<uint32>(Compressed.Num()));
 		FileBytes.Append(Compressed);
 
-		const FString TempPath = FString::Printf(
-			TEXT("%s.%u_%u_%08x.tmp"),
-			*Path,
-			FPlatformProcess::GetCurrentProcessId(),
-			FPlatformTLS::GetCurrentThreadId(),
-			FPlatformTime::Cycles());
-		if (!FFileHelper::SaveArrayToFile(FileBytes, *TempPath))
-		{
-			return false;
-		}
-
-		// Concurrent async+sync builds can race the same cache key. Unique temps avoid
-		// clobbering one .tmp; replace without UE's noisy Move retry loop (Error 32/2 spam).
-		IFileManager& FM = IFileManager::Get();
-		const bool bReplaced = FM.Move(
-			*Path,
-			*TempPath,
-			/*Replace*/ true,
-			/*EvenIfReadOnly*/ true,
-			/*Attributes*/ false,
-			/*bDoNotRetryOrError*/ true);
-		if (bReplaced)
-		{
-			return true;
-		}
-
-		// Another writer likely won the race — keep existing cache, drop our temp.
-		FM.Delete(*TempPath, false, true);
-		return FM.FileExists(*Path);
+		return ACEDiskTileCache::WriteTile(Path, FileBytes);
 	}
 
 	bool Load(const FString& Path, FACEBuiltLandblockMesh& OutMesh, float ExpectedWorldScale, uint64 ExpectedFingerprint)
 	{
-		if (Path.IsEmpty() || !IFileManager::Get().FileExists(*Path))
-		{
-			return false;
-		}
 		TArray<uint8> FileBytes;
-		if (!FFileHelper::LoadFileToArray(FileBytes, *Path) || FileBytes.Num() < 40)
+		if (!ACEDiskTileCache::ReadTile(Path, FileBytes, 65 * 1024 * 1024) || FileBytes.Num() < 40)
 		{
 			return false;
 		}

@@ -164,6 +164,9 @@ bool FACELedgeStairsTest::RunTest(const FString&)
  // The indoor cell is loaded, but this point is above its open stairwell.
  Place(FVector(-8950,2924,1165),0x7D64014E);
  Controller->PlayerTick(.016f);
+ AddInfo(FString::Printf(TEXT("Stairwell start feet=%s cell=%08X W=%d forward=%.3f airborne=%d"),
+  *(Pawn->GetActorLocation()-Origin-FVector(0,0,Half)).ToString(),Controller->PredictedPose.CellId,
+  Controller->IsInputKeyDown(EKeys::W),Controller->ForwardAxis,Controller->bJumpAirborne));
  // Testing a jump while already falling must not replace the ballistic arc.
  TestTrue(TEXT("Unsupported loaded indoor space begins a fall"),Controller->bJumpAirborne);
  Controller->BeginJumpCharge();

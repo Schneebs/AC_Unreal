@@ -41,6 +41,8 @@
 #include "ACEParticleBatchComponent.h"
 #include "HAL/IConsoleManager.h"
 
+static TAutoConsoleVariable<int32> CVarFixtureHalos(TEXT("ace.Particles.LegacyFixtureHalos"), 0,
+	TEXT("Show the legacy torch and lamp glow cards alongside Enhanced scene lights for comparison."));
 static TAutoConsoleVariable<int32> CVarParticleBatches(TEXT("ace.Particles.Batched"), 1,
 	TEXT("Batch spell particles by emitter; 0 enables the reference per-particle renderer for comparisons."));
 static TAutoConsoleVariable<int32> CVarParticleDistanceCulling(TEXT("ace.Particles.DistanceCulling"), 1,
@@ -57,6 +59,25 @@ namespace
 	constexpr int32 MaxParticlesPerEmitter = 512;
 	constexpr int32 MaxEmitters = 128;
 	constexpr int32 MaxPooledParticleMeshes = 96;
+
+	bool IsFixtureHalo(const FACEDatParticleEmitterInfo& Info)
+	{
+		// These sprites also appear in animated effects. Only a stationary,
+		// constant-size, perpetual single billboard is a fixture light card.
+		if (Info.ParticleType != 1 || Info.MaxParticles != 1 || Info.TotalParticles || Info.TotalSeconds > 0.
+			|| Info.StartScale < 1.f || Info.StartScale != Info.FinalScale || Info.StartTrans != Info.FinalTrans)
+			return false;
+		switch (Info.HwGfxObjId)
+		{
+		case 0x0100160D: // wall torch (including Red Rat Cave)
+		case 0x010016FD: // lamps
+		case 0x01001748: // coloured sconces
+		case 0x01001749:
+			return true;
+		default:
+			return false;
+		}
+	}
 
 	void ClassifyParticleExtent(const FVector& Ext, bool& bGroundDisc, bool& bVerticalSprite, bool& bHwCube)
 	{
@@ -655,6 +676,12 @@ UACEScriptComponent* UACEScriptComponent::PlayImpactEffect(int32 ScriptType, flo
 
 void UACEScriptComponent::PlayEffect(int32 ScriptType, float Intensity)
 {
+	// Equipment and projectiles without an effect table intentionally have
+	// no mapping. Only creatures can use ResolveEffect's body fallback.
+	if (!ObjectPeTableId && !SetupScriptTableId && !bSuppressRootOmega)
+	{
+		return;
+	}
 	const float SafeIntensity = FMath::IsFinite(Intensity) ? Intensity : 0.f;
 	const uint32 PlayScript = static_cast<uint32>(ScriptType);
 	// Server replays ambient aura (0x58) on ObjMaint — one instance per object is enough.
@@ -1342,7 +1369,7 @@ void UACEScriptComponent::UpdateEffectTickInterval()
 		&& ActiveScripts.IsEmpty() && ScheduledScripts.IsEmpty() && ActiveSounds.IsEmpty()
 		&& Tweens.IsEmpty() && UvScrolls.IsEmpty() && !ActiveEmitters.IsEmpty();
 	for (const auto& Emitter : ActiveEmitters)
-		Idle &= Emitter.bDegraded && !Emitter.bStopped && !Emitter.bVRHandFeedback
+		Idle &= Emitter.bDegraded && !Emitter.bUsingFixtureLight && !Emitter.bStopped && !Emitter.bVRHandFeedback
 			&& Emitter.Info.TotalSeconds <= 0.0 && Emitter.Info.TotalParticles <= 0;
 	const float Interval = Idle ? FMath::Clamp(CVarParticleIdleInterval.GetValueOnGameThread(), 0.f, .1f) : 0.f;
 	if (GetComponentTickInterval() != Interval) SetComponentTickIntervalAndCooldown(Interval);
@@ -2311,7 +2338,21 @@ void UACEScriptComponent::CreateEmitter(
 	// Do not rewrite Birthrate/particle A,B,C: those are authored for the intensity-selected script.
 	Emitter.Intensity = FMath::Clamp(SafeFloat(Intensity, 1.f), 0.01f, 100.f);
 	Emitter.EmissiveBoost = 1.f;
-	if (Dat && bAllowInferredParticleLights && !bEnvironmentWeather && !IsBloodSplatter(SourcePlayScript))
+	if (bSetupScript && !bBlocking && !bEnvironmentWeather && Emitter.DrawMode == 2 && IsFixtureHalo(*Source))
+	{
+		const auto* Prop = Cast<AACERegionSceneryActor>(GetOwner());
+		FACEDatLightInfo Point;
+		if (Prop && !Prop->IsRegionTerrainScenery() && Dat->TryGetSetupFixtureLight(SetupId, Point))
+		{
+			// Match the cell builder's DAT colour and static_light_factor. Outdoors
+			// the pooled light follows the emitter mount even without a sprite.
+			Emitter.FixtureRadius = Point.Falloff * 1.3f * WorldScale;
+			Emitter.LightColor = FLinearColor(((Point.Color >> 16) & 255) / 255.f,
+				((Point.Color >> 8) & 255) / 255.f, (Point.Color & 255) / 255.f);
+			Emitter.LightLum = Point.Intensity;
+		}
+	}
+	if (Emitter.FixtureRadius == 0.f && Dat && bAllowInferredParticleLights && !bEnvironmentWeather && !IsBloodSplatter(SourcePlayScript))
 	{
 		if (!Dat->TryEstimateGfxLight(DrawId, Emitter.LightColor, Emitter.LightLum))
 			Emitter.LightLum = 0.f;
@@ -2328,8 +2369,10 @@ void UACEScriptComponent::CreateEmitter(
 	WakeEffectTick();
 	FActiveEmitter& Added = ActiveEmitters.Last();
 	FVector ViewLocation;
-	if ((!Added.bBlocking && ACEBackgroundActivity::IsWorldViewHidden(GetWorld()))
-		|| (GetParticleViewLocation(ViewLocation) && ShouldDegradeEmitter(Added, ViewLocation)))
+	const bool bCull = (!Added.bBlocking && ACEBackgroundActivity::IsWorldViewHidden(GetWorld()))
+		|| (GetParticleViewLocation(ViewLocation) && ShouldDegradeEmitter(Added, ViewLocation));
+	Added.bUsingFixtureLight = !bCull && UseFixtureLight(Added);
+	if (bCull || Added.bUsingFixtureLight)
 	{
 		// InitEnd still creates the initial particles, with their original birth
 		// frame and lifetime. Defer only GPU resources until they become visible.
@@ -2828,6 +2871,14 @@ bool UACEScriptComponent::GetParticleViewLocation(FVector& OutLocation) const
 	return true;
 }
 
+bool UACEScriptComponent::UseFixtureLight(const FActiveEmitter& Emitter) const
+{
+	return Emitter.FixtureRadius > 0.f && !ACERuntimeOptions::ClassicRendering()
+		&& ACERuntimeOptions::DynamicLightingQuality() > 0
+		&& (bAllowInferredParticleLights || !ACERuntimeOptions::UniformDungeonLighting())
+		&& !CVarFixtureHalos.GetValueOnGameThread();
+}
+
 bool UACEScriptComponent::ShouldDegradeEmitter(const FActiveEmitter& Emitter, const FVector& ViewLocation) const
 {
 	// Sky particles have camera-relative astronomical frames. Hand feedback must
@@ -3014,6 +3065,7 @@ void UACEScriptComponent::TickEmitters(float DeltaTime)
 			&& Emitter.Info.TotalSeconds <= 0.0 && Emitter.Info.TotalParticles <= 0)
 		{
 			Emitter.TimeSinceEmit += Dt;
+			Emitter.bUsingFixtureLight = false;
 			SetEmitterDegraded(Emitter, true);
 			Emitter.bResetHiddenOrigin = true;
 			continue;
@@ -3036,8 +3088,9 @@ void UACEScriptComponent::TickEmitters(float DeltaTime)
 			: bPerMeter && DisplacementSquared > FMath::Square(Emitter.Info.Birthrate);
 		const bool bDegrade = (bHiddenView && !Emitter.bBlocking) || (bHasView && ShouldDegradeEmitter(Emitter, ViewLocation));
 		const bool bFinite = Emitter.Info.TotalSeconds > 0.0 || Emitter.Info.TotalParticles > 0;
-		SetEmitterDegraded(Emitter, bDegrade);
-		if (bDegrade)
+		Emitter.bUsingFixtureLight = !bDegrade && UseFixtureLight(Emitter);
+		SetEmitterDegraded(Emitter, bDegrade || Emitter.bUsingFixtureLight);
+		if (Emitter.bDegraded)
 		{
 			if (bFinite || Emitter.bStopped)
 			{
@@ -3159,6 +3212,20 @@ void UACEScriptComponent::TickParticleLights(bool bPresentationOnly)
 	const bool bMissile = Entity && (Entity->PhysicsState & ACEPhysicsState::Missile) != 0;
 	for (const FActiveEmitter& Emitter : ActiveEmitters)
 	{
+		// Enclosed rooms supplied all mounts via SetCellLights and returned
+		// above. An outdoor fixture takes the same single budget slot as its flame.
+		if (Emitter.bUsingFixtureLight && !Emitter.bStopped)
+		{
+			if (bPresentationOnly) return;
+			Requests.Reset();
+			auto& Fixture = Requests.AddDefaulted_GetRef();
+			Fixture.EmitterId = Emitter.InstanceId;
+			Fixture.Position = Emitter.LastOrigin;
+			Fixture.Color = Emitter.LightColor;
+			Fixture.Radius = Emitter.FixtureRadius;
+			Fixture.Intensity = FMath::Min(12.f, Emitter.LightLum);
+			break;
+		}
 		if (Emitter.bDegraded || IsBloodSplatter(Emitter.SourcePlayScript)
 			|| Emitter.LightLum < .05f || Emitter.Particles.IsEmpty()) continue;
 		const bool bSelected = Lights->IsParticleSelected(this, Emitter.InstanceId);

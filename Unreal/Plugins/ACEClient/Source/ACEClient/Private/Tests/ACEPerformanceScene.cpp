@@ -6,7 +6,9 @@
 #include "ACESession.h"
 #include "ACEPlaySessionRedirect.h"
 #include "ACERenderAudit.h"
+#include "ProceduralMeshComponent.h"
 #include "ACEFrameDiagnostics.h"
+#include "ACEProfiling.h"
 #include "ACERuntimeOptions.h"
 #include "Sky/ACELegionsEnvironment.h"
 #include "Mods/ACEPluginSubsystem.h"
@@ -63,6 +65,7 @@ class FACEPerformanceScene : public TSharedFromThis<FACEPerformanceScene>
 public:
  ~FACEPerformanceScene()
  {
+  RestorePoseOptions();
   FCoreDelegates::OnEndFrame.Remove(ColdFrameHandle);
   if(LagSession){LagSession->OnPositionUpdate.Remove(LagPositionHandle);LagSession->OnMotionUpdate.Remove(LagMotionHandle);}
  }
@@ -126,6 +129,7 @@ public:
   if (bColdAppearances)
    Run->ColdFrameHandle = FCoreDelegates::OnEndFrame.AddSP(Run, &FACEPerformanceScene::RecordColdFrame);
   Run->bCompareTreeArt = Scene == TEXT("outdoor") && FParse::Param(FCommandLine::Get(), TEXT("ACEPerfCompareTrees"));
+  Run->bCompareRender = Scene == TEXT("outdoor") && !Run->bCompareTreeArt && FParse::Param(FCommandLine::Get(), TEXT("ACEPerfCompareRender"));
   Run->bOriginalTrees = (ACELegionsSky::ActiveEnvironment()->Enabled & ACELegionsSky::Trees) != 0;
   Run->bControlResolution=FParse::Value(FCommandLine::Get(),TEXT("ACEPerfResolution="),Run->PerfResolution)
    || FParse::Param(FCommandLine::Get(),TEXT("ACEPerfCleanView"));
@@ -479,7 +483,7 @@ public:
   Run->StartTime=FPlatformTime::Seconds();
   FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Run](float){return Run->Tick();}));
   UE_LOG(LogTemp,Display,TEXT("ACE PerfScene %s: %d synthetic NPCs, 45-second warmup, %.0f-second sample."),*Scene,Count,
-   Run->CastingSeconds>0?Run->CastingSeconds:Run->Wasps.IsEmpty()?(Run->bCompareTreeArt?15.f:30.f):60.f);
+   Run->SampleDuration());
  }
 private:
  FDelegateHandle ColdFrameHandle;
@@ -534,7 +538,45 @@ private:
  double SamplePrimitives = 0, SampleDraws = 0;
  double SampleGameMs = 0, SampleRenderMs = 0, SampleRHIMs = 0, SampleGPUMs = 0;
  int32 GPUTimedFrames = 0;
- bool bRequestedGPUProfile = false;
+ // Each combination occupies each position in a four-block group once.
+ static constexpr int32 RenderModes[]={0,1,3,2, 1,2,0,3, 2,3,1,0, 3,0,2,1};
+ static constexpr int32 RenderBlockCount=UE_ARRAY_COUNT(RenderModes);
+ static constexpr double RenderBlockSeconds=3.75;
+ struct FPoseSample
+ {
+  int32 Count=0, GPUCount=0;
+  double Wall=0, Animation=0, Visibility=0, Game=0, Render=0, GPU=0, Draws=0;
+ } PoseSamples[RenderBlockCount];
+ bool bCompareRender=false;
+ double SampleDuration() const
+ {
+  if(bCompareRender) return RenderBlockCount*RenderBlockSeconds;
+  return CastingSeconds>0?CastingSeconds:Wasps.IsEmpty()?(bCompareTreeArt?15:30):60;
+ }
+ int32 PoseBlock=INDEX_NONE;
+ IConsoleVariable* PoseSwitches[3]={};
+ int32 PoseSaved[3]={};
+ void SetBatchMode(int32 Value)
+ {
+  PoseSwitches[2]->SetWithCurrentPriority(Value);
+  if(!World.IsValid()) return;
+  for(TObjectIterator<UProceduralMeshComponent> It;It;++It)
+   if(It->bShareRigidPartGeometry && It->bPreferCachedDraws && It->GetNumSections()>1
+      && It->IsRegistered() && It->GetWorld()==World.Get()) It->MarkRenderStateDirty();
+ }
+ void RestorePoseOptions()
+ {
+  if(PoseSwitches[2])
+  {
+   if(PoseSwitches[2]->GetInt()!=PoseSaved[2]) SetBatchMode(PoseSaved[2]);
+   PoseSwitches[2]=nullptr;
+  }
+  for(int32 I=0;I<2;++I) if(PoseSwitches[I])
+  {
+   PoseSwitches[I]->SetWithCurrentPriority(PoseSaved[I]);
+   PoseSwitches[I]=nullptr;
+  }
+ }
  bool bCompareTreeArt = false, bOriginalTrees = false;
  int32 TreePass = 0;
  double ResumeSampleTime = 0;
@@ -961,11 +1003,6 @@ private:
    }
    return true;
   }
-  if (!bRequestedGPUProfile && Elapsed >= 39 && FParse::Param(FCommandLine::Get(), TEXT("ACEPerfProfileGPU")))
-  {
-   bRequestedGPUProfile = true;
-   GEngine->Exec(World.Get(), TEXT("ProfileGPU"));
-  }
   if(!bSampling && Elapsed>=45 && Now >= ResumeSampleTime && (!bCheckDoorwayClassic || DoorwayClassicPhase==4))
   {
    for (const TCHAR* Name : {TEXT("r.DynamicGlobalIlluminationMethod"),TEXT("r.Lumen.DiffuseIndirect.Allow"),TEXT("r.GenerateMeshDistanceFields"),TEXT("ace.Render.BatchScenerySections")})
@@ -977,11 +1014,53 @@ private:
     GEngine->Exec(World.Get(),*FString::Printf(TEXT("Trace.File \"%s\" cpu,gpu,frame,bookmark"),*TracePath));
    }
    UE_LOG(LogTemp,Display,TEXT("ACE PerfScene sampling %s"),*Scene);
+   if(bCompareRender || (Scene==TEXT("outdoor") && !bCompareTreeArt && FParse::Param(FCommandLine::Get(),TEXT("ACEPerfComparePoses"))))
+   {
+    PoseSwitches[0]=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.Animation.ConvertedKeyframes"));
+    PoseSwitches[1]=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.Animation.RigidPoseUpdates"));
+    if(bCompareRender)
+    {
+     PoseSwitches[2]=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.Render.RigidDepthBatches"));
+     PoseSaved[2]=PoseSwitches[2]->GetInt();
+    }
+    for(int32 I=0;I<2;++I) PoseSaved[I]=PoseSwitches[I]->GetInt();
+   }
    LogResources(TEXT("sample_start"));
    return true;
   }
   if(bSampling)
   {
+   if(PoseSwitches[0])
+   {
+    // Alternate all four combinations in balanced forward/reverse order.
+    constexpr int32 Variants[]={0,1,3,2,2,3,1,0,1,0,2,3};
+    const double Age=Now-SampleStartTime;
+    const int32 Block=bCompareRender ? FMath::Clamp(int32(Age/RenderBlockSeconds),0,RenderBlockCount-1) : FMath::Clamp(int32(Age/2.5),0,11);
+    const int32 Bits=bCompareRender ? RenderModes[Block] : Variants[Block];
+    if(Block!=PoseBlock)
+    {
+     PoseBlock=Block;
+     PoseSwitches[0]->SetWithCurrentPriority(Bits&1);
+     PoseSwitches[1]->SetWithCurrentPriority(bCompareRender ? Bits&1 : Bits>>1);
+     if(bCompareRender) SetBatchMode(Bits>>1);
+     return true;
+    }
+    // Each variant rebuilds the same proxies. Exclude the transition and GPU queue drain.
+    if(bCompareRender && Age-Block*RenderBlockSeconds<.75) return true;
+    if(const auto* Costs=ACEProfiling::LastFrameCosts())
+    {
+     auto& S=PoseSamples[bCompareRender?Block:Bits];
+     ++S.Count; S.Wall+=Ms; S.Game+=FPlatformTime::ToMilliseconds(GGameThreadTime);
+     S.Render+=FPlatformTime::ToMilliseconds(GRenderThreadTime);
+     S.Draws+=GNumDrawCallsRHI[0];
+     if(const uint32 Cycles=GDynamicRHI?RHIGetGPUFrameCycles():0)
+     {
+      ++S.GPUCount; S.GPU+=FPlatformTime::ToMilliseconds(Cycles);
+     }
+     S.Animation+=FPlatformTime::ToMilliseconds64(Costs->Cycles[uint8(ACEProfiling::EScope::Animation)]);
+     S.Visibility+=FPlatformTime::ToMilliseconds64(Costs->Cycles[uint8(ACEProfiling::EScope::Visibility)]);
+    }
+   }
    if(auto Policy=BenchmarkPolicy.Pin();Policy&&Policy->Running&&Policy->NextDecision!=LastDecisionDeadline)
    {
     LastDecisionDeadline=Policy->NextDecision;
@@ -1014,7 +1093,7 @@ private:
    }
    if(!Wasps.IsEmpty())WaspFrames[WaspPhase].Add(Ms);
   }
-  if(!bSampling || Now-SampleStartTime<(CastingSeconds>0?CastingSeconds:Wasps.IsEmpty()?(bCompareTreeArt?15:30):60))return true;
+  if(!bSampling || Now-SampleStartTime<SampleDuration())return true;
   if(bPlayerMotion)
   {
    SetMovementKeys(Cast<AACEPlayerController>(PC),{});
@@ -1025,6 +1104,21 @@ private:
    UE_LOG(LogTemp,Display,TEXT("ACE PerfScene movement %s"),*Motion);
   }
   GEngine->Exec(World.Get(),TEXT("Trace.Stop"));
+  RestorePoseOptions();
+  for(int32 I=0;I<RenderBlockCount;++I)
+  {
+   const auto& S=PoseSamples[I];
+   if(!S.Count) continue;
+   if(bCompareRender)
+   {
+    UE_LOG(LogTemp,Display,TEXT("ACE PerfScene render block=%d poses=%d batches=%d samples=%d animation=%.4f game=%.4f render=%.4f gpu=%.4f wall=%.4f draws=%.1f"),
+     I,RenderModes[I]&1,RenderModes[I]>>1,S.Count,S.Animation/S.Count,S.Game/S.Count,S.Render/S.Count,
+     S.GPU/FMath::Max(1,S.GPUCount),S.Wall/S.Count,S.Draws/S.Count);
+    continue;
+   }
+   UE_LOG(LogTemp,Display,TEXT("ACE PerfScene poses converted=%d rigid=%d samples=%d animation=%.4f visibility=%.4f game=%.4f wall=%.4f ms"),
+    I&1,I>>1,S.Count,S.Animation/S.Count,S.Visibility/S.Count,S.Game/S.Count,S.Wall/S.Count);
+  }
   LogResources(TEXT("sample_end"));
   FString CSV=TEXT("frame,wall_ms\n");double Total=0;
   for(int32 I=0;I<Frames.Num();++I){Total+=Frames[I];CSV+=FString::Printf(TEXT("%d,%.6f\n"),I,Frames[I]);}
@@ -1124,12 +1218,25 @@ private:
     return true;
    }
   }
-  if(FParse::Param(FCommandLine::Get(),TEXT("ACEPerfQuit")))GEngine->Exec(World.Get(),TEXT("Quit"));
+  // ProfileGPU enables draw events and can disable threaded rendering and
+  // dynamic instancing. Capture only after every timed comparison is complete.
+  const bool Quit=FParse::Param(FCommandLine::Get(),TEXT("ACEPerfQuit"));
+  if(FParse::Param(FCommandLine::Get(),TEXT("ACEPerfProfileGPU")))
+  {
+   GEngine->Exec(World.Get(),TEXT("ProfileGPU"));
+   if(Quit)
+    FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([PendingWorld=World](float)
+    {
+     if(auto* W=PendingWorld.Get()) GEngine->Exec(W,TEXT("Quit"));
+     return false;
+    }),2.f);
+  }
+  else if(Quit)GEngine->Exec(World.Get(),TEXT("Quit"));
   return false;
  }
 };
 static FAutoConsoleCommandWithWorldAndArgs GACEPerfScene(TEXT("ace.PerfScene"),
- TEXT("Disconnected development benchmark: outdoor, sawato-grove (authored trees), indoor, marketplace-doorway (recall room and adjacent passage), glenden (dungeon camera sweep), facility (Hub stairs/room replay), effects, caul, caul-tower (stationary at 0909000B; -ACEPerfCaulCrowd adds 80 creatures and 32 corpses; -ACEPerfCaulUCM=baseline or optimized includes the crowd and stationary UCM workload), swarm, wasps (idle/cast/stop/death), frozen or frozen-tuskers (spawn/death/corpse cycles). Writes Saved/Performance after 75 seconds (wasps: 105). -ACEPerfOutdoorCrowd=0..32 controls the Yaraq crowd; -ACEPerfOutdoorEquipment adds dyed Celdon, over-robes and held staves; -ACEPerfCompareTrees measures both tree sets and the original again in the same town; -ACEPerfProfileGPU captures the warmed render passes. -ACEPerfCleanView hides HUD; -ACEPerfResolution=WxH overrides 1920x1080. Wasps: -ACEPerfPlayerMotion exercises keyboard movement/jumps, -ACEPerfWaspCount=32 (1-128), -ACEPerfVolleyInterval=3 (.5-3 seconds), -ACEPerfVolleyWasps limits each staggered volley, -ACEPerfCastingSeconds runs sustained casts instead of phases. -ACEPerfCombatChat floods combat messages; -ACEPerfConfigPanel opens Options."),
+ TEXT("Disconnected development benchmark: outdoor, sawato-grove (authored trees), indoor, marketplace-doorway (recall room and adjacent passage), glenden (dungeon camera sweep), facility (Hub stairs/room replay), effects, caul, caul-tower (stationary at 0909000B; -ACEPerfCaulCrowd adds 80 creatures and 32 corpses; -ACEPerfCaulUCM=baseline or optimized includes the crowd and stationary UCM workload), swarm, wasps (idle/cast/stop/death), frozen or frozen-tuskers (spawn/death/corpse cycles). Writes Saved/Performance after 75 seconds (wasps: 105). -ACEPerfOutdoorCrowd=0..32 controls the Yaraq crowd; -ACEPerfOutdoorEquipment adds dyed Celdon, over-robes and held staves; -ACEPerfCompareTrees measures both tree sets and the original again in the same town; -ACEPerfComparePoses alternates keyframe reuse and rigid transforms in the outdoor scene. -ACEPerfCompareRender compares poses and shadow batching over 60 seconds. -ACEPerfProfileGPU captures the warmed render passes after timing ends. -ACEPerfCleanView hides HUD; -ACEPerfResolution=WxH overrides 1920x1080. Wasps: -ACEPerfPlayerMotion exercises keyboard movement/jumps, -ACEPerfWaspCount=32 (1-128), -ACEPerfVolleyInterval=3 (.5-3 seconds), -ACEPerfVolleyWasps limits each staggered volley, -ACEPerfCastingSeconds runs sustained casts instead of phases. -ACEPerfCombatChat floods combat messages; -ACEPerfConfigPanel opens Options."),
  FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&FACEPerformanceScene::Start));
 #endif
 

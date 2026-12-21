@@ -71,6 +71,67 @@ bool FACEPluginPublicAPITest::RunTest(const FString&)
     FACEWorldObject Rat;Rat.Guid=12;Rat.Name=TEXT("Red Rat");Rat.ItemType=ACEItemType::Creature;Rat.bHasPosition=true;Rat.ObjectDescriptionFlags=ACEObjectDescFlag::Attackable;Rat.Position=Session.PlayerPosition;Rat.Position.Location.X+=5;Session.WorldObjects.Add(Rat.Guid,Rat);
     TestEqual(TEXT("Third-party policy runs with zero official installations"),H->Plugins.Num(),1);
     H->SetEnabled(P->Id,true);
+    {
+        // A fork using its own ID and no .met file can opt in. Use a Lua local
+        // to distinguish continuing the original VM from silently starting over.
+        FString Why;
+        TestNull(TEXT("Invalid death policy is rejected"),H->ParsePluginManifest(ParseAPI(TEXT(R"({"api":2,"id":"test","permissions":[],"stop_on_death":"false"})")),Why).Get());
+        TestTrue(TEXT("Ordinary automation still stops by default"),P->StopsOnDeath());
+        P->Manifest->SetBoolField(TEXT("stop_on_death"),false);
+        P->Profile->SetBoolField(TEXT("stop_on_death"),true);
+        if(!TestTrue(TEXT("Start default stop case"),H->Start(P->Id)))return false;
+        Session.PlayerVitals.Health=0;H->Tick(0);
+        TestTrue(TEXT("Player stop choice overrides manifest"),!P->Running&&!P->VM&&P->Status.Contains(TEXT("died")));
+        Session.PlayerVitals.Health=100;H->Tick(0);
+        TestFalse(TEXT("A stopped plugin stays stopped after a health update"),P->Running);
+        P->Profile->RemoveField(TEXT("stop_on_death"));
+        if(!TestTrue(TEXT("Start opt-in fork"),H->Start(P->Id)))return false;
+        auto Original=P->VM=MakeShared<FACEPluginVM>();
+        if(!TestTrue(TEXT("Load death probe"),Original->Load(TEXT(R"(
+            local deaths=0
+            return function(s,p)
+              if s.health==0 then
+                assert(s.dead and not s.ready)
+                deaths=deaths+1
+                return {status='dead',action='face',heading=47,state={observed=true},
+                        profile_patch={unexpected=true},requests={{service='notice',text='unexpected'}}}
+              end
+              return {status=deaths==1 and 'recovered' or 'lost death'}
+            end
+        )"),Why)))return false;
+        H->MovementOwner=P->Id;H->FaceHeading=90;H->PhysicalAttackOwner=P->Id;H->PhysicalAttackTarget=Rat.Guid;
+        P->WaitAction=TEXT("loot");P->CombatTransitionIntent=ParseAPI(TEXT(R"({"action":"attack"})"));
+        P->NextDecision=P->NextAction=FPlatformTime::Seconds()+30;
+        H->DeferredBuffOwner=P->Id;H->DeferredBuffIntent=ParseAPI(TEXT(R"({"action":"cast"})"));
+        Session.PlayerVitals.Health=0;Session.OnVitalsUpdated.Broadcast(Session.PlayerVitals);H->Tick(0);
+        TestTrue(TEXT("Death reaches the same running VM despite live action waits"),P->Running&&P->VM==Original&&P->Status==TEXT("dead"));
+        TestTrue(TEXT("Death releases stale combat, steering, loot and buff requests"),H->MovementOwner.IsEmpty()&&!H->FaceHeading.IsSet()
+            &&H->PhysicalAttackOwner.IsEmpty()&&!P->CombatTransitionIntent&&P->WaitAction.IsEmpty()&&!H->DeferredBuffIntent);
+        TestTrue(TEXT("Dead output is local only"),P->SavedState&&P->SavedState->HasField(TEXT("observed"))
+            &&!P->Profile->HasField(TEXT("unexpected"))&&H->Notice!=TEXT("unexpected"));
+        Session.PlayerVitals.Health=75;Session.OnVitalsUpdated.Broadcast(Session.PlayerVitals);H->Tick(0);
+        TestTrue(TEXT("First living tick retains the callback state"),P->Running&&P->VM==Original&&P->Status==TEXT("recovered"));
+        Session.PlayerVitals.Health=0;H->Tick(0);H->Stop(P->Id);
+        Session.PlayerVitals.Health=100;H->Tick(0);
+        TestFalse(TEXT("Manual stop while dead cancels recovery"),P->Running);
+        for(int Scenario=0;Scenario<3;++Scenario)
+        {
+            if(!TestTrue(TEXT("Restart before terminal event"),H->Start(P->Id)))return false;
+            if(Scenario==2)
+            {
+                P->VM=MakeShared<FACEPluginVM>();
+                TestTrue(TEXT("Load failing script"),P->VM->Load(TEXT("return function() error('death failure') end"),Why));
+            }
+            Session.PlayerVitals.Health=0;H->Tick(0);
+            if(Scenario==0){TGuardValue<EACESessionState> Logout(Session.State,EACESessionState::Disconnected);H->Tick(0);}
+            if(Scenario==1){TGuardValue<int32> Changed(Session.PlayerGuid,Session.PlayerGuid+1);H->Tick(0);}
+            Session.PlayerVitals.Health=100;H->Tick(0);
+            TestTrue(TEXT("Logout, character change and script errors end the original run"),!P->Running&&!P->VM);
+            if(Scenario==2)TestTrue(TEXT("Death callback reports script error"),P->Status.StartsWith(TEXT("Script error")));
+        }
+        P->Manifest->RemoveField(TEXT("stop_on_death"));
+        H->RefreshAutomationData();
+    }
     TestTrue(TEXT("Independent UCM policy library loads with built-in UCM disabled"),H->Start(P->Id));
     TestTrue(TEXT("Custom ID owns native policy data"),H->PolicyPlugin()==P);H->RefreshAutomationData();
 #if PLATFORM_WINDOWS

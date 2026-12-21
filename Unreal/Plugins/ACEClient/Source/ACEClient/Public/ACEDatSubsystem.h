@@ -50,6 +50,9 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UACEUIResourceResolver> SharedUiResources;
 	TSharedPtr<FStreamableHandle> RuntimeMaterialPreload;
 	bool bRuntimeMaterialPreloadStarted = false;
+#if WITH_EDITORONLY_DATA
+	uint8 ParticlePreloadStep = 0;
+#endif
 	TSharedPtr<ISceneViewExtension, ESPMode::ThreadSafe> RetailParticleView;
 	TSharedPtr<ISceneViewExtension, ESPMode::ThreadSafe> DisplayView;
 public:
@@ -418,6 +421,8 @@ public:
 		FVector3f* OutSelectionOriginAc = nullptr, float* OutSelectionRadiusAc = nullptr);
 	/** Setup defaults used by the PhysicsScript/sound runtime. */
 	bool TryGetSetupRuntimeMetadata(uint32 SetupId, uint32& OutDefaultScriptId, uint32& OutScriptTableId, uint32& OutSoundTableId, bool* OutHasPointLight = nullptr);
+	/** Representative light for a placed prop sharing one outdoor effect-light slot. */
+	bool TryGetSetupFixtureLight(uint32 SetupId, FACEDatLightInfo& OutLight);
 	bool GetSetupCollisionShapes(uint32 SetupId, TArray<FACEDatCollisionShape>& OutShapes, bool& bHasPhysicsBSP);
 	bool GetSetupMovementSpheres(uint32 SetupId, TArray<FACEDatCollisionShape>& OutSpheres);
 
@@ -817,7 +822,8 @@ private:
 		uint32 Animation = 0, Script = 0, ScriptTable = 0, SoundTable = 0;
 		TArray<FACEDatCollisionShape> Shapes;
 		TArray<FACEDatCollisionShape> MovementSpheres;
-		bool bPhysicsBSP = false, bValid = false, bHasPointLight = false;
+		bool bPhysicsBSP = false, bValid = false;
+		FACEDatLightInfo FixtureLight;
 		uint64 LastUse = 0;
 	};
 	const FSetupRuntimeMetadata* FindSetupRuntimeMetadata(uint32 SetupId);
@@ -998,6 +1004,12 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInterface> ParticleTranslucentMaterialBase;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> BatchedParticleAdditiveBase;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> BatchedParticleTranslucentBase;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInterface> SkyTranslucentMaterialBase;

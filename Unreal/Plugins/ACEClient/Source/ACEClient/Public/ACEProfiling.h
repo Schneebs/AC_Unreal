@@ -65,5 +65,6 @@ private:
  uint64 Start=0,Frame=0;
 };
 ACECLIENT_API FString DescribeLastFrame();
+const FFrameCosts* LastFrameCosts();
 }
 #define ACE_PROFILE_SCOPE(Name) SCOPE_CYCLE_COUNTER(STAT_ACE##Name); TRACE_CPUPROFILER_EVENT_SCOPE(ACE_##Name); ACEProfiling::FScope UE_JOIN(ACEFrameScope_,__LINE__)(ACEProfiling::EScope::Name)

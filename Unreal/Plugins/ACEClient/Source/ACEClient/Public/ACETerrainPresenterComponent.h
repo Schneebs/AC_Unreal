@@ -269,9 +269,6 @@ protected:
 	void RefreshEntityShadowCasters(const FVector& CameraWorld);
 	void UpdateSkyWeatherState();
 	void TickDegradeController(float DeltaTime);
-	void ApplyOutdoorDoorwayClipsFromApertures();
-	void SyncOutdoorPortalDepthApertures(const TArray<ACEOutdoorPortalPlan::FAdmittedAperture>& Apertures);
-	void ClearOutdoorPortalDepthApertures();
 	void EnsureAmbientScripts();
 	void TickAmbientSounds(float DeltaTime);
 	void RebuildAmbientSchedule(uint32 CellId, const FACEDatAmbientSTBDesc& Stb);
@@ -317,13 +314,6 @@ protected:
 	UPROPERTY()
 	TMap<int32, TObjectPtr<AACEEnvCellActor>> SpawnedEnvCells;
 
-	/** Depth-only doorway apertures for outdoor look-in (portal depth before EnvCell/exterior). */
-	UPROPERTY()
-	TObjectPtr<UProceduralMeshComponent> OutdoorPortalDepthMesh;
-
-	/** Fingerprint of last SyncOutdoorPortalDepthApertures input — skip PMC rebuild when unchanged. */
-	uint32 OutdoorPortalDepthFingerprint = 0;
-
 	/** EnvCells that failed to build (empty/missing) — skip so we don't retry forever. */
 	TSet<int32> FailedEnvCells;
 
@@ -337,13 +327,11 @@ protected:
 	/** Outdoor doorway EnvCells kept after the camera looks away (no spawn/despawn pop). */
 	TMap<int32, double> OutdoorPeekKeepUntil;
 	double LastOutdoorEnvSyncSec = 0.0;
-	/** Last outdoor PView apertures — depth-only doorway holes (retail DrawPortalPoly). */
+	/** Last outdoor PView apertures for streaming and terrain coverage. */
 	TArray<ACEOutdoorPortalPlan::FAdmittedAperture> LastOutdoorApertures;
 	TArray<uint32> OutdoorAdmitKeys;
 	uint32 OutdoorAdmitLandblock=0;
 	int32 OutdoorAdmitRadius=-1;
-	uint32 LastDoorwayClipFingerprint = 0;
-	int32 LastDoorwayClipLandblock = 0;
 	uint32 EnvStreamCellId = 0;
 	double IndoorStreamHoldUntil = 0.0;
 	/** Indoor EnvCells that have been shown this occupancy — do not hide stairs/halls on PVS hop. */

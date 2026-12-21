@@ -2,6 +2,10 @@
 #include "ACEAttackMotion.h"
 #include "Dat/ACEDatCursor.h"
 #include "ACETypes.h"
+#include "HAL/IConsoleManager.h"
+
+static TAutoConsoleVariable<int32> CVarACEConvertedKeyframes(TEXT("ace.Animation.ConvertedKeyframes"), 1,
+	TEXT("Reuse coordinate conversion of shared DAT keyframes without sharing motion clocks or events."));
 
 const FACEDatAnimation* FACEDatMotionPlayer::LoadAnimation(uint32 AnimId) const
 {
@@ -571,18 +575,19 @@ bool FACEDatMotionPlayer::EvaluateAnimData(
 	{
 		*bOutFinished = false;
 	}
-	OutPartTransforms.SetNum(NumParts);
-	for (int32 i = 0; i < NumParts; ++i)
-	{
-		OutPartTransforms[i] = FTransform::Identity;
-	}
+	OutPartTransforms.SetNum(NumParts, EAllowShrinking::No);
 	if (AnimData.AnimId == 0)
 	{
+		for (auto& Part : OutPartTransforms) Part = FTransform::Identity;
 		return false;
 	}
 
 	const FACEDatAnimation* CachedAnim = LoadAnimation(AnimData.AnimId);
-	if (!CachedAnim || CachedAnim->PartFrames.Num() == 0) return false;
+	if (!CachedAnim || CachedAnim->PartFrames.Num() == 0)
+	{
+		for (auto& Part : OutPartTransforms) Part = FTransform::Identity;
+		return false;
+	}
 	const FACEDatAnimation& Anim = *CachedAnim;
 
 	int32 Low = AnimData.LowFrame;
@@ -749,30 +754,39 @@ bool FACEDatMotionPlayer::EvaluateAnimData(
 	const FACEDatAnimationFrame& NextFrame = Anim.PartFrames[NextIndex];
 
 	OutAnimatedPartCount = FMath::Min(NumParts, Frame.PartFrames.Num());
+	for (int32 i = OutAnimatedPartCount; i < NumParts; ++i) OutPartTransforms[i] = FTransform::Identity;
+	auto Convert = [WorldScale](const FTransform3f& Source)
+	{
+		const FQuat4f Rotation = Source.GetRotation();
+		return FTransform(FACEPosition::AceQuatToUnreal(Rotation.W, FVector(Rotation.X, Rotation.Y, Rotation.Z)),
+			FACEPosition::AceVectorToUnreal(FVector(Source.GetTranslation()), WorldScale), FVector::OneVector);
+	};
+	// A bounded direct-mapped cache lives as long as this DAT's animation table.
+	// Consecutive frames always use distinct slots, including across a slot wrap.
+	const bool bReuse = CVarACEConvertedKeyframes.GetValueOnAnyThread() && IsInGameThread();
+	auto Lookup = [&](int32 Index, const FACEDatAnimationFrame& Source) -> const FTransform*
+	{
+		if (!bReuse || Source.PartFrames.Num() > 64) return nullptr;
+		auto& Cached = ConvertedFrames[(AnimData.AnimId ^ uint32(Index)) % UE_ARRAY_COUNT(ConvertedFrames)];
+		if (Cached.AnimId != AnimData.AnimId || Cached.Frame != Index || Cached.Scale != WorldScale)
+		{
+			Cached.AnimId = AnimData.AnimId;
+			Cached.Frame = Index;
+			Cached.Scale = WorldScale;
+			Cached.Parts.Reset(Source.PartFrames.Num());
+			for (const auto& Part : Source.PartFrames) Cached.Parts.Add(Convert(Part));
+		}
+		return Cached.Parts.GetData();
+	};
+	const bool bBlend = FrameAlpha > KINDA_SMALL_NUMBER && FrameIndex != NextIndex;
+	const FTransform* A = Lookup(FrameIndex, Frame);
+	const FTransform* B = bBlend ? Lookup(NextIndex, NextFrame) : nullptr;
 	for (int32 i = 0; i < OutAnimatedPartCount; ++i)
 	{
-		const FTransform3f& T0 = Frame.PartFrames[i];
-		const FQuat4f R0 = T0.GetRotation();
-		FTransform A(
-			FACEPosition::AceQuatToUnreal(R0.W, FVector(R0.X, R0.Y, R0.Z)),
-			FACEPosition::AceVectorToUnreal(FVector(T0.GetTranslation().X, T0.GetTranslation().Y, T0.GetTranslation().Z), WorldScale),
-			FVector(1.f));
-		if (FrameAlpha > KINDA_SMALL_NUMBER && NextFrame.PartFrames.IsValidIndex(i))
-		{
-			const FTransform3f& T1 = NextFrame.PartFrames[i];
-			const FQuat4f R1 = T1.GetRotation();
-			FTransform B(
-				FACEPosition::AceQuatToUnreal(R1.W, FVector(R1.X, R1.Y, R1.Z)),
-				FACEPosition::AceVectorToUnreal(FVector(T1.GetTranslation().X, T1.GetTranslation().Y, T1.GetTranslation().Z), WorldScale),
-				FVector(1.f));
-			FTransform Blended;
-			Blended.Blend(A, B, FrameAlpha);
-			OutPartTransforms[i] = Blended;
-		}
-		else
-		{
-			OutPartTransforms[i] = A;
-		}
+		const FTransform Start = A ? A[i] : Convert(Frame.PartFrames[i]);
+		if (bBlend && NextFrame.PartFrames.IsValidIndex(i))
+			OutPartTransforms[i].Blend(Start, B ? B[i] : Convert(NextFrame.PartFrames[i]), FrameAlpha);
+		else OutPartTransforms[i] = Start;
 	}
 	return OutAnimatedPartCount > 0;
 }

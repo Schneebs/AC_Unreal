@@ -50,6 +50,10 @@ bool FACEPackagingMaterialsTest::RunTest(const FString& Parameters)
 	{
 		const FString Path = FString::Printf(TEXT("/Game/ACE/RuntimeMaterials/%s.%s"), Name, Name);
 		const auto* Room = LoadObject<UMaterialInterface>(nullptr, *Path);
+#if WITH_EDITORONLY_DATA
+		if (Room) TestTrue(FString(Name) + TEXT(" preserves room depth priority"),
+			Room->GetMaterial()->GetEditorOnlyData()->PixelDepthOffset.Expression != nullptr);
+#endif
 		float Tiling = -1.f;
 		UTexture* Image = nullptr;
 		TestTrue(FString(Name) + TEXT(" has the optional retail room detail stage"), Room &&
@@ -61,6 +65,10 @@ bool FACEPackagingMaterialsTest::RunTest(const FString& Parameters)
 	{
 		const FString Path = FString::Printf(TEXT("/Game/ACE/RuntimeMaterials/%s.%s"), Name, Name);
 		const auto* Object = LoadObject<UMaterialInterface>(nullptr, *Path);
+#if WITH_EDITORONLY_DATA
+		if (Object) TestTrue(FString(Name) + TEXT(" avoids unused room depth work"),
+			Object->GetMaterial()->GetEditorOnlyData()->PixelDepthOffset.Expression == nullptr);
+#endif
 		float Enabled = -1.f;
 		UTexture* Lights = nullptr;
 		TestTrue(FString(Name) + TEXT(" supports optional classic object lights in cooked builds"), Object &&

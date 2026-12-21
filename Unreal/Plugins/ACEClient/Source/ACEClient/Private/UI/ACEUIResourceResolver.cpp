@@ -1,4 +1,5 @@
 #include "UI/ACEUIResourceResolver.h"
+#include "Tests/ACEHuntProfile.h"
 #include "ACEDatSubsystem.h"
 #include "Dat/ACEDatTextureResolver.h"
 #include "Dat/ACEDatFontRenderer.h"
@@ -243,6 +244,7 @@ UTexture2D* UACEUIResourceResolver::ResolveIconTexture(uint32 ResourceId)
 	{
 		return nullptr;
 	}
+	ACE_HUNT_DISPATCH(IconTexture, ResourceId);
 	if (UTexture2D* Tex = Resolver->GetOrCreateUiIconTexture(ResourceId))
 	{
 		IconCache.Add(ResourceId, Tex);
@@ -410,6 +412,7 @@ namespace
 {
 	bool DecodeIcon(FACEDatTextureResolver* Resolver,uint32 Id,TArray<FColor>& Pixels)
 	{
+		ACE_HUNT_DISPATCH(IconDecode, Id);
 		FACEDatTexture Raw; FACEDatDecodedSurface Image;
 		if (!Id || !Resolver->LoadTextureForUi(Id,Raw) || !Resolver->DecodeTextureForUi(Raw,Image)
 			|| Image.Width != 32 || Image.Height != 32) return false;
@@ -460,6 +463,7 @@ UTexture2D* UACEUIResourceResolver::ResolveItemForeground(uint32 IconId,uint32 O
 	const int32 FillRows = bMeter ? FMath::TruncToInt(Fraction * 30.0) : 0;
 	const FString Key=FString::Printf(TEXT("icon_%08X_%08X_%08X_%d_%d_%d"),IconId,OverlayId,EffectId,bForSale,FillStart,FillRows);
 	if (auto* Found=ItemCompositeCache.Find(Key)) return Found->Get();
+	ACE_HUNT_DISPATCH(ItemForeground, IconId);
 	TArray<FColor> Pixels, Overlay, Effect;
 	auto* Resolver=Dat->GetTextureResolver();
 	if (!DecodeIcon(Resolver,IconId,Pixels)) return ResolveIconTexture(IconId);

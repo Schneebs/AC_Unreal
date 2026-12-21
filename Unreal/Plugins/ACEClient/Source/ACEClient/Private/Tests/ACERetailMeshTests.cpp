@@ -5,6 +5,13 @@
 #include "Dat/ACEPolygonMeshBuilder.h"
 #include "Dat/ACEPortalViewMask.h"
 #include "Dat/ACEDatDatabase.h"
+#include "Dat/ACEDiskTileCache.h"
+#include "Dat/ACEEnvCellTileCache.h"
+#include "Async/ParallelFor.h"
+#include "HAL/FileManager.h"
+#include "HAL/ThreadSafeCounter.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "ACEDatSubsystem.h"
 #include "ACERuntimeOptions.h"
 #include "Misc/ConfigCacheIni.h"
@@ -19,6 +26,116 @@
 #include "Materials/MaterialInterface.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "Interfaces/Interface_CollisionDataProvider.h"
+#if PLATFORM_WINDOWS
+#include "Windows/WindowsHWrapper.h"
+#endif
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEDatCacheIdentityTest, "ACE.RetailParity.DatCacheIdentity",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FACEDatCacheIdentityTest::RunTest(const FString&)
+{
+    FString Dir=TEXT("C:/Turbine/Asheron's Call");
+    FParse::Value(FCommandLine::Get(),TEXT("RetailDatDir="),Dir);
+    FString File=FPaths::ConvertRelativePathToFull(Dir/TEXT("client_portal.dat"));
+    FACEDatDatabase Portal;
+    if(!TestTrue(TEXT("Open portal DAT"),Portal.Open(File)))return false;
+    const uint64 Fingerprint=Portal.GetSourceFingerprint();
+    TestNotEqual(TEXT("A loaded DAT has a cache identity"),Fingerprint,uint64(0));
+    auto CheckAlias=[&](const FString& Alias)
+    {
+        FACEDatDatabase Other;
+        if(TestTrue(TEXT("Alternate DAT path opens"),Other.Open(Alias)))
+            TestEqual(TEXT("Alternate spelling preserves tile identity"),Other.GetSourceFingerprint(),Fingerprint);
+    };
+    CheckAlias(Dir/TEXT("./client_portal.dat"));
+#if PLATFORM_WINDOWS
+    FPaths::MakePlatformFilename(File);
+    TArray<TCHAR> Alias;
+    Alias.SetNumUninitialized(32768);
+    const DWORD LongLength=::GetLongPathNameW(*File,Alias.GetData(),Alias.Num());
+    if(LongLength && LongLength<uint32(Alias.Num()))
+    {
+        const FString LongName=Alias.GetData();
+        CheckAlias(LongName);
+        const DWORD ShortLength=::GetShortPathNameW(*LongName,Alias.GetData(),Alias.Num());
+        if(ShortLength && ShortLength<uint32(Alias.Num()) && LongName!=Alias.GetData())
+        {
+            CheckAlias(Alias.GetData());
+            AddInfo(TEXT("Compared long and 8.3 paths to the same DAT"));
+        }
+    }
+#endif
+    // Exercise cleanup on synthetic files without touching a player's cache.
+    const FString Scratch=FPaths::ProjectSavedDir()/TEXT("Automation")/FGuid::NewGuid().ToString();
+    auto& Files=IFileManager::Get();
+    if(!TestTrue(TEXT("Create isolated tile cache"),Files.MakeDirectory(*Scratch,true)))return false;
+    ON_SCOPE_EXIT {Files.DeleteDirectory(*Scratch,false,true);};
+    const FString Current=Scratch/FString::Printf(TEXT("cell_%016llX.bin"),Fingerprint);
+    const FString Stale=Scratch/TEXT("stale.bin"),Fresh=Scratch/TEXT("fresh.tmp");
+    const FString OtherWriter=Scratch/TEXT("tile.tmp.1234"),Old=Scratch/TEXT("old.tmp");
+    for(const auto& Path:{Current,Stale,Fresh,OtherWriter,Old})
+        if(!TestTrue(TEXT("Create test tile"),FFileHelper::SaveStringToFile(TEXT("tile"),*Path)))return false;
+    Files.SetTimeStamp(*Old,FDateTime::UtcNow()-FTimespan::FromDays(1));
+    TestEqual(TEXT("Only stale tile and abandoned temp are purged"),ACEDiskTileCache::PurgeStaleFingerprint(Scratch,Fingerprint),2);
+    TestTrue(TEXT("Current tile survived"),Files.FileExists(*Current));
+    TestFalse(TEXT("Stale identity removed"),Files.FileExists(*Stale));
+    TestFalse(TEXT("Abandoned temp removed"),Files.FileExists(*Old));
+    TestEqual(TEXT("Only finished tiles count against the budget"),ACEDiskTileCache::EnforceBudget(Scratch,1),1);
+    TestTrue(TEXT("Both active writers survive"),Files.FileExists(*Fresh) && Files.FileExists(*OtherWriter));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEConcurrentCellTileTest, "ACE.RetailParity.ConcurrentCellTile",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FACEConcurrentCellTileTest::RunTest(const FString&)
+{
+    const FString Dir=FPaths::ProjectSavedDir()/TEXT("Automation")/FGuid::NewGuid().ToString();
+    auto& Files=IFileManager::Get();
+    if(!TestTrue(TEXT("Create private tile directory"),Files.MakeDirectory(*Dir,true)))return false;
+    ON_SCOPE_EXIT { Files.DeleteDirectory(*Dir,false,true); };
+    const FString Path=Dir/TEXT("010B019A.acec");
+    constexpr uint64 Key=0x123456789ULL;
+    FACEBuiltEnvCellMesh Tile;
+    Tile.EnvCellId=0x010B019A;
+    Tile.bPortalConnector=true;
+    FACEBuiltEnvCellMesh Loaded;
+    TestFalse(TEXT("An uncached room is a normal miss"),ACEEnvCellTileCache::Load(Path,Loaded,100,Key));
+    if(!TestTrue(TEXT("Seed a readable room"),ACEEnvCellTileCache::Save(Path,Tile,100,Key)))return false;
+    // Portal placement can ask for a synchronous load while streaming workers
+    // rebuild the same cell. Any complete version is valid for a racing reader.
+    FThreadSafeCounter BadReads;
+    ParallelFor(4,[&](int32 Worker)
+    {
+        FACEBuiltEnvCellMesh Local=Tile;
+        for(int32 Iteration=0;Iteration<32;++Iteration)
+        {
+            const float Marker=float(Worker*32+Iteration+1);
+            Local.Origin=FVector3f(Marker,-Marker,Marker);
+            ACEEnvCellTileCache::Save(Path,Local,100,Key);
+            FACEBuiltEnvCellMesh Read;
+            if(!ACEEnvCellTileCache::Load(Path,Read,100,Key) || Read.EnvCellId!=Tile.EnvCellId
+                || !Read.bPortalConnector || Read.Origin.X!=-Read.Origin.Y || Read.Origin.X!=Read.Origin.Z)
+                BadReads.Increment();
+        }
+    });
+    TestEqual(TEXT("Every read during publication sees a complete room"),BadReads.GetValue(),0);
+    Tile.Origin.X=999.f;
+    TestTrue(TEXT("Can replace an existing room"),ACEEnvCellTileCache::Save(Path,Tile,100,Key));
+    TestTrue(TEXT("Readers see the final replacement"),ACEEnvCellTileCache::Load(Path,Loaded,100,Key) && Loaded.Origin.X==999.f);
+    TArray<FString> Remaining;
+    Files.FindFiles(Remaining,*(Dir/TEXT("*")),true,false);
+    TestEqual(TEXT("No abandoned staging files"),Remaining.Num(),1);
+    TArray<uint8> Bytes;
+    TestFalse(TEXT("Read size limit is enforced before allocation"),ACEDiskTileCache::ReadTile(Path,Bytes,1));
+    if(TestTrue(TEXT("Read the saved test room"),ACEDiskTileCache::ReadTile(Path,Bytes,1024*1024) && Bytes.Num()>41))
+    {
+        Bytes.Pop();
+        TestTrue(TEXT("Publish truncated test data"),ACEDiskTileCache::WriteTile(Path,Bytes));
+        TestFalse(TEXT("Truncated room triggers a rebuild"),ACEEnvCellTileCache::Load(Path,Loaded,100,Key));
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACERetailPolygonSidesTest, "ACE.RetailParity.PolygonSides",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FACERetailPolygonSidesTest::RunTest(const FString& Parameters)

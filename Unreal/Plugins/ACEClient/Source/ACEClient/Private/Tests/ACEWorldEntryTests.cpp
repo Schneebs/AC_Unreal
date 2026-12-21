@@ -65,9 +65,23 @@
 #include "Engine/Texture2D.h"
 #include "GameFramework/GameModeBase.h"
 #include "UObject/GarbageCollection.h"
+#include "UObject/ReachabilityAnalysis.h"
 
 namespace
 {
+    // These synchronous fixtures tick the controller without the engine loop.
+    // Resume a suspended mark before sweeping, as UEngine::ConditionalCollectGarbage
+    // does. IncrementalPurgeGarbage alone cannot finish reachability analysis.
+    void AdvancePortalCollection(bool bRequestCollection)
+    {
+        if (IsIncrementalReachabilityAnalysisPending())
+            PerformIncrementalReachabilityAnalysis(GetReachabilityAnalysisTimeLimit());
+        else if (bRequestCollection)
+            CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, false);
+        else
+            IncrementalPurgeGarbage(true, .002);
+    }
+
     struct FEntryWorld
     {
         UWorld* World;
@@ -501,6 +515,13 @@ bool FACEPortalDropTest::RunTest(const FString&)
         }
         TestTrue(TEXT("Independent shallow riverbank fixture exists"),FoundShore);
     }
+    // Each outdoor drop is repeated with the destination collision intentionally removed.
+    int32 MissingCollisionCases=0;
+    for(const auto& Arrival:Arrivals)
+        if(Arrival.Airborne && !ACECellTransit::IsIndoorCell(Arrival.Cell)) ++MissingCollisionCases;
+    if(!TestTrue(TEXT("Missing collision cases exercise timed failure"),MissingCollisionCases>0)) return false;
+    AddExpectedMessagePlain(TEXT("ACE: world entry failed: The destination geometry could not finish loading. Please reconnect and check the client DAT files. No lifestone recall was requested."),
+        ELogVerbosity::Warning,EAutomationExpectedMessageFlags::Contains,MissingCollisionCases);
     for (const auto& Arrival : Arrivals)
     {
         FEntryWorld F;
@@ -650,6 +671,7 @@ bool FACEPortalDropTest::RunTest(const FString&)
             TestTrue(TEXT("Missing geometry is not a trapped character"),State==AACEPlayerController::EWorldEntryPlacement::Unavailable);
             PC->EnterWorldLoadElapsed=46;
             TestTrue(TEXT("Missing collision has a bounded load failure"),PC->TickWorldEntryRecovery(.016f,TEXT("cell-collision")));
+            TestFalse(TEXT("Timed out drop leaves the loading tunnel"),PC->bEnterWorldLoading);
             TestFalse(TEXT("Missing collision never sends a lifestone recall"),PC->bWorldEntryRecoveryAttempted);
         }
     }
@@ -839,9 +861,8 @@ bool FACEPortalRetirementTest::RunTest(const FString&)
         const double Deadline=FPlatformTime::Seconds()+15;
         bool Ready=false;
         do {
-            if(PC->PortalRetirement==AACEPlayerController::EPortalRetirement::WaitCollection
-                && GetLastGCTime()<=PC->PortalRetirementLastGC) CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS,false);
-            IncrementalPurgeGarbage(true,.002);
+            AdvancePortalCollection(PC->PortalRetirement==AACEPlayerController::EPortalRetirement::WaitCollection
+                && GetLastGCTime()<=PC->PortalRetirementLastGC);
             Ready=PC->RetirePortalScene();
             FPlatformProcess::Sleep(.001f);
         } while(!Ready && FPlatformTime::Seconds()<Deadline);
@@ -1017,9 +1038,8 @@ bool FACELoadingTransitionTest::RunTest(const FString&)
     const double RetirementDeadline=FPlatformTime::Seconds()+15;
     while(!PC->bDestinationStreamingStarted && FPlatformTime::Seconds()<RetirementDeadline)
     {
-        if(PC->PortalRetirement==AACEPlayerController::EPortalRetirement::WaitCollection
-            && GetLastGCTime()<=PC->PortalRetirementLastGC) CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS,false);
-        IncrementalPurgeGarbage(true,.002);
+        AdvancePortalCollection(PC->PortalRetirement==AACEPlayerController::EPortalRetirement::WaitCollection
+            && GetLastGCTime()<=PC->PortalRetirementLastGC);
         ++GFrameCounter;PC->TickWorldTransition();
         FPlatformProcess::Sleep(.001f);
     }
@@ -1276,14 +1296,31 @@ bool FACETerrainArrivalTest::RunTest(const FString& Parameters)
         for(const auto& Mip:Texture->GetPlatformData()->Mips) CpuMipBytes+=Mip.BulkData.GetBulkDataSize();
     TestEqual(TEXT("Loaded terrain retains no duplicate CPU mip chains"),CpuMipBytes,uint64(0));
     Dat->ClearLoadedState(); // joins any outstanding work before removing test-owned files
-    for(const FString& Dir:{ACEDiskTileCache::GetLandblocksDir(),ACEDiskTileCache::GetPCodesDir()})
+    // PCode tiles may have an artwork key after the DAT fingerprint. Match
+    // the test's exact DAT field in both layouts, leaving other clients' tiles alone.
+    const FString TestKey=FString::Printf(TEXT("%016llX"),Fingerprint);
+    auto RemoveTestTiles=[this,&TestKey](const FString& Dir,const TCHAR* Pattern,int32 KeyIndex)
     {
+        auto& Manager=IFileManager::Get();
         TArray<FString> Files;
-        const FString Suffix=FString::Printf(TEXT("_%016llX"),Fingerprint);
-        IFileManager::Get().FindFiles(Files,*(Dir/TEXT("*")),true,false);
+        Manager.FindFiles(Files,*(Dir/Pattern),true,false);
+        int32 Removed=0;
         for(const FString& Name:Files)
-            if(FPaths::GetBaseFilename(Name).EndsWith(Suffix)) IFileManager::Get().Delete(*(Dir/Name),false,true);
-    }
+        {
+            if(!Name.Contains(TestKey)) continue;
+            TArray<FString> Fields;
+            FPaths::GetBaseFilename(Name).ParseIntoArray(Fields,TEXT("_"),false);
+            if(!Fields.IsValidIndex(KeyIndex) || Fields[KeyIndex]!=TestKey) continue;
+            if(Manager.Delete(*(Dir/Name),false,true)) ++Removed;
+            else AddError(TEXT("Failed to remove test tile ")+Name);
+        }
+        Files.Reset();
+        Manager.FindFiles(Files,*(Dir/(TEXT("*_")+TestKey+TEXT("*"))),true,false);
+        TestEqual(FString::Printf(TEXT("No cold-arrival tiles left in %s"),*Dir),Files.Num(),0);
+        AddInfo(FString::Printf(TEXT("Removed %d test tiles (%s) for %s"),Removed,Pattern,*TestKey));
+    };
+    RemoveTestTiles(ACEDiskTileCache::GetLandblocksDir(),TEXT("*.aclb"),2);
+    RemoveTestTiles(ACEDiskTileCache::GetPCodesDir(),TEXT("*.acpx"),1);
     return !HasAnyErrors();
 }
 

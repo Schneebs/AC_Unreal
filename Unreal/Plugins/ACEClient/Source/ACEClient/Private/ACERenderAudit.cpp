@@ -146,9 +146,19 @@ FACERenderAudit FACERenderAudit::Collect(UWorld* World)
 			};
 			if (auto* Proc = Cast<UProceduralMeshComponent>(P))
 			{
+				TArray<UMaterialInterface*, TInlineAllocator<8>> Opaque;
 				for (int32 I = 0; I < Proc->GetNumSections(); ++I)
 					if (const auto* S = Proc->GetProcMeshSection(I); S && S->bSectionVisible && S->GetRenderIndexCount() > 0)
-						Section(Proc->GetMaterial(I));
+					{
+						auto* Mat = Proc->GetMaterial(I);
+						Section(Mat);
+						if (bMain && !S->bCollisionOnly && Mat && Proc->IsHighestDetailSection(I) && Mat->GetBlendMode() == BLEND_Opaque)
+						{
+							if (!Opaque.IsEmpty()) ++G.ExtraOpaqueSections;
+							if (Opaque.Contains(Mat)) ++G.RepeatedOpaqueMaterials;
+							else Opaque.Add(Mat);
+						}
+					}
 			}
 			else if (auto* Mesh = Cast<UStaticMeshComponent>(P); Mesh && Mesh->GetStaticMesh())
 			{
@@ -218,6 +228,8 @@ void FACERenderAudit::Log() const
 		const auto& G = Groups[Key];
 		UE_LOG(LogTemp, Display, TEXT("ACE RenderAudit: %s actors=%d primitives=%d main=%d sections=%d translucent=%d shadow=%d instances=%d"),
 			*Key, G.Actors, G.Primitives, G.MainPrimitives, G.Sections, G.TranslucentSections, G.ShadowSections, G.Instances);
+		if (G.ExtraOpaqueSections) UE_LOG(LogTemp, Display, TEXT("ACE RenderAudit: %s highest detail extra opaque sections=%d same material=%d"),
+			*Key,G.ExtraOpaqueSections,G.RepeatedOpaqueMaterials);
 	}
 	UE_LOG(LogTemp, Display, TEXT("ACE RenderAudit: duplicateIdentities=%d overlappingStaticInstances=%d captures=%d"),
 		DuplicateIdentityCount, OverlappingStaticInstanceCount, Captures.Num());

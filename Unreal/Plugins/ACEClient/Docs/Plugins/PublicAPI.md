@@ -31,6 +31,39 @@ Set `"api":2` and choose a mode.
 - `"mode":"companion"` starts when enabled and logged in and runs beside the
   automation driver. Closing either plugin window leaves the plugin running.
 
+### Handling death
+
+Lua automation plugins (API 1 and 2) can set `"stop_on_death": false` in
+`plugin.json`. Players can change **Stop on death** in the plugin's settings.
+The boolean in the active profile takes precedence over the manifest default.
+Without either setting, ordinary plugins stop and legacy `vt_meta` arrays
+retain their prior death handling. Item Tools and Auto Craft jobs stop.
+
+With the option off, the same Lua instance receives ticks with `s.dead`
+true, zero health and `s.ready` false. It can update local state, report
+status, return API 2 UI and saved state, or request `action="stop"`. The
+host discards game actions, requests and profile patches during death.
+Wait for a living tick after portal space before issuing new actions.
+
+```lua
+local recovering = false
+return function(s, p)
+  if s.dead then
+    recovering = true
+    return {status = "Waiting for resurrection"}
+  end
+  if recovering and s.ready and not s.busy then
+    recovering = false
+    -- Choose a return route here, using the new position.
+  end
+end
+```
+
+Plugins that delegate to `builtinpolicy(s, p)` should pass dead ticks
+through so UCM can evaluate death rules. Manual Stop, logout, session or
+character changes and script errors cancel recovery. No restart command
+or second plugin is required.
+
 The host discovers every valid installed plugin. **Manage Plugins → Enabled
 plugin limit** defaults to 16, with 0 meaning unlimited. Enabled plugins count
 even when stopped, and disabling one frees a slot. The limit persists across

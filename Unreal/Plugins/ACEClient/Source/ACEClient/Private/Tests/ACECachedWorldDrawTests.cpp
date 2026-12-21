@@ -24,7 +24,6 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "ImageUtils.h"
-#include "Scalability.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACECachedWorldDrawTest, "ACE.Rendering.CachedWorldDraws",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
@@ -42,7 +41,6 @@ bool FACECachedWorldDrawTest::RunTest(const FString&)
     Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision); Mesh->SetCastShadow(false); Mesh->RegisterComponent();
     auto* Material = UMaterialInstanceDynamic::Create(Dat->EnsureAceUnlitTexturedMaterialBase(), Owner);
     Material->SetScalarParameterValue(TEXT("EmissiveStrength"), 0.65f);
-    Mesh->SetMaterial(0, Material);
     auto* Target = NewObject<UTextureRenderTarget2D>(Owner); Target->InitCustomFormat(160, 160, PF_B8G8R8A8, false);
     auto* Capture = NewObject<USceneCaptureComponent2D>(Owner); Capture->TextureTarget = Target;
     Capture->bCaptureEveryFrame = false; Capture->bCaptureOnMovement = false; Capture->CaptureSource = SCS_FinalColorLDR;
@@ -64,6 +62,8 @@ bool FACECachedWorldDrawTest::RunTest(const FString&)
     for (bool UseCache : {false, true})
     {
         Mesh->bPreferCachedDraws = UseCache; Mesh->MarkRenderStateDirty();
+        Mesh->SetMaterial(0, Material);
+        Mesh->SetCastShadow(false);
         Mesh->SetWorldTransform(FTransform::Identity);
         Material->SetScalarParameterValue(TEXT("EmissiveStrength"), .65f);
         Mesh->CreateMeshSection(0, Vertices, {0,2,1,0,3,2,0,1,2,0,2,3}, {}, {}, {}, {}, false);
@@ -124,6 +124,37 @@ bool FACECachedWorldDrawTest::RunTest(const FString&)
         Mesh->SetForceHighestDetail(false);
         Capture->SetWorldLocation(FVector::ZeroVector);
         Mesh->SetDistanceLevels({}, 100.f);
+        // Different surfaces on the same rigid part can share depth and
+        // shadow coverage. The color pass must still use each section's range.
+        auto* Opaque=Dat->EnsureAceOutdoorLitMaterialBase();
+        if(!TestNotNull(TEXT("Opaque world material available"),Opaque)) return false;
+        Mesh->SetCastShadow(true);
+        for(int32 I=0;I<2;++I)
+        {
+            TArray<FVector> Half=Vertices;
+            for(auto& V:Half) V.Y=V.Y*.45+(I ? 17. : -17.);
+            Mesh->CreateMeshSection(I,Half,{0,2,1,0,3,2,0,1,2,0,2,3},{},{},{},{},false);
+            auto* Surface=UMaterialInstanceDynamic::Create(Opaque,Owner);
+            Surface->SetScalarParameterValue(TEXT("EmissiveStrength"),I ? .85f : .25f);
+            Mesh->SetMaterial(I,Surface);
+        }
+        Compare(TEXT("Packed rigid surfaces"),true);
+        Mesh->SetWorldLocation(FVector(0,6,0));
+        Compare(TEXT("Moving rigid surfaces"),true);
+        Mesh->SetWorldTransform(FTransform::Identity);
+        Mesh->SetMeshSectionVisible(0,false);
+        Compare(TEXT("Only second rigid surface"),true);
+        Mesh->SetMeshSectionVisible(0,true);
+        Mesh->SetMeshSectionVisible(1,false);
+        Compare(TEXT("Only first rigid surface"),true);
+        Mesh->SetMeshSectionVisible(1,true);
+        Mesh->SetDistanceLevels({{0,5,10,1,0,2},{5,16,20,1,2,0}},1.f);
+        Compare(TEXT("Packed rigid surfaces in one LOD"),true);
+        Capture->SetWorldLocation(FVector(-58,0,0));
+        Compare(TEXT("Packed depth respects empty LOD"),false);
+        Capture->SetWorldLocation(FVector::ZeroVector);
+        Mesh->SetDistanceLevels({},100.f);
+        Mesh->SetMaterial(1,nullptr);
         Mesh->ClearMeshSection(1);
         Mesh->bShareRigidPartGeometry = false;
         Mesh->ClearMeshSection(0); Compare(TEXT("Cleared"), false);
@@ -211,10 +242,24 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEMobileShadowTest, "ACE.Rendering.MobileShad
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FACEMobileShadowTest::RunTest(const FString&)
 {
-    const auto PreviousQuality=Scalability::GetQualityLevels();
-    auto Quality=PreviousQuality; Quality.ShadowQuality=3; Scalability::SetQualityLevels(Quality);
-    IConsoleManager::Get().CallAllConsoleVariableSinks();
-    ON_SCOPE_EXIT { Scalability::SetQualityLevels(PreviousQuality); IConsoleManager::Get().CallAllConsoleVariableSinks(); };
+    auto* Quality=IConsoleManager::Get().FindConsoleVariable(TEXT("sg.ShadowQuality"));
+    if(!TestNotNull(TEXT("Shadow quality is available"),Quality)) return false;
+    const int32 PreviousQuality=Quality->GetInt();
+    auto* DistanceFields=IConsoleManager::Get().FindConsoleVariable(TEXT("r.DistanceFieldShadowing"));
+    const bool Fixed=DistanceFields && (DistanceFields->GetFlags() & ECVF_SetByMask)==ECVF_SetByCode;
+    // Each changed preset also tries to replace the client's CSM-only policy.
+    if(Fixed)
+        AddExpectedMessagePlain(TEXT("Setting the console variable 'r.DistanceFieldShadowing' with 'SetByScalability' was ignored as it is lower priority than the previous 'SetByCode'. Value remains '0'"),
+            ELogVerbosity::Warning,EAutomationExpectedMessageFlags::Contains,PreviousQuality==3 ? 2 : 4);
+    auto SetQuality=[&](int32 Value)
+    {
+        if(Quality->GetInt()!=Value) Quality->SetWithCurrentPriority(Value);
+        IConsoleManager::Get().CallAllConsoleVariableSinks();
+        TestEqual(TEXT("Shadow preset applied"),Quality->GetInt(),Value);
+        if(Fixed) TestEqual(TEXT("Shadow preset preserves CSM-only policy"),DistanceFields->GetInt(),0);
+    };
+    SetQuality(3);
+    ON_SCOPE_EXIT { SetQuality(PreviousQuality); };
     const auto Values = UWorld::InitializationValues().AllowAudioPlayback(false)
         .RequiresHitProxies(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
     auto* World = UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Values);
@@ -316,8 +361,8 @@ bool FACEMobileShadowTest::RunTest(const FString&)
     AddInfo(FString::Printf(TEXT("Feature level %d: human shadow darkens %d receiver pixels"),int32(World->GetFeatureLevel()),Darkened));
     TestTrue(TEXT("Runtime cascades cast a human shadow at AC world coordinates"),Darkened>80);
     Player->Appearance->SetPartsCastShadow(true,false);
-    Quality.ShadowQuality=0; Scalability::SetQualityLevels(Quality);
-    IConsoleManager::Get().CallAllConsoleVariableSinks(); Sky->UpdateWorldLighting({Key, Key, 0.f}, .5f, false);
+    SetQuality(0);
+    Sky->UpdateWorldLighting({Key, Key, 0.f}, .5f, false);
     const auto SettingsOff=Render(TEXT("Shadow-Settings-Off.png"));
     // Changing scalability also changes sky rendering. Isolate the caster
     // at the same quality so that background changes cannot count as shadow.
@@ -327,10 +372,10 @@ bool FACEMobileShadowTest::RunTest(const FString&)
     int32 RemainingShadow=0;
     for(int32 I=0;I<SettingsOffControl.Num();++I) RemainingShadow+=int32(SettingsOffControl[I].R)-SettingsOff[I].R>12;
     TestTrue(TEXT("Video Shadows Off removes rendered shadows while preserving the scene"),RemainingShadow<10);
-    Quality.ShadowQuality=3; Scalability::SetQualityLevels(Quality);
     // ApplyNonResolutionSettings runs these sinks in gameplay. They rebuild
     // cached mesh passes that were created while shadow quality was zero.
-    IConsoleManager::Get().CallAllConsoleVariableSinks(); Sky->UpdateWorldLighting({Key, Key, 0.f}, .5f, false);
+    SetQuality(3);
+    Sky->UpdateWorldLighting({Key, Key, 0.f}, .5f, false);
     const auto SettingsRestored=Render(TEXT("Shadow-Settings-Restored.png"));
     int32 RestoredShadow=0;
     for(int32 I=0;I<Without.Num();++I) RestoredShadow+=int32(Without[I].R)-SettingsRestored[I].R>12;

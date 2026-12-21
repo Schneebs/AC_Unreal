@@ -129,16 +129,15 @@ void UACEPluginSubsystem::ObserveAppraisal(const FACEAppraisalInfo& Info)
     // marker. Inventory maintenance (including salvage scans) is not a manual
     // TestItem request. Keep caching the assessment, but do not announce it.
     auto* Client=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
-    FACEWorldObject Item;
-    const bool InventoryScan=Client&&Client->BackgroundAppraisals.Contains(Info.ObjectGuid)
-        &&Client->GetWorldObject(Info.ObjectGuid,Item)&&IsOwnedPluginItem(Item);
+    const auto* Item=Client?Client->FindWorldObject(Info.ObjectGuid):nullptr;
+    const bool InventoryScan=Item&&Client->BackgroundAppraisals.Contains(Info.ObjectGuid)&&IsOwnedPluginItem(*Item);
     if(Info.bSuccess&&!InventoryScan)QueueLootMatch(Info.ObjectGuid);
     TargetAppraisalTimes.Add(Info.ObjectGuid,FPlatformTime::Seconds());
     Appraisals.Add(Info.ObjectGuid,Info);DirtyInventoryAppraisals.Add(Info.ObjectGuid);++DataRevision;
-    if(Client&&Client->GetWorldObject(Info.ObjectGuid,Item))RememberEquipmentAppraisal(Item,Info);
+    if(Item)RememberEquipmentAppraisal(*Item,Info);
     for(const auto& P:Plugins)if(P->WaitAction==TEXT("identify")&&P->WaitItem==Info.ObjectGuid)
     {
-        const bool CorpseAssessment=P->IsPolicy()&&Client&&Client->GetWorldObject(Info.ObjectGuid,Item)&&Item.IsCorpse();
+        const bool CorpseAssessment=P->IsPolicy()&&Item&&Item->IsCorpse();
         P->NextAction=FMath::Min(P->NextAction,CorpseAssessment?FPlatformTime::Seconds():P->ActionSentAt+.25);
         P->NextDecision=0;P->WaitAction.Empty();
         if(P->IsPolicy()&&P->Running&&(Info.ObjectGuid==CombatTarget||CorpseAssessment))
@@ -152,8 +151,7 @@ void UACEPluginSubsystem::ObserveAppraisal(const FACEAppraisalInfo& Info)
     {P->NextDecision=0;ScheduleDecisionWake(FPlatformTime::Seconds());}
     // A pipelined appraisal has no WaitAction. New data can be used on the
     // next frame; retain any newer cast or inventory action gate.
-    if(Client&&Client->GetOpenExternalContainerGuid()&&Client->GetWorldObject(Info.ObjectGuid,Item)
-        &&Item.ContainerId==Client->GetOpenExternalContainerGuid())
+    if(Item&&Item->ContainerId&&Item->ContainerId==Client->GetOpenExternalContainerGuid())
         if(auto P=PolicyPlugin();P&&P->Running)
         {
             P->NextDecision=0;
@@ -341,6 +339,8 @@ void UACEPluginSubsystem::ObserveCombatVitals(const FACEPlayerVitals& Vitals)
     if(auto P=PolicyPlugin();P&&P->Running&&P->CombatTransitionIntent)WakeCombatDecision();
     const FIntVector Current(Vitals.Health,Vitals.Stamina,Vitals.Mana);
     if(Current==LastCombatVitals)return;
+    if(Vitals.bValid && LastCombatVitals.X>=0 && (Current.X<=0)!=(LastCombatVitals.X<=0))
+        WakeCombatDecision(); // Death and resurrection also matter with recovery disabled.
     LastCombatVitals=Current;
     if(auto P=PolicyPlugin();P&&P->Running&&B(P->Profile,TEXT("recovery"),true))
     {

@@ -1,5 +1,6 @@
 #include "ACEClientSubsystem.h"
 #include "ACEGameEngine.h"
+#include "Tests/ACEHuntProfile.h"
 #include "ACERetailChat.h"
 #include "ACECameraSettings.h"
 #include "ACECharacterOptions.h"
@@ -170,6 +171,11 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 	Session->OnStateChanged.AddLambda([this](EACESessionState S)
 	{
+		if (S != EACESessionState::InWorld)
+		{
+			BackgroundAppraisals.Reset();
+			IdentifyRequestGuid = 0;
+		}
 #if PLATFORM_WINDOWS
 		if(S!=EACESessionState::InWorld)MagChatQueue.Reset();
 #endif
@@ -187,6 +193,7 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	});
 	Session->OnPositionUpdate.AddLambda([this](int32 Guid, const FACEPosition& Pos)
 	{
+		ACE_HUNT_DISPATCH(PositionUpdate, 0);
 		OnPositionUpdate.Broadcast(Guid, Pos);
 	});
 	Session->OnPlayerTeleportStarted.AddLambda([this]()
@@ -195,22 +202,27 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	});
 	Session->OnMotionUpdate.AddLambda([this](int32 Guid, const FACEObjectMotionState& Motion)
 	{
+		ACE_HUNT_DISPATCH(MotionUpdate, 0);
 		OnMotionUpdate.Broadcast(Guid, Motion);
 	});
 	Session->OnVectorUpdate.AddLambda([this](int32 Guid, const FVector& AceVelocity, const FVector& AceOmega)
 	{
+		ACE_HUNT_DISPATCH(VectorUpdate, 0);
 		OnVectorUpdate.Broadcast(Guid, AceVelocity, AceOmega);
 	});
 	Session->OnObjectCreated.AddLambda([this](const FACEWorldObject& Obj)
 	{
+		ACE_HUNT_DISPATCH(ObjectCreated, 0);
 		OnObjectCreated.Broadcast(Obj);
 	});
 	Session->OnObjectDeleted.AddLambda([this](int32 Guid)
 	{
+		ACE_HUNT_DISPATCH(ObjectDeleted, 0);
 		OnObjectDeleted.Broadcast(Guid);
 	});
 	Session->OnPhysicsStateUpdate.AddLambda([this](int32 Guid, int32 PhysicsState)
 	{
+		ACE_HUNT_DISPATCH(PhysicsStateUpdate, 0);
 		OnPhysicsStateUpdate.Broadcast(Guid, PhysicsState);
 	});
 	Session->OnPkStatusUpdated.AddLambda([this](int32 Guid, int32 Status)
@@ -219,22 +231,27 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	});
 	Session->OnSound.AddLambda([this](int32 Guid, int32 SoundType, float Volume)
 	{
+		ACE_HUNT_DISPATCH(Sound, 0);
 		OnSound.Broadcast(Guid, SoundType, Volume);
 	});
 	Session->OnPlayScriptId.AddLambda([this](int32 Guid, int32 PhysicsScriptId, float Intensity)
 	{
+		ACE_HUNT_DISPATCH(PlayScriptId, 0);
 		OnPlayScriptId.Broadcast(Guid, PhysicsScriptId, Intensity);
 	});
 	Session->OnPlayEffect.AddLambda([this](int32 Guid, int32 ScriptType, float Intensity)
 	{
+		ACE_HUNT_DISPATCH(PlayEffect, 0);
 		OnPlayEffect.Broadcast(Guid, ScriptType, Intensity);
 	});
 	Session->OnRoutedChatMessage.AddLambda([this](const FString& Text, const FString& Sender, int32 Type, int32 FilterType)
 	{
+		ACE_HUNT_DISPATCH(RoutedChatMessage, 0);
 		ReceiveChatMessage(Text, Sender, Type, FilterType, 0, {}, Session->GetRetailChatLine());
 	});
 	Session->OnVitalsUpdated.AddLambda([this](const FACEPlayerVitals& Vitals)
 	{
+		ACE_HUNT_DISPATCH(VitalsUpdated, 0);
 		if (Vitals.bValid)
 		{
 			SetRunSkill(Vitals.RunSkillCurrent);
@@ -244,6 +261,7 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	});
 	Session->OnObjectHealth.AddLambda([this](int32 Guid, float Fraction)
 	{
+		ACE_HUNT_DISPATCH(ObjectHealth, 0);
 		OnObjectHealth.Broadcast(Guid, Fraction);
 	});
 	Session->OnObjectStringQuality.AddLambda([this](int32 Guid, uint32 Key, const FString* Value)
@@ -252,14 +270,26 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	});
 	Session->OnAppraisal.AddLambda([this](const FACEAppraisalInfo& Info)
 	{
-		OnAppraisalObserved.Broadcast(Info);
-		const bool bBackground = BackgroundAppraisals.Remove(Info.ObjectGuid) != 0;
+		ACE_HUNT_DISPATCH(Appraisal, 0);
+		{
+			ACE_HUNT_DISPATCH(AppraisalObservers, 0);
+			OnAppraisalObserved.Broadcast(Info);
+		}
+		// Observers need the marker until they finish. Consume only one reply,
+		// so a second plugin's scan cannot open the inspection window.
+		if (int32* Pending = BackgroundAppraisals.Find(Info.ObjectGuid))
+		{
+			if (--*Pending == 0) BackgroundAppraisals.Remove(Info.ObjectGuid);
+			if (Info.ObjectGuid != IdentifyRequestGuid) return;
+		}
 		// Automation may appraise the same object while a manual request is pending.
 		// That must not consume the reply intended for the open inspection panel.
-		if (!bBackground || Info.ObjectGuid == IdentifyRequestGuid) OnAppraisal.Broadcast(Info);
+		ACE_HUNT_DISPATCH(AppraisalPanel, Info.ObjectGuid == IdentifyRequestGuid ? 1u : 0u);
+		OnAppraisal.Broadcast(Info);
 	});
 	Session->OnSelectionChanged.AddLambda([this](const FACESelectedObject& Sel)
 	{
+		ACE_HUNT_DISPATCH(SelectionChanged, 0);
 		OnSelectionChanged.Broadcast(Sel);
 	});
 	Session->OnLog.AddLambda([this](const FString& Msg)
@@ -268,10 +298,12 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	});
 	Session->OnViewContentsExternal.AddLambda([this](int32 Guid)
 	{
+		ACE_HUNT_DISPATCH(ViewContentsExternal, 0);
 		OnExternalContainerOpened.Broadcast(Guid);
 	});
 	Session->OnCloseGroundContainer.AddLambda([this](int32 Guid)
 	{
+		ACE_HUNT_DISPATCH(CloseGroundContainer, 0);
 		OnExternalContainerClosed.Broadcast(Guid);
 	});
 	Session->OnApproachVendor.AddLambda([this](int32 Guid)
@@ -320,6 +352,7 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	});
 	Session->OnEnchantmentsChanged.AddLambda([this]()
 	{
+		ACE_HUNT_DISPATCH(EnchantmentsChanged, 0);
 		OnEnchantmentsChanged.Broadcast();
 	});
 	Session->OnSpellLearned.AddLambda([this](int32 SpellId)
@@ -1881,5 +1914,7 @@ float UACEClientSubsystem::GetSidestepSpeed(bool bRunning) const
 
 void UACEClientSubsystem::RequestBackgroundAppraisal(int32 Guid)
 {
-    if(Session && Guid){BackgroundAppraisals.Add(Guid);Session->SendIdentifyObject(Guid, true);}
+	if (!Session || !Guid || Session->GetState() != EACESessionState::InWorld) return;
+	++BackgroundAppraisals.FindOrAdd(Guid);
+	Session->SendIdentifyObject(Guid, true);
 }

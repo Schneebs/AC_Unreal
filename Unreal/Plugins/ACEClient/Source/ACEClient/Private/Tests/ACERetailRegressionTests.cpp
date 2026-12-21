@@ -46,7 +46,7 @@
 #include "Engine/StaticMesh.h"
 #include "Misc/CommandLine.h"
 #include "Misc/ScopeExit.h"
-#include "Scalability.h"
+#include "HAL/IConsoleManager.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACERetailCombatProtocolTest, "ACE.RetailParity.CombatProtocol",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -142,13 +142,23 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACERetailRuntimeRegressionTest, "ACE.RetailPar
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FACERetailRuntimeRegressionTest::RunTest(const FString& Parameters)
 {
-    // Saved editor scalability can disable shadows entirely. Exercise the
-    // rendering contract at a known quality without changing the user's INI.
-    const auto SavedQuality = Scalability::GetQualityLevels();
-    auto RenderQuality = SavedQuality;
-    RenderQuality.SetFromSingleQualityLevel(3);
-    Scalability::SetQualityLevels(RenderQuality);
-    ON_SCOPE_EXIT { Scalability::SetQualityLevels(SavedQuality); };
+    // Only the occluder captures require a known shadow setting. Applying a
+    // whole preset also tries to reset AC's lighting and texture overrides.
+    auto* ShadowQuality=IConsoleManager::Get().FindConsoleVariable(TEXT("sg.ShadowQuality"));
+    if(!TestNotNull(TEXT("Shadow quality is available"),ShadowQuality))return false;
+    const int32 SavedQuality=ShadowQuality->GetInt();
+    auto* DistanceFields=IConsoleManager::Get().FindConsoleVariable(TEXT("r.DistanceFieldShadowing"));
+    const bool bFixedShadows=DistanceFields && (DistanceFields->GetFlags() & ECVF_SetByMask)==ECVF_SetByCode;
+    // An already-Epic editor needs no preset change and emits no priority messages.
+    // Otherwise both applying and restoring the shadow preset hit the fixed override.
+    if (bFixedShadows && SavedQuality!=3)
+        AddExpectedMessagePlain(TEXT("Setting the console variable 'r.DistanceFieldShadowing' with 'SetByScalability' was ignored as it is lower priority than the previous 'SetByCode'. Value remains '0'"),
+            ELogVerbosity::Warning,EAutomationExpectedMessageFlags::Contains,2);
+    if(SavedQuality!=3)ShadowQuality->SetWithCurrentPriority(3);
+    ON_SCOPE_EXIT { if(SavedQuality!=3)ShadowQuality->SetWithCurrentPriority(SavedQuality); };
+    TestEqual(TEXT("Shadow capture uses Epic quality"),ShadowQuality->GetInt(),3);
+    AddInfo(FString::Printf(TEXT("Shadow capture started with sg.ShadowQuality=%d"),SavedQuality));
+    if(bFixedShadows)TestEqual(TEXT("Shadow preset respects AC's distance-field override"),DistanceFields->GetInt(),0);
     const auto Values = UWorld::InitializationValues().AllowAudioPlayback(false)
         .RequiresHitProxies(false).CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
     auto* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Values);

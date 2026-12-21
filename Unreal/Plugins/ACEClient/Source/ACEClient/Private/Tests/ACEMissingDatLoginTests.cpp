@@ -123,6 +123,9 @@ bool FACEMissingDatLoginTest::RunTest(const FString&)
  TestTrue(TEXT("Complete installation resolves character selection including packaged UI layouts"),PC->TryPrefetchCharacterSelectAssets());
  // The portal DAT can be intact while an interrupted installer truncates the
  // cell DAT. A failed deferred world index must not trap the player in a tunnel.
+ const FString MissingCell=TEXT("World data is missing or unreadable: ")+(Dat->DatDirectory/TEXT("client_cell_1.dat"));
+ AddExpectedMessagePlain(TEXT("ACEDat: ")+MissingCell,ELogVerbosity::Warning,EAutomationExpectedMessageFlags::Contains,1);
+ AddExpectedMessagePlain(TEXT("ACE: world entry failed: ")+MissingCell,ELogVerbosity::Warning,EAutomationExpectedMessageFlags::Contains,1);
  Dat->InstallCellDatBackgroundLoadResult(TUniquePtr<FACEDatDatabase>(),Dat->BackgroundLoadGeneration);
  TestTrue(TEXT("Deferred cell failure identifies the world data file"),Dat->GetDatLoadError().Contains(TEXT("client_cell_1.dat")));
  PC->LoginWidget=Login; PC->bEnterWorldLoading=true;

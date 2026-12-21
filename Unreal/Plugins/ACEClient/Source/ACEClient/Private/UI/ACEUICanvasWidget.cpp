@@ -323,11 +323,8 @@ void UACEUICanvasWidget::UpdateCanvasLayout()
 	LastScaleX = Scale.X;
 	LastScaleY = Scale.Y;
 	Manager->ApplyEdgeAnchoredLayout(FMath::FloorToInt(Size.X), FMath::FloorToInt(Size.Y));
-	if (UCanvasPanelSlot* LayerSlot = Cast<UCanvasPanelSlot>(ElementLayer->Slot))
-	{
-		LayerSlot->SetAnchors(FAnchors(0.f, 0.f, 1.f, 1.f));
-		LayerSlot->SetOffsets(FMargin(0.f));
-	}
+	// RebuildWidget anchors the element layer to the full viewport. Its slot
+	// already follows a resize without rewriting the same layout every tick.
 }
 
 void UACEUICanvasWidget::PlaceWidgetAtElement(UWidget* Widget, const TSharedPtr<FACEUIElement>& Element,
@@ -347,15 +344,18 @@ void UACEUICanvasWidget::PlaceWidgetAtElement(UWidget* Widget, const TSharedPtr<
 			FMath::Max(1.f, Element->Width - Inset.Left - Inset.Right));
 	if (UCanvasPanelSlot* CanvasSlot = Cast<UCanvasPanelSlot>(Widget->Slot))
 	{
-		CanvasSlot->SetAnchors(FAnchors(0.f, 0.f));
-		CanvasSlot->SetAlignment(FVector2D(0.f, 0.f));
-		CanvasSlot->SetAutoSize(false);
-		CanvasSlot->SetPosition(FVector2D(
+		const FAnchors Anchors = CanvasSlot->GetAnchors();
+		if (!Anchors.Minimum.IsZero() || !Anchors.Maximum.IsZero()) CanvasSlot->SetAnchors(FAnchors(0.f, 0.f));
+		if (!CanvasSlot->GetAlignment().IsZero()) CanvasSlot->SetAlignment(FVector2D::ZeroVector);
+		if (CanvasSlot->GetAutoSize()) CanvasSlot->SetAutoSize(false);
+		const FVector2D Position(
 			(static_cast<float>(Origin.X) + Inset.Left) * LastScaleX,
-			(static_cast<float>(Origin.Y) + Inset.Top) * LastScaleY));
-		CanvasSlot->SetSize(FVector2D(
+			(static_cast<float>(Origin.Y) + Inset.Top) * LastScaleY);
+		const FVector2D Size(
 			FMath::Max(1.f, (static_cast<float>(Element->Width) - Inset.Left - Inset.Right) * LastScaleX),
-			FMath::Max(1.f, (static_cast<float>(Element->Height) - Inset.Top - Inset.Bottom) * LastScaleY)));
+			FMath::Max(1.f, (static_cast<float>(Element->Height) - Inset.Top - Inset.Bottom) * LastScaleY));
+		if (CanvasSlot->GetPosition() != Position) CanvasSlot->SetPosition(Position);
+		if (CanvasSlot->GetSize() != Size) CanvasSlot->SetSize(Size);
 		SetOverlayOrder(Widget, Element, ZOrder);
 	}
 }
@@ -407,6 +407,10 @@ void UACEUICanvasWidget::RefreshOverlayOrder()
 {
     // Inventory and list contents may skip refresh while unchanged. Window raises
     // still reorder every child together, as UIRegion::DrawChildren does.
+    // Consecutive slots often share an owner. Reuse its window rank only
+    // within this pass so a raise or reparent is seen on the next refresh.
+    const FACEUIElement* LastOwner = nullptr;
+    int32 Base = 0;
     for (auto It = OverlayOrders.CreateIterator(); It; ++It)
     {
         UWidget* Widget = It.Key().Get();
@@ -414,7 +418,11 @@ void UACEUICanvasWidget::RefreshOverlayOrder()
         if (!Widget || (!Owner && !It.Value().bGlobal)) { It.RemoveCurrent(); continue; }
         if (auto* OverlaySlot = Cast<UCanvasPanelSlot>(Widget->Slot))
         {
-            const int32 Base = WindowPaintBase(RetailWindow(Owner));
+            if (LastOwner != Owner.Get())
+            {
+                Base = WindowPaintBase(RetailWindow(Owner));
+                LastOwner = Owner.Get();
+            }
             const int32 Z = (It.Value().bGlobal ? GlobalOverlayBase : Base + (Base ? WindowContentOffset : 0))
                 + It.Value().LocalOrder;
             if (OverlaySlot->GetZOrder() != Z) OverlaySlot->SetZOrder(Z);
@@ -455,7 +463,9 @@ void UACEUICanvasWidget::SyncElementWidgets()
 		{
 			if (It.Value())
 			{
-				if (UWidget* ClipPanel = It.Value()->GetParent()) ClipPanel->RemoveFromParent();
+				UPanelWidget* Parent = It.Value()->GetParent();
+				if (Parent == ElementLayer) It.Value()->RemoveFromParent();
+				else if (Parent && Parent->GetParent() == ElementLayer) Parent->RemoveFromParent();
 			}
 			PaintStates.Remove(It.Key());
 			It.RemoveCurrent();
@@ -527,19 +537,35 @@ void UACEUICanvasWidget::ApplyPaintState(UBorder* Border, uint32 InstanceId, UTe
 	}
 	if (State.X != X || State.Y != Y || bSizeChanged || State.Z != Z)
 	{
-		// Clip the full image through a parent viewport. Resizing the image to the
-		// visible rectangle stretches cropped art and changes tiled-border phase.
-		UWidget* ClipPanel = Border->GetParent();
-		if (UCanvasPanelSlot* ClipSlot = ClipPanel ? Cast<UCanvasPanelSlot>(ClipPanel->Slot) : nullptr)
+		// Most chrome never needs an individual clip. Give it a single slot
+		// and promote to a viewport only when it actually gets cropped. Keep
+		// that viewport through later meter changes to avoid rebuilding Slate.
+		UPanelWidget* Parent = Border->GetParent();
+		if (Parent == ElementLayer && ImageRect != FIntRect(X, Y, X + W, Y + H))
 		{
-			ClipSlot->SetPosition(FVector2D(X, Y));
-			ClipSlot->SetSize(FVector2D(W, H));
-			ClipSlot->SetZOrder(Z);
+			auto* Clip = WidgetTree->ConstructWidget<UCanvasPanel>();
+			Clip->SetVisibility(InVisibility == ESlateVisibility::Visible
+				? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::HitTestInvisible);
+			Clip->SetClipping(EWidgetClipping::ClipToBoundsAlways);
+			Border->RemoveFromParent();
+			ElementLayer->AddChild(Clip);
+			Clip->AddChild(Border);
+			Parent = Clip;
 		}
-		if (UCanvasPanelSlot* CanvasSlot = Cast<UCanvasPanelSlot>(Border->Slot))
+		UWidget* OuterWidget = Parent == ElementLayer ? static_cast<UWidget*>(Border) : Parent;
+		if (auto* OuterSlot = OuterWidget ? Cast<UCanvasPanelSlot>(OuterWidget->Slot) : nullptr)
 		{
-			CanvasSlot->SetPosition(FVector2D(ImageRect.Min.X - X, ImageRect.Min.Y - Y));
-			CanvasSlot->SetSize(FVector2D(ImageRect.Width(), ImageRect.Height()));
+			if (OuterSlot->GetPosition() != FVector2D(X, Y)) OuterSlot->SetPosition(FVector2D(X, Y));
+			if (OuterSlot->GetSize() != FVector2D(W, H)) OuterSlot->SetSize(FVector2D(W, H));
+			if (OuterSlot->GetZOrder() != Z) OuterSlot->SetZOrder(Z);
+		}
+		if (auto* CanvasSlot = Parent != ElementLayer ? Cast<UCanvasPanelSlot>(Border->Slot) : nullptr)
+		{
+			// Preserve the full image behind the clip, including its tile phase.
+			const FVector2D Offset(ImageRect.Min.X - X, ImageRect.Min.Y - Y);
+			const FVector2D Extent(ImageRect.Width(), ImageRect.Height());
+			if (CanvasSlot->GetPosition() != Offset) CanvasSlot->SetPosition(Offset);
+			if (CanvasSlot->GetSize() != Extent) CanvasSlot->SetSize(Extent);
 		}
 		State.ImageRect = ImageRect;
 		State.X = X;
@@ -805,11 +831,7 @@ void UACEUICanvasWidget::SyncElementRecursive(
 		{
 			Border = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass());
 			Border->SetPadding(FMargin(0.f));
-			UCanvasPanel* ClipPanel = WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass());
-			ClipPanel->SetVisibility(bChatControl ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::HitTestInvisible);
-			ClipPanel->SetClipping(EWidgetClipping::ClipToBoundsAlways);
-			ElementLayer->AddChild(ClipPanel);
-			ClipPanel->AddChild(Border);
+			ElementLayer->AddChild(Border);
 			ImageWidgets.Add(Element->InstanceId, Border);
 			PaintStates.Remove(Element->InstanceId);
 		}

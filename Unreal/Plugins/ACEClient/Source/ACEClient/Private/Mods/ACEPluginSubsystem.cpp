@@ -100,7 +100,7 @@ namespace
                 {double V=0;if(!Pair.Value->AsObject()->TryGetNumberField(Key,V)||!FMath::IsFinite(V)||V<0||V>MAX_int32||FMath::FloorToDouble(V)!=V)return false;}
             }
         }
-        for(const TCHAR* Key:{TEXT("auto_craft"),TEXT("auto_craft_ammo"),TEXT("auto_fellowship"),TEXT("craft_confirm"),TEXT("fellowship_open"),TEXT("fellowship_votes"),TEXT("random_helper_buffs"),TEXT("cast_jiggle"),TEXT("jump_out_wand")})if(O->HasField(Key)&&!O->HasTypedField<EJson::Boolean>(Key))return false;
+        for(const TCHAR* Key:{TEXT("stop_on_death"),TEXT("auto_craft"),TEXT("auto_craft_ammo"),TEXT("auto_fellowship"),TEXT("craft_confirm"),TEXT("fellowship_open"),TEXT("fellowship_votes"),TEXT("random_helper_buffs"),TEXT("cast_jiggle"),TEXT("jump_out_wand")})if(O->HasField(Key)&&!O->HasTypedField<EJson::Boolean>(Key))return false;
         if(O->HasField(TEXT("craft_ammo_minimum")))
         {
             double Count=0;
@@ -480,6 +480,8 @@ TSharedPtr<FACEClientPlugin> UACEPluginSubsystem::ParsePluginManifest(const TSha
     P->Description = String(M, TEXT("description"));
     P->LocalService = String(M,TEXT("mode"))==TEXT("local");
     P->Companion = String(M,TEXT("mode"))==TEXT("companion");
+    if(M->HasField(TEXT("stop_on_death")) && (P->Companion || P->LocalService || !M->HasTypedField<EJson::Boolean>(TEXT("stop_on_death"))))
+    {Error=TEXT("stop_on_death requires a boolean on an automation plugin.");return nullptr;}
     const TArray<TSharedPtr<FJsonValue>>* Permissions = nullptr;
     bool Valid = TArray<FString>{TEXT(""),TEXT("automation"),TEXT("companion"),TEXT("local")}.Contains(String(M,TEXT("mode"))) && M->TryGetArrayField(TEXT("permissions"), Permissions);
     if (Permissions) for (const auto& V : *Permissions)
@@ -659,6 +661,17 @@ void UACEPluginSubsystem::ToggleUCM()
     if(auto P=Find(TEXT("ucm")))
     {if(P->Running)Stop(P->Id,TEXT("Stopped"),true);else Start(P->Id);}
 }
+bool FACEClientPlugin::StopsOnDeath() const
+{
+    if(Id==TEXT("itemtools") || Id==TEXT("autocraft"))return true;
+    const TCHAR* Key=TEXT("stop_on_death");
+    // A saved player choice wins over a fork's default. Older imported metas
+    // already received zero-health ticks even before this setting existed.
+    for(const auto& Source:{Profile,Manifest})
+        if(Source && Source->HasField(Key))
+            return !Source->HasTypedField<EJson::Boolean>(Key) || Source->GetBoolField(Key);
+    return !Profile || !Profile->HasTypedField<EJson::Array>(TEXT("vt_meta"));
+}
 bool UACEPluginSubsystem::Start(const FString& Id)
 {
     if(Id==TEXT("autocraft"))return StartAutoCraft();
@@ -666,7 +679,7 @@ bool UACEPluginSubsystem::Start(const FString& Id)
     if(P && P->LocalService) return StartLocalService(*P);
     if(P && P->Companion) return StartCompanion(*P);
     if(P && P->Running)return true;
-    if (!P || !P->Enabled || C->GetSessionState() != EACESessionState::InWorld || !C->GetPlayerVitalsView().bValid || (C->GetPlayerVitalsView().Health <= 0 && !P->Profile->HasField(TEXT("vt_meta"))))
+    if (!P || !P->Enabled || C->GetSessionState() != EACESessionState::InWorld || !C->GetPlayerVitalsView().bValid || (C->GetPlayerVitalsView().Health <= 0 && P->StopsOnDeath()))
     { Notice = TEXT("Enable the plugin and log into a living character before starting."); return false; }
     if(Id==TEXT("looteditor")||Id==TEXT("waypoint")||(Id==TEXT("ucmmicro")&&!P->IsPolicy())||Id==TEXT("actiondeck")||IsLedger(Id)){Notice=TEXT("This plugin has no automation to start. Open its window from the plugin bar.");return false;}
     if(P->Api>=2&&!ValidatePublicProfile(P->Profile)){Notice=TEXT("Invalid automation profile structures");return false;}
@@ -687,7 +700,7 @@ bool UACEPluginSubsystem::Start(const FString& Id)
         // files, so Stop/Resume still resumes an imported meta in place.
         if (!FJsonValue::CompareEqual(FJsonValueObject(P->Profile), FJsonValueObject(Reloaded))) P->Profile = Reloaded;
         P->ProfileLinks = Links; P->ProfileBaseline = ACEUCMProfiles::Copy(P->Profile);
-        if (C->GetPlayerVitalsView().Health <= 0 && !P->Profile->HasField(TEXT("vt_meta"))) return false;
+        if (C->GetPlayerVitalsView().Health <= 0 && P->StopsOnDeath()) return false;
     }
     if(Id==TEXT("itemtools"))
     {
@@ -714,6 +727,7 @@ bool UACEPluginSubsystem::Start(const FString& Id)
         if (!P->VM->Load(Source, Error, P->Api>=2?String(P->Manifest,TEXT("policy")):FString())) { P->Status = Error; LogUCMEvent(*P,TEXT("Script load failed: ")+Error,EACEUCMLogLevel::Error);P->VM.Reset();P->CanResumeMeta=false;return false; }
     }
     P->CanResumeMeta=false;P->ResumeMetaPending=Resume;P->VMSourceHash=SourceHash;P->VMProfileHash=ProfileHash;P->VMSession=C->GetSession();
+    P->bWaitingForResurrection=false;
     P->CombatTransitionIntent.Reset();P->Running = true; P->ActivityFailure.Reset(); P->Player = C->GetPlayerGuid(); P->Server = C->GetServerName();
     if(P->IsPolicy()){IdleManaVM.Reset();IdleManaOwner.Empty();IdleManaFailed=false;bRouteJoinRequested=true;RouteVisibilityOffset=0;
         bTrackRouteMovement=false;RouteMovementSamples.Reset();bRouteMovementOverflow=false;}
@@ -794,8 +808,6 @@ void UACEPluginSubsystem::Stop(const FString& Id, const FString& Reason, bool Pr
         P->ChatFilters.Reset();
         P->ChatInbox.Empty();P->ChatInboxBytes=0;P->ChatInboxDropped=0;
         const bool OwnsPolicy=P->IsPolicy()&&(P->Running||PolicyPlugin()==P);
-        if(OwnsPolicy){bTrackRouteMovement=false;RouteMovementSamples.Reset();bRouteMovementOverflow=false;
-            FollowMovementSamples.Reset();FollowMovementTarget=0;bFollowMovementOverflow=false;FollowPortal={};}
         if(P->Companion){StopCompanion(*P,Reason);return;}
         if(P->HasPresentation()){FlushPluginState(*P);P->Terrain={};P->Markers.Reset();P->WorldPlates.Reset();++P->WorldPlateRevision;P->PanelRows.Reset();P->PluginEvents.Reset();++P->PanelRevision;}
         P->TargetingStatus.Empty();
@@ -814,24 +826,43 @@ void UACEPluginSubsystem::Stop(const FString& Id, const FString& Reason, bool Pr
             auto* C = GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
             if (C && C->GetSession()) C->GetSession()->SendCancelAttack();
         }
-        if((Id==TEXT("itemtools")||Id==TEXT("autocraft"))&&P->Running)if(auto UCM=Find(TEXT("ucm"));UCM&&UCM->Running)
+        if((Id==TEXT("itemtools")||Id==TEXT("autocraft"))&&P->Running)if(auto UCM=Find(TEXT("ucm"));UCM&&UCM->Running&&!UCM->bWaitingForResurrection)
         {UCM->ResumeMetaPending=true;UCM->NextDecision=0;UCM->NextAction=0;UCM->Status=TEXT("Resuming after inventory job");}
         P->CanResumeMeta=PreserveMeta&&P->IsPolicy()&&P->VM.IsValid()&&P->Profile->HasField(TEXT("vt_meta"));
-        P->CombatTransitionIntent.Reset();P->Running = false;P->WaitAction.Empty();P->ResumeMetaPending=false;if(!P->CanResumeMeta)P->VM.Reset();P->Status=Reason;
-        if(OwnsPolicy)if(auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>())C->SetPluginFellowshipUpdates(false);
-        if(OwnsPolicy){ClearBuffRequests();FellowshipTells.Reset();FellowshipManagerStatus.Empty();UCMCraft.Reset();UCMServicesProfile.Reset();ForceBuffRequest=0;bForceBuffOnly=false;bUCMCommandOnly=false;UCMCommands.Reset();if(!P->CanResumeMeta){RuntimeRoute.Reset();RoutePoint=1;}RouteRebuiltAt=0;}
-        if(auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController()))
-        {if(OwnsPolicy||MovementOwner==Id)PC->CancelPluginJump();if(UseApproachOwner==Id){PC->EndUseApproach();UseApproachOwner.Empty();}}
-        if (MovementOwner == Id) { MovementOwner.Empty(); MoveExpires = 0; }
-        if (FastCastOwner == Id) FastCastOwner.Empty();
-        if (OptionalCastOwner == Id) OptionalCastOwner.Empty();
-        if(OwnsPolicy)CombatTarget=0;
-        if(PhysicalAttackOwner==Id){PhysicalAttackOwner.Empty();PhysicalAttackTarget=0;}
-        if (PendingSpellOwner == Id) { PendingSpell=0; PendingSpellOwner.Empty(); PendingSpellActivity.Empty(); }
-        if(DeferredBuffOwner==Id){DeferredBuffIntent.Reset();DeferredBuffOwner.Empty();}
-        if(!PendingSpell){BuffRetryAt=0;PendingBuffResultDriven=false;}
-        OffensiveCasts.RemoveAll([&](const auto& E){return E.Owner==Id;});
+        P->Running=false;P->bWaitingForResurrection=false;
+        if(!P->CanResumeMeta)P->VM.Reset();
+        P->Status=Reason;
+        ClearAutomationActions(*P,OwnsPolicy);
+        if(OwnsPolicy&&!P->CanResumeMeta){RuntimeRoute.Reset();RoutePoint=1;}
     }
+}
+void UACEPluginSubsystem::ClearAutomationActions(FACEClientPlugin& P,bool OwnsPolicy)
+{
+    const FString& Id=P.Id;
+    P.CombatTransitionIntent.Reset();P.WaitAction.Empty();P.ResumeMetaPending=false;
+    P.NextAction=0;P.NextDecision=0;P.ActivityFailure.Reset();
+    if(OwnsPolicy)
+    {
+        bTrackRouteMovement=false;RouteMovementSamples.Reset();bRouteMovementOverflow=false;
+        FollowMovementSamples.Reset();FollowMovementTarget=0;bFollowMovementOverflow=false;FollowPortal={};
+        if(auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>())C->SetPluginFellowshipUpdates(false);
+        ClearBuffRequests();FellowshipTells.Reset();FellowshipManagerStatus.Empty();UCMCraft.Reset();UCMServicesProfile.Reset();
+        ForceBuffRequest=0;bForceBuffOnly=false;bUCMCommandOnly=false;UCMCommands.Reset();RouteRebuiltAt=0;
+        CombatTarget=0;
+    }
+    if(auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController()))
+    {
+        if(OwnsPolicy||MovementOwner==Id)PC->CancelPluginJump();
+        if(UseApproachOwner==Id){PC->EndUseApproach();UseApproachOwner.Empty();}
+    }
+    if(MovementOwner==Id){MovementOwner.Empty();MoveExpires=0;FaceHeading.Reset();}
+    if(FastCastOwner==Id)FastCastOwner.Empty();
+    if(OptionalCastOwner==Id)OptionalCastOwner.Empty();
+    if(PhysicalAttackOwner==Id){PhysicalAttackOwner.Empty();PhysicalAttackTarget=0;}
+    if(PendingSpellOwner==Id){PendingSpell=0;PendingSpellOwner.Empty();PendingSpellActivity.Empty();}
+    if(DeferredBuffOwner==Id){DeferredBuffIntent.Reset();DeferredBuffOwner.Empty();}
+    if(!PendingSpell){BuffRetryAt=0;PendingBuffResultDriven=false;}
+    OffensiveCasts.RemoveAll([&](const auto& E){return E.Owner==Id;});
 }
 void UACEPluginSubsystem::StopAll(const FString& Reason, bool PreserveMeta) { for (const auto& P : Plugins) if (P->Running) Stop(P->Id, Reason, PreserveMeta); }
 TSharedPtr<FACEClientPlugin> UACEPluginSubsystem::ProfileOwner(const FString& Id) const
@@ -1771,6 +1802,53 @@ void UACEPluginSubsystem::TickIdleEquipmentMana()
     }
     else if(!IdlePolicy){if(auto Previous=Find(IdleManaOwner))Previous->CombatTransitionIntent.Reset();IdleManaOwner.Empty();IdleManaVM.Reset();IdleManaFailed=false;}
 }
+void UACEPluginSubsystem::TickDeadAutomation(FACEClientPlugin& P)
+{
+    if(!P.bWaitingForResurrection)
+    {
+        bool StopOnDeath=P.StopsOnDeath();
+        // A running VT meta may override its character settings until the
+        // profile changes. The override belongs to this run, never the file.
+        if((P.bBundledUCM || String(P.Manifest,TEXT("policy"))==TEXT("ucm")) && UCMServicesProfile)
+            UCMServicesProfile->TryGetBoolField(TEXT("stop_on_death"),StopOnDeath);
+        // A one-shot request must never turn into a running hunt on revival.
+        if(StopOnDeath || (P.IsPolicy() && (bForceBuffOnly || bUCMCommandOnly)))
+        {Stop(P.Id,TEXT("Stopped: character died"));return;}
+
+        ClearAutomationActions(P,P.IsPolicy());
+        if(ConfirmedBuffOwner==P.Id){ConfirmedBuffOwner.Empty();ConfirmedBuffAckAt=0;}
+        P.bWaitingForResurrection=true;
+        P.TargetingStatus.Empty();
+        P.Status=TEXT("Waiting for resurrection");
+        LogUCMEvent(P,P.Status);
+    }
+    if(FPlatformTime::Seconds()<P.NextDecision)return;
+    // Continue the same VM, including its meta state and local variables.
+    // Bypass live action waits, but never dispatch or defer gameplay output.
+    auto State=P.Api>=2?PublicSnapshot(P):Snapshot();
+    State->SetBoolField(TEXT("dead"),true);
+    State->SetBoolField(TEXT("ready"),false);
+    auto Profile=MakeShared<FJsonObject>(*P.Profile);
+    Profile->RemoveField(TEXT("vt_library"));
+    TSharedPtr<FJsonObject> Intent;FString Error;
+    if(!P.VM->Step(State,Profile,Intent,Error,P.bBundledUCM))
+    {Stop(P.Id,TEXT("Script error: ")+Error);return;}
+    P.NextDecision=FPlatformTime::Seconds()+.5;
+    if(!Intent)return;
+    if(String(Intent,TEXT("action"))==TEXT("stop"))
+    {Stop(P.Id,String(Intent,TEXT("status"),TEXT("Stopped by plugin")));return;}
+    if(P.Api>=2)
+    {
+        auto Local=MakeShared<FJsonObject>();
+        for(const TCHAR* Key:{TEXT("state"),TEXT("ui"),TEXT("presentation")})
+            if(auto Field=Intent->TryGetField(Key))Local->SetField(Key,Field);
+        if(!Local->Values.IsEmpty()&&!ApplyCompanionOutput(P,Local,Error))
+        {Stop(P.Id,TEXT("API error: ")+Error);return;}
+    }
+    Intent->TryGetStringField(TEXT("status"),P.Status);
+    Intent->TryGetStringField(TEXT("meta_state"),P.MetaState);
+    Intent->TryGetStringField(TEXT("meta_status"),P.MetaStatus);
+}
 bool UACEPluginSubsystem::Tick(float)
 {
     ACE_PROFILE_SCOPE(Plugins);
@@ -1806,8 +1884,23 @@ bool UACEPluginSubsystem::Tick(float)
     TickIdleEquipmentMana();
     for (const auto& P : Plugins) if (P->Running && !P->LocalService && !P->Companion && P->Id!=TEXT("autocraft"))
     {
-        if (C->GetSessionState() != EACESessionState::InWorld || C->GetPlayerGuid() != P->Player || C->GetServerName() != P->Server || (C->GetPlayerVitalsView().Health <= 0 && !P->Profile->HasField(TEXT("vt_meta"))))
-        { Stop(P->Id, TEXT("Stopped: character died, changed, or left world")); continue; }
+        if(C->GetSessionState()!=EACESessionState::InWorld || !C->GetSession() || C->GetSession()->IsLogOffPending()
+            || C->GetPlayerGuid()!=P->Player || C->GetServerName()!=P->Server
+            || P->VMSession.Pin()!=C->GetSession())
+        {Stop(P->Id,TEXT("Stopped: character changed or left world"));continue;}
+        if(!C->GetPlayerVitalsView().bValid)continue;
+        if(C->GetPlayerVitalsView().Health<=0){TickDeadAutomation(*P);continue;}
+        if(P->bWaitingForResurrection)
+        {
+            // The local controller can still be revealing the lifestone after
+            // the world reports the transition complete and vitals return.
+            const auto* LocalPC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
+            if(C->IsInPortalSpace() || (LocalPC && LocalPC->IsWorldTransitionActive()))continue;
+            P->bWaitingForResurrection=false;P->NextDecision=0;P->NextAction=0;
+            P->Status=TEXT("Running");
+            if(P->IsPolicy()){bRouteJoinRequested=true;RouteVisibilityOffset=0;RouteShortcutAnchor.Reset();RouteRebuiltAt=0;}
+            LogUCMEvent(*P,TEXT("Resurrected, resuming automation"));
+        }
         if(P->IsPolicy())if(auto Items=Find(TEXT("itemtools"));Items&&Items->Running)
         {P->Status=TEXT("Paused while Item Tools runs");continue;}
         if(P->IsPolicy())if(auto Craft=Find(TEXT("autocraft"));Craft&&Craft->Running)

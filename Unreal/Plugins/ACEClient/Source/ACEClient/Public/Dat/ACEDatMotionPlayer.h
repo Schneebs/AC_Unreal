@@ -84,6 +84,15 @@ private:
 	TSharedPtr<FACEDatMotionTable> MotionTable = MakeShared<FACEDatMotionTable>();
 	TMap<uint32, TSharedPtr<FACEDatMotionTable>> MotionTableCache;
 	mutable TMap<uint32, FACEDatAnimation> AnimCache;
+	// Immutable DAT keyframes only. Blends, timestamps and hooks belong to each actor.
+	struct FConvertedFrame
+	{
+		uint32 AnimId = 0;
+		int32 Frame = INDEX_NONE;
+		float Scale = 0.f;
+		TArray<FTransform> Parts;
+	};
+	mutable FConvertedFrame ConvertedFrames[64];
 	FACEDatAnimData IdleAnim;
 	bool bReady = false;
 };

@@ -1487,7 +1487,7 @@ bool FACEPluginHostTest::RunTest(const FString&)
             TArray<TSharedRef<SCheckBox>> Toggles;
             TFunction<void(TSharedRef<SWidget>)> Visit=[&](TSharedRef<SWidget> Widget)
             {if(Widget->GetTypeAsString()==TEXT("SCheckBox"))Toggles.Add(StaticCastSharedRef<SCheckBox>(Widget));auto* Children=Widget->GetChildren();for(int I=0;I<Children->Num();++I)Visit(Children->GetChildAt(I));};
-            Visit(Micro);TestEqual(TEXT("Micro includes ten activities and three follow controls"),Toggles.Num(),13);
+            Visit(Micro);TestEqual(TEXT("Micro includes ten activities, three follow controls and a death setting"),Toggles.Num(),14);
             const auto Labels=VisibleText(Micro);
             for(const TCHAR* Label:{TEXT("F"),TEXT("CF"),TEXT("FC"),TEXT("C"),TEXT("Current status")})
                 TestTrue(FString(TEXT("Micro includes quick control/status: "))+Label,Labels.Contains(Label));
@@ -1511,6 +1511,7 @@ bool FACEPluginHostTest::RunTest(const FString&)
             };
             CheckToggle(TEXT("Looting"),TEXT("looting"));
             CheckToggle(TEXT("Follow portals"),TEXT("follow_portals"));
+            CheckToggle(TEXT("Stop on death"),TEXT("stop_on_death"));
             Pixels.Reset();MicroTarget->GameThread_GetRenderTargetResource()->ReadPixels(Pixels,ReadFlags);
             Png.Reset();FImageUtils::PNGCompressImageArray(270,360,Pixels,Png);
             FFileHelper::SaveArrayToFile(Png,*(FPaths::ProjectSavedDir()/TEXT("Automation/UCM-Micro.png")));MicroTarget->ReleaseResource();

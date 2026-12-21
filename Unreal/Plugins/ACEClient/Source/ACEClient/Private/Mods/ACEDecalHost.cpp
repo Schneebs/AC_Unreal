@@ -4,6 +4,7 @@
 #include "ACEPlayerController.h"
 #include "Containers/Deque.h"
 #include "ACEProfiling.h"
+#include "Tests/ACEHuntProfile.h"
 #include "ACERetailTurn.h"
 #include "ACERetailCommandHelp.h"
 #include "ACEWorldPresenterComponent.h"
@@ -27,6 +28,7 @@
 #include "Misc/SecureHash.h"
 #include "Async/Async.h"
 #include "Algo/Reverse.h"
+#include "Serialization/JsonSerializer.h"
 #include "Misc/Base64.h"
 #include "Mods/ACEDecalData.h"
 #include "Misc/FileHelper.h"
@@ -1889,6 +1891,24 @@ bool UACEPluginSubsystem::TickDecalHost(float)
     {
         const auto Bridge=It.Value();
         if(!Bridge)continue;
+#if WITH_DEV_AUTOMATION_TESTS
+        auto* Hunt=FACEHuntHostTiming::Active;
+        const uint64 Started=Hunt && Hunt->World==GetWorld() ? FPlatformTime::Cycles64() : 0;
+        ON_SCOPE_EXIT
+        {
+            if(Started && Hunt==FACEHuntHostTiming::Active && Bridge->Ready)
+            {
+                auto& Host=Hunt->Hosts.FindOrAdd(Bridge->ProcessId);
+                if(Host.Name.IsEmpty()) Host.Name=FPaths::GetBaseFilename(Bridge->PluginPath);
+                Host.Cycles+=FPlatformTime::Cycles64()-Started;
+                if(Bridge->Player && !Bridge->Entering && Bridge->Command==TEXT("vt"))
+                {
+                    Hunt->TankAt=FPlatformTime::Seconds();
+                    Hunt->Moving=(Bridge->MovementKeys & ~4)!=0;
+                }
+            }
+        };
+#endif
         // The original ThwargFilter keeps its launcher watcher and queues in process statics.
         const auto Session=Client.GetSession();
         if(Bridge->Command==TEXT("tf") && Session && !Bridge->MagAccount.IsEmpty() &&
@@ -2365,6 +2385,7 @@ bool FACEDecalSharedServicesTest::RunTest(const FString&)
 #include "Misc/Parse.h"
 #include "Misc/FileHelper.h"
 #include "Components/BoxComponent.h"
+#include "Engine/Engine.h"
 #include "Engine/LocalPlayer.h"
 #include "Sockets.h"
 #include "SocketSubsystem.h"

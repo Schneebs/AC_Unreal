@@ -467,7 +467,8 @@ void UACEUIGameplayBinder::PollInterfaceKeyboardActions(APlayerController* PC)
  {
   ToggleGameplayPanel(P.Page,P.Tab ? P.Tab : TEXT(""));
  }
- for(int32 I=1;I<=4;++I)if(Pressed(*FString::Printf(TEXT("ToggleFloatingChatWindow%d"),I)))HandleNamedClick(FString::Printf(TEXT("FloatingChat%d"),I));
+ static const TCHAR* const ChatKeys[]={TEXT("ToggleFloatingChatWindow1"),TEXT("ToggleFloatingChatWindow2"),TEXT("ToggleFloatingChatWindow3"),TEXT("ToggleFloatingChatWindow4")};
+ for(int32 I=0;I<UE_ARRAY_COUNT(ChatKeys);++I)if(Pressed(ChatKeys[I]))HandleNamedClick(FString::Printf(TEXT("FloatingChat%d"),I+1));
  if(Pressed(TEXT("LOGOUT")))Client->Logout();
  if(Pressed(TEXT("ToggleClassicRendering")))
  {

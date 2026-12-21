@@ -302,7 +302,7 @@ bool UACEPluginSubsystem::CompanionAction(FACEClientPlugin& P,const TSharedPtr<F
         P.NextCommand=Now+1;
         // Observers request one appraisal without taking UCM's action ownership
         // or changing the player's selection/examination panel.
-        C->GetSession()->SendIdentifyObject(Item.Guid,true);return true;
+        C->RequestBackgroundAppraisal(Item.Guid);return true;
     }
     if(Kind==TEXT("select")||Kind==TEXT("select_item")||Kind==TEXT("waypoint"))
     {

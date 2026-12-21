@@ -364,6 +364,22 @@ internal static class Companion
         }
         return total;
     }
+    // Copy defaults only once. A second client logging in concurrently must
+    // never see a partial file or overwrite the player's compatibility profile.
+    static void SeedProfileFile(string source,string name)
+    {
+        string file=Path.Combine(source,name);
+        string destination=Path.Combine(DirectoryPath,name);
+        if(!File.Exists(file)||File.Exists(destination))return;
+        string staging=Path.Combine(DirectoryPath,Guid.NewGuid().ToString("N")+".tmp");
+        try
+        {
+            File.Copy(file,staging);
+            try{File.Move(staging,destination);}
+            catch(IOException) when(File.Exists(destination)){}
+        }
+        finally{File.Delete(staging);}
+    }
     internal static void Prepare(string name,string source)
     {
         Service.Headless = Assembly.GetEntryAssembly() != typeof(Companion).Assembly;
@@ -390,22 +406,11 @@ internal static class Companion
                 finally{File.Delete(temp);}
             }
         }
+        if(name=="DCS")SeedProfileFile(source,"dcs.xml");
         if(name=="ChaosHelper")
         {
             Directory.CreateDirectory(Path.Combine(DirectoryPath,"Asheron's Call"));
-            var file=new FileInfo(Path.Combine(source,"chaoshelper.ini"));
-            string destination=Path.Combine(DirectoryPath,file.Name);
-            if(file.Exists&&!File.Exists(destination))
-            {
-                string staging=Path.Combine(DirectoryPath,Guid.NewGuid().ToString("N")+".tmp");
-                try
-                {
-                    file.CopyTo(staging);
-                    try{File.Move(staging,destination);}
-                    catch(IOException) when(File.Exists(destination)){}
-                }
-                finally{File.Delete(staging);}
-            }
+            SeedProfileFile(source,"chaoshelper.ini");
         }
         if(name=="TreeStats")
         {

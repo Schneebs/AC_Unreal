@@ -24,7 +24,6 @@
 #include "Materials/MaterialParameterCollectionInstance.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/ConfigCacheIni.h"
-#include "Scalability.h"
 #include "HAL/IConsoleManager.h"
 #include "ShaderCompiler.h"
 #include "RenderingThread.h"
@@ -41,10 +40,6 @@ bool FACERetailWeatherTest::RunTest(const FString& Parameters)
     GConfig->SetFile(GGameUserSettingsIni,&Settings);
     ACERuntimeOptions::Apply();
     ON_SCOPE_EXIT { GGameUserSettingsIni=PreviousIni; ACERuntimeOptions::Apply(); };
-    const auto SavedQuality=Scalability::GetQualityLevels();
-    auto Quality=SavedQuality; Quality.SetFromSingleQualityLevel(3);
-    Scalability::SetQualityLevels(Quality);
-    ON_SCOPE_EXIT { Scalability::SetQualityLevels(SavedQuality); };
     const float SkyHorizonSaved=ACERuntimeOptions::Get(TEXT("PersonalSkyHorizon")); ACERuntimeOptions::Set(TEXT("PersonalSkyHorizon"),0.f); ON_SCOPE_EXIT { ACERuntimeOptions::Set(TEXT("PersonalSkyHorizon"),SkyHorizonSaved); }; // personal: sky-horizon
     FString Directory = TEXT("C:/Turbine/Asheron's Call");
     FParse::Value(FCommandLine::Get(), TEXT("RetailDatDir="), Directory);

@@ -169,7 +169,7 @@ namespace Decal.Adapter
     {
         public WorldFilter WorldFilter {get;}=new WorldFilter();
         public FilterBase FileService {get;}=new Decal.Filters.FileService();
-        public EchoFilter2 EchoFilter {get;}=new EchoFilter2();
+        public Wrappers.EchoFilter2 EchoFilter {get;}=new Wrappers.EchoFilter2();
         public HotkeySystem HotkeySystem {get;}=new HotkeySystem();
         public D3DService D3DService {get;}=new D3DService();
         public event EventHandler<ChatParserInterceptEventArgs> CommandLineText;
@@ -416,14 +416,28 @@ namespace Decal.Adapter.Wrappers
         internal void Died(string text){Death?.Fire(this,new DeathEventArgs {Text=text});}
         internal void Fellow(int id,int type){ChangeFellowship?.Fire(this,new ChangeFellowshipEventArgs {Id=id,Type=(FellowshipEventType)type});}
     }
-    public class EchoFilter2
+    public class EchoFilter2 : global::Decal.Interop.Filters.EchoFilter2
     {
         public event EventHandler<NetworkMessageEventArgs> ServerDispatch,ClientDispatch;
+        public event IEchoSink2_EchoServerEventHandler EchoServer;
+        public event IEchoSink2_EchoClientEventHandler EchoClient;
         internal void Dispatch(Message message,bool inbound)
         {
             CoreManager.Current.ActiveFilter?.Dispatch(message,inbound);
             var callback=inbound?ServerDispatch:ClientDispatch;
             callback?.Fire(this,new NetworkMessageEventArgs {Message=message});
+            Delegate sinks=inbound?(Delegate)EchoServer:EchoClient;
+            if(sinks==null)return;
+            var packet=new global::Decal.Interop.Net.Envelope(message);
+            foreach(var sink in RetailEvent.List(sinks))
+            {
+                try
+                {
+                    if(inbound)((IEchoSink2_EchoServerEventHandler)sink)(packet);
+                    else ((IEchoSink2_EchoClientEventHandler)sink)(packet);
+                }
+                catch(Exception error){RetailEvent.Report(error);}
+            }
         }
     }
     public class DecalWrapper
@@ -435,6 +449,8 @@ namespace Decal.Adapter.Wrappers
         {
             if(String.Equals(service,@"services\DecalRender.RenderService",StringComparison.OrdinalIgnoreCase))
                 return global::Decal.Interop.Render.RenderService.Instance;
+            if(String.Equals(service,@"services\DecalNet.NetService\DecalFilters.EchoFilter2",StringComparison.OrdinalIgnoreCase))
+                return CoreManager.Current.EchoFilter;
             if(String.Equals(service,@"services\DecalNet.NetService",StringComparison.OrdinalIgnoreCase) &&
                 id==new Guid("AA405035-E001-4CC3-B43A-156206843D64"))return this;
             return CoreManager.Current.Lookup(service);

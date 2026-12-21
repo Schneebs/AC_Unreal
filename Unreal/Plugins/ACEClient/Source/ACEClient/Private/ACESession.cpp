@@ -7,6 +7,7 @@
 #include "ACEEquipmentRules.h"
 #include "ACEVendorPricing.h"
 #include "ACEProfiling.h"
+#include "Tests/ACEHuntProfile.h"
 #include "ACERetailChat.h"
 #include "ACECharacterOptions.h"
 #include "ACECombatStance.h"
@@ -1845,6 +1846,7 @@ void FACESession::HandleGameMessage(const TArray<uint8>& MessageBytes, double Re
 	FACEBinaryReader Reader(MessageBytes);
 	const uint32 Opcode = Reader.ReadUInt32();
 
+	ACE_HUNT_DISPATCH(Message, Opcode);
 	if (State == EACESessionState::InWorld) OnWorldMessage.Broadcast(true,MessageBytes);
 	// Keep the original opcode and GUID on the Decal wire. Only the local
 	// stat handlers share their payload readers with the private variants.
@@ -3183,6 +3185,7 @@ void FACESession::HandleGameEvent(FACEBinaryReader& Reader, double ReceivedAt)
 	Reader.ReadUInt32(); // player guid
 	Reader.ReadUInt32(); // event sequence
 	const uint32 EventType = Reader.ReadUInt32();
+	ACE_HUNT_DISPATCH(GameEvent, EventType);
 
 	switch (EventType)
 	{

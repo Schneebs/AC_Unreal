@@ -304,6 +304,7 @@ protected:
 	FQuat RemoteMoveToHeading = FQuat::Identity;
 	FQuat RemoteMoveToFinalHeading = FQuat::Identity;
 	bool bRemoteMovingAway = false;
+	struct FACECollisionBody GetMovementBody() const;
 	/** Collision-constrained extrapolation; authoritative F748 teleports stay authoritative. */
 	FVector ResolvePredictedMovement(const FVector& From, const FVector& Destination, TOptional<bool> Grounded = {}) const;
 	float MovementRadius = 25.f;
@@ -326,6 +327,9 @@ protected:
 	/** Vertical trace (world static, then outdoor heightfield) for the ground Z under a point. */
 	bool TraceGroundZ(const FVector& AtLocation, float& OutGroundZ, bool bCreatureSupport = false,
 		const FQuat* Rotation = nullptr, float MinDownCm = 0.f) const;
+
+	/** Check local contact without adopting a non-contact position sample. */
+	void CheckRemotePlayerSupport();
 
 	/** True when LastAceCellId is indoor, or the point sits inside a building EnvCell. */
 	bool ResolveIndoorOccupancy(const FVector& AtLocation, uint32& OutEnvCellId) const;

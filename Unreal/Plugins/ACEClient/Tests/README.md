@@ -1066,6 +1066,130 @@ torch at those sizes. Run with `ACE.RetailParity.ItemPresentation` (structure
 meters and inventory invalidation) and `ACE.Plugins.ActionDeck` (shared item and
 spell composition). These checks use local retail DAT artwork, not a live server.
 
+### Crowded Yaraq rendering
+
+Run `ace.PerfScene outdoor` offline with `-ACEPerfYaraqBind`, `-ACEPerfOutdoorCrowd=32`,
+`-ACEPerfOutdoorEquipment`, `-ACEPerfSkyDay=40775`, `-ACEPerfDayFraction=0`,
+`-ACEPerfResolution=2560x1440`, `-ACEPerfNoTrace` and `-ACEPerfQuit`.
+Use a fresh `-UserDir` for each run, disable frame
+limits and VSync, and compare the effective graphics settings in the logs. Keep
+other benchmarks idle. This scene exercises equipment and idle animation.
+
+* For the control, run `ace.Render.RigidDepthBatches 0`,
+  `ace.Animation.ConvertedKeyframes 0` and `ace.Animation.RigidPoseUpdates 0`
+  before starting the scene. The first switch affects newly created proxies.
+  These switches isolate batching and pose updates. The material and portal
+  changes apply to both runs.
+* For a separate CPU comparison, add `-ACEPerfComparePoses`. The four
+  `ACE PerfScene poses` rows report all combinations of keyframe conversion
+  reuse and rigid transforms over alternating 2.5-second intervals. The
+  aggregate FPS in that run includes all four paths.
+* Use `-ACEPerfCompareRender` on its own to compare the two animation changes
+  together with shadow batching in one loaded scene. This runs 16 blocks in
+  60 seconds. Each configuration appears four times, once in each position
+  within a group of four. Each block rebuilds the eligible render proxies
+  and omits the first 0.75 seconds. Compare the `ACE PerfScene render block`
+  rows for frame time, game and render threads, GPU time and draw counts.
+* Add `-ACEPerfProfileGPU` to capture one frame **after** the timed sample.
+  Starting ProfileGPU during warmup can change instancing and threading.
+  Compare base, shadow, and prepass draws. Count velocity together with
+  depth when comparing moving geometry. The render audit's resident section
+  counts include off-camera geometry and differ from submitted draws.
+
+Run `ACE.Rendering.CachedWorldDraws`, `ACE.Rendering.MobileShadowReceiver`,
+`ACE.RetailParity.AnimationLifetime`, `ACE.RetailParity.PortalClipScratch`
+and `ACE.Packaging.Materials` to check geometry, shadows, pose evaluation,
+portal clipping and cooked material inputs.
+
+### Live Decal hunt comparison
+
+Use a Windows development editor build with `-game -ExecCmds="ace.CompareHunt 01D9"`
+for the Red Rat Lair. Substitute another four-digit hex landblock as needed.
+Log in, verify the route and loot profile, and start vTank when ready. The
+profiler waits for ten seconds in the landblock with vTank connected and
+starts on a movement input. It never controls the character or the macro.
+Keep the window focused, the camera settings and plugins constant, and
+the rest of the machine idle. Stop the macro yourself after the log reports
+`HuntProfile finished`.
+
+* The schedule is off/on/on/off then on/off/off/on, repeated three times.
+  Each seven-second block sets the three switches described above, rebuilds
+  the affected proxies, and discards one second for settling. Leaving the
+  landblock or losing the vTank host ends the run. The original switch values
+  are restored on exit. Check for 24 completed blocks before comparing totals.
+* For a release-to-release comparison use `-ExecCmds="ace.CompareHunt 01D9 fixed"`
+  in both builds. Fixed mode keeps the same sampling intervals, skips proxy
+  rebuilds, leaves all graphics settings untouched and records `on=-1`.
+  Use the same host binaries, route, camera settings and loot rules. Check
+  the logged resolution and match movement, location and background CPU load.
+* To compare fixture lighting use `-ExecCmds="ace.CompareHunt 01D9 lights"`
+  in Enhanced with dynamic lighting enabled. This runs 48 seven-second
+  blocks with one warmup second per block. The CSV's `on=0` restores the
+  legacy glow cards and `on=1` uses the new fixture treatment. Existing
+  dungeon lights stay enabled. The logged `legacyHalos` switch is inverted.
+  Verify 24 blocks per mode and the same plugins throughout the capture.
+* The per-frame CSV in `Saved/Performance/Hunt` records frame and thread times
+  in milliseconds. Use frame count divided by total seconds for FPS. Check
+  focus, cell, player heading, vTank movement keys and open containers.
+  Thread and inclusive client timings can overlap. Engine counters can lag
+  by a frame. Client scopes use the current frame at the core ticker.
+  Phase columns ending in `At` give elapsed milliseconds from the previous
+  ticker sample. A missing marker is -1. Only interpret differences for
+  ordered markers in the same frame. `tail` measures time after Slate and
+  `threadCycles` is the Windows game-thread CPU cycle delta. Wall time
+  includes waits. Block rows are written asynchronously in order.
+* Check `HuntProfile CPU` for total system and client process usage as
+  percentages of available CPU time. Look for unequal background load.
+  `HuntProfile detail` reports average microseconds per frame for input and
+  HUD operations. Desktop HUD includes radar and shortcut refreshes.
+  `HuntProfile bridge` measures microseconds per frame inside each host's
+  Unreal bridge loop, excluding Slate paint and the external DLL process.
+  While a capture is armed, `HuntProfile slow dispatch` identifies message
+  and game event codes and the callback name for work taking at least 2 ms.
+  Compare frame numbers because a message can contain several callbacks.
+  Nested appraisal scopes distinguish plugin observers from the inspection
+  panel. LootGrid, IconTexture, ItemForeground and IconDecode timings help
+  separate opening a container from painting its contents. Icon codes are
+  DAT resource IDs. Nested timings are inclusive.
+  Use `-LogCmds="LogGarbage Log"` to correlate long frames with the start,
+  reachability slices and end of each collection. On Windows check the
+  startup line `ACE: incremental reachability` for the effective setting.
+  `HuntProfile gc` records the entire frame interval containing a reachability
+  step. A pending step has more work to do. A sample marked `sampled=0`
+  fell outside the CSV window, including the first second of each block.
+  Check these intervals too when looking for hitches.
+
+  Compare like builds. For a packaged baseline that predates `ace.CompareHunt`,
+  record both packages with `-trace=frame,bookmark -tracefile=<absolute path>`,
+  `-DecalHuntTrace` and `-LogCmds="LogGarbage Verbose"`. Export Game Frames
+  in Unreal Insights. Use the difference between successive game frame starts,
+  including waits. Align the first movement and GC log lines by UTC and the
+  frame counter modulo 1000. Report the unfiltered slow frames as well as
+  CPU-matched FPS so a rare hitch cannot disappear through matching.
+
+  The Windows Development package runs GC assumption verification on full
+  purges by default. With `-VerifyGC` it also runs on normal collections.
+  Check the startup line `ACE: GC verification` and individual `Verify GC
+  Assumptions` times. The separate `Objects To Serialize` count measures
+  the initial batch. Cooked clients keep startup objects in the permanent
+  pool and use parallel collection. UE 5.9's installed game target builds
+  without incremental reachability barriers.
+
+  Windows `UnrealEditor -game` instead scans the uncooked startup roots before
+  the first incremental time check. With incremental reachability enabled it
+  defaults to single-threaded collection. Compare against `gc.AllowParallelGC 1`
+  in a separate launch. For a repeatable offline dungeon test use
+  `-ExecCmds="gc.TimeBetweenPurgingPendingKillObjects 2,ace.PerfScene glenden"`
+  with `-ACEPerfNoTrace -ACEPerfQuit`. Keep the normal interval for live hunts.
+
+  In UE 5.9 standalone `UnrealEditor -game` previews, AC:Unreal defaults
+  the editor Python interpreter off. Use `-EnablePython` to profile with it
+  active. Check `LogPython` at startup for the effective setting. In Unreal
+  Insights, compare `PyUtil::CollectGarbage` under `BroadcastPreGarbageCollect`
+  separately from `FRealtimeGC_PerformReachabilityAnalysis`. The Python hook
+  precedes the incremental budget and is absent in cooked clients.
+  The optional `-DecalHuntTrace` logs gameplay details. Keep raw logs private.
+
 ### Area loading and retained world textures
 
 `ACE.Rendering.WorldTextureRetention` collects real human, creature and prop

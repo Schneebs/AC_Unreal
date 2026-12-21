@@ -230,7 +230,7 @@ bool FACEPluginRequestsTest::RunTest(const FString&)
     }
     auto P=H->Find(TEXT("ucm"));if(!TestTrue(TEXT("UCM discovered"),P.IsValid()))return false;
     P->Enabled=true;P->Running=true;P->Profile=MakeShared<FJsonObject>();
-    P->Player=Session.PlayerGuid;P->Server=C->GetServerName();Session.ApplyServerCombatMode(1);
+    P->VMSession=C->Session;P->Player=Session.PlayerGuid;P->Server=C->GetServerName();Session.ApplyServerCombatMode(1);
     P->Profile->SetBoolField(TEXT("buffing"),true);P->Profile->SetBoolField(TEXT("buff_others"),true);
     {
         FACEWorldObject Vendor;Vendor.Guid=500;Vendor.Name=TEXT("Arcanist");Vendor.WeenieClassId=200;
@@ -1174,6 +1174,34 @@ bool FACEPluginRequestsTest::RunTest(const FString&)
         TestTrue(TEXT("60m acquisition produces movement input"),!FMath::IsNearlyZero(F)||!FMath::IsNearlyZero(T));
         Session.WorldObjects.Remove(Enemy.Guid);P->NextAction=0;H->Execute(*P,Intent);
         TestTrue(TEXT("Despawned pursuit target cancels stale movement"),H->MovementOwner.IsEmpty());
+
+        auto CheckResurrection=[&]()
+        {
+            // ACE restores vitals before the client finishes revealing the
+            // lifestone. A death meta can prepare recovery but cannot run it yet.
+            TGuardValue<FACEPlayerVitals> RestoreVitals(Session.PlayerVitals,Session.PlayerVitals);
+            TGuardValue<double> RestoreMaintenance(H->NextMaintenanceAt,FPlatformTime::Seconds()+60);
+            P->Profile=Json(TEXT(R"({"combat":"off","buffing":false,"navigation":false,"recovery":false,
+                "vt_meta":[{"state":"Default","condition":{"type":8},"action":{"type":1,"value":"Respawn"}},
+                           {"state":"Respawn","condition":{"type":1},"action":{"type":1,"value":"Continue"}}]})"));
+            P->VM=MakeShared<FACEPluginVM>();P->Running=true;
+            P->VMSession=C->Session;P->Player=Session.PlayerGuid;P->Server=C->GetServerName();
+            if(!TestTrue(TEXT("Load death policy"),P->VM->Load(Script,Error)))return;
+            Session.PlayerVitals.bValid=true;Session.PlayerVitals.Health=0;
+            H->Tick(0);
+            TestTrue(FString(TEXT("Legacy meta waiting after death, status "))+P->Status,P->Running&&P->bWaitingForResurrection);
+            TestEqual(TEXT("Legacy meta observes death on the original run"),P->MetaState,FString(TEXT("Respawn")));
+            Session.PlayerVitals.Health=75;
+            {
+                TGuardValue<bool> Loading(ChasePC->bEnterWorldLoading,true);
+                P->NextDecision=0;H->Tick(0);
+                TestTrue(TEXT("Positive health in portal space cannot resume gameplay"),P->bWaitingForResurrection&&P->MetaState==TEXT("Respawn"));
+            }
+            H->Tick(0);
+            TestTrue(FString(TEXT("First revealed tick releases waiting, status "))+P->Status,P->Running&&!P->bWaitingForResurrection);
+            TestEqual(TEXT("First revealed tick continues from death state"),P->MetaState,FString(TEXT("Continue")));
+        };
+        CheckResurrection();
     }
     auto Point=[&](double X,const FString& Kind=TEXT("walk"))
     {auto O=MakeShared<FJsonObject>();O->SetNumberField(TEXT("cell"),0x01010001);O->SetNumberField(TEXT("x"),X);O->SetNumberField(TEXT("y"),0);O->SetNumberField(TEXT("z"),.2);O->SetStringField(TEXT("kind"),Kind);return MakeShared<FJsonValueObject>(O);};

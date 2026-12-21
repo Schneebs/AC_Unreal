@@ -2,6 +2,7 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "ACEDatSubsystem.h"
+#include "ACETestDatDirectory.h"
 #include "ACEClientSubsystem.h"
 #include "ACEWorldPresenterComponent.h"
 #include "ACETerrainPresenterComponent.h"
@@ -38,7 +39,7 @@ bool FACESpawnSupportTest::RunTest(const FString&)
     Presenter->HandleObjectCreated(Statue); Presenter->DrainPendingSpawns();
     TestNull(TEXT("Cold spawn waits for DAT physics metadata"),Presenter->FindEntityActor(Statue.Guid));
     TestEqual(TEXT("Cold spawn is retained"),Presenter->PendingSpawns.Num(),1);
-    if(!TestTrue(TEXT("Retail DAT opens"),Dat->LoadDatDirectory(TEXT("C:/Turbine/Asheron's Call")))) return false;
+    if(!TestTrue(TEXT("Retail DAT opens"),Dat->LoadDatDirectory(ACETestDatDirectory()))) return false;
     Dat->SetLightweightStreaming(false);
     Dat->GetOrBuildLandblockMesh(0x7D640000,100);
     float GroundZ=0;
@@ -70,6 +71,30 @@ bool FACESpawnSupportTest::RunTest(const FString&)
     AACELandblockActor::FPendingScenery Pending; Pending.ModelId=0x02000162;
     Land->PendingScenery.Add(Pending);
     TestFalse(TEXT("Resident terrain alone is insufficient for prop placement"),Terrain->IsObjectCellCollisionReady(Statue.Position.CellId));
+    // Both independent fixtures use the platform center. The statue is a
+    // blocking body at exactly the player origin until its own fall begins.
+    Entity->SetActorEnableCollision(false);
+    FACEWorldObject Player;
+    Player.Guid=0x50000005; Player.bIsPlayer=true; Player.ItemType=ACEItemType::Creature;
+    Player.SetupId=0x02000001; Player.PhysicsState=ACEPhysicsState::Gravity;
+    Player.bHasPosition=true; Player.Position=Statue.Position;
+    Player.bHasPhysicsTimestamps=true;
+    Player.PhysicsTimestamps[ACEPhysicsTimeStamp::Teleport]=65535;
+    FACEPosition Air=Player.Position; Air.bHasContactState=true; Air.bHasTeleportSequence=true;
+    Air.TeleportSequence=65535; Air.Location.Z+=10;
+    Presenter->HandleObjectCreated(Player);
+    Presenter->HandlePositionUpdate(Player.Guid,Air);
+    Presenter->DrainPendingSpawns();
+    auto* Remote=Presenter->FindEntityActor(Player.Guid);
+    if(!TestNotNull(TEXT("Player descriptor reaches the presenter"),Remote)) return false;
+    TestTrue(TEXT("With no resident cell even a non-contact update replaces the stored frame"),
+        Remote->GetActorLocation().Equals(Air.ToUnrealLocation(100),.01));
+    Air.Location.Z-=10;
+    Presenter->HandlePositionUpdate(Player.Guid,Air);
+    for(int I=0;I<60;++I) Remote->Tick(.1f);
+    TestTrue(TEXT("Player placement waits for cell collision without timing out"),
+        Remote->bPendingGroundClamp && Remote->GetActorLocation().Equals(Start,.01)
+        && Remote->IsHidden() && !Remote->GetActorEnableCollision());
     for(int I=0;I<60;++I) Entity->Tick(.1f);
     TestTrue(TEXT("Late authored support keeps original server position"),Entity->GetActorLocation().Equals(Start,.01));
     Land->PendingScenery.Last().bRegionDesc=true;
@@ -81,6 +106,38 @@ bool FACESpawnSupportTest::RunTest(const FString&)
     Box->SetCollisionResponseToAllChannels(ECR_Block); Box->RegisterComponent();
     const float SurfaceZ=GroundZ+300;
     Support->SetActorLocation(FVector(Start.X,Start.Y,SurfaceZ-10));
+    // The Yaraq building shell initially overlaps the upper player sphere
+    // by 3 cm. Neither that ceiling nor the unobstructed center ray is a
+    // valid landing. The lower sphere must reach the late platform.
+    for(int I=0;I<60;++I) Remote->Tick(.1f);
+    AddInfo(FString::Printf(TEXT("Streamed player height over platform %.3f cm, waiting=%d falling=%d"),
+        Remote->GetActorLocation().Z-SurfaceZ,Remote->bPendingGroundClamp,Remote->bHavePhysicsVelocity));
+    TestTrue(TEXT("Resident cell releases player onto late platform without a position packet"),
+        !Remote->bPendingGroundClamp && !Remote->bHavePhysicsVelocity && !Remote->IsHidden()
+        && Remote->GetActorEnableCollision()
+        && FMath::IsNearlyEqual(Remote->GetActorLocation().Z,double(SurfaceZ)+1.5,1.));
+    Presenter->HandleObjectDeleted(Player.Guid);
+    Air.Location.Z+=10;
+    Presenter->HandleObjectCreated(Player);
+    Presenter->HandlePositionUpdate(Player.Guid,Air);
+    Presenter->DrainPendingSpawns();
+    Remote=Presenter->FindEntityActor(Player.Guid);
+    if(!TestNotNull(TEXT("Player loads in resident cell"),Remote)) return false;
+    TestTrue(TEXT("Resident queued player starts at the descriptor, ignoring a later airborne sample"),
+        Remote->GetActorLocation().Equals(Start,.01));
+    Presenter->HandleObjectDeleted(Player.Guid);
+    Presenter->HandleObjectCreated(Player);
+    Air.TeleportSequence=0;
+    Presenter->HandlePositionUpdate(Player.Guid,Air);
+    Air.Location.Z+=10;
+    Presenter->HandlePositionUpdate(Player.Guid,Air);
+    Presenter->DrainPendingSpawns();
+    Remote=Presenter->FindEntityActor(Player.Guid);
+    if(!TestNotNull(TEXT("Teleported player loads"),Remote)) return false;
+    TestTrue(TEXT("Queued teleport wraps once and ignores the next airborne position"),
+        Remote->GetActorLocation().Equals(Start+FVector(0,0,1000),.01));
+    Presenter->HandleObjectDeleted(Player.Guid);
+    Entity->SetActorEnableCollision(true);
     float Bottom=MAX_flt; for(const auto& S:Entity->MovementSpheresAc) Bottom=FMath::Min(Bottom,S.Z-S.W);
     const float ExpectedZ=SurfaceZ-Bottom*100+1;
     for(int FPS:{5,30,144})
@@ -91,6 +148,40 @@ bool FACESpawnSupportTest::RunTest(const FString&)
         TestFalse(TEXT("Contact retires gravity rather than falling through support"),Entity->bHavePhysicsVelocity);
     }
     Entity->Destroy();
+
+    // Stream the actual landblock and scenery from the caster report, with
+    // the player descriptor arriving before landscape collision.
+    constexpr uint32 Block=0xA9B40000u;
+    Player.Position.CellId=static_cast<int32>(Block|3);
+    Player.Position.Location=FVector(17.6855,53.3008,88.4791);
+    Player.PhysicsState=0x00400408;
+    Terrain->LastKnownCellId=Player.Position.CellId;
+    Presenter->HandleObjectCreated(Player);
+    Presenter->DrainPendingSpawns();
+    Remote=Presenter->FindEntityActor(Player.Guid);
+    if(!TestNotNull(TEXT("Caster is queued before the landscape loads"),Remote)) return false;
+    TestTrue(TEXT("Caster waits for the landscape"),Remote->bPendingGroundClamp && Remote->IsHidden());
+    auto* Temple=World->SpawnActor<AACELandblockActor>();
+    Dat->GetOrBuildLandblockMesh(Block,100);
+    if(!TestTrue(TEXT("Reported landscape loads"),Temple->LoadLandblock(Block,100))) return false;
+    Terrain->Spawned.Add(static_cast<int32>(Block),Temple);
+    const double TempleDeadline=FPlatformTime::Seconds()+30;
+    while(!Temple->IsPlacementCollisionReady() && FPlatformTime::Seconds()<TempleDeadline)
+    { ++GFrameCounter; Temple->Tick(.016f); FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread); FPlatformProcess::Sleep(.001f); }
+    if(!TestTrue(TEXT("Caster landscape is resident"),Terrain->IsObjectCellCollisionReady(Player.Position.CellId))) return false;
+    Air=Player.Position; Air.bHasContactState=true;
+    for(double Z:{143.652,155.679})
+    {
+        Remote->Tick(1.f/60);
+        Air.Location.Z=Z;
+        Presenter->HandlePositionUpdate(Player.Guid,Air);
+        for(int I=0;I<180;++I) Remote->Tick(1.f/60);
+        AddInfo(FString::Printf(TEXT("A9B4 streamed caster after %.4f: %.4f"),Z,Remote->GetActorLocation().Z/100));
+        TestTrue(TEXT("Caster lands on the road in the streamed landscape"),
+            !Remote->IsHidden() && !Remote->bHavePhysicsVelocity && FMath::IsNearlyEqual(Remote->GetActorLocation().Z,7801.,1.));
+    }
+    Presenter->HandleObjectDeleted(Player.Guid);
+    Terrain->LastKnownCellId=Statue.Position.CellId;
 
     FACEWorldObject Loose=Statue; Loose.Guid+=1; Loose.SetupId=0x0200017C;
     Loose.ItemType=ACEItemType::Caster; Loose.ObjectDescriptionFlags=0; Loose.PhysicsState=ACEPhysicsState::Gravity;

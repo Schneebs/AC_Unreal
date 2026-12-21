@@ -26,6 +26,9 @@
 static TAutoConsoleVariable<int32> CVarACEReusePoseBuffers(TEXT("ace.Animation.ReusePoseBuffers"), 1,
 	TEXT("Reuse per-actor pose storage across animation ticks without changing sampling or hooks."));
 
+static TAutoConsoleVariable<int32> CVarACERigidPoseUpdates(TEXT("ace.Animation.RigidPoseUpdates"), 1,
+	TEXT("Apply visual-only rigid poses in local space. Set 0 for the generic movement path."));
+
 static TAutoConsoleVariable<int32> CVarACECachedActorDraws(
 	TEXT("ace.Render.CachedActorDraws"), PLATFORM_ANDROID ? 0 : 1,
 	TEXT("Reuse rigid actor draw commands. PC default on; Android opt-in pending native frame timings. Live changes refresh existing actors."),
@@ -380,7 +383,21 @@ void UACECharacterAppearanceComponent::ApplyPartTransform(int32 PartIndex, const
 	{
 		return;
 	}
-	PartMeshes[PartIndex]->SetRelativeTransform(AnimOrBind);
+	auto* Part = PartMeshes[PartIndex].Get();
+	// A visual leaf has no movement, collision, or attachment events to deliver.
+	// Commit its local pose once instead of computing a world movement delta
+	// and then converting that delta back to this same relative transform.
+	if (CVarACERigidPoseUpdates.GetValueOnGameThread() && Part->bShareRigidPartGeometry
+		&& Part->IsRegistered() && Part->GetAttachParent() && !Part->GetNumChildrenComponents()
+		&& Part->GetCollisionEnabled() == ECollisionEnabled::NoCollision && !Part->GetGenerateOverlapEvents()
+		&& !Part->IsPhysicsStateCreated() && !Part->IsDeferringMovementUpdates()
+		&& !Part->IsUsingAbsoluteLocation() && !Part->IsUsingAbsoluteRotation() && !Part->IsUsingAbsoluteScale())
+	{
+		Part->SetRelativeTransform_Direct(AnimOrBind);
+		Part->UpdateComponentToWorld();
+		return;
+	}
+	Part->SetRelativeTransform(AnimOrBind);
 }
 
 void UACECharacterAppearanceComponent::TickObjectAnimFrame(float DeltaTime)

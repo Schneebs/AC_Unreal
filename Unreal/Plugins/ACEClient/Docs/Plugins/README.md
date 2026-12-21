@@ -128,6 +128,22 @@ or `/acueucm start` and `/acueucm stop` for quick control. For manual combat
 with automatic looting or recovery, turn **Combat** off and enable the
 activities you want. **Peace mode when idle** is off by default.
 
+### Death and resurrection
+
+In **Overview → Configuration**, clear **Stop on death** to keep the current
+run alive through death. UCM Micro has the same checkbox. The choice is saved
+with the active Character profile. While health is zero, UCM displays
+**Waiting for resurrection** and evaluates enabled meta rules, including the
+death condition. Interrupted casts, loot attempts and movement are discarded.
+After health returns and portal space clears, UCM follows the active meta and
+route. Getting back from the lifestone still requires a suitable route or meta.
+
+Leave **Stop on death** checked to require a manual **Start** after dying.
+Ordinary profiles default to checked. Existing imported metas without an
+explicit setting keep running. Imported VT settings and commands use
+`StopMacroOnDeath`. Manual Stop, logout, switching characters and script
+errors still end the run.
+
 ### Profiles and imports
 
 Edit the selected profile in its tab. The six independent selections are

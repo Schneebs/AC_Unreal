@@ -1563,7 +1563,6 @@ void UACETerrainPresenterComponent::ResetStreamingForTransition()
 	FailedEnvCells.Reset();
 	FailedLandblocks.Reset();
 	LastOutdoorApertures.Reset();
-	ClearOutdoorPortalDepthApertures();
 	StagedLoadRadius = 0;
 	StagedExpandAccum = 0.f;
 	LandblockLoginBurstTicks = 0;
@@ -2619,7 +2618,6 @@ void UACETerrainPresenterComponent::SyncAroundCell(uint32 CellId)
 
 void UACETerrainPresenterComponent::ClearEnvCells()
 {
-	ClearOutdoorPortalDepthApertures();
 	for (auto& Pair : SpawnedEnvCells)
 	{
 		if (Pair.Value)
@@ -2639,26 +2637,6 @@ void UACETerrainPresenterComponent::ClearEnvCells()
 	IndoorStreamHoldUntil = 0.0;
 	HeldIndoorVisible.Reset();
 	bLastEnvSyncComplete = false;
-}
-
-void UACETerrainPresenterComponent::ClearOutdoorPortalDepthApertures()
-{
-	OutdoorPortalDepthFingerprint = 0;
-	if (OutdoorPortalDepthMesh)
-	{
-		OutdoorPortalDepthMesh->ClearAllMeshSections();
-		OutdoorPortalDepthMesh->DestroyComponent();
-		OutdoorPortalDepthMesh = nullptr;
-	}
-}
-
-void UACETerrainPresenterComponent::SyncOutdoorPortalDepthApertures(
-	const TArray<ACEOutdoorPortalPlan::FAdmittedAperture>& Apertures)
-{
-	(void)Apertures;
-	// ProceduralMesh ignores bRenderInMainPass in the editor viewport and painted
-	// yellow/default portal flaps in doorways. Doorway holes are shader slabs on shells.
-	ClearOutdoorPortalDepthApertures();
 }
 
 void UACETerrainPresenterComponent::CollectNeededEnvCells(TArray<int32>& OutOrdered, TSet<int32>& OutNeeded)
@@ -2959,138 +2937,6 @@ void UACETerrainPresenterComponent::TickDegradeController(float DeltaTime)
 	}
 }
 
-void UACETerrainPresenterComponent::ApplyOutdoorDoorwayClipsFromApertures()
-{
-	// Retail doorway holes are DrawingBSP PORT polygons omitted from the Setup mesh.
-	// Shader slabs match DAT building portals on the player landblock — occupancy must
-	// not clear them (indoor empty clips hid the facade and left a white void).
-	TArray<ACEOutdoorPortalPlan::FAdmittedAperture> Source = LastOutdoorApertures;
-	UWorld* World = GetWorld();
-	UGameInstance* GI = World ? World->GetGameInstance() : nullptr;
-	UACEDatSubsystem* Dat = GI ? GI->GetSubsystem<UACEDatSubsystem>() : nullptr;
-	if (Dat)
-	{
-		const uint32 PlayerLb = LastKnownCellId & 0xFFFF0000u;
-		ACEOutdoorPortalPlan::CollectLandblockDoorwayApertures(*Dat, PlayerLb, WorldScale, Source);
-	}
-
-	TArray<FACEBuildingDoorwayClip> Clips;
-	Clips.Reserve(Source.Num());
-	for (const ACEOutdoorPortalPlan::FAdmittedAperture& A : Source)
-	{
-		if (A.WorldVerts.Num() < 3)
-		{
-			continue;
-		}
-		FACEBuildingDoorwayClip C;
-		C.DestEnvCellId = A.DestEnvCellId;
-		C.Normal = A.WorldNormal.GetSafeNormal();
-		if (C.Normal.IsNearlyZero())
-		{
-			continue;
-		}
-		FVector Sum = FVector::ZeroVector;
-		for (const FVector& V : A.WorldVerts)
-		{
-			Sum += V;
-		}
-		C.Center = Sum / static_cast<float>(A.WorldVerts.Num());
-		const FVector Nn = C.Normal;
-		const FVector T = FMath::Abs(Nn.Z) < 0.9f ? FVector::UpVector : FVector::ForwardVector;
-		const FVector R = FVector::CrossProduct(T, Nn).GetSafeNormal();
-		const FVector Uax = FVector::CrossProduct(Nn, R);
-		if (R.IsNearlyZero())
-		{
-			continue;
-		}
-		float MaxW = 0.f;
-		float MaxH = 0.f;
-		for (const FVector& V : A.WorldVerts)
-		{
-			const FVector L = V - C.Center;
-			MaxW = FMath::Max(MaxW, FMath::Abs(static_cast<float>(FVector::DotProduct(L, R))));
-			MaxH = FMath::Max(MaxH, FMath::Abs(static_cast<float>(FVector::DotProduct(L, Uax))));
-		}
-		// Retail omits DrawingBSP PORT polys — the wooden frame stays. Oversized slabs ate
-		// the frame and adjacent stucco. Pad just enough for rasterization of a thin shell.
-		C.HalfWidth = FMath::Max(8.f, MaxW + 4.f);
-		C.HalfHeight = FMath::Max(8.f, MaxH + 4.f);
-		C.Thickness = 36.f;
-		Clips.Add(C);
-	}
-	if (Clips.Num() == 0 && IsIndoorCell(LastKnownCellId) && LastDoorwayClipFingerprint != 0)
-	{
-		return;
-	}
-	uint32 Fp = GetTypeHash(Clips.Num());
-	for (const FACEBuildingDoorwayClip& C : Clips)
-	{
-		Fp = HashCombine(Fp, GetTypeHash(C.DestEnvCellId));
-		Fp = HashCombine(Fp, GetTypeHash(FMath::RoundToInt(C.Center.X)));
-		Fp = HashCombine(Fp, GetTypeHash(FMath::RoundToInt(C.Center.Y)));
-		Fp = HashCombine(Fp, GetTypeHash(FMath::RoundToInt(C.Center.Z)));
-		Fp = HashCombine(Fp, GetTypeHash(FMath::RoundToInt(C.HalfWidth)));
-		Fp = HashCombine(Fp, GetTypeHash(FMath::RoundToInt(C.HalfHeight)));
-		Fp = HashCombine(Fp, GetTypeHash(FMath::RoundToInt(C.Thickness)));
-	}
-	const int32 PlayerLb = static_cast<int32>(LastKnownCellId & 0xFFFF0000u);
-	int32 ShellCount = 0;
-	AACELandblockActor* PlayerLbActor = Spawned.FindRef(PlayerLb);
-	if (!PlayerLbActor)
-	{
-		for (const auto& Pair : SpawnedChunks)
-		{
-			PlayerLbActor = Pair.Value ? Pair.Value->FindChildLandblock(PlayerLb) : nullptr;
-			if (PlayerLbActor)
-			{
-				break;
-			}
-		}
-	}
-	if (PlayerLbActor)
-	{
-		ShellCount = PlayerLbActor->GetDoorwayClipMeshCount();
-	}
-	Fp = HashCombine(Fp, GetTypeHash(ShellCount));
-	if (Fp == LastDoorwayClipFingerprint && PlayerLb == LastDoorwayClipLandblock)
-	{
-		return;
-	}
-
-	auto ApplyToLandblock = [&](int32 LbKey, const TArray<FACEBuildingDoorwayClip>& DoorClips)
-	{
-		if (AACELandblockActor* Lb = Spawned.FindRef(LbKey))
-		{
-			Lb->ApplyOutdoorDoorwayClips(DoorClips);
-			return;
-		}
-		for (const auto& Pair : SpawnedChunks)
-		{
-			if (AACELandblockActor* Child = Pair.Value ? Pair.Value->FindChildLandblock(LbKey) : nullptr)
-			{
-				Child->ApplyOutdoorDoorwayClips(DoorClips);
-				return;
-			}
-		}
-	};
-
-	if (LastDoorwayClipLandblock != 0 && LastDoorwayClipLandblock != PlayerLb)
-	{
-		ApplyToLandblock(LastDoorwayClipLandblock, TArray<FACEBuildingDoorwayClip>());
-	}
-	LastDoorwayClipFingerprint = Fp;
-	LastDoorwayClipLandblock = PlayerLb;
-	{
-		static int32 LastClipLog = -1;
-		if (Clips.Num() != LastClipLog)
-		{
-			LastClipLog = Clips.Num();
-			UE_LOG(LogTemp, Log, TEXT("ACE: doorway clips=%d (player LB 0x%08X)"), Clips.Num(), PlayerLb);
-		}
-	}
-	ApplyToLandblock(PlayerLb, Clips);
-}
-
 void UACETerrainPresenterComponent::UpdateSkyWeatherState()
 {
 	UWorld* World = GetWorld();
@@ -3338,10 +3184,22 @@ void UACETerrainPresenterComponent::UpdateCameraVisibility()
 	for (const auto& Pair : SpawnedChunks)
 		if (Pair.Value) Pair.Value->SetOutdoorTerrainHiddenInGame(bWcBakedTerrainMode || !bOutside);
 	bShowOutdoorEntities = bOutside;
+	// Hidden rooms can own a stair or fixture that crosses into a visible
+	// room. Build the resident candidate list once for this camera update,
+	// rather than walking every hidden room again for every fixture.
+	TArray<int32,TInlineAllocator<32>> VisibleRooms;
+	for (const auto& Pair : SpawnedEnvCells)
+		if (Pair.Value && !Pair.Value->IsHidden() && Dat->FindEnvCellMesh(Pair.Key, WorldScale))
+			VisibleRooms.Add(Pair.Key);
 	for (const auto& Pair:SpawnedEnvCells)
 		if (Pair.Value) Pair.Value->RefreshStaticVisibility([&](const FBox& Bounds)
 		{
-			return IsWorldObjectVisible(Pair.Key,Bounds);
+			if (!Bounds.IsValid || VisibleRooms.IsEmpty()) return false;
+			const FVector Center = Bounds.GetCenter();
+			const float Radius = Bounds.GetExtent().Size();
+			for (int32 Id : VisibleRooms)
+				if (ACECellTransit::SphereIntersectsEnvCell(*Dat, Id, Center, Radius, WorldScale)) return true;
+			return false;
 		});
 	if (auto* Entities = GetOwner()->FindComponentByClass<UACEWorldPresenterComponent>())
 		Entities->RefreshCellVisibility();
@@ -3498,7 +3356,6 @@ void UACETerrainPresenterComponent::UpdateBuildingVisibility()
 			if (Pair.Value) Pair.Value->SetActorHiddenInGame(true);
 		for (const auto& Pair : SpawnedChunks)
 			if (Pair.Value) Pair.Value->SetActorHiddenInGame(true);
-		ClearOutdoorPortalDepthApertures();
 		return;
 	}
 	bWorldHiddenForPortal = false;
@@ -3822,12 +3679,7 @@ void UACETerrainPresenterComponent::UpdateBuildingVisibility()
 	}
 	// CSM refresh is on a 0.25s cadence in TickComponent (casters + entities).
 
-	if (bIndoorDraw)
-	{
-		ClearOutdoorPortalDepthApertures();
-		ApplyOutdoorDoorwayClipsFromApertures();
-	}
-	else
+	if (!bIndoorDraw)
 	{
 		UpdateOutdoorEnvCellDraw();
 	}
@@ -3915,9 +3767,8 @@ void UACETerrainPresenterComponent::UpdateOutdoorEnvCellDraw()
 		Pair.Value->SetSunCastShadow(false);
 	}
 
-	SyncOutdoorPortalDepthApertures(LastOutdoorApertures);
-	ApplyOutdoorDoorwayClipsFromApertures();
-
+    // Shell openings are authored in the DAT mesh. The clipped apertures
+    // drive terrain visibility directly, without a second set of slab meshes.
     // Retail draws interior geometry over land through the clipped entry view.
     // Preserve terrain beyond visible exits, including open courtyards.
     Dat->SetLandInteriorClip(false,FVector::ZeroVector,FVector::ZeroVector);

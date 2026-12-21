@@ -1362,6 +1362,18 @@ void UACEWorldPresenterComponent::HandlePositionUpdate(int32 ObjectGuid, const F
 			{
 				Live.Position = Position;
 				Live.bHasPosition = true;
+				// A non-contact update only changes a resident player on a
+				// new teleport. Test streaming against the cell MoveOrTeleport
+				// actually accepted, otherwise an ignored packet can despawn it.
+				if (Live.bIsPlayer && Position.bHasContactState && !Position.bIsGrounded
+					&& !(*Found)->IsAttachedToParent() && !(*Found)->GetParentGuid())
+				{
+					(*Found)->ApplyPositionPlacement(Live.PlacementId);
+					(*Found)->ApplyACEPosition(Position);
+					Live.Position.CellId = (*Found)->GetLastAceCellId();
+					if (!ShouldStreamObject(Live)) DestroySpawnedGuid(ObjectGuid);
+					return;
+				}
 				if (!ShouldStreamObject(Live))
 				{
 					DestroySpawnedGuid(ObjectGuid);
@@ -1380,12 +1392,26 @@ void UACEWorldPresenterComponent::HandlePositionUpdate(int32 ObjectGuid, const F
 	{
 		if (Pending.Guid == ObjectGuid)
 		{
+			// SmartBox::HandleCreateObject enters the descriptor's cell before
+			// processing queued positions. Preserve that ordering even when
+			// Unreal has deferred constructing the actor for its spawn budget.
+			if (Pending.bIsPlayer && !Pending.ParentGuid && Pending.bHasPosition && Pending.Position.IsValid()
+				&& Position.bHasContactState && !Position.bIsGrounded)
+			{
+				const uint16 Epoch = Pending.bHasPhysicsTimestamps
+					? Pending.PhysicsTimestamps[ACEPhysicsTimeStamp::Teleport] : Pending.Position.TeleportSequence;
+				const auto* Terrain = GetOwner()->FindComponentByClass<UACETerrainPresenterComponent>();
+				if ((!Position.bHasTeleportSequence || Epoch == Position.TeleportSequence)
+					&& (!Terrain || Terrain->IsObjectCellCollisionReady(Pending.Position.CellId))) return;
+			}
 			// Queue entries may still contain an inventory/held placement from
 			// before the drop. Carry the accepted descriptor through spawn as well.
 			FACEWorldObject Live;
 			if (Client && Client->GetWorldObject(ObjectGuid, Live)) Pending = MoveTemp(Live);
 			Pending.Position = Position;
 			Pending.bHasPosition = true;
+			if (Pending.bHasPhysicsTimestamps && Position.bHasTeleportSequence)
+				Pending.PhysicsTimestamps[ACEPhysicsTimeStamp::Teleport] = Position.TeleportSequence;
 			return;
 		}
 	}

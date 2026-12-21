@@ -558,14 +558,16 @@ TSharedPtr<FACEUIElement> UACEUIElementManager::FindElementUnder(
 		return nullptr;
 	}
 	TArray<TSharedPtr<FACEUIElement>> Ancestors;
+	const auto* Candidates = &Ancestors;
 	if (NameLookupPassDepth > 0 && CVarIndexedUILookups.GetValueOnGameThread() != 0)
 	{
 		BuildNameLookupIndex();
-		if (const auto* Found = NameLookupIndex.Find(AncestorName)) Ancestors = *Found;
+		Candidates = NameLookupIndex.Find(AncestorName);
+		if (!Candidates) return nullptr;
 	}
 	else CollectByName(SyntheticRoot, AncestorName, Ancestors);
 	TSharedPtr<FACEUIElement> Fallback;
-	for (const auto& Ancestor : Ancestors)
+	for (const auto& Ancestor : *Candidates)
 	{
 		if (auto Child = FindElementByNameRecursive(Ancestor, ElementName))
 		{
@@ -586,7 +588,18 @@ bool UACEUIElementManager::SetElementVisibleByName(const FString& ElementName, b
 	El->bVisible = bVisible;
 	if (bVisible)
 	{
-		SyncLockedChromeVisibility();
+		// A mode change can reveal several nested panels in succession. Only
+		// their own chrome needs refreshing. Lock changes and layout loads
+		// still walk every window, including currently hidden ones.
+		if (El == SyntheticRoot || El->ElementName == TEXT("RootGameplay_Field")
+			|| El->ElementName == SmartBoxName || El->Type == ACEUI::ElementType::Resizebar)
+		{
+			SyncLockedChromeVisibility();
+		}
+		else
+		{
+			SyncLockedChromeRecursive(El, IsUiLocked());
+		}
 	}
 	return true;
 }

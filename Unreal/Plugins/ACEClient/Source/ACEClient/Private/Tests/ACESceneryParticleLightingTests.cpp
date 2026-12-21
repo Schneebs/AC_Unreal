@@ -170,6 +170,60 @@ bool FACESceneryParticleLightingTest::RunTest(const FString&)
     TestTrue(TEXT("Non-region authored torch retains visible effect lights"), CountLights(Torch) > 0);
     Torch->ScriptComponent->StopAllEffects(); Torch->Destroy();
 
+    // Same prelit props in the outdoor scenery path, where no EnvCell owns
+    // the light. Check a wall torch, a lamp and a green sconce against DAT.
+    FScopedCVar<int32> Enhanced(TEXT("ace.Particles.LegacyFixtureHalos"),0);
+    for (uint32 Setup : {0x020001E5u,0x020001F6u,0x020005C0u,0x020005C1u})
+    {
+        const FString Case = FString::Printf(TEXT("Fixture %08X"),Setup);
+        auto* Prop = World->SpawnActor<AACERegionSceneryActor>();
+        if (!TestTrue(Case+TEXT(" loads"),Prop->InitializeFromSetup(Setup))) return false;
+        auto* FX = Prop->ScriptComponent.Get();
+        // Some lamps schedule the halo hook after the initial flame hook.
+        for (int32 Frame=0;Frame<45;++Frame) FX->TickComponent(1.f/30.f,LEVELTICK_All,nullptr);
+        Lights->RefreshLights(.05f);
+        const auto* Halo = FX->ActiveEmitters.FindByPredicate([](const auto& E){ return E.bUsingFixtureLight; });
+        if (!TestNotNull(Case+TEXT(" uses its setup light"),Halo))
+        {
+            for (const auto& E : FX->ActiveEmitters)
+                AddInfo(FString::Printf(TEXT("%s PE=%08X radius=%.1f degraded=%d"),*Case,E.AuthoredEmitterId,E.FixtureRadius,int32(E.bDegraded)));
+            FX->StopAllEffects(); Prop->Destroy(); continue;
+        }
+        TestTrue(Case+TEXT(" starts without allocating a billboard"),Halo->bDegraded && !Halo->Batch &&
+            !Halo->Particles.ContainsByPredicate([](const auto& P){return P.Mesh.IsValid();}));
+        TestEqual(Case+TEXT(" uses one budget slot"),CountLights(Prop),1);
+        auto* Lamp = Lights->FindParticleLight(FX,Halo->InstanceId);
+        if (TestNotNull(Case+TEXT(" has a real light at the mount"),Lamp))
+        {
+            TestTrue(Case+TEXT(" uses the hook position"),Lamp->GetComponentLocation().Equals(Halo->LastOrigin,.1));
+            FACEDatLightInfo Point;
+            TestTrue(Case+TEXT(" has authored DAT lighting"),Dat->TryGetSetupFixtureLight(Setup,Point));
+            TestEqual(Case+TEXT(" uses the DAT range"),Lamp->AttenuationRadius,Point.Falloff*1.3f*100.f);
+        }
+        Prop->SetActorLocation(FVector(10000000,0,0));
+        FX->TickParticleSimulation(1.f/30.f); Lights->RefreshLights(.1f);
+        TestEqual(Case+TEXT(" retires outside the draw range"),CountLights(Prop),0);
+        Prop->SetActorLocation(FVector::ZeroVector);
+        FX->TickParticleSimulation(1.f/30.f); Lights->RefreshLights(.1f);
+        TestEqual(Case+TEXT(" returns on reentry"),CountLights(Prop),1);
+        FX->StopAllEffects();
+        TestEqual(Case+TEXT(" releases the mount when removed"),CountLights(Prop),0);
+        Prop->Destroy();
+    }
+
+    // A spell or equipment effect may use the identical radial sprite.
+    {
+        FACEWorldObject Object; Object.SetupId = 0x02000001;
+        auto* Owner = World->SpawnActor<AACEWorldEntityActor>(); Owner->InitializeFromObject(Object,100,true);
+        auto* FX = Owner->ScriptComponent.Get(); FX->StopAllEffects();
+        FACEDatAnimationHook Hook; Hook.Type=EACEAnimationHookType::CreateParticle; Hook.Id=0x32000141;
+        FX->CreateEmitter(Hook,false,1.f);
+        FX->TickParticleSimulation(1.f/30.f);
+        TestTrue(TEXT("A non-fixture can draw the cave glow sprite"),FX->ActiveEmitters.Num()==1 &&
+            !FX->ActiveEmitters[0].bDegraded && !FX->ActiveEmitters[0].Particles.IsEmpty());
+        FX->StopAllEffects(); Owner->Destroy();
+    }
+
     // The owner policy must not remove the normal spell/portal light path.
     for (uint32 Setup : {0x02000001u, 0x020001B3u})
     {

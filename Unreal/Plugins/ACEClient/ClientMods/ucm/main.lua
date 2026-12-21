@@ -1102,7 +1102,6 @@ local function meta_work(s,p)
   elseif s.time>meta.turn.deadline then return failed('Unable to face route heading')
   else return {action='face',heading=meta.turn.heading,status='Facing route heading'} end
  end
- if (s.health or 0)<=0 then meta.pending=nil;return result(nil,'Waiting for resurrection') end
  -- A NAV use/portal can wait for confirmation before it can complete.
  -- Respond to its immediately following confirmation command, then skip only
  -- that already executed command when the original server action completes.
@@ -3808,6 +3807,16 @@ local function pause_activity(s,name,reason)
 end
 
 local function run(s,p)
+ -- A death rule can change state or prepare a new route. Leave any commands
+ -- it queues for the first living tick, even if force buff or crafting was busy.
+ if s.health and s.health<=0 then
+  local err=meta_tick(s,p)
+  if err=='Stopped on death' or err=='Stopped by UCM command' then return result('stop',err) end
+  if err then return failed(err) end
+  local waiting=result(nil,'Waiting for resurrection')
+  if p.vt_meta then waiting.meta_state=meta.name;waiting.meta_status=meta_status(s,meta_profile(s,p)) end
+  return waiting
+ end
  if p.ucm_activity_failure then
   local failure=p.ucm_activity_failure
   if failure.inventory_full and failure.activity=='loot' then
@@ -4016,6 +4025,7 @@ local function run(s,p)
  if not intent and meta.route_changed then intent=result(nil,'Navigation route updated') end
  if intent then
   intent.services_profile={}
+  intent.services_profile.stop_on_death=meta.options.stop_on_death
   for _,key in ipairs({'craft_confirm','craft_ammo_minimum','assist_items','buff_items','craft_targets','craft_health_kits','craft_health_food','craft_stamina_kits','craft_stamina_food','craft_mana_kits','craft_mana_food'}) do
    if effective.auto_craft or effective.auto_craft_ammo then intent.services_profile[key]=effective[key] end
   end
@@ -4061,7 +4071,8 @@ return function(s,p)
  confirmed_loot_notice=nil
  targeting_status=nil
  activity_time=s.time;activity='meta'
- if p.ucm_resume then
+ local dead=s.health and s.health<=0
+ if p.ucm_resume or (dead and not meta.dead) then
   fellow_manager=nil;fellow_last_serial=0
   -- VT resets the ordinary state timer on Start, retaining the persistent timer,
   -- variables, fired rules, call stack and selected route. In-flight requests
@@ -4071,8 +4082,14 @@ return function(s,p)
   route_join_pending=true;route_join_scan=nil
   route_trail={};route_returning=false;route_walking=false;route_shortcut=nil
   local loads={}
-  if meta.profile_load and (p.vt_revision or 0)==meta.profile_revision then loads[#loads+1]=meta.profile_load end
-  for _,command in ipairs(meta.queue) do if command.op=='load' then loads[#loads+1]=command end end
+  if dead then
+   -- Do not replay a pre-death command, delayed turn or half-finished action
+   -- list at the lifestone. Keep variables, fired rules and the call stack.
+   meta.actions=nil;meta.turn=nil;meta.notice=nil;meta.watchdog=nil
+  else
+   if meta.profile_load and (p.vt_revision or 0)==meta.profile_revision then loads[#loads+1]=meta.profile_load end
+   for _,command in ipairs(meta.queue) do if command.op=='load' then loads[#loads+1]=command end end
+  end
   meta.pending=nil;meta.queue=loads;meta.loading=false;meta.awaiting_load=#loads>0;meta.profile_load=nil;meta.forcebuff=false
   if meta.route then meta.route_changed=true end
   route_pending=nil;loot_pending=nil;loot_full=nil;recovery_pending=nil;buff_item_pending=nil
@@ -4095,6 +4112,7 @@ return function(s,p)
  end
  buff_plan=nil
  local intent=run(s,p)
+ meta.dead=dead
  if intent then
   intent.activity=intent.activity or activity
   -- Host rejections arrive already formatted; ordinary policy failures are

@@ -11,6 +11,7 @@
 #include "Protocol/ACEBinaryReader.h"
 #include "Containers/Queue.h"
 
+class FInternetAddr;
 class FSocket;
 
 struct FACEConfirmation

@@ -1,4 +1,5 @@
 #include "Mods/ACEPluginFiles.h"
+#include "ACEAtomicFile.h"
 #include "Mods/ACEPluginCatalog.h"
 #include "Algo/AllOf.h"
 #include "HAL/FileManager.h"
@@ -12,15 +13,6 @@
 
 #if PLATFORM_WINDOWS
 #include <filesystem>
-#include "Windows/WindowsHWrapper.h"
-
-static FString WindowsFilePath(const FString& Path)
-{
-    FString Full = IFileManager::Get().ConvertToAbsolutePathForExternalAppForWrite(*Path);
-    FPaths::MakePlatformFilename(Full);
-    if (Full.StartsWith(TEXT("\\\\?\\"))) return Full;
-    return Full.StartsWith(TEXT("\\\\")) ? TEXT("\\\\?\\UNC\\") + Full.Mid(2) : TEXT("\\\\?\\") + Full;
-}
 #endif
 
 bool ACEPluginFiles::LoadMainLua(const FString& Directory, FString& Source, FString& Error)
@@ -48,7 +40,7 @@ bool ACEPluginFiles::SaveUtf8(const FString& Path, const FString& Text, bool bWr
         // CreateDirectoryW can require the extended prefix for a parent at 248–259
         // characters, before Unreal starts prefixing paths at MAX_PATH.
         std::error_code Error;
-        std::filesystem::create_directories(*WindowsFilePath(Directory), Error);
+        std::filesystem::create_directories(*ACEAtomicFile::WindowsFilePath(Directory), Error);
         if (Error) return false;
 #else
         return false;
@@ -58,13 +50,7 @@ bool ACEPluginFiles::SaveUtf8(const FString& Path, const FString& Text, bool bWr
     const FString Temp = Path + TEXT(".") + FGuid::NewGuid().ToString(EGuidFormats::Digits) + TEXT(".tmp");
     if (FFileHelper::SaveStringToFile(Text, *Temp, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
     {
-        // FileManager::Move deletes the destination first and sleeps on sharing violations.
-#if PLATFORM_WINDOWS
-        const DWORD Flags = MOVEFILE_REPLACE_EXISTING | (bWriteThrough ? MOVEFILE_WRITE_THROUGH : 0);
-        if (::MoveFileExW(*WindowsFilePath(Temp), *WindowsFilePath(Path), Flags)) return true;
-#else
-        if (FPlatformFileManager::Get().GetPlatformFile().MoveFile(*Path, *Temp)) return true;
-#endif
+        if (ACEAtomicFile::Replace(Path, Temp, bWriteThrough)) return true;
     }
     FPlatformFileManager::Get().GetPlatformFile().DeleteFile(*Temp);
     return false;

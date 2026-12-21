@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "ACETestDatDirectory.h"
 #include "ACEWorldEntityActor.h"
 #include "ACEDatSubsystem.h"
 #include "Engine/Engine.h"
@@ -18,7 +19,47 @@ bool FACERemoteSupportTest::RunTest(const FString&)
  auto* GI=NewObject<UGameInstance>(GEngine);World->SetGameInstance(GI);
  Context.SetCurrentWorld(World);Context.OwningGameInstance=GI;GI->OnWorldChanged(nullptr,World);GI->Init();
  auto* Dat=GI->GetSubsystem<UACEDatSubsystem>();
- TestTrue(TEXT("Retail player body DAT loads"),Dat->LoadDatDirectory(TEXT("C:/Turbine/Asheron's Call")));
+ TestTrue(TEXT("Retail player body DAT loads"),Dat->LoadDatDirectory(ACETestDatDirectory()));
+ // Two v186 reports gave the same visible feet (88.4791) while the received
+ // non-contact Z climbed from 143.652 to 155.679. Replay both entry paths:
+ // a descriptor at the observed feet, and an already cached airborne F748.
+ {
+  FACEWorldObject Player;Player.SetupId=0x02000001;Player.MotionTableId=0x09000001;
+  Player.bIsPlayer=true;Player.ItemType=ACEItemType::Creature;Player.PhysicsState=0x00400408;
+  Player.bHasPosition=true;Player.Position.CellId=static_cast<int32>(0xA9B40003u);
+  Player.Position.Location=FVector(17.6855,53.3008,88.4791);
+  const FVector Feet=Player.Position.ToUnrealLocation(100);
+  float Terrain=0;
+  if(TestTrue(TEXT("Reported cell has outdoor DAT support"),Dat->GetOrBuildLandblockMesh(0xA9B40000u,100)
+   && Dat->SampleOutdoorGroundZ(Feet.X,Feet.Y,100,Terrain)))
+  {
+   for(bool Cached:{false,true})
+   {
+    Player.Position.bHasContactState=Cached;
+    Player.Position.Location.Z=Cached?143.652:88.4791;
+    auto* Actor=World->SpawnActor<AACEWorldEntityActor>();Actor->InitializeFromObject(Player,100,false);
+    const FVector Start=Actor->GetActorLocation();
+    FACEPosition Update=Player.Position;Update.bHasContactState=true;Update.Location.Z=143.652;
+    Actor->ApplyACEPosition(Update);
+    Actor->Tick(1.f/30);
+    TestTrue(TEXT("The first quantum at rest accelerates without translating"),
+     Actor->GetActorLocation().Equals(Start,.01)&&FMath::IsNearlyEqual(Actor->AcePhysicsVelocity.Z,-9.8/30,.001));
+    for(int Frame=1;Frame<15;++Frame)Actor->Tick(1.f/30);
+    TestTrue(TEXT("An unsupported remote falls from rest without chasing the packet height"),
+     Actor->GetActorLocation().Equals(Start-FVector(0,0,490*(.25-1./900)),.1));
+    Update.Location.Z=155.679;Actor->ApplyACEPosition(Update);
+    for(int Frame=0;Frame<300;++Frame)Actor->Tick(1.f/60);
+    const FVector End=Actor->GetActorLocation();
+    AddInfo(FString::Printf(TEXT("A9B4 replay: start %.4f, terrain %.4f, end %.4f"),Start.Z/100,Terrain/100,End.Z/100));
+    TestTrue(TEXT("Caster settles at the local floor without waiting for a grounded packet"),
+     End.Equals(FVector(Feet.X,Feet.Y,Terrain+1),1.)&&!Actor->bHavePhysicsVelocity);
+    Actor->ApplyACEPosition(Update);
+    TestTrue(TEXT("Another airborne sample leaves a resting caster asleep"),
+     Actor->GetActorLocation().Equals(End,.01)&&!Actor->IsActorTickEnabled());
+    Actor->Destroy();
+   }
+  }
+ }
  FACEPosition P;P.CellId=0x016C0101;P.Location=FVector(50,50,100);P.bIsGrounded=true;
  const FVector Origin=P.ToUnrealLocation(100);
  TArray<AActor*> Geometry;
@@ -29,6 +70,57 @@ bool FACERemoteSupportTest::RunTest(const FString&)
   C->SetCollisionObjectType(ECC_WorldStatic);C->SetCollisionResponseToAllChannels(ECR_Block);
   C->RegisterComponent();A->SetActorLocation(Origin+Center);Geometry.Add(A);return A;
  };
+ {
+  // A room with a deep drop is different from a missing room. The
+  // character must fall without a ray hit at the placement elevation.
+  auto* Floor=Box(FVector(0,0,-10),FVector(400,400,10));
+  auto* Platform=Box(FVector(0,0,290),FVector(400,400,10));
+  FACEWorldObject Player;Player.SetupId=0x02000001;Player.bIsPlayer=true;Player.ItemType=ACEItemType::Creature;
+  Player.PhysicsState=ACEPhysicsState::Gravity;Player.bHasPosition=true;Player.Position=P;
+  Player.Position.bIsGrounded=false;Player.Position.Location.Z+=12;
+  Player.Position.bHasTeleportSequence=true;Player.Position.TeleportSequence=7;
+  auto* Actor=World->SpawnActor<AACEWorldEntityActor>();Actor->InitializeFromObject(Player,100,false);
+  const FVector Start=Actor->GetActorLocation();
+  Actor->Tick(.5f);
+  TestTrue(TEXT("Long frame splits into .2, .2 and .1 second quanta"),FMath::IsNearlyEqual(Actor->GetActorLocation().Z,Start.Z-102.9,.1));
+  Actor->ApplyPhysicsVelocity(FVector::ZeroVector);
+  TestTrue(TEXT("Zero velocity above the floor does not imply contact"),Actor->bHavePhysicsVelocity);
+  for(int I=0;I<5;++I)Actor->Tick(.5f);
+  const FVector Landed=Actor->GetActorLocation();
+  TestTrue(TEXT("Remote player lands on a raised platform"),Landed.Equals(Origin+FVector(0,0,301.5),1)&&!Actor->bHavePhysicsVelocity);
+  FACEPosition Air=Player.Position;Air.bHasContactState=true;Air.Location.Z+=30;
+  Air.CellId++;
+  Actor->ApplyACEPosition(Air);Actor->Tick(.25f);
+  TestTrue(TEXT("An airborne packet cannot change supported feet or their cell"),
+   Actor->GetActorLocation().Equals(Landed,.01)&&Actor->GetLastAceCellId()==P.CellId);
+  Air.TeleportSequence++;
+  Actor->ApplyACEPosition(Air);
+  TestTrue(TEXT("A new teleport places the body and checks contact again"),
+   Actor->GetActorLocation().Equals(Air.ToUnrealLocation(100),.01)&&Actor->bHavePhysicsVelocity);
+  Actor->Destroy();
+
+  Player.PhysicsState=ACEPhysicsState::Gravity|ACEPhysicsState::Hidden;
+  Actor=World->SpawnActor<AACEWorldEntityActor>();Actor->InitializeFromObject(Player,100,false);
+  Actor->Tick(.5f);
+  TestTrue(TEXT("Hidden players do not advance physics"),Actor->GetActorLocation().Equals(Start,.01)&&Actor->AcePhysicsVelocity.IsZero());
+  Actor->ApplyPhysicsState(ACEPhysicsState::Gravity);Actor->Tick(.5f);
+  TestTrue(TEXT("Revealing the player resumes gravity"),Actor->GetActorLocation().Z<Start.Z-100);
+  Actor->Destroy();
+
+  Player.PhysicsState=0;
+  Actor=World->SpawnActor<AACEWorldEntityActor>();Actor->InitializeFromObject(Player,100,false);
+  Actor->Tick(.5f);
+  TestTrue(TEXT("Remote player without gravity retains authored height"),Actor->GetActorLocation().Equals(Start,.01));
+  Actor->Destroy();
+
+  Player.PhysicsState=ACEPhysicsState::Gravity;
+  Player.Position.Location.Z=P.Location.Z+3.1;
+  Actor=World->SpawnActor<AACEWorldEntityActor>();Actor->InitializeFromObject(Player,100,false);
+  TestTrue(TEXT("A support within the DAT step-down distance seats a new player immediately"),
+   Actor->GetActorLocation().Equals(Landed,1)&&!Actor->bHavePhysicsVelocity);
+  Actor->Destroy();
+  Platform->Destroy();Floor->Destroy();Geometry.Reset();
+ }
  Box(FVector(0,0,-10),FVector(400,1200,10));
  // Four 20 cm risers, within the actual player's DAT step height. A full
  // width wall/ceiling fixture below ensures step-up never bypasses solids.

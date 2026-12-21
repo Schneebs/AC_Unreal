@@ -186,7 +186,7 @@ void UACEPluginSubsystem::ObserveFollowPosition(int32 Guid,const FACEPosition& P
 FString UACEPluginSubsystem::UCMCurrentStatus(const FString& Owner) const
 {
     auto P=CompactPolicy(Owner);if(!P)return TEXT("UCM unavailable");
-    if(!P->Running)return P->Status;
+    if(!P->Running||P->bWaitingForResurrection)return P->Status;
     for(const TCHAR* Id:{TEXT("itemtools"),TEXT("autocraft")})if(auto Other=Find(Id);Other&&Other->Running)
         return TEXT("Paused while ")+Other->Name+TEXT(" runs");
     auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();auto S=C->GetSession();
@@ -280,12 +280,14 @@ TSharedRef<SWidget> UACEPluginSubsystem::MakeUCMMicroPanel(const FString& Owner)
         {TEXT("follow_portals"),TEXT("Follow portals")},
         {TEXT("recovery"),TEXT("Vital recovery")},{TEXT("buff_others"),TEXT("Buff others")},
         {TEXT("summon_pets"),TEXT("Summoning")},
-        {TEXT("vendor_restock"),TEXT("Vendor restocking")},{TEXT("meta_enabled"),TEXT("Metas")},{TEXT("idle_peace"),TEXT("Peace when idle")}})
+        {TEXT("vendor_restock"),TEXT("Vendor restocking")},{TEXT("meta_enabled"),TEXT("Metas")},{TEXT("idle_peace"),TEXT("Peace when idle")},
+        {TEXT("stop_on_death"),TEXT("Stop on death")}})
     {
         const FString Key=Entry.Key;
         Row(*Entry.Value,[UCM,Key]()
         {
             auto P=UCM();if(!P)return false;
+            if(Key==TEXT("stop_on_death"))return P->StopsOnDeath();
             if(Key==TEXT("combat")){FString Mode;P->Profile->TryGetStringField(Key,Mode);return !Mode.IsEmpty()&&Mode!=TEXT("off");}
             bool Value=Key==TEXT("recovery")||Key==TEXT("meta_enabled");P->Profile->TryGetBoolField(Key,Value);return Value;
         },[Host,UCM,Key](bool On)

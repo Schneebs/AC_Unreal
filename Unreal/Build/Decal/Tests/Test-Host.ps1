@@ -101,6 +101,36 @@ Write-Host 'Verified retail SDK callback order, independent subscribers, sticky 
 
 $extension=Join-Path $root 'ExtensionFixture.dll'
 $pia=Join-Path (Split-Path $Adapter) '.NET 4.0 PIA'
+$interopFixture=Join-Path $root 'NetInteropFixture.dll'
+& $compiler /nologo /platform:x86 /target:library "/reference:$Adapter" "/reference:$pia\Decal.Interop.Filters.dll" `
+    "/reference:$pia\Decal.Interop.Net.dll" "/reference:$pia\Decal.Interop.SpellFilter.dll" `
+    "/out:$interopFixture" (Join-Path $PSScriptRoot 'NetInteropFixture.cs')
+if($LASTEXITCODE){throw 'Could not compile the Echo and SpellFilter fixture against the retail PIAs.'}
+$model=Encode-HookPacket '11020000 0100 35040008 36040808 0000'
+# A second armor item arrives after the snapshot with the palette order reversed.
+$create=Encode-HookPacket ('45F70000 34000000 11020000 0100 36040008 35040808 0000 '+('00'*28)+
+    ' 00400000 050041726D6F7200 0A004101 02000000 00000000 2B000000')
+$clientPacket=Encode-HookPacket 'B1F70000 03000000 05000000 06000000 01000000'
+$events=@(
+    "SPELL`t42`t$(ConvertTo-DecalField 'Major Focus')`t1`t2`t0`t100`t60`t1,2"
+    'ENDTABLES'
+    "BEGIN`t43`tQWxpY2U=`tVGVzdA=="
+    "BOOK`t42"
+    "OBJECT`t51`tQXJtb3I=`t2`t43`t321`t0`t0`t0`t0`t0`t218103834`t2`t218103808`t10`tMODEL`t$model"
+    'ENTER'
+    'WIREON'
+    "WIRE`t1`t1`t$create"
+    "WIRE`t1`t1`t$create"
+    "WIRE`t0`t1`t$clientPacket"
+    "WIRE`t0`t1`t$clientPacket"
+) | & $driver $bridge $interopFixture
+if($LASTEXITCODE -or $events -notcontains 'TABLES' -or $events -notcontains 'WIREWANT'){throw "Missing Decal interop handshake: $events"}
+$markers=@($events | Where-Object {$_ -like "TEXT`t*"} | ForEach-Object {[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_.Substring(5)))})
+if(($markers -join '|') -cne 'item 51 1077 1078|item 52 1078 1077|client 3 Major Focus Test|detached'){
+    throw "Unexpected Echo or SpellFilter callbacks: $markers"
+}
+Write-Host 'Verified Echo snapshot and wire palettes, independent cursors, spell lookup and event removal against the retail SDK.'
+
 & $compiler /nologo /platform:x86 /target:library "/reference:$Adapter" "/reference:$pia\Decal.Interop.Controls.dll" "/reference:$pia\Decal.Interop.Inject.dll" `
     "/reference:$pia\Decal.Interop.Filters.dll" `
     "/resource:$PSScriptRoot\Classic.xml,Classic.xml" "/out:$extension" (Join-Path $PSScriptRoot 'ExtensionFixture.cs')

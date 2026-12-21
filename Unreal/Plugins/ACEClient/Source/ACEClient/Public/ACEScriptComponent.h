@@ -218,6 +218,7 @@ private:
 		float MaxDegradeDistance = 100.f;
 		bool bCreatureBodyEffect = false;
 		bool bDegraded = false;
+		bool bUsingFixtureLight = false;
 		bool bResetHiddenOrigin = false;
 		uint32 InstanceId = 0;
 		/** ParticleEmitterInfo DID (0x32…). */
@@ -259,6 +260,8 @@ private:
 		/** Point-light tint sampled from the particle gfx surface. */
 		FLinearColor LightColor = FLinearColor::White;
 		float LightLum = 0.f;
+		/** Positive only for a placed fixture's persistent halo, in world units. */
+		float FixtureRadius = 0.f;
 	};
 
 	struct FScalarTween
@@ -307,6 +310,7 @@ private:
 	void TickEmitters(float DeltaTime);
 	bool GetParticleViewLocation(FVector& OutLocation) const;
 	bool ShouldDegradeEmitter(const FActiveEmitter& Emitter, const FVector& ViewLocation) const;
+	bool UseFixtureLight(const FActiveEmitter& Emitter) const;
 	void SetEmitterDegraded(FActiveEmitter& Emitter, bool bDegraded);
 	void TickParticleLights(bool bPresentationOnly = false);
 	void TickTweens(float DeltaTime);

@@ -1,11 +1,8 @@
 #include "Dat/ACEPCodeTileCache.h"
 #include "Dat/ACEDiskTileCache.h"
-#include "HAL/FileManager.h"
 #include "Dat/ACETerrainBlendCache.h"
 #include "Misc/Crc.h"
-#include "Misc/Guid.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
-#include "Misc/FileHelper.h"
 #include "Serialization/MemoryReader.h"
 
 namespace ACEPCodeTileCache
@@ -56,12 +53,7 @@ namespace ACEPCodeTileCache
 		}
 		const uint32 CRC=FCrc::MemCrc32(Bytes.GetData(),Bytes.Num()); WritePod(Bytes,CRC);
 		const FString Path=MakeCacheFilePath(PCode,DatFingerprint,ArtworkKey);
-		const FString Temp=Path+FGuid::NewGuid().ToString()+TEXT(".tmp");
-		if (!FFileHelper::SaveArrayToFile(Bytes,*Temp)) return false;
-		IFileManager& FM=IFileManager::Get();
-		const bool Saved=FM.Move(*Path,*Temp,true,true,false,true);
-		if (!Saved) FM.Delete(*Temp,false,true);
-		return Saved;
+		return ACEDiskTileCache::WriteTile(Path, Bytes);
 	}
 
 	bool LoadPrepared(uint32 PCode, uint64 DatFingerprint, FACETerrainBlend& OutBlend, uint64 ArtworkKey)
@@ -70,10 +62,8 @@ namespace ACEPCodeTileCache
 		const FString Path=MakeCacheFilePath(PCode,DatFingerprint,ArtworkKey);
 		// Validate sizes before allocating. A corrupt cache is a cache miss, never
 		// a partially published texture or an unbounded allocation during login.
-		const int64 FileSize=IFileManager::Get().FileSize(*Path);
-		if (FileSize<36 || FileSize>24*1024*1024) return false;
 		TArray<uint8> Bytes;
-		if (!FFileHelper::LoadFileToArray(Bytes,*Path) || Bytes.Num()!=FileSize) return false;
+		if (!ACEDiskTileCache::ReadTile(Path,Bytes,24*1024*1024) || Bytes.Num()<36) return false;
 		uint32 CRC=0; FMemory::Memcpy(&CRC,Bytes.GetData()+Bytes.Num()-4,4);
 		if (CRC!=FCrc::MemCrc32(Bytes.GetData(),Bytes.Num()-4)) return false;
 		FMemoryReader Ar(Bytes,true);

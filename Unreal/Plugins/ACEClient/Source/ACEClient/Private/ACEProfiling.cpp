@@ -34,9 +34,20 @@ FScope::~FScope()
 {
  if(Start && Frame==GFrameCounter)History.Add(Frame,Scope,FPlatformTime::Cycles64()-Start);
 }
+const FFrameCosts* LastFrameCosts()
+{
+ return IsInGameThread()?History.Completed(GFrameCounter):nullptr;
+}
+#if WITH_DEV_AUTOMATION_TESTS && PLATFORM_WINDOWS
+const FFrameCosts* HuntFrameCosts()
+{
+ // The core ticker runs after the world and Slate, before GFrameCounter++.
+ return IsInGameThread()?History.Completed(GFrameCounter+1):nullptr;
+}
+#endif
 FString DescribeLastFrame()
 {
- const auto* Costs=IsInGameThread()?History.Completed(GFrameCounter):nullptr;
+ const auto* Costs=LastFrameCosts();
  if(!Costs)return {};
  auto Ms=[&](EScope S){return FPlatformTime::ToMilliseconds64(Costs->Cycles[uint8(S)]);};
  return FString::Printf(TEXT("client CPU (previous frame, inclusive): player=%.2f remote=%.2f network=%.2f world=%.2f terrain=%.2f visibility=%.2f animation=%.2f appearance=%.2f effects=%.2f HUD=%.2f sky=%.2f plugins=%.2f snapshot=%.2f Lua=%.2f Decal=%.2f cache=%.2f effectHooks=%.2f particles=%.2f lightUpdate=%.2f uploads=%.2f ms"),

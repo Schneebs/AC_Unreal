@@ -1,39 +1,39 @@
-# AC:Unreal / AC:VR v186
+# AC:Unreal / AC:VR v187
 
-Windows, PC VR, Linux, Android and Quest share version **2026.12.19.186**.
+Windows, PC VR, Linux, Android and Quest share version **2026.12.21.187**.
 
-## UCM 0.7.3
+## UCM 0.7.4 and death recovery
 
-Update the client, then choose **Plugin Manager → Update all** on the login screen. UCM updates separately from the client.
+Update the client, then choose **Plugin Manager → Update all** at login. UCM is a separate download.
 
-- **Follow leader through portals** is a new checkbox under Route behavior. In Micro, look for **Follow portals**. It starts off, saves with the route and works with or without Follow around corners.
-- The follower watches for the leader to teleport and uses the portal at the departure point. This also covers a destination update arriving before the leader disappears. If portals overlap, UCM needs to see which one the leader targeted. Losing sight of someone alone won't trigger portal use. Your character still has to meet the portal requirements.
-- UCM checks eligible rare corpses first, then prefers the nearest. It respects ownership, fellowship sharing, reservations, distance and visibility. Waiting on one corpse's identification no longer holds up another ready corpse.
+- **Stop on death** is in **Overview → Configuration** and UCM Micro. Leave it checked to stop the macro when you die. Clear it to keep the current run active through resurrection. The choice is saved with the active Character profile.
+- With recovery enabled, UCM shows **Waiting for resurrection** and can evaluate death rules, change meta state and prepare a route. It keeps variables and the meta call stack, clears interrupted movement, casts and loot attempts, and waits for health to return and portal space to clear before acting again. You still need a route or meta that can get you back from the lifestone.
+- Ordinary profiles stop by default. Existing imported metas without a saved preference retain their previous behavior. Imported vTank settings and commands support `StopMacroOnDeath`. Manual Stop, logout, a character change or a script error still ends the run. One-off jobs stay stopped.
+- Lua automation plugins using API 1 or 2 can declare `"stop_on_death": false` in `plugin.json`. A saved profile choice takes precedence. During recovery the same script receives `s.dead` and can update local state and status. The host discards gameplay actions while dead. No helper plugin or keyboard restart is needed.
 
-## Windows Decal plugins
+## Windows Decal and DCS
 
-- **Oracle of Dereth 2.5.0** can open from the plugin bar. With vTank running in the same client, use `/od vtank` to see macro, combat, loot, navigation and meta settings and the active profile names. Oracle can read fellowship and landcell data. It recognizes when vTank stops or reconnects.
-- Managed plugins can load declared DLL dependencies from their folder or the Decal catalog, including nested libraries and registrations where the filename differs from the assembly name. The host checks assembly identity and includes dependencies in its saved fingerprint. Loading a library does not start a second plugin.
-- Any managed consumer can request the supported vTank and Item Tool services. The bridge shares only the requested services and refreshes subscriptions after login or a provider restart. Classic Looter queries reach the active vTank instance. Plugin command families can register without claiming normal game or chat commands.
-- Fixed fellowship roster, leader, open status and XP-sharing data. Plugins receive scaled object heights, item property changes, removals and updated mana values. Virindi HUDs release stale controls and input when switching characters.
-- Native COM plugins, arbitrary calls between processes and features that depend on retail memory or graphics pointers still have limits. This includes some Oracle screenshot and visibility controls.
+- DCS 2.0.0.3 can load through the managed Decal host. Added support for the network message, EchoFilter2 and SpellFilter interfaces used to read armor palettes, item spells and character spell knowledge. Plugins can read message fields independently and unsubscribe from events.
+- In a comparison with retail, all eight color entries on five pieces matched. Four valid palette IDs appeared as **Unknown** on both clients because DCS has no names for them. The same cloak cleared the list on both clients.
+- The six items had identical wield fields and 35 matching spell IDs in the two inventory exports. The original DLL labels character level as **Wield Missile** in its text output. Retail DCS hit a null reference formatting the enchanted items, so the completed lines could not be compared directly. The bridge preserves the original item data.
+- Background identification requests from multiple plugins can finish without opening an unwanted examination panel. Explicit examinations still work. Pending requests clear when leaving the world.
 
-## Housing and character options
+## Player positions and loading
 
-- House entry now checks the full character collision radius at outdoor boundaries and restricted rooms. The client tracks access changes for owners, guests, allegiance members and the public. A guest can enter without storage permission.
-- A rejected crossing plays the house effect on the visitor, scaled by movement speed. **Disable house restriction effects** hides that effect only. Applying other character options preserves the server's mouse-turning preference.
-- Character creation rotation arrows now start and stop continuous rotation with a click. The preview takes three seconds per turn and keeps its angle when you pick an eye color. Turn a ranged Olthoi slightly to see the eyes under the brow.
+- Fixed a case where a stationary player could appear suspended while casting. The client now resolves the initial placement before applying queued movement and retries placement as the destination cell and collision become available.
+- Remote players follow retail contact, position and teleport ordering. Repeated airborne samples from the same teleport no longer lift a resident player or send them to an unrelated cell. Independent velocity updates still apply. Gravity continues from rest, and touching a ceiling no longer counts as landing.
+- Corrected DAT cache identity for short and long spellings of the same Windows path. Concurrent clients and streaming jobs can publish terrain, scenery and room tiles without exposing partially written files. Plugin saves also use safer replacement on long Windows paths.
 
-## Network, chat and interface
+## Lighting, rendering and performance
 
-- Public and private skill, attribute and vital updates are ordered per character. Other characters' stats stay off your HUD. Decal receives the original packet data, including the owner ID.
-- Open examinations refresh when inscriptions or authors change. A property update won't count as an unrelated identification reply, submit an unsaved draft or reopen the panel.
-- Corrected ordinary emote delivery and duplicate local soul emotes. Portal storm warnings now distinguish crowding, imminent danger, forced teleport and all-clear. The indicator clears after two minutes without a new warning. Updated its help text and visual effects.
-- Administrative plugin queries use the retail response format and report only a ready native provider. The fallback leaves local Decal and Lua installations private.
-- Improved hover tooltip initialization and preserved explicit effects-lighting limits when graphics preferences refresh.
+- In Enhanced mode, supported torches, lamps and colored sconces use their scene light in place of a flat glow card when dynamic lighting is active. Flame animation, spell effects, Classic appearance, uniform dungeon lighting and light budgets are preserved.
+- Reduced repeated work on character poses, equipment, turns and keyframe conversion. Compatible rigid mesh sections share depth and shadow work. World objects skip unused depth calculations while rooms keep their depth priority.
+- Reduced repeated room visibility checks, portal clipping allocations and redundant doorway geometry. Reused particle materials and prepared them earlier in the editor game preview.
+- Reduced per-frame key binding lookups, pointer hit tests, Slate layout and clipping work. HUD and network updates reuse inventory lookups, avoid redundant preview and icon work, and refresh container contents without repeatedly raising the window. Fixed panel refresh on reveal and delayed login UI attachment when the viewport is unavailable.
+- Reduced garbage collection overhead in Windows Development builds by keeping extra diagnostic scans for full purges. Windows game previews also avoid an unused Python collection hook by default and adjust reference scanning. Normal collection and teardown remain in place.
+- Added optional diagnostics for individual Decal hosts, network callbacks, UI work, garbage collection and frame times during a hunt. Performance varies with the scene, plugin load and other programs running.
 
-## Verification
+## Checks
 
-- Added coverage for portal departure order, rare-corpse selection, guest permissions, house effects, character options and preview rotation. Automation now isolates plugin profiles and map settings, and distinguishes AC1 terrain and sky fixtures from imported Legions artwork.
-- Compared 182 message cases across 47 installed Decal schemas and tested 31 additional update and removal layouts. Checked Oracle, vTank, Item Tool, MiniRemote, Mag-Tools, GoArrow and other original DLLs in local fixtures.
-- A private ACE server test verified administrative replies and house rejection with effects on, off and on again. Packaging and automated checks do not establish physical headset or phone compatibility.
+- Added regression coverage for resurrection and meta transitions, repeated background appraisals, the reported floating caster, delayed collision, cache contention, animation lifetime, material depth, lighting and panel updates. Improved isolation of rendering, VR, plugin, storage and world-entry tests.
+- Checked the original Decal plugin views, vTank, MiniRemote, Mag-Tools filters and the supported SDK interfaces. Packaging and automated checks do not establish physical phone, headset or native Linux GPU performance.

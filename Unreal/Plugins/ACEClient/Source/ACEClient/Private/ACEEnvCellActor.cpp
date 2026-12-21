@@ -270,22 +270,24 @@ void AACEEnvCellActor::RefreshStaticVisibility(TFunctionRef<bool(const FBox&)> I
 {
 	// Retail adds scenery to every intersected cell. Room polygons retain their
 	// portal visibility; the object's origin alone must not hide a long stair.
+	const bool RoomVisible = !IsHidden();
 	bool Any=false;
 	auto Show=[&](UPrimitiveComponent* Part)
 	{
 		if (!Part) return;
-		const bool Visible=!IsHidden() || IsVisible(Part->Bounds.GetBox());
-		Part->SetVisibility(Visible); Any|=Visible;
+		const bool Visible=RoomVisible || IsVisible(Part->Bounds.GetBox());
+		if (Part->GetVisibleFlag()!=Visible) Part->SetVisibility(Visible);
+		Any|=Visible;
 	};
 	for (const auto& Pair:StaticObjectHisms) Show(Pair.Value);
 	for (UProceduralMeshComponent* Part:StaticObjectMeshes) Show(Part);
-	if (StaticSceneryActor) StaticSceneryActor->SetActorHiddenInGame(!Any);
+	if (StaticSceneryActor && StaticSceneryActor->IsHidden()==Any) StaticSceneryActor->SetActorHiddenInGame(!Any);
 	for (AACERegionSceneryActor* Scenery:AnimatedStabs)
 	{
 		if (!Scenery) continue;
 		FBox Bounds(ForceInit);
-		if (Scenery->Appearance) Scenery->Appearance->GetVisualWorldBounds(Bounds);
-		const bool Visible=!IsHidden() || (Bounds.IsValid && IsVisible(Bounds));
+		if (!RoomVisible && Scenery->Appearance) Scenery->Appearance->GetVisualWorldBounds(Bounds);
+		const bool Visible=RoomVisible || (Bounds.IsValid && IsVisible(Bounds));
 		if (Scenery->IsHidden()==Visible)
 		{
 			Scenery->SetActorHiddenInGame(!Visible);

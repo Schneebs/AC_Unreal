@@ -301,6 +301,13 @@ bool FACEVRProtocolTest::RunTest(const FString& Parameters)
 	FACESession Session;
 	Session.State = EACESessionState::InWorld; Session.PlayerGuid = 100;
 	FACEWorldObject Wielder; Wielder.Guid=100;Session.WorldObjects.Add(100,Wielder);
+	// Only the four deliberate protocol violations below should log rejections.
+	auto ExpectRejection = [this,&Session](uint32 Kind, uint32 Weapon)
+	{
+		AddExpectedMessagePlain(FString::Printf(TEXT("ACE VR action rejected locally: kind=%u state=%d capabilities=0x%X weapon=0x%08X "),
+			Kind, int32(Session.State), Session.VRCapabilities, Weapon), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	};
+	ExpectRejection(1,200);
 	TestFalse(TEXT("No VR combat without capability ACK"), Session.SendVRCombat(1, 0x12340001, 200, 1, 0, FVector(0, 0, 1.5), FVector(0, 1, 0), 1, 0));
 	auto* Sockets = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
 	auto Address = Sockets->CreateInternetAddr(); bool Valid = false; Address->SetIp(TEXT("127.0.0.1"), Valid); Address->SetPort(0);
@@ -311,7 +318,9 @@ bool FACEVRProtocolTest::RunTest(const FString& Parameters)
 	FACEBinaryWriter Ack; Ack.WriteUInt32(100); Ack.WriteUInt32(1); Ack.WriteUInt32(0xF7D0); Ack.WriteUInt32(1); Ack.WriteUInt32(7);
 	FACEBinaryReader AR(Ack.GetData()); Session.HandleGameEvent(AR);
 	TestTrue(TEXT("v1 feature ACK enables combat"), Session.SupportsVRCombat());
+	ExpectRejection(2,0);
 	TestFalse(TEXT("Older servers do not receive unarmed extension attacks"), Session.SendVRCombat(2,0x12340001,0,0,300,FVector(0,0,1),FVector(.3,0,1),1,.1f));
+	TestEqual(TEXT("Unsupported attacks consume no VR sequence numbers"),Session.VRSequence,0u);
 	// The current server advertises world membership as an additional bit.
 	// Capability negotiation must remain composable when optional features grow.
 	FACEBinaryWriter CurrentAck; CurrentAck.WriteUInt32(100); CurrentAck.WriteUInt32(2); CurrentAck.WriteUInt32(0xF7D0);
@@ -437,8 +446,12 @@ bool FACEVRProtocolTest::RunTest(const FString& Parameters)
 	TestNotEqual(TEXT("Indoor coordinates track movement within a cell"),UACEUIGameplayBinder::FormatMapCoords(InteriorCoords,true),UACEUIGameplayBinder::FormatMapCoords(ExteriorCoords));
 	TestTrue(TEXT("Invalid position has no fabricated coordinates"),UACEUIGameplayBinder::FormatMapCoords(FACEPosition(),true).IsEmpty());
 	TestTrue(TEXT("Empty offhand can send a tracked punch"),Session.SendVRCombat(2,0x12340001,0,1,300,FVector(0,0,1),FVector(.3,0,1),1,.1f));
+	const uint32 LastValidSequence=Session.VRSequence;
+	ExpectRejection(1,0);
+	ExpectRejection(2,0);
 	TestFalse(TEXT("Unarmed capability never permits a weaponless spell"),Session.SendVRCombat(1,0x12340001,0,1,300,FVector(0,0,1),FVector(0,1,0),1,0));
 	TestFalse(TEXT("Unknown punch hand is rejected"),Session.SendVRCombat(2,0x12340001,0,2,300,FVector(0,0,1),FVector(.3,0,1),1,.1f));
+	TestEqual(TEXT("Rejected attacks leave the last valid sequence intact"),Session.VRSequence,LastValidSequence);
 	FACEWorldObject Self; Self.Guid = 100; Session.WorldObjects.Add(100, Self);
 	FACEWorldObject Bag; Bag.Guid = 201; Bag.ContainerId = 100; Session.WorldObjects.Add(201, Bag);
 	FACEWorldObject Item; Item.Guid = 202; Item.ContainerId = 201; Session.WorldObjects.Add(202, Item);

@@ -136,7 +136,7 @@ bool FACERetailNetworkTest::RunTest(const FString& Parameters)
     // Corrections from an earlier incarnation/teleport must never displace a
     // remote player, even if their independent position sequence is higher.
     FACESession PositionSession;
-    FACEWorldObject Remote; Remote.Guid=123; Remote.bHasPhysicsTimestamps=true;
+    FACEWorldObject Remote; Remote.Guid=123; Remote.bHasPhysicsTimestamps=true; Remote.bIsPlayer=true;
     Remote.PhysicsTimestamps[ACEPhysicsTimeStamp::Instance]=3;
     Remote.PhysicsTimestamps[ACEPhysicsTimeStamp::Teleport]=2;
     Remote.PhysicsTimestamps[ACEPhysicsTimeStamp::Position]=10;
@@ -156,14 +156,20 @@ bool FACERetailNetworkTest::RunTest(const FString& Parameters)
     Position(3,12,2,46);
     TestEqual(TEXT("Rejected stale corrections cannot poison position sequencing"),Corrections,2);
     TestEqual(TEXT("Cached remote world position matches the accepted wire coordinate"),PositionSession.WorldObjects[123].Position.Location.X,46.0);
+    Position(3,13,2,98,0x70);
+    Position(3,13,2,99);
+    TestEqual(TEXT("Non-contact sample consumes POSITION_TS before the actor checks its cell"),Corrections,3);
+    TestTrue(TEXT("Diagnostics retain the wire sample even if local physics ignores its position"),
+        !LastPosition.bIsGrounded && PositionSession.WorldObjects[123].Position.Location.X==98.);
     PositionSession.WorldObjects[123].PhysicsTimestamps[ACEPhysicsTimeStamp::Position]=65535;
     Position(3,0,2,47);
-    TestEqual(TEXT("Remote sequence wraparound accepts the next position"),Corrections,3);
+    TestEqual(TEXT("Remote sequence wraparound accepts the next position"),Corrections,4);
     TestTrue(TEXT("Position event retains explicit grounded contact for presentation"),LastPosition.bHasContactState && LastPosition.bIsGrounded);
     TestTrue(TEXT("Position event forwards teleport epoch without changing wire format"),LastPosition.bHasTeleportSequence && LastPosition.TeleportSequence==2);
     Position(3,1,3,48,0x70);
     TestTrue(TEXT("Airborne and descriptor positions remain distinguishable"),LastPosition.bHasContactState && !LastPosition.bIsGrounded);
     TestEqual(TEXT("A genuine new teleport epoch reaches presentation"),LastPosition.TeleportSequence,uint16(3));
+    TestEqual(TEXT("New teleport accepts even a non-contact position"),PositionSession.WorldObjects[123].Position.Location.X,48.0);
     PositionSession.PlayerGuid=123;
     Position(3,2,3,48,0x74,9);
     TestEqual(TEXT("New force epoch is acknowledged"),PositionSession.GetForcePositionSeq(),uint16(9));

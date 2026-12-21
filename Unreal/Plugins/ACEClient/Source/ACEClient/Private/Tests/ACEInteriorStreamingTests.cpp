@@ -1386,6 +1386,7 @@ bool FACERetailParticleTimingTest::RunTest(const FString& Parameters)
             Client->GetSession()->WorldObjects.Add(Wielder.Guid,Wielder);
             Presenter->Spawned.Add(Reported.Guid,Actor); Presenter->Spawned.Add(Wielder.Guid,Body);
             TestTrue(TEXT("Network item effect resolves its own ready script component"),Presenter->TryPlayEffectOnActor(Reported.Guid,0x41,1.f));
+            TestEqual(TEXT("Network buff on the tableless orb adds no item emitter"),Script->ActiveEmitters.Num(),Before);
             TestEqual(TEXT("Item effect cannot flash a second buff on its wielder"),Body->ScriptComponent->ActiveEmitters.Num(),0);
             TestTrue(TEXT("An explicitly addressed body effect still plays"),Presenter->TryPlayEffectOnActor(Wielder.Guid,0x41,1.f));
             TestTrue(TEXT("Body routing control creates the requested buff particles"),Body->ScriptComponent->ActiveEmitters.Num()>0);
@@ -1879,6 +1880,10 @@ bool FACEPortalClipScratchTest::RunTest(const FString&)
         Out=MoveTemp(Current);return Out.Num()>=3;
     };
     const TArray<FVector> Polygon={{-100,-100,0},{100,-100,0},{100,100,0},{-100,100,0}};
+    TArray<FVector> InPlace=Polygon;
+    TestTrue(TEXT("Single plane accepts reused input"),ACEOutdoorPortalPlan::ClipPolygonAgainstPlane(InPlace,FVector(1,0,0),0,InPlace));
+    TestTrue(TEXT("Single plane preserves intersections and winding"),
+        InPlace==TArray<FVector>({{0,-100,0},{100,-100,0},{100,100,0},{0,100,0}}));
     FConvexVolume Frustum;
     for(const FVector& Normal:{FVector(1,0,0),FVector(-1,0,0),FVector(0,1,0),FVector(0,-1,0),
         FVector(1,1,0).GetSafeNormal(),FVector(-1,-1,0).GetSafeNormal()})

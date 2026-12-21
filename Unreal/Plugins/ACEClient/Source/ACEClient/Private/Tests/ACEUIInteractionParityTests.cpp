@@ -17,6 +17,7 @@
 #include "Components/Border.h"
 #include "Components/TextBlock.h"
 #include "Components/CanvasPanel.h"
+#include "Components/CanvasPanelSlot.h"
 #include "ACEDatSubsystem.h"
 #include "ACEClientSubsystem.h"
 #include "ACESession.h"
@@ -49,6 +50,36 @@
 #include "SocketSubsystem.h"
 #include "IPAddress.h"
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEPanelRevealTest, "ACE.RetailParity.UIPanelReveal",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FACEPanelRevealTest::RunTest(const FString&)
+{
+    auto* Manager = NewObject<UACEUIElementManager>();
+    Manager->Initialize();
+    auto Panel = MakeShared<FACEUIElement>();
+    Panel->ElementName = TEXT("ExternalContainer");
+    Panel->bVisible = false;
+    auto Border = MakeShared<FACEUIElement>();
+    Border->ElementName = TEXT("TopBorder");
+    auto Locked = MakeShared<FACEUIElement>();
+    Locked->ElementName = TEXT("TopBorder_Locked");
+    Panel->AddChild(Border);
+    Panel->AddChild(Locked);
+    Manager->AddRoot(Panel);
+    Manager->BeginNameLookupPass();
+    Border->bVisible = Locked->bVisible = true;
+    TestTrue(TEXT("Reveal a hidden loot panel"), Manager->SetElementVisibleByName(Panel->ElementName, true));
+    TestTrue(TEXT("Reapply only the selected frame variant on reveal"),
+        Panel->bVisible && Border->bVisible != Locked->bVisible && Locked->bVisible == Manager->IsUiLocked());
+    Manager->SetElementVisibleByName(Panel->ElementName, false);
+    Manager->SetQuickShowUi(true);
+    TestTrue(TEXT("Temporary unlock also updates hidden panels"), Border->bVisible && !Locked->bVisible);
+    Manager->SetElementVisibleByName(Panel->ElementName, true);
+    TestTrue(TEXT("Opened panel respects temporary unlock"), Panel->bVisible && Border->bVisible && !Locked->bVisible);
+    Manager->EndNameLookupPass();
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEUIInteractionParityTest, "ACE.RetailParity.UIInteractions",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FACEUIInteractionParityTest::RunTest(const FString&)
@@ -72,6 +103,31 @@ bool FACEUIInteractionParityTest::RunTest(const FString&)
     auto* Canvas=NewObject<UACEUICanvasWidget>(); Canvas->Initialize();
     Canvas->InitializeCanvas(Manager); Canvas->SetResourceResolver(Resources);
     const auto Slate=Canvas->TakeWidget();
+    {
+        auto* Art=Canvas->WidgetTree->ConstructWidget<UBorder>();
+        auto* Layer=Canvas->GetElementLayer();
+        Layer->AddChild(Art);
+        auto Paint=[&](int32 X,int32 Width)
+        {
+            Canvas->ApplyPaintState(Art,MAX_uint32,nullptr,FLinearColor::White,X,8,Width,16,21,
+                ESlateVisibility::HitTestInvisible,ESlateBrushTileType::NoTile,FVector2D::ZeroVector,
+                FIntRect(5,8,37,24));
+        };
+        Paint(5,32);
+        TestTrue(TEXT("Uncut art uses one canvas slot"),Art->GetParent()==Layer);
+        Paint(11,20);
+        auto* Clip=Art->GetParent();
+        TestTrue(TEXT("Partial art clips in its own viewport"),
+            Clip && Clip!=Layer && Clip->GetParent()==Layer && Clip->GetClipping()==EWidgetClipping::ClipToBoundsAlways);
+        auto* Slot=Cast<UCanvasPanelSlot>(Art->Slot);
+        TestTrue(TEXT("Left crop keeps full texture width and phase"),
+            Slot && Slot->GetPosition()==FVector2D(-6,0) && Slot->GetSize()==FVector2D(32,16));
+        Paint(5,32);
+        TestTrue(TEXT("Meter refill reuses viewport"),Clip==Art->GetParent() && Slot && Slot->GetPosition().IsZero());
+        if (Clip && Clip!=Layer) Clip->RemoveFromParent();
+        else Art->RemoveFromParent();
+        Canvas->PaintStates.Remove(MAX_uint32);
+    }
     auto* Client=NewObject<UACEClientSubsystem>(GI); Client->Session=MakeShared<FACESession>();
     auto& Session=*Client->Session; Session.State=EACESessionState::InWorld; Session.PlayerGuid=1234;
     FACEWorldObject Self; Self.Guid=1234; Self.Name=TEXT("UI regression"); Self.bIsPlayer=true; Self.ItemType=ACEItemType::Creature; Session.WorldObjects.Add(Self.Guid,Self);
