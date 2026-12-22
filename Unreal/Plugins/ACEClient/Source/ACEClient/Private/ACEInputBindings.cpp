@@ -1,4 +1,5 @@
 #include "ACEInputBindings.h"
+#include "Tests/ACEHuntProfile.h"
 #include "ACERetailInputActions.h"
 #include "Mods/ACEActionDeckSubsystem.h"
 #include "Engine/GameInstance.h"
@@ -44,17 +45,41 @@ FKey NumpadEnterKey()
  return Key;
 }
 static TMap<FKey,TArray<FCandidate>> PhysicalBindings;
+static uint32 BindingRevision=0;
 static void IndexBindings()
 {
  PhysicalBindings.Reset();
+ ++BindingRevision;
  for(const auto& Pair:Live)for(const auto& Chord:Pair.Value)if(Chord.Key.IsValid())PhysicalBindings.FindOrAdd(Chord.Key).Add({Pair.Key,Chord});
 }
 static bool bLoaded=false, bEditing=false;
 static int32 ActiveContext=1;
 void SetCombatContext(int32 Mode){ActiveContext=Mode;}
-FKey Action(const TCHAR* Name){return FKey(FName(*(FString(TEXT("ACE."))+Name)));}
-FKey Shortcut(int32 Slot){return Action(*FString::Printf(TEXT("Shortcut%d"),Slot+1));}
-FKey SpellSlot(int32 Slot){return Action(*FString::Printf(TEXT("Spell%d"),Slot+1));}
+FKey Action(const TCHAR* Name)
+{
+ TStringBuilder<96> Id;
+ Id << TEXT("ACE.") << Name;
+ return FKey(FName(Id.ToString()));
+}
+// Cache action identities only. Chords and contexts are still resolved live.
+FKey Shortcut(int32 Slot)
+{
+ static const auto Keys=[]{
+  TArray<FKey> Result;
+  for(int32 I=1;I<=18;++I) Result.Add(Action(*FString::Printf(TEXT("Shortcut%d"),I)));
+  return Result;
+ }();
+ return Keys.IsValidIndex(Slot)?Keys[Slot]:Action(*FString::Printf(TEXT("Shortcut%d"),Slot+1));
+}
+FKey SpellSlot(int32 Slot)
+{
+ static const auto Keys=[]{
+  TArray<FKey> Result;
+  for(int32 I=1;I<=12;++I) Result.Add(Action(*FString::Printf(TEXT("Spell%d"),I)));
+  return Result;
+ }();
+ return Keys.IsValidIndex(Slot)?Keys[Slot]:Action(*FString::Printf(TEXT("Spell%d"),Slot+1));
+}
 const TArray<FAction>& Actions()
 {
  static const TArray<FAction> List=[]
@@ -77,6 +102,8 @@ const TArray<FAction>& Actions()
    {EKeys::NumPadTwo,TEXT("Rotate camera down"),TEXT("Camera"),{FInputChord(EKeys::NumPadTwo)}},
    {EKeys::Add,TEXT("Zoom camera in"),TEXT("Camera"),{FInputChord(EKeys::Subtract),FInputChord(EKeys::MouseScrollUp)}},
    {EKeys::Subtract,TEXT("Zoom camera out"),TEXT("Camera"),{FInputChord(EKeys::Add),FInputChord(EKeys::MouseScrollDown)}},
+   {Action(TEXT("ToggleClassicRendering")),TEXT("Toggle classic rendering"),TEXT("Camera"),{FInputChord(EKeys::V,false,false,true,false)}},
+   {Action(TEXT("ToggleWorldView")),TEXT("Show / hide 3D world"),TEXT("Camera"),{FInputChord(EKeys::H,false,false,true,false)}},
    {EKeys::NumPadZero,TEXT("Reset camera"),TEXT("Camera"),{FInputChord(EKeys::NumPadZero)}},
    {EKeys::NumPadFive,TEXT("First person camera"),TEXT("Camera"),{FInputChord(EKeys::Decimal)}},
    {EKeys::NumPadThree,TEXT("Overhead camera"),TEXT("Camera"),{FInputChord(EKeys::NumPadFive)}},
@@ -302,7 +329,8 @@ bool IsTextEntryFocused()
  // A collapsed/removed panel may retain Slate focus until the next click or
  // portal. Only a visible, enabled path can own typing and suppress hotkeys.
  if(!Focus)return false;
- if(!Focus->GetTypeAsString().Contains(TEXT("EditableText")) && !Focus->GetTypeAsString().Contains(TEXT("RetailTextEntry")))return false;
+ const FString Type=Focus->GetTypeAsString();
+ if(!Type.Contains(TEXT("EditableText")) && !Type.Contains(TEXT("RetailTextEntry")))return false;
  FWidgetPath Path;
  if(!FSlateApplication::Get().GeneratePathToWidgetUnchecked(Focus.ToSharedRef(),Path))return false;
  for(auto W=Focus;W;W=W->GetParentWidget())
@@ -311,22 +339,29 @@ bool IsTextEntryFocused()
  // Both must own typing before either polled or immediate gameplay bindings.
  return true;
 }
+static FInputChord CurrentChord(const APlayerController* PC,FKey Physical)
+{
+ return FInputChord(Physical,
+  PC->IsInputKeyDown(EKeys::LeftShift)||PC->IsInputKeyDown(EKeys::RightShift),
+  PC->IsInputKeyDown(EKeys::LeftControl)||PC->IsInputKeyDown(EKeys::RightControl),
+  PC->IsInputKeyDown(EKeys::LeftAlt)||PC->IsInputKeyDown(EKeys::RightAlt),
+  PC->IsInputKeyDown(EKeys::LeftCommand)||PC->IsInputKeyDown(EKeys::RightCommand));
+}
 static bool Check(const APlayerController* PC,FKey Key,bool bPressed)
 {
- Load(); if(!PC || bEditing || IsTextEntryFocused())return false;
+ ACE_HUNT_SCOPE(CheckInput);
+ Load(); if(!PC || bEditing)return false;
  const auto* Bindings=Live.Find(Key);
- const bool Shift=PC->IsInputKeyDown(EKeys::LeftShift)||PC->IsInputKeyDown(EKeys::RightShift);
- const bool Ctrl=PC->IsInputKeyDown(EKeys::LeftControl)||PC->IsInputKeyDown(EKeys::RightControl);
- const bool Alt=PC->IsInputKeyDown(EKeys::LeftAlt)||PC->IsInputKeyDown(EKeys::RightAlt);
- const bool Cmd=PC->IsInputKeyDown(EKeys::LeftCommand)||PC->IsInputKeyDown(EKeys::RightCommand);
+ // Most actions have no physical input this tick. Resolve focus and modifiers
+ // only on a hit, keeping changes of keyboard focus within a frame visible.
  if(!Bindings)return (bPressed?PC->WasInputKeyJustPressed(Key):PC->IsInputKeyDown(Key))
-  && Matches(Key,FInputChord(Key,Shift,Ctrl,Alt,Cmd),PC);
+  && !IsTextEntryFocused() && Matches(Key,CurrentChord(PC,Key),PC);
  for(const auto& C:*Bindings)
   if(C.Key.IsValid() && ((bPressed||C.Key==EKeys::MouseScrollUp||C.Key==EKeys::MouseScrollDown)?PC->WasInputKeyJustPressed(C.Key):PC->IsInputKeyDown(C.Key))
    // Wheel zoom is applied once by the axis handler, with fractional deltas.
    // Other actions use the wheel as a one-frame pulse, including held actions.
    && (bPressed || (Key!=EKeys::Add && Key!=EKeys::Subtract) || (C.Key!=EKeys::MouseScrollUp && C.Key!=EKeys::MouseScrollDown))
-   && Matches(Key,FInputChord(C.Key,Shift,Ctrl,Alt,Cmd),PC))return true;
+   && !IsTextEntryFocused() && Matches(Key,CurrentChord(PC,C.Key),PC))return true;
  return false;
 }
 bool Down(const APlayerController* PC,FKey Key){return Check(PC,Key,false);}
@@ -346,11 +381,8 @@ float Value(const APlayerController* PC,FKey ActionKey)
  const auto* Bindings=Live.Find(ActionKey);if(!Bindings)return 1.f;
  for(const auto& C:*Bindings)
  {
-  if(!(PC->IsInputKeyDown(C.Key)||((C.Key==EKeys::MouseScrollUp||C.Key==EKeys::MouseScrollDown)&&PC->WasInputKeyJustPressed(C.Key))) || !Matches(ActionKey,FInputChord(C.Key,
-   PC->IsInputKeyDown(EKeys::LeftShift)||PC->IsInputKeyDown(EKeys::RightShift),
-   PC->IsInputKeyDown(EKeys::LeftControl)||PC->IsInputKeyDown(EKeys::RightControl),
-   PC->IsInputKeyDown(EKeys::LeftAlt)||PC->IsInputKeyDown(EKeys::RightAlt),
-   PC->IsInputKeyDown(EKeys::LeftCommand)||PC->IsInputKeyDown(EKeys::RightCommand)),PC))continue;
+  if(!C.Key.IsValid() || !(PC->IsInputKeyDown(C.Key)||((C.Key==EKeys::MouseScrollUp||C.Key==EKeys::MouseScrollDown)&&PC->WasInputKeyJustPressed(C.Key)))
+     || !Matches(ActionKey,CurrentChord(PC,C.Key),PC))continue;
   float Amount=1.f;
   for(FKey Axis:{EKeys::Gamepad_LeftX,EKeys::Gamepad_LeftY,EKeys::Gamepad_RightX,EKeys::Gamepad_RightY})
    if(C.Key==StickDirectionKey(Axis,1.f)||C.Key==StickDirectionKey(Axis,-1.f))
@@ -363,18 +395,12 @@ float MovementAxis(const APlayerController* PC,FKey Positive,FKey Negative,const
  FKey AdditionalPositive,FKey AdditionalNegative,uint64 AfterPress)
 {
  if(!PC)return 0.f;
- const FInputChord Modifiers(EKeys::Invalid,
-  PC->IsInputKeyDown(EKeys::LeftShift)||PC->IsInputKeyDown(EKeys::RightShift),
-  PC->IsInputKeyDown(EKeys::LeftControl)||PC->IsInputKeyDown(EKeys::RightControl),
-  PC->IsInputKeyDown(EKeys::LeftAlt)||PC->IsInputKeyDown(EKeys::RightAlt),
-  PC->IsInputKeyDown(EKeys::LeftCommand)||PC->IsInputKeyDown(EKeys::RightCommand));
  auto Latest=[&](FKey ActionKey)
  {
   uint64 Order=0;
   if(const auto* Bindings=Live.Find(ActionKey))for(const auto& Binding:*Bindings)
   {
-   FInputChord Input=Modifiers;Input.Key=Binding.Key;
-   if(PC->IsInputKeyDown(Binding.Key)&&Matches(ActionKey,Input,PC))
+   if(Binding.Key.IsValid() && PC->IsInputKeyDown(Binding.Key)&&Matches(ActionKey,CurrentChord(PC,Binding.Key),PC))
     Order=FMath::Max(Order,PressOrder.FindRef(Binding.Key));
   }
   return Order;
@@ -404,6 +430,29 @@ bool IsEditing(){return bEditing;}
 FString GetKeymapFileName(){Load();return bEditing?DraftFileName:LiveFileName;}
 void SetKeymapFileName(const FString& Name){if(bEditing&&!Name.IsEmpty())DraftFileName=FPaths::GetCleanFilename(Name);}
 FInputChord Get(FKey Key,int32 Slot){Load();const auto* B=(bEditing?Draft:Live).Find(Key);return B&&B->IsValidIndex(Slot)?static_cast<const FInputChord&>((*B)[Slot]):FInputChord();}
+FString LiveBindingLabel(FKey ActionKey)
+{
+ Load();
+ if(const auto* Bindings=Live.Find(ActionKey))
+  for(const auto& Binding:*Bindings)
+   if(Binding.Key.IsValid())
+   {
+    FString Label;
+    for(FKey Modifier:Binding.ControllerModifiers)Label+=Modifier.GetDisplayName().ToString()+TEXT("+");
+    return Label+Binding.GetInputText().ToString();
+   }
+ return {};
+}
+FKey LiveKeyboardKey(FKey ActionKey)
+{
+ Load();
+ if(const auto* Bindings=Live.Find(ActionKey))
+  for(const auto& Binding:*Bindings)
+   if(Binding.Key.IsValid() && !Binding.Key.IsGamepadKey() && !Binding.Key.IsAxis1D()
+      && Binding.ControllerModifiers.IsEmpty() && !Binding.HasAnyModifierKeys())return Binding.Key;
+ return FKey();
+}
+uint32 LiveRevision(){Load();return BindingRevision;}
 TArray<FKey> GetControllerModifiers(FKey Key,int32 Slot)
 {Load();const auto* B=(bEditing?Draft:Live).Find(Key);return B&&B->IsValidIndex(Slot)?(*B)[Slot].ControllerModifiers:TArray<FKey>();}
 void Set(FKey Key,int32 Slot,FInputChord Chord,const TArray<FKey>& ControllerModifiers)

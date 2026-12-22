@@ -16,6 +16,8 @@ namespace PersonalCamera
 		float SeenDistance = -1.f, SeenPitch = 0.f;
 		float SavedDistance = -1.f, SavedPitch = 0.f;
 		float QuietSeconds = 0.f;
+		bool bSavedPitch = false, bPendingPitch = false;
+		FString PendingSettingsFile;
 
 		bool Same(float A, float B) { return FMath::IsNearlyEqual(A, B, .001f); }
 	}
@@ -35,56 +37,70 @@ namespace PersonalCamera
 
 	void Restore(USpringArmComponent* Boom, float& UserArmLength, float ScaleCm)
 	{
-		if (!Boom || ScaleCm <= 0.f) return;
+		if (!Boom || !FMath::IsFinite(ScaleCm) || ScaleCm <= 0.f) return;
+		Flush();
 		float Distance = 0.f, Pitch = 0.f;
 		const bool bSave = SavePosition();
 		if (bSave && GConfig
-			&& GConfig->GetFloat(Section, DistanceKey, Distance, GGameUserSettingsIni)
 			&& GConfig->GetFloat(Section, PitchKey, Pitch, GGameUserSettingsIni)
-			&& FMath::IsFinite(Distance) && FMath::IsFinite(Pitch))
+			&& FMath::IsFinite(Pitch))
 		{
 			FRotator Rotation = Boom->GetRelativeRotation();
 			Rotation.Pitch = FMath::Clamp(Pitch, MinPitch, MaxPitch);
 			Boom->SetRelativeRotation(Rotation);
-			// Within the zoom limit that applies at the restored pitch.
-			const float MaxAc = FMath::Min(MaxDistanceAc, MaxArmLength(Rotation, ScaleCm) / ScaleCm);
-			UserArmLength = Boom->TargetArmLength = FMath::Clamp(Distance, MinDistanceAc, FMath::Max(MinDistanceAc, MaxAc)) * ScaleCm;
+		}
+		if (GConfig && GConfig->GetFloat(Section, DistanceKey, Distance, GGameUserSettingsIni)
+			&& FMath::IsFinite(Distance))
+		{
+			// Distance is always remembered. As with ordinary orbiting, restoring
+			// another pitch must not shorten an already chosen zoom distance.
+			UserArmLength = Boom->TargetArmLength = FMath::Clamp(Distance, MinDistanceAc, MaxDistanceAc) * ScaleCm;
 		}
 		// Start from the current position so a login alone does not write the file.
 		SeenDistance = UserArmLength / ScaleCm;
 		SeenPitch = Boom->GetRelativeRotation().Pitch;
-		SavedDistance = bSave ? SeenDistance : -1.f;
+		SavedDistance = SeenDistance;
 		SavedPitch = SeenPitch;
+		bSavedPitch = bSave;
 		QuietSeconds = 0.f;
 	}
 
 	void Update(const USpringArmComponent* Boom, float UserArmLength, float ScaleCm, bool bSpecialView, float DeltaSeconds)
 	{
-		if (!SavePosition())
-		{
-			// Nothing is written. Turning the option on saves the position the camera has then.
-			SavedDistance = -1.f;
-			QuietSeconds = 0.f;
-			return;
-		}
 		// First person, look-down and map views are not saved.
-		if (!Boom || bSpecialView || ScaleCm <= 0.f || UserArmLength < 0.f || !GConfig) return;
+		if (bSpecialView) { Flush(); return; }
+		if (!Boom || !FMath::IsFinite(ScaleCm) || ScaleCm <= 0.f
+			|| !FMath::IsFinite(UserArmLength) || UserArmLength < 0.f || !GConfig) return;
 		const float Distance = UserArmLength / ScaleCm;
 		const float Pitch = Boom->GetRelativeRotation().Pitch;
-		if (!Same(Distance, SeenDistance) || !Same(Pitch, SeenPitch))
+		if (!FMath::IsFinite(Distance) || !FMath::IsFinite(Pitch)) return;
+		const bool bSave = SavePosition();
+		const bool bChanged = !Same(Distance, SeenDistance) || (bSave && !Same(Pitch, SeenPitch));
+		SeenDistance = Distance;
+		SeenPitch = Pitch;
+		if (!bSave) bSavedPitch = false;
+		if (Same(Distance, SavedDistance) && (!bSave || (bSavedPitch && Same(Pitch, SavedPitch))))
 		{
-			SeenDistance = Distance;
-			SeenPitch = Pitch;
+			PendingSettingsFile.Reset();
 			QuietSeconds = 0.f;
 			return;
 		}
-		if (Same(Distance, SavedDistance) && Same(Pitch, SavedPitch)) return;
-		QuietSeconds += FMath::Max(0.f, DeltaSeconds);
-		if (QuietSeconds < SaveDelaySeconds) return;
-		GConfig->SetFloat(Section, DistanceKey, Distance, GGameUserSettingsIni);
-		GConfig->SetFloat(Section, PitchKey, Pitch, GGameUserSettingsIni);
-		GConfig->Flush(false, GGameUserSettingsIni);
-		SavedDistance = Distance;
-		SavedPitch = Pitch;
+		PendingSettingsFile = GGameUserSettingsIni;
+		bPendingPitch = bSave;
+		QuietSeconds = bChanged ? 0.f : QuietSeconds + FMath::Max(0.f, DeltaSeconds);
+		if (QuietSeconds >= SaveDelaySeconds) Flush();
+	}
+
+	void Flush()
+	{
+		if (!GConfig || PendingSettingsFile.IsEmpty()) return;
+		GConfig->SetFloat(Section, DistanceKey, SeenDistance, PendingSettingsFile);
+		if (bPendingPitch) GConfig->SetFloat(Section, PitchKey, SeenPitch, PendingSettingsFile);
+		GConfig->Flush(false, PendingSettingsFile);
+		SavedDistance = SeenDistance;
+		SavedPitch = SeenPitch;
+		bSavedPitch = bPendingPitch;
+		PendingSettingsFile.Reset();
+		QuietSeconds = 0.f;
 	}
 }

@@ -19,10 +19,12 @@ struct FACELegionsSkyFrame
 		float OrbitPhase = 0.f;
 	};
 	FBody Sun, Moon;
+	uint32 CalendarDay = 0;
 	double Seconds = 0.;
 	FVector CloudDirection = FVector::ZeroVector;
 	FVector LightDirection = FVector::DownVector;
 	bool bClearForecast = false;
+	float AC1BackdropOpacity = 0.f;
 	float CloudOpacity = 0.f;
 	float Overcast = 0.f;
 	float Rain = 0.f;
@@ -32,6 +34,7 @@ struct FACELegionsSkyFrame
 
 struct FACELegionsSkyRenderer
 {
+	static constexpr int32 BackdropSortPriority = -2500;
 	static UMaterialInterface* MaterialParent(bool bAdditive);
 	bool Build(AActor& Owner, ACELegionsSky::FBackdrop&& Imported);
 	FLinearColor Update(float PaletteTime, const FACELegionsSkyFrame& Frame);
@@ -43,9 +46,9 @@ struct FACELegionsSkyRenderer
 		FVector Direction = FVector::DownVector;
 		FLinearColor DirectColor = FLinearColor::White, AmbientColor = FLinearColor::White;
 		float Direct = 0, Ambient = 0;
-		float SunIntensity() const { return FMath::Max(0.f, Direct) * 4.f; }
+		static float SunIntensity(float DirectCoefficient) { return FMath::Max(0.f, DirectCoefficient) * 4.f; }
 	};
-	FLighting Current, Noon;
+	FLighting Current;
 	float FogMin = 0, FogMax = 0;
 	float ClearDaylight = 0.f;
 	// RGB comes from the day fog key; sky overlay opacity is a separate field.
@@ -57,11 +60,22 @@ struct FACELegionsSkyRenderer
 	// Ground attenuation follows the sheet actually drawn, including its native
 	// visibility interval, authored alpha and weather/clear-day fade.
 	float CloudShadowOpacity = 0.f;
+	// Lifetime and keyed opacity of the original AC2 layer, before applying the forecast.
+	float CloudLayerOpacity = 0.f;
 
   private:
 	ACELegionsSky::FBackdrop Sky;
-	TArray<TWeakObjectPtr<UProceduralMeshComponent>> Meshes;
+	struct FLayerState
+	{
+		TWeakObjectPtr<UProceduralMeshComponent> Mesh;
+		ACESkyMotion::FUVBasis CloudBasis;
+		TOptional<FLinearColor> AppliedTint;
+		float CloudMaterialOpacity = 0.f;
+	};
+	TArray<FLayerState> Layers;
+	TArray<FVector> AnimatedPositions;
 	FLinearColor Haze = FLinearColor::Transparent;
-	TArray<ACESkyMotion::FUVBasis> CloudBases;
 	ACESkyMotion::FBodyShape MoonShape;
+	TMap<uint32, TStrongObjectPtr<UTexture2D>> MoonTextures;
+	uint32 ActiveMoonTexture = 0;
 };

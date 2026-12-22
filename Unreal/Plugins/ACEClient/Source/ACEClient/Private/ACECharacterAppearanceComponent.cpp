@@ -1,4 +1,5 @@
 #include "ACECharacterAppearanceComponent.h"
+#include "ACEGameEngine.h"
 #include "ACEAttackMotion.h"
 #include "ACERuntimeOptions.h"
 #include "ACEProfiling.h"
@@ -24,6 +25,9 @@
 
 static TAutoConsoleVariable<int32> CVarACEReusePoseBuffers(TEXT("ace.Animation.ReusePoseBuffers"), 1,
 	TEXT("Reuse per-actor pose storage across animation ticks without changing sampling or hooks."));
+
+static TAutoConsoleVariable<int32> CVarACERigidPoseUpdates(TEXT("ace.Animation.RigidPoseUpdates"), 1,
+	TEXT("Apply visual-only rigid poses in local space. Set 0 for the generic movement path."));
 
 static TAutoConsoleVariable<int32> CVarACECachedActorDraws(
 	TEXT("ace.Render.CachedActorDraws"), PLATFORM_ANDROID ? 0 : 1,
@@ -379,7 +383,21 @@ void UACECharacterAppearanceComponent::ApplyPartTransform(int32 PartIndex, const
 	{
 		return;
 	}
-	PartMeshes[PartIndex]->SetRelativeTransform(AnimOrBind);
+	auto* Part = PartMeshes[PartIndex].Get();
+	// A visual leaf has no movement, collision, or attachment events to deliver.
+	// Commit its local pose once instead of computing a world movement delta
+	// and then converting that delta back to this same relative transform.
+	if (CVarACERigidPoseUpdates.GetValueOnGameThread() && Part->bShareRigidPartGeometry
+		&& Part->IsRegistered() && Part->GetAttachParent() && !Part->GetNumChildrenComponents()
+		&& Part->GetCollisionEnabled() == ECollisionEnabled::NoCollision && !Part->GetGenerateOverlapEvents()
+		&& !Part->IsPhysicsStateCreated() && !Part->IsDeferringMovementUpdates()
+		&& !Part->IsUsingAbsoluteLocation() && !Part->IsUsingAbsoluteRotation() && !Part->IsUsingAbsoluteScale())
+	{
+		Part->SetRelativeTransform_Direct(AnimOrBind);
+		Part->UpdateComponentToWorld();
+		return;
+	}
+	Part->SetRelativeTransform(AnimOrBind);
 }
 
 void UACECharacterAppearanceComponent::TickObjectAnimFrame(float DeltaTime)
@@ -818,6 +836,7 @@ bool UACECharacterAppearanceComponent::ApplyWorldObject(const FACEWorldObject& O
 		return false;
 	}
 	const FACEBuiltSetupMesh& Built = *SharedBuilt;
+	const double SetupReady = FPlatformTime::Seconds();
 
 	// A dissolve's saved materials belong to the previous ObjDesc. Retire them
 	// before replacing the parts, otherwise UnHide restores the old character's
@@ -832,6 +851,7 @@ bool UACECharacterAppearanceComponent::ApplyWorldObject(const FACEWorldObject& O
 	for (int32 i = 0; i < Built.Parts.Num(); ++i)
 	{
 		Meshes.Add(PartMeshes[i]);
+		PartMeshes[i]->bShareRigidPartGeometry = bCreatureLike || bHeld;
 		PartMeshes[i]->SetForceHighestDetail(Object.bIsSelf || bPreviewCapture);
 	}
 
@@ -852,9 +872,8 @@ bool UACECharacterAppearanceComponent::ApplyWorldObject(const FACEWorldObject& O
 	if (bUseWorldLighting)
 	{
 		WorldLightingInstances.Reset();
-		// Share identical lighting within this body. Part-specific hooks already
-		// clone to mesh-owned MIDs before mutation; other actors remain independent.
-		TMap<UMaterialInterface*, UMaterialInstanceDynamic*> ActorMaterials;
+		// Outdoors the sky drives the same material on every body. Script hooks
+		// clone a mesh-owned MID before editing an individual part.
 		for (auto* Part : Meshes)
 			if (Part) for (int32 I = 0; I < Part->GetNumMaterials(); ++I)
 			{
@@ -863,15 +882,11 @@ bool UACECharacterAppearanceComponent::ApplyWorldObject(const FACEWorldObject& O
 				auto* WorldMaterial=Dat->GetWorldObjectMaterial(Source);
 				if (WorldMaterial && WorldMaterial!=Source)
 				{
-					auto*& Instance=ActorMaterials.FindOrAdd(WorldMaterial);
-					if (!Instance)
+					if (auto* Outdoor = Cast<UMaterialInstanceDynamic>(WorldMaterial))
 					{
-						Instance=UMaterialInstanceDynamic::Create(WorldMaterial->GetMaterial(),this);
-						Instance->CopyMaterialUniformParameters(WorldMaterial);
-						Dat->UpdateWorldObjectLighting(Instance,false);
-						WorldLightingInstances.Add(Instance);
+						WorldLightingInstances.Add(Outdoor, Outdoor);
+						Part->SetMaterial(I, Outdoor);
 					}
-					Part->SetMaterial(I,Instance);
 				}
 			}
 		// Rebuilt parts can retain the former cell's channels. Reapply even
@@ -882,9 +897,11 @@ bool UACECharacterAppearanceComponent::ApplyWorldObject(const FACEWorldObject& O
 		UpdateCellLighting(Object.Position.CellId);
 	}
 	const double ApplyEnd = FPlatformTime::Seconds();
-	if (ApplyEnd-BuildStart > .008)
-		UE_LOG(LogTemp, Log, TEXT("ACEAppearance cost: '%s' setup=%08X decode/components=%.2fms mesh/materials=%.2fms parts=%d"),
-			*Object.Name,SetupId,(MeshStart-BuildStart)*1000,(ApplyEnd-MeshStart)*1000,Built.Parts.Num());
+	static const bool bLogAllAppearanceCosts=FParse::Param(FCommandLine::Get(),TEXT("ACEPerfColdAppearances"));
+	if (ApplyEnd-BuildStart > .008 || bLogAllAppearanceCosts)
+		UE_LOG(LogTemp, Log, TEXT("ACEAppearance cost: '%s' setup=%08X decode/components=%.2fms mesh/materials=%.2fms parts=%d setup_ms=%.2f components_ms=%.2f frame=%llu preview=%d"),
+			*Object.Name,SetupId,(MeshStart-BuildStart)*1000,(ApplyEnd-MeshStart)*1000,Built.Parts.Num(),
+			(SetupReady-BuildStart)*1000,(MeshStart-SetupReady)*1000,GFrameCounter,bPreviewCapture);
 
 	{
 		float StepUp = 0.5f, Height = 2.f, Radius = 0.5f;
@@ -1066,9 +1083,37 @@ void UACECharacterAppearanceComponent::UpdateCellLighting(uint32 CellId)
 	bWorldLightingInterior=bInterior;
 	bWorldLightingEnclosed=bEnclosed;
 	for (UProceduralMeshComponent* Part : PartMeshes) if (Part) Part->SetLightingChannels(!bEnclosed,bEnclosed,false);
-	for (UMaterialInstanceDynamic* Material:WorldLightingInstances)
+	if (!Dat) return;
+	TMap<UMaterialInterface*, UMaterialInterface*> Replacements;
+	for (auto& Pair : WorldLightingInstances)
 	{
-		if (Dat) Dat->UpdateWorldObjectLighting(Material,bInterior,bEnclosed);
+		auto* Outdoor = Pair.Key.Get();
+		auto* Current = Pair.Value.Get();
+		auto* Next = Outdoor;
+		if (bInterior)
+		{
+			Next = Current;
+			if (Current == Outdoor)
+			{
+				Next = UMaterialInstanceDynamic::Create(Outdoor->GetMaterial(), this);
+				Next->CopyMaterialUniformParameters(Outdoor);
+			}
+			Dat->UpdateWorldObjectLighting(Next, true, bEnclosed);
+		}
+		if (Next != Current)
+		{
+			Replacements.Add(Current, Next);
+			Pair.Value = Next;
+		}
+	}
+	if (!Replacements.IsEmpty())
+	{
+		for (UProceduralMeshComponent* Part : PartMeshes)
+			if (Part) for (int32 Slot = 0; Slot < Part->GetNumMaterials(); ++Slot)
+				if (auto* Replacement = Replacements.Find(Part->GetMaterial(Slot)))
+					Part->SetMaterial(Slot, *Replacement);
+		if (auto* Scripts = GetOwner()->FindComponentByClass<UACEScriptComponent>())
+			Scripts->RemapDissolveMaterials(Replacements);
 	}
 }
 
@@ -1078,8 +1123,7 @@ bool UACECharacterAppearanceComponent::HasAuthoredPhysicsGeometry() const
 		if (Proc) for (int32 I = 0; I < Proc->GetNumSections(); ++I)
 		{
 			const auto* Section = Proc->GetProcMeshSection(I);
-			if (Section && Section->ProcIndexBuffer.Num() >= 3 &&
-				Proc->ComponentTags.Contains(FName(*FString::Printf(TEXT("ACEPhysicsSection_%d"), I)))) return true;
+			if (Section && Section->bCollisionOnly && Section->ProcIndexBuffer.Num() >= 3) return true;
 		}
 	return false;
 }
@@ -1095,20 +1139,14 @@ void UACECharacterAppearanceComponent::ConfigurePartCollision(bool bBlocking, bo
 		const bool bComplexChanged = !Proc->bUseComplexAsSimpleCollision;
 		if (bBlocking || bQueryVisibilityOnly || bSelectOnMesh)
 			Proc->bUseComplexAsSimpleCollision = true;
+		UProceduralMeshComponent::FScopedSectionUpdate SectionUpdate(*Proc);
 		for (int32 Index = 0; Index < Proc->GetNumSections(); ++Index)
 		{
-			const FProcMeshSection* Section = Proc->GetProcMeshSection(Index);
-			if (!Section) continue;
-			const bool bPhysics = Proc->ComponentTags.Contains(
-				FName(*FString::Printf(TEXT("ACEPhysicsSection_%d"), Index)));
+			const bool bPhysics = Proc->GetProcMeshSection(Index)->bCollisionOnly;
 			const bool bCollide = bBlocking ? bPhysics : (!bPhysics && Proc->IsHighestDetailSection(Index) && (bQueryVisibilityOnly || bSelectOnMesh));
-			if (Section->bEnableCollision != bCollide)
-			{
-				FProcMeshSection Updated = *Section;
-				Updated.bEnableCollision = bCollide;
-				Proc->SetProcMeshSection(Index, Updated);
-			}
+			Proc->SetMeshSectionCollisionEnabled(Index, bCollide);
 		}
+		SectionUpdate.Finish();
 		if (bBlocking)
 		{
 			Proc->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
@@ -1230,6 +1268,30 @@ bool UACECharacterAppearanceComponent::HasPendingCombatForwardMotion() const
 	return ACEIsMissileSubstate(ActionCommand)
 		|| (bActionUsesStateTransition && ACEIsMissileSubstate(ActionFromCommand))
 		|| IsMovementLockedByAction();
+}
+
+bool UACECharacterAppearanceComponent::IsPlayingSocialAction() const
+{
+	return AnimMode == EACEAnimMode::ActionOneShot && (ActionCommand & 0x12000000u) == 0x12000000u;
+}
+
+bool UACECharacterAppearanceComponent::HasPendingEmoteForwardMotion() const
+{
+	if (!bHasMesh || AnimMode != EACEAnimMode::ActionOneShot) return false;
+	// A social action plays before the walk cycle. Held substates also have
+	// an authored get-up link before the first walking frame.
+	return IsPlayingSocialAction() || ACEIsEmoteSubstate(ActionCommand)
+		|| (ActionCommand == ACEMotion::Ready && bActionUsesStateTransition && ACEIsEmoteSubstate(ActionFromCommand));
+}
+
+bool UACECharacterAppearanceComponent::EmoteBlocksMovementModifiers() const
+{
+	if (AnimMode != EACEAnimMode::ActionOneShot || !bHasMesh) return false;
+	const uint32 Pose = ActionCommand == ACEMotion::Ready && bActionUsesStateTransition ? ActionFromCommand : ActionCommand;
+	if (!ACEIsEmoteSubstate(Pose)) return false;
+	const auto* GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+	const auto* Dat = GI ? GI->GetSubsystem<UACEDatSubsystem>() : nullptr;
+	return Dat && Dat->MotionCycleBlocksModifiers(MotionTableId, Pose, ActionStyle);
 }
 
 bool UACECharacterAppearanceComponent::UsesClassicCasting() const
@@ -2646,6 +2708,17 @@ void UACECharacterAppearanceComponent::TickComponent(float DeltaTime, ELevelTick
 		const uint64 IdleTrackKey = (5ull << 60) | static_cast<uint32>(MotionTableId)
 			| (static_cast<uint64>(PreferredStyle) << 20);
 		const float* PreviousTime = GetPreviousHookTime(IdleTrackKey, AnimTime);
+		// The motion clock and physics have already advanced. Only defer the
+		// same remote Ready cycle, never a link, a first pose or an action.
+		// The next sample still dispatches the hooks crossed since PreviousTime.
+		if (PreviousTime && !bMoving && FMath::IsNearlyZero(LocomotionTurn)
+			&& StanceBlendFrom.IsEmpty() && !bPreviewCapture && !bPreviewAnimation
+			&& AnimTime >= *PreviousTime && AnimTime - *PreviousTime < .25f)
+		{
+			const auto* Entity = Cast<AACEWorldEntityActor>(GetOwner());
+			if (Entity && !Entity->bIsSelf && Entity->IsStandingCreatureOrPlayer()
+				&& ACEBackgroundActivity::IsWorldViewHidden(GetWorld())) return;
+		}
 		// Prefer stance Ready cycle (HandCombat / Magic / …) so combat idle persists.
 		if (PreferredStyle != 0)
 		{

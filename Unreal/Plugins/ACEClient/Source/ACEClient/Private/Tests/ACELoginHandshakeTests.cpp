@@ -219,6 +219,35 @@ bool FACELoginHandshakeTest::RunTest(const FString&)
     Deliver(Success, Handshake);
     TestTrue(TEXT("Duplicate handshake cannot reset authenticated state"), Success.GetState() == EACESessionState::CharacterSelect);
 
+    // A lost roster after character logoff recovers through one new login handshake.
+    Success.State = EACESessionState::InWorld;
+    Success.Creds = Login;
+    Success.Creds.Host = TEXT("127.0.0.1");
+    Success.Creds.Port = Address->GetPort();
+    Success.RequestLogOff();
+    Success.LogOffDeadline = FPlatformTime::Seconds() - 1.;
+    Success.Tick(.016f);
+    TestTrue(TEXT("Missing logout roster starts a fresh login"), Success.State == EACESessionState::AwaitConnectRequest);
+    TestFalse(TEXT("Reconnect releases the logout portal"), Success.IsLogOffPending());
+    TestEqual(TEXT("Reconnect retains the account"), Success.Creds.Account, Login.Account);
+    FACEBinaryWriter InUse;
+    InUse.WriteUInt32(ACEOpcode::CharacterError); InUse.WriteUInt32(1);
+    const auto PreviousSessionClosing = EncryptedMessage(InUse.GetData());
+    Deliver(Success, Handshake); Deliver(Success, PreviousSessionClosing);
+    TestTrue(TEXT("ACE retiring the old session schedules one delayed roster login"),
+        Success.State == EACESessionState::Connecting && Success.LogoutLoginRetryAt > FPlatformTime::Seconds());
+    Success.Tick(.016f);
+    TestTrue(TEXT("Reconnect waits for the old account session to close"), Success.State == EACESessionState::Connecting);
+    Success.LogoutLoginRetryAt = FPlatformTime::Seconds() - 1.;
+    Success.Tick(.016f);
+    TestTrue(TEXT("The retry uses a fresh handshake and cannot schedule another attempt"),
+        Success.State == EACESessionState::AwaitConnectRequest && !Success.bCanRetryLogoutLogin);
+    Deliver(Success, Handshake); Deliver(Success, Characters);
+    TestTrue(TEXT("Recovery reaches character select without re-entering the world"),
+        Success.State == EACESessionState::CharacterSelect && Success.Characters.Num() == 1 && Success.PlayerGuid == 0);
+    Success.RequestLogOff();
+    TestTrue(TEXT("Explicit account logout from the roster still disconnects"), Success.State == EACESessionState::Disconnected);
+
     FACESession Corrupt;
     Corrupt.State = EACESessionState::AwaitConnectRequest;
     auto Bad = Rejection; Bad[8] ^= 1;

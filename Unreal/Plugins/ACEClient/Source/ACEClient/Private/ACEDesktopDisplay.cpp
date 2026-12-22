@@ -319,7 +319,7 @@ void FACEDesktopDisplay::ApplyModeChange(AACEPlayerController* PC,EWindowMode::T
            [SNew(STextBlock).AutoWrapText(true).Justification(ETextJustify::Center)
             .Text_Lambda([]{return FText::FromString(FString::Printf(TEXT("Keep %d x %d (%s)?\nReverting in %d seconds."),
                 Preview.RequestedSize.X,Preview.RequestedSize.Y,Preview.RequestedMode==EWindowMode::Windowed?TEXT("Windowed"):Preview.RequestedMode==EWindowMode::Fullscreen?TEXT("Fullscreen"):TEXT("Borderless"),
-                FMath::Max(0,FMath::CeilToInt(Preview.Deadline-FPlatformTime::Seconds()))));})]
+                FMath::Max(0,FMath::CeilToInt32(Preview.Deadline-FPlatformTime::Seconds()))));})]
           +SVerticalBox::Slot().AutoHeight().Padding(12)
            [SNew(SHorizontalBox)
             +SHorizontalBox::Slot().FillWidth(1).Padding(4)

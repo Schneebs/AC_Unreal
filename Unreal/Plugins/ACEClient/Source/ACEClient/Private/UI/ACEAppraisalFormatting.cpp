@@ -64,11 +64,6 @@ FString ACEAppraisalFormatting::RequirementEnumName(UACEDatSubsystem* Dat, uint3
     }
     return FString::FromInt(Value);
 }
-namespace ACEAppraisalFormatting::Titles
-{
-#include "Protocol/ACECharacterTitleNames.inl"
-}
-
 ACEAppraisalFormatting::FCreatureHeadings ACEAppraisalFormatting::CreatureHeadings(
     const FACEAppraisalInfo& Info, UACEUIResourceResolver* Resources, const FACEWorldObject* Subject)
 {
@@ -85,8 +80,8 @@ ACEAppraisalFormatting::FCreatureHeadings ACEAppraisalFormatting::CreatureHeadin
     Result.Profession = Info.StringProperties.FindRef(5);
     if (const int32* Title = Info.IntProperties.Find(261))
     {
-        const FString Name = Titles::GetCharacterTitleName(*Title);
-        if (Name != TEXT("(Unknown Title)")) Result.Profession = Name;
+        const FString Name = Resources ? Resources->ResolveCharacterTitleName(*Title) : FString();
+        if (!Name.IsEmpty()) Result.Profession = Name;
     }
     const int32 PK = Info.IntProperties.FindRef(134);
     const bool bPK = Subject ? (Subject->ObjectDescriptionFlags & ACEObjectDescFlag::PlayerKiller) != 0 : (PK & ACEPlayerKillerStatus::PK) != 0;

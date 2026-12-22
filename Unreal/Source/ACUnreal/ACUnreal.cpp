@@ -2,6 +2,13 @@
 #include "Modules/ModuleManager.h"
 #include "Misc/CoreDelegates.h"
 
+#if PLATFORM_LINUX && UE_GAME && !UE_SERVER
+#include "Misc/DelayedAutoRegister.h"
+void ACESelectLinuxVulkanRenderer();
+static FDelayedAutoRegisterHelper GSelectLinuxRenderer(
+    EDelayedRegisterRunPhase::PreRHIInit, &ACESelectLinuxVulkanRenderer);
+#endif
+
 #if (PLATFORM_WINDOWS || PLATFORM_LINUX) && !WITH_EDITOR
 #if PLATFORM_WINDOWS
 #include "Windows/WindowsHWrapper.h"

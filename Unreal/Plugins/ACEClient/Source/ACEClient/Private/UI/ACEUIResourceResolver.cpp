@@ -1,4 +1,5 @@
 #include "UI/ACEUIResourceResolver.h"
+#include "Tests/ACEHuntProfile.h"
 #include "ACEDatSubsystem.h"
 #include "Dat/ACEDatTextureResolver.h"
 #include "Dat/ACEDatFontRenderer.h"
@@ -19,6 +20,7 @@ void UACEUIResourceResolver::Initialize(UACEDatSubsystem* InDat)
 	FontAtlasTint.Reset();
 	DidMaps.Reset();
 	EnumStrings.Reset(); BaseEnumMaps.Reset();
+	CharacterTitleStrings = {}; bLoadedCharacterTitleStrings = false;
 	ItemCompositeCache.Reset();
 	if (Dat && Dat->GetTextureResolver())
 	{
@@ -33,6 +35,7 @@ void UACEUIResourceResolver::Shutdown()
 	PaperDollClickSize = FIntPoint::ZeroValue;
 	DidMaps.Reset();
 	EnumStrings.Reset(); BaseEnumMaps.Reset();
+	CharacterTitleStrings = {}; bLoadedCharacterTitleStrings = false;
 	ItemCompositeCache.Reset();
 	FontAtlasCache.Reset();
 	FontAtlasTint.Reset();
@@ -241,6 +244,7 @@ UTexture2D* UACEUIResourceResolver::ResolveIconTexture(uint32 ResourceId)
 	{
 		return nullptr;
 	}
+	ACE_HUNT_DISPATCH(IconTexture, ResourceId);
 	if (UTexture2D* Tex = Resolver->GetOrCreateUiIconTexture(ResourceId))
 	{
 		IconCache.Add(ResourceId, Tex);
@@ -355,6 +359,23 @@ bool UACEUIResourceResolver::EnsureEnumStringsLoaded(uint32 Did)
 	return true;
 }
 
+FString UACEUIResourceResolver::ResolveCharacterTitleName(uint32 TitleId)
+{
+	if (!TitleId || !Dat) return {};
+	// Retail uses enum 0x10000006 and string-table enum 0x10000007 (group 4).
+	// Never index a compacted array of ACE enum names: reserved IDs are real gaps.
+	const FString Key = ResolveEnumString(0x10000006, TitleId);
+	if (Key.IsEmpty()) return {};
+	if (!bLoadedCharacterTitleStrings)
+	{
+		const uint32 Tables = ResolveMappedDid(0x25000000, 4, 4);
+		const uint32 Table = ResolveMappedDid(Tables, 0x10000007, 0x10000007);
+		if ((Table >> 24) != 0x23) return {};
+		bLoadedCharacterTitleStrings = CharacterTitleStrings.LoadStrings(Dat->GetDatDirectory(), Table);
+	}
+	return CharacterTitleStrings.Text(Key);
+}
+
 FString UACEUIResourceResolver::ResolveEnumString(uint32 EnumId, uint32 Value)
 {
 	uint32 Did = ResolveMappedDid(0x25000001, EnumId, EnumId);
@@ -391,6 +412,7 @@ namespace
 {
 	bool DecodeIcon(FACEDatTextureResolver* Resolver,uint32 Id,TArray<FColor>& Pixels)
 	{
+		ACE_HUNT_DISPATCH(IconDecode, Id);
 		FACEDatTexture Raw; FACEDatDecodedSurface Image;
 		if (!Id || !Resolver->LoadTextureForUi(Id,Raw) || !Resolver->DecodeTextureForUi(Raw,Image)
 			|| Image.Width != 32 || Image.Height != 32) return false;
@@ -441,6 +463,7 @@ UTexture2D* UACEUIResourceResolver::ResolveItemForeground(uint32 IconId,uint32 O
 	const int32 FillRows = bMeter ? FMath::TruncToInt(Fraction * 30.0) : 0;
 	const FString Key=FString::Printf(TEXT("icon_%08X_%08X_%08X_%d_%d_%d"),IconId,OverlayId,EffectId,bForSale,FillStart,FillRows);
 	if (auto* Found=ItemCompositeCache.Find(Key)) return Found->Get();
+	ACE_HUNT_DISPATCH(ItemForeground, IconId);
 	TArray<FColor> Pixels, Overlay, Effect;
 	auto* Resolver=Dat->GetTextureResolver();
 	if (!DecodeIcon(Resolver,IconId,Pixels)) return ResolveIconTexture(IconId);

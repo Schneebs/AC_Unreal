@@ -146,6 +146,7 @@ protected:
 	UPROPERTY() TObjectPtr<UButton> DiscordButton;
 	UPROPERTY() TObjectPtr<class UACEUpdateSubsystem> Updater;
 	UPROPERTY() TObjectPtr<UTextBlock> UpdateText;
+	UPROPERTY() TObjectPtr<UTextBlock> LowDataModeText;
 	UPROPERTY() TObjectPtr<UTextBlock> UpdateInstallHelp;
 	UPROPERTY() TObjectPtr<class UProgressBar> UpdateProgress;
 	UPROPERTY() TObjectPtr<UACELoginActionButton> UpdateNavButton;

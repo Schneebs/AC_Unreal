@@ -1,6 +1,6 @@
 #requires -Version 7.0
 param(
- [string]$Executable='C:/Program Files/Epic Games/UE_5.8/Engine/Binaries/Win64/UnrealEditor-Cmd.exe',
+ [string]$Executable='C:/Program Files/Epic Games/UE_5.9/Engine/Binaries/Win64/UnrealEditor-Cmd.exe',
  [string]$OutputRoot=(Join-Path $PSScriptRoot '../../Saved/WaspNetworkLag'),
  [int]$Width=1920,
  [int]$Height=1080,

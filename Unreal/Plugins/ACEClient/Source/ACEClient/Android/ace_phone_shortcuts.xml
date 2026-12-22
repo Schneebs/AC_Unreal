@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+  <shortcut android:shortcutId="start_opengl" android:shortcutShortLabel="@string/ace_start_opengl">
+    <intent android:action="com.acecommunity.acunreal.mobile.OPENGL"
+            android:targetPackage="com.acecommunity.acunreal.mobile"
+            android:targetClass="com.epicgames.unreal.GameActivity" />
+  </shortcut>
+  <shortcut android:shortcutId="startup_report" android:shortcutShortLabel="@string/ace_startup_report">
+    <intent android:action="android.intent.action.VIEW"
+            android:targetPackage="com.acecommunity.acunreal.mobile"
+            android:targetClass="com.acecommunity.mobile.StartupReportActivity" />
+  </shortcut>
+</shortcuts>

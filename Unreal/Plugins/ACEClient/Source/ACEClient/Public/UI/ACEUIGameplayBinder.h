@@ -62,6 +62,7 @@ class ACECLIENT_API UACEUIGameplayBinder : public UObject
 {
 	GENERATED_BODY()
 	friend class FACERetailScreenTest;
+	friend class FACECharacterTitlesTest;
 	friend struct FACERetailVendorUIFixture;
 	friend struct FACEContractUIFixture;
 	friend class FACEPortalInterfaceTest;
@@ -87,6 +88,7 @@ class ACECLIENT_API UACEUIGameplayBinder : public UObject
 	friend struct FACEChatUIFixture;
 	friend class FACEPluginPublicAPITest;
 	friend class FACEEmoteTest;
+	friend class FACEWalkingStepTest;
 	friend class FACEUILayoutCommandsTest;
 	friend class FACEUIInteractionParityTest;
 	friend class FACEVendorTransactionsTest;
@@ -105,15 +107,20 @@ class ACECLIENT_API UACEUIGameplayBinder : public UObject
 	friend class FACEItemPresentationTest;
 	friend class FACESelectionToolbarTest;
     friend class FACEActionDeckTest;
+    friend class FACEPanelRangeTest;
     friend class FACERetailCursorTest;
 
 public:
+	bool SubmitDecalVendorCart(int32 Vendor,const TArray<TPair<int32,int32>>& Cart,bool Buy);
     /** Shared attack mark used by desktop controls, VR and plugin commands. */
     void SetRequestedAttackPower(float Power) { RequestedAttackPower=FMath::Clamp(Power,0.f,1.f); }
     void ShowPluginAttack(int32 Target, uint32 Height, float Power);
 	bool ScrollFellowship(float WheelDelta, FVector2D CanvasLocalPos);
 	bool ScrollAllegiance(float WheelDelta, FVector2D CanvasLocalPos);
 	bool ScrollSalvage(float WheelDelta, FVector2D CanvasLocalPos);
+	void ShowSalvagePanel(int32 ToolGuid);
+	bool AddItemToSalvageQueue(int32 Guid);
+	void SubmitSalvageQueue();
 	void Initialize(UACEClientSubsystem* InClient, UACEUIElementManager* InManager,
 		UACEUICanvasWidget* InCanvas, AACEPlayerController* InPC);
 	void Shutdown();
@@ -163,6 +170,10 @@ public:
 	bool PasteChatDraft(const FString& Text);
 	void FocusChatEntry();
 	void ToggleChatEntryFocus();
+	void SetDecalChatExpanded(bool Expanded);
+	bool AnswerDecalDialog(int32 Choice);
+	FIntRect GetDecalRegion(const TCHAR* ElementName, bool IncludeHidden=false) const;
+	void SetDecalRegion(const TCHAR* Tag, const FIntRect& Pixels);
 	bool IsChatTextEntryFocused() const;
 	void ClearChatEntryFocus();
 	double InventoryDoubleClickSeconds() const;
@@ -260,6 +271,7 @@ public:
     /** Manual deck actions use the same equip/target/charge paths as native UI. */
     void UseActionDeckItem(int32 Guid) { CancelPendingUseWith(); UseInventoryItem(Guid); }
     void TargetActionDeckSelf();
+    float GetCombatPowerOrAccuracy() const { return CombatPowerOrAccuracy; }
     void RequestActionDeckAttack(uint32 Height) { BeginCombatPowerCharge(Height, false); }
 
 	/**
@@ -515,8 +527,6 @@ private:
 	float ChatRowWidths[5] = {};
 	uint32 ChatRowFontIds[5] = {};
 	FVector2D ChatRowScales[5] = {};
-	/** Client-side loot range close debounce. */
-	double PendingLootRangeCloseAt = 0.0;
 
 	/** Melee / missile combat panel state (retail FloatyCombatPanel). */
 	float CombatPowerOrAccuracy = 0.f;
@@ -896,10 +906,32 @@ private:
 	TArray<TObjectPtr<UTextBlock>> SpellbookChromeLabels;
 	UPROPERTY()
 	TArray<TObjectPtr<UBorder>> SpellbookFilterCheckboxes;
+	// CPlayerSystem::CalculateObjectRangeChecks. No catch-up burst after a slow frame.
+	struct FObjectRangeCheck
+	{
+		int32 Guid = 0;
+		float Radius = 0.f;
+		double NextCheck = 0.;
+
+		void Register(int32 ObjectGuid, float Range)
+		{
+			Guid = ObjectGuid;
+			Radius = Range;
+			NextCheck = FPlatformTime::Seconds() + 1.;
+		}
+
+		bool Poll(int32 CurrentGuid, double Now)
+		{
+			if (!Guid || Guid != CurrentGuid || Now <= NextCheck) return false;
+			NextCheck = Now + 1.;
+			return true;
+		}
+	};
+	// Loot, vendor, trade and house offers share the environment panel.
+	FObjectRangeCheck EnvRange, BookRange, SelectionRange;
 	/** Open corpse/chest (ExternalContainer) / vendor / trade. */
 	int32 OpenLootContainerGuid = 0;
 	int32 OpenLootSelectedPackGuid = 0;
-	/** Debounce CloseGroundContainer flicker at UseRadius edge. */
 	int32 ExtItemScrollOffset = 0;
 	int32 ExtPackScrollOffset = 0;
 	int32 OpenVendorGuid = 0;
@@ -1467,7 +1499,7 @@ private:
 	void FocusChatEntryWindow(int32 Window);
 	/** Append an already-formatted line to one window's log. */
 	void AppendChatLineToLog(int32 Window, const FString& Line, const FLinearColor& Color,
-		const FString& ClickSender);
+		const FString& ClickSender,const TArray<struct FACETellLink>* TellLinks=nullptr);
 	/** Place FloatyChat1-4 logs / entries / titles on their DAT elements. */
 	void PlaceFloatyChatOverlays();
 	/** Click-to-tell: chat row hit → prefill "@tell Name, " (retail Tell tag click). */
@@ -1537,20 +1569,18 @@ private:
 	void ShowTradePanel(int32 PartnerGuid);
 	void HideTradePanel(bool bNotifyServer);
 	void SyncEnvPanelMode();
-	/** Close vendor/loot when the player walks past UseRadius (server vendor only emotes). */
-	void TickEnvPanelRangeChecks();
-	bool IsBeyondContainerUseRadius(int32 ContainerGuid) const;
+	void RegisterUseRange(FObjectRangeCheck& Check, int32 Guid, bool bBook = false);
+	bool ExitedPanelRange(FObjectRangeCheck& Check, int32 Guid, double Now) const;
+	void TickObjectRangeChecks(double Now);
+	void TickSelectionRange(double Now);
 	void RefreshExternalContainerOverlays();
 	void RefreshVendorOverlays();
 	void RefreshTradeOverlays();
-	void ShowSalvagePanel(int32 ToolGuid);
 	void HideSalvagePanel();
 	void RefreshSalvageOverlays();
-	bool AddItemToSalvageQueue(int32 Guid);
 	bool CanAddItemToSalvageQueue(int32 Guid) const;
 	void SetSalvageScrollOffset(int32 Offset);
 	void RemoveItemFromSalvageQueue(int32 Guid);
-	void SubmitSalvageQueue();
 	/** Options panel (0x2100002B pages inlined under OptionsPanel_Field). */
 	void SyncOptionsPanelTab(const FString& PageName);
 	void RefreshOptionsOverlays();
@@ -1715,8 +1745,6 @@ private:
 	bool HitTestSpellbookRow(FVector2D Absolute, int32& OutSpellId) const;
 	void UseInventoryItem(int32 Guid);
 	bool ShouldPreserveShortcutSelection(int32 Guid) const;
-	/** Prefer empty dual jewelry slots; armor uses full ValidLocations. */
-	int64 ResolveWieldLocation(const FACEWorldObject& Obj, int64 PreferredSlotMask = 0) const;
 	/** Retail client unequips conflicts, then GetAndWield (server does not auto-swap). */
 	void UnequipConflictsAndWield(int32 Guid, const FACEWorldObject& Obj, int64 Loc);
 	/** Resize combat floaty chrome + internal backgrounds to ContentW (600 melee / 800 magic). */

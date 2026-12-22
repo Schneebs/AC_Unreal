@@ -22,7 +22,7 @@ the APK version against `Project/Config/DefaultEngine.ini` before reporting succ
 
 Put the Android toolchain in the ignored `AndroidSDK` directory, or pass
 `-AndroidSdkRoot <path>` to the build script. Installation/test/sharing helpers
-expect `AndroidSDK/platform-tools/adb.exe` and `AndroidSDK/build-tools/35.0.1/aapt.exe`;
+expect `AndroidSDK/platform-tools/adb.exe` and use `aapt.exe` from the newest installed stable Android SDK Build-Tools revision;
 none of these external tools are checked in.
 
 With Developer Mode enabled and USB debugging accepted in the headset:
@@ -131,4 +131,4 @@ establish live combat performance or a sustained 90 FPS target.
 
 ## Optional AC2 artwork on Quest
 
-After installing the current APK, connect the headset by USB and run `Install-AC2-Sky.cmd` from the extracted Quest bundle. Select your AC2 Legions `portal.dat` or an existing desktop `Saved/Skies/Legions.sky` cache. In AC:VR, open **Options → VR settings → Graphics → Import AC2 artwork**. Choose the sky, ground textures, grass textures, interactive grass, tree models and boulder textures independently. Changes apply in game. For a scripted installation, pass `-AC2SkyPath` to the installer.
+After installing the current APK, connect the headset by USB and run `Install-AC2-Sky.cmd` from the extracted Quest bundle. Select your AC2 `portal.dat` or an existing desktop `Saved/Skies/Legions.sky` cache. In AC:VR, open **Options → VR settings → Graphics → Import AC2 artwork**. Choose the sky, ground textures, grass textures, interactive grass, tree models and boulder textures independently. Changes apply in game. For a scripted installation, pass `-AC2SkyPath` to the installer.

@@ -35,12 +35,15 @@ public:
 	explicit FACECryptoSystem(const uint8 Seed[4]);
 	explicit FACECryptoSystem(uint32 Seed);
 
-	bool Search(uint32 Key);
-	void ConsumeKey(uint32 Key);
-
+	// SharedNet's accepted forward sequence window. Recently skipped keys remain
+	// available for late retransmissions, independently of future lookahead.
+	static constexpr uint32 MaxSequenceLead = 0x7fff;
+	bool TryConsume(uint32 Key, uint32 SequenceLead);
 	uint32 CurrentKey = 0;
 
 private:
-	static constexpr int32 MaximumEffortLevel = 256;
-	TSet<uint32> Xors;
+	void Advance(bool bKeepForRetry);
+	uint32 StreamPosition = 0;
+	TMap<uint32, uint32> SkippedByPosition;
+	TMultiMap<uint32, uint32> SkippedByKey;
 };

@@ -23,11 +23,48 @@ void UACEMobileSettings::ApplyTextureBudget()
 
 bool UACEMobileSettings::IsEnabled()
 {
-    return GetDefault<UACEMobileSettings>()->bEnabled || FParse::Param(FCommandLine::Get(),TEXT("ACEMobile"));
+    return GetDefault<UACEMobilePlatformSettings>()->bEnabled || FParse::Param(FCommandLine::Get(),TEXT("ACEMobile"));
+}
+
+bool UACEMobileSettings::UsesLowData(ENetworkConnectionType Network) const
+{
+    // Some Android VPNs hide the underlying transport. Protect the mobile
+    // allowance until the system identifies Wi-Fi or Ethernet.
+    return LowDataMode == EACELowDataMode::Always || (LowDataMode == EACELowDataMode::Cellular
+        && Network != ENetworkConnectionType::WiFi && Network != ENetworkConnectionType::Ethernet);
+}
+
+bool UACEMobileSettings::IsLowDataActive()
+{
+    const auto* Settings = GetDefault<UACEMobileSettings>();
+    return Settings->LowDataMode != EACELowDataMode::Off && IsEnabled()
+        && Settings->UsesLowData(FPlatformMisc::GetNetworkConnectionType());
+}
+
+FString UACEMobileSettings::LowDataLabel() const
+{
+    switch (LowDataMode)
+    {
+    case EACELowDataMode::Cellular: return TEXT("Low data · Cellular");
+    case EACELowDataMode::Always: return TEXT("Low data · Always");
+    default: return TEXT("Low data · Off");
+    }
+}
+
+void UACEMobileSettings::CycleLowDataMode()
+{
+    switch (LowDataMode)
+    {
+    case EACELowDataMode::Off: LowDataMode = EACELowDataMode::Cellular; break;
+    case EACELowDataMode::Cellular: LowDataMode = EACELowDataMode::Always; break;
+    default: LowDataMode = EACELowDataMode::Off; break;
+    }
+    SaveConfig();
 }
 void UACEMobileSettings::ResetLayout()
 {
     Controls.Reset();
+    HUDPositions.Reset();
     auto Add=[this](FName Id,FName Action,float X,float Y,float Size)
     { FACETouchControl C;C.Id=Id;C.Action=Action;C.Position={X,Y};C.Size=Size;Controls.Add(C); };
     Add("Move","Move",.18,.76,168);
@@ -49,6 +86,8 @@ void UACEMobileSettings::Sanitize()
 {
     LookSensitivity=FMath::Clamp(FMath::IsFinite(LookSensitivity)?LookSensitivity:.22f,.05f,.8f);
     ControlOpacity=FMath::Clamp(FMath::IsFinite(ControlOpacity)?ControlOpacity:.8f,.25f,1.f);
+    for(auto It=HUDPositions.CreateIterator();It;++It)
+        if(It.Key().IsNone() || It.Value().ContainsNaN())It.RemoveCurrent();
     if(Controls.IsEmpty())ResetLayout();
     // Upgrade existing layouts without replacing user bindings or positions.
     if(!Controls.ContainsByPredicate([](const auto& C){return C.Id=="Inspect";}))
@@ -107,45 +146,15 @@ FSlateRect ACEMobile::ControlRect(const FACETouchControl& C,FVector2D Size)
     const float Height=C.Id=="Turn"?TurnKeyRect(C.Size,1).GetSize().Y:C.Size;
     return FSlateRect(float(Center.X-C.Size/2),float(Center.Y-Height/2),float(Center.X+C.Size/2),float(Center.Y+Height/2));
 }
-bool ACEMobile::CanPlace(const TArray<FACETouchControl>& Controls,int32 Index,FVector2D Position,float Diameter,FVector2D Size,float Top)
+FVector2D ACEMobile::ClampCenter(FVector2D Center,FVector2D Extent,FVector2D View)
 {
-    if(!Controls.IsValidIndex(Index) || Position.ContainsNaN() || !FMath::IsFinite(Diameter))return false;
-    auto C=Controls[Index];C.Position=Position;C.Size=Diameter;
-    const auto R=ControlRect(C,Size);
-    // The top rail always remains reachable, even after a malformed saved layout.
-    if(R.Left<76 || R.Top<Top || R.Right>Size.X-8 || R.Bottom>Size.Y-48)return false;
-    for(int32 I=0;I<Controls.Num();++I)if(I!=Index && Controls[I].bVisible)
-    {
-        const auto Other=ControlRect(Controls[I],Size);
-        if(R.Left<Other.Right+8 && R.Right+8>Other.Left && R.Top<Other.Bottom+8 && R.Bottom+8>Other.Top)return false;
-    }
-    return true;
+    const FVector2D Half=Extent.ComponentMin(View)*.5;
+    return Center.ComponentMax(Half).ComponentMin(View-Half);
 }
-void ACEMobile::FitLayout(TArray<FACETouchControl>& Controls,FVector2D Size,float Top)
+void ACEMobile::FitLayout(TArray<FACETouchControl>& Controls,FVector2D Size)
 {
-    // Place deterministically in saved order; only relocate colliding/out-of-bounds
-    // controls. This handles changed aspect ratios and Android safe-area insets.
-    TArray<FACETouchControl> Placed;
     for(auto& C:Controls)
-    {
-        if(!C.bVisible)continue;
-        Placed.Add(C);const int32 I=Placed.Num()-1;
-        if(CanPlace(Placed,I,C.Position,C.Size,Size,Top))continue;
-        double Best=TNumericLimits<double>::Max();FVector2D Candidate=C.Position;bool Found=false;
-        const float HalfHeight=ControlRect(C,Size).GetSize().Y*.5f;
-        for(float Y=Top+HalfHeight;Y<=Size.Y-48-HalfHeight;Y+=8)
-            for(float X=76+C.Size/2;X<=Size.X-8-C.Size/2;X+=8)
-            {
-                const FVector2D P=FVector2D(X,Y)/Size;
-                const double D=FVector2D::DistSquared(P*Size,C.Position*Size);
-                if(D<Best && CanPlace(Placed,I,P,C.Size,Size,Top)){Best=D;Candidate=P;Found=true;}
-            }
-        C.Position=Candidate;
-        // Extra user buttons may exceed available room. They stay in the editor,
-        // but cannot cover another hit target on the gameplay surface.
-        if(!Found)C.bVisible=false;
-        Placed[I]=C;
-    }
+        C.Position=ClampCenter(C.Position*Size,ControlRect(C,Size).GetSize(),Size)/Size;
 }
 FVector2D ACEMobile::StickVector(FVector2D Delta,float Radius)
 {
@@ -153,8 +162,19 @@ FVector2D ACEMobile::StickVector(FVector2D Delta,float Radius)
     const double Length=Delta.Size()/Radius;
     return Length<=.15?FVector2D::ZeroVector:Delta.GetSafeNormal()*FMath::Clamp((Length-.15)/.85,0.,1.);
 }
-bool ACEMobile::HitControl(const FACETouchControl& Control,FVector2D Size,FVector2D Point)
+bool ACEMobile::HitControl(const FACETouchControl& Control,FVector2D Size,FVector2D Point,bool IncludeGaps)
 {
+    if(!IncludeGaps)
+    {
+        const auto Local=Point-Control.Position*Size;
+        if(Control.Id=="Turn")return TurnKeyRect(Control.Size,-1).ContainsPoint(Local) || TurnKeyRect(Control.Size,1).ContainsPoint(Local);
+        if(Control.Id=="Move")
+        {
+            for(FVector2D D:{FVector2D(0,0),FVector2D(0,-1),FVector2D(-1,0),FVector2D(1,0),FVector2D(0,1)})
+                if(DPadKeyRect(Control.Size,D).ContainsPoint(Local))return true;
+            return false;
+        }
+    }
     // The D-pad's transparent corners belong to world gestures.
     if(Control.Id=="Move")
     {

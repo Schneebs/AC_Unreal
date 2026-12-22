@@ -5,6 +5,7 @@
 #include "ACEPluginGlobals.h"
 #include "ACEPluginLandscape.h"
 #include "ACEDatSubsystem.h"
+#include "Mods/ACEPluginFiles.h"
 #include "ACEProfiling.h"
 #include "ACEVTRegex.h"
 #include "ACEVTProfile.h"
@@ -755,16 +756,22 @@ FACEPluginVM::~FACEPluginVM() { if (State) lua_close(State); }
 bool FACEPluginVM::Load(const FString& Source, FString& Error, const FString& Policy, int32 SourceLimit)
 {
     SpellIndexWork=0;Instructions=0;RegexWork=0;
+    if (!State) { Error = TEXT("Cannot initialize plugin VM"); return false; }
+    FTCHARToUTF8 Utf8(*Source, Source.Len());
     // Native fixtures and the idle-mana path can load the shipped policy directly.
     // Only the exact bundled source receives the larger allowance in that case.
-    if(State && SourceLimit==StandardSourceLimit && Source.Len()>SourceLimit && Source.Len()<=CompanionSourceLimit)
+    if(SourceLimit==StandardSourceLimit && Utf8.Length()>SourceLimit && Utf8.Length()<=CompanionSourceLimit)
     {
         const auto BuiltIn=IPluginManager::Get().FindPlugin(TEXT("ACEClient"));
         FString Shipped;
         if(BuiltIn && FFileHelper::LoadFileToString(Shipped,*(BuiltIn->GetBaseDir()/TEXT("ClientMods/ucm/main.lua")))
             && Source.Equals(Shipped,ESearchCase::CaseSensitive))SourceLimit=CompanionSourceLimit;
     }
-    if (!State || Source.Len() > SourceLimit) { Error = TEXT("Plugin exceeds source/memory limit"); return false; }
+    if (Utf8.Length() > SourceLimit)
+    {
+        Error = FString::Printf(TEXT("main.lua exceeds %d KiB"), SourceLimit / 1024);
+        return false;
+    }
     lua_pushcfunction(State, Open);
     lua_pushlightuserdata(State, &Dat);
     if (lua_pcall(State, 1, 0, 0) != LUA_OK) { Error = LuaError(State); return false; }
@@ -798,7 +805,6 @@ bool FACEPluginVM::Load(const FString& Source, FString& Error, const FString& Po
             if(lua_pcall(State,1,1,0)!=LUA_OK){Error=LuaError(State);return false;}lua_setglobal(State,"builtinprofile");
         }
     }
-    FTCHARToUTF8 Utf8(*Source);
     if (luaL_loadbufferx(State, Utf8.Get(), Utf8.Length(), "plugin", "t") != LUA_OK || lua_pcall(State, 0, 1, 0) != LUA_OK)
     { Error = LuaError(State); lua_settop(State, 0); return false; }
     if (!lua_isfunction(State, -1)) { Error = TEXT("Plugin must return a tick(snapshot, profile) function"); return false; }

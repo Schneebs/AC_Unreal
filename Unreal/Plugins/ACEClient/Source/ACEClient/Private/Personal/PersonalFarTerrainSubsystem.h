@@ -41,6 +41,7 @@ public:
 private:
 	friend class FACELegionsSkyTest;
 	void Update();
+	void ReleaseTerrain();
 	/** True when the bake is loaded. Starts the load on first use. */
 	bool EnsureBake(const FString& DatDirectory);
 	bool EnsureMesh(class UACEDatSubsystem& Dat);

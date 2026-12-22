@@ -4,6 +4,7 @@
 #include "Compression/lz4.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Scalability.h"
+#include "ACERuntimeOptions.h"
 #include "UObject/UObjectIterator.h"
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 #include "Misc/CommandLine.h"
@@ -15,9 +16,32 @@ namespace
     int32 FirstMip(int32 Count)
     {
         const int32 Detail=Scalability::GetQualityLevels().TextureQuality;
-        const int32 Bias=Detail<=0?2:Detail==1?1:0;
+        const int32 Bias=ACERuntimeOptions::ClassicRendering() ? 0 : Detail<=0 ? 2 : Detail==1 ? 1 : 0;
         return FMath::Clamp(FMath::Max(Bias,Count-FMath::Min(GMaxTextureMipCount,
             int32(FStreamableRenderResourceState::MAX_LOD_COUNT))),0,FMath::Max(0,Count-1));
+    }
+}
+
+void UACEWorldTextureMipProvider::BeginMipChain(UTexture2D& Texture, TextureFilter Filter)
+{
+    Mips.Reset();
+    PreferredFilter = Filter;
+    Texture.Filter = PreferredFilter;
+}
+
+void UACEWorldTextureMipProvider::ApplyQuality(UTexture2D& Texture)
+{
+    const bool Classic = ACERuntimeOptions::ClassicRendering();
+    if (ReloadSource && bUsingClassicSource != Classic && ReloadSource(Texture, Classic))
+    {
+        bUsingClassicSource = Classic;
+        return; // Rebuilding the mip chain also installs the filter and requested first mip.
+    }
+    const TextureFilter Filter = PreferredFilter;
+    if (Texture.Filter != Filter || UploadedFirstMip != FirstMip(Texture.GetNumMips()))
+    {
+        Texture.Filter = Filter;
+        Texture.UpdateResource();
     }
 }
 
@@ -103,6 +127,5 @@ void UACEWorldTextureMipProvider::RefreshQuality()
     // Only called when preferences are applied, never during world ticking.
     // Keep texture objects/material bindings: changing quality must not require a relog.
     for(TObjectIterator<UACEWorldTextureMipProvider> It;It;++It)
-        if(auto* Texture=Cast<UTexture2D>(It->GetOuter());IsValid(Texture) && Texture->GetResource()
-            && It->UploadedFirstMip!=FirstMip(Texture->GetNumMips())) Texture->UpdateResource();
+        if(auto* Texture=Cast<UTexture2D>(It->GetOuter());IsValid(Texture) && Texture->GetResource()) It->ApplyQuality(*Texture);
 }

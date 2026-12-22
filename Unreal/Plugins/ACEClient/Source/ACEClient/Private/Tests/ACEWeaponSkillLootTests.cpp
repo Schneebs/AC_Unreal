@@ -127,11 +127,16 @@ bool FACEWeaponSkillLootTest::RunTest(const FString&)
     Session->PlayerPosition.CellId=0x7d640001;Session->PlayerPosition.Location=FVector(84,84,12);
     FACEWorldObject Self;Self.Guid=Session->PlayerGuid;Self.ItemsCapacity=100;Session->WorldObjects.Add(Self.Guid,Self);
     FACEWorldObject Corpse;Corpse.Guid=9;Corpse.ItemType=ACEItemType::Container;Corpse.ObjectDescriptionFlags=ACEObjectDescFlag::Corpse;
-    Session->WorldObjects.Add(Corpse.Guid,Corpse);Session->OpenExternalContainerGuid=Corpse.Guid;Session->ContainerContents.Add(Corpse.Guid,{});
-    FACEWorldObject Item;Item.Guid=10;Item.Name=TEXT("Test weapon");Item.ItemType=ACEItemType::MeleeWeapon;Item.ContainerId=Corpse.Guid;Item.WeenieClassId=30000;
+    Session->WorldObjects.Add(Corpse.Guid,Corpse);Session->OpenExternalContainerGuid=Corpse.Guid;
+    FACEWorldObject Item;Item.Guid=10;Item.Name=TEXT("Test weapon");Item.ItemType=ACEItemType::MeleeWeapon;Item.ContainerId=Corpse.Guid;
+    Session->ContainerContents.Add(Corpse.Guid,{{Item.Guid,0}});
     Session->WorldObjects.Add(Item.Guid,Item);
-    // Snapshots list only items the server's ViewContents names.
-    {FACEContainerItemRef Ref;Ref.ItemGuid=Item.Guid;Session->ContainerContents[Corpse.Guid].Add(Ref);}
+    TestFalse(TEXT("The looter waits for a complete item description"),
+        Host->Snapshot()->GetBoolField(TEXT("contents_ready")));
+    Item.WeenieClassId=50000;
+    Session->WorldObjects[Item.Guid]=Item;
+    TestTrue(TEXT("The listed item is ready for the skill rules after its class arrives"),
+        Host->Snapshot()->GetBoolField(TEXT("contents_ready")));
     FString Script,Error;
     if(!TestTrue(TEXT("Load shipped UCM"),FFileHelper::LoadFileToString(Script,*(IPluginManager::Get().FindPlugin(TEXT("ACEClient"))->GetBaseDir()/TEXT("ClientMods/ucm/main.lua")))))return false;
     auto Decision=[&](const TSharedPtr<FJsonObject>& Profile,const TCHAR* Expected)

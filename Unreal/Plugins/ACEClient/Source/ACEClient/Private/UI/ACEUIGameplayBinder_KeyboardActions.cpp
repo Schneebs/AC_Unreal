@@ -5,7 +5,8 @@
 #include "ACEInputBindings.h"
 #include "ACEClientSubsystem.h"
 #include "ACEPlayerController.h"
-#include "ACERadarVisuals.h"
+#include "ACERetailSelection.h"
+#include "ACEOpcodes.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/EditableTextBox.h"
 #include "Components/TextBlock.h"
@@ -14,41 +15,45 @@
 #include "HighResScreenshot.h"
 #include "Styling/CoreStyle.h"
 
-void UACEUIGameplayBinder::CycleKeyboardSelection(const FString& Kind,int32 Direction)
+void UACEUIGameplayBinder::CycleKeyboardSelection(const FString& Kind, int32 Direction)
 {
- if(!Client)return;
- auto Position=Client->GetPlayerPosition();
- if(PlayerController)PlayerController->TryGetLocallyPredictedPosition(Position);
- const auto Origin=Position.ToUnrealLocation(1.f);
- const auto Fellow=Client->GetFellowship();
- TArray<FACEWorldObject> Objects=Client->GetWorldObjects();
- Objects.RemoveAll([&](const FACEWorldObject& O)
+ const auto Session = Client ? Client->GetSession() : nullptr;
+ if (!Session) return;
+ const int32 Selected = Session->GetSelectedObject().Guid;
+ if (Kind == TEXT("Fellow"))
  {
-  if(!O.IsSelectableWorldObject())return true;
-  const auto Delta=O.Position.ToUnrealLocation(1.f)-Origin;
-  if(Kind==TEXT("Fellow"))return !Fellow.Members.ContainsByPredicate([&](const FACEFellowshipMember& M){return M.Guid==O.Guid;});
-  if(!Position.IsValid() || Delta.SizeSquared2D()>FMath::Square(ACERadarVisuals::RangeAc(uint32(Position.CellId))))return true;
-  if(O.Guid==Client->GetPlayerGuid())return true;
-  if(Kind==TEXT("Player"))return !O.bIsPlayer || !ShouldShowOnRadar(O,Client->GetPlayerGuid());
-  if(Kind==TEXT("Corpse"))return !O.IsCorpse() || KeyboardOpenedCorpses.Contains(O.Guid);
-  return !ShouldShowOnRadar(O,Client->GetPlayerGuid());
- });
- // CPlayerSystem::SelectNext uses planar distance plus 1.2 * absolute height.
- Objects.Sort([&](const FACEWorldObject& A,const FACEWorldObject& B)
+  // ClientFellowshipSystem walks membership order, including self, without a radar limit.
+  const auto& Members = Session->GetFellowship().Members;
+  const int32 Current = Members.IndexOfByPredicate([&](const auto& Member) { return Member.Guid == Selected; });
+  const int32 Step = Direction < 0 ? -1 : 1;
+  int32 Index = Current == INDEX_NONE ? (Step < 0 ? 0 : -1) : Current;
+  for (int32 Count = 0; Count < Members.Num(); ++Count)
+  {
+   Index = (Index + Step + Members.Num()) % Members.Num();
+   const int32 Guid = Members[Index].Guid;
+   if (!Guid || !Session->GetWorldObjects().Contains(Guid)) continue;
+   if (Guid != Selected) Client->SelectObject(Guid);
+   break;
+  }
+  return;
+ }
+ FACEPosition Self = Session->GetPlayerPosition();
+ if (PlayerController) PlayerController->TryGetLocallyPredictedPosition(Self);
+ using ACERetailSelection::EKind;
+ const EKind Type = Kind == TEXT("Player") ? EKind::Player :
+     Kind == TEXT("Corpse") ? EKind::UnopenedCorpse : EKind::Compass;
+ const bool Physical = CombatMode == int32(ACECombatMode::Melee) || CombatMode == int32(ACECombatMode::Missile);
+ const int32 Guid = ACERetailSelection::Find(*Session, Self, Type, Direction, 0, Physical, &KeyboardOpenedCorpses);
+ if (Guid && Guid != Selected) Client->SelectObject(Guid);
+ if (Type == EKind::UnopenedCorpse && PlayerController)
  {
-  // Fellowship traversal follows the member list, including self, not distance.
-  if(Kind==TEXT("Fellow"))return Fellow.Members.IndexOfByPredicate([&](const auto& M){return M.Guid==A.Guid;})
-   <Fellow.Members.IndexOfByPredicate([&](const auto& M){return M.Guid==B.Guid;});
-  const FVector DA=A.Position.ToUnrealLocation(1.f)-Origin,DB=B.Position.ToUnrealLocation(1.f)-Origin;
-  const double AScore=DA.Size2D()+1.2*FMath::Abs(DA.Z),BScore=DB.Size2D()+1.2*FMath::Abs(DB.Z);
-  return AScore==BScore ? uint32(A.Guid)<uint32(B.Guid) : AScore<BScore;
- });
- if(Objects.IsEmpty())return;
- const int32 Current=Objects.IndexOfByPredicate([&](const FACEWorldObject& O){return O.Guid==Client->GetSelectedObject().Guid;});
- const int32 Next=Current==INDEX_NONE||Direction==0?0:(Current+Direction+Objects.Num())%Objects.Num();
- const auto& O=Objects[Next];
- Client->SelectObject(O.Guid);
- if(Kind==TEXT("Corpse") && PlayerController)PlayerController->InteractWithObject(O.Guid);
+  // Both retail commands use the resulting selection. When all corpses have
+  // been visited, a still-selected corpse can be used again.
+  const int32 UseGuid = Session->GetSelectedObject().Guid;
+  const auto* Object = Session->GetWorldObjects().Find(UseGuid);
+  if (Object && Object->IsCorpse() && Object->IsSelectableWorldObject())
+   PlayerController->InteractWithObject(UseGuid);
+ }
 }
 
 void UACEUIGameplayBinder::HandleStackAmountCommitted(const FText& Text,ETextCommit::Type Method)
@@ -107,6 +112,7 @@ void UACEUIGameplayBinder::PollAdditionalKeyboardActions(APlayerController* PC)
   else if(Pressed(*(Prefix+TEXT("Next")+Kind)))CycleKeyboardSelection(Kind,1);
  }
  if(Pressed(TEXT("SelectionUseClosestUnopenedCorpse")))CycleKeyboardSelection(TEXT("Corpse"),0);
+ else if(Pressed(TEXT("SelectionUseNextUnopenedCorpse")))CycleKeyboardSelection(TEXT("Corpse"),1);
  FACEWorldObject Item;
  const bool Owned=Client->GetWorldObject(Client->GetSelectedObject().Guid,Item) && Client->IsOwnedInventoryItem(Item);
  if(Pressed(TEXT("SelectionSplitStack")) && Item.StackSize>1)

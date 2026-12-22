@@ -24,7 +24,7 @@ bool FACECollisionSizingTest::RunTest(const FString&)
  auto* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Values);
  auto& Context=GEngine->CreateNewWorldContext(EWorldType::Game);Context.SetCurrentWorld(World);
  auto* GI=NewObject<UGameInstance>(GEngine);World->SetGameInstance(GI);Context.OwningGameInstance=GI;GI->Init();
- ON_SCOPE_EXIT{World->DestroyWorld(false);GEngine->DestroyWorldContext(World);};
+ ON_SCOPE_EXIT{GI->Shutdown(); World->DestroyWorld(false);GEngine->DestroyWorldContext(World);};
  auto* Dat=GI->GetSubsystem<UACEDatSubsystem>();
  if(!Dat->LoadDatDirectory(TEXT("C:/Turbine/Asheron's Call")))return false;
  auto* Client=GI->GetSubsystem<UACEClientSubsystem>();auto Session=Client->GetSession();

@@ -227,7 +227,7 @@ bool FACEUCMPolicyTest::RunTest(const FString&)
         Array(P,TEXT("route"),TEXT(R"({"values":[{"cell":2103705613,"x":25,"y":105,"z":12}]})"));
         auto I=Check(VM,S,P);TestEqual(TEXT("Idle peace works with route and navigation priority"),I->GetStringField(TEXT("action")),FString(TEXT("combat_mode")));TestEqual(TEXT("Idle stance is peace"),I->GetNumberField(TEXT("mode")),1.);
         S->SetNumberField(TEXT("combat_mode"),1);I=Check(VM,S,P);
-        TestFalse(TEXT("Confirmed peace does not repeatedly request stance changes"),I->GetStringField(TEXT("action"))==TEXT("combat_mode"));
+        TestFalse(TEXT("Confirmed peace does not repeatedly request stance changes"),I->HasField(TEXT("action")) && I->GetStringField(TEXT("action"))==TEXT("combat_mode"));
         if(Navigation)TestEqual(TEXT("Walking resumes after switching to peace"),I->GetStringField(TEXT("action")),FString(TEXT("move")));
         P->SetBoolField(TEXT("nav_priority"),false);
         Array(S,TEXT("spells"),TEXT(R"({"values":[{"id":201,"category":117,"power":100,"skill":300,"school":4}]})"));
@@ -239,7 +239,7 @@ bool FACEUCMPolicyTest::RunTest(const FString&)
         TestEqual(TEXT("Target loss cancels attack before resting"),Check(VM,S,P)->GetStringField(TEXT("action")),FString(TEXT("cancel_attack")));
         TestEqual(TEXT("Returns to peace after the target is gone"),Check(VM,S,P)->GetNumberField(TEXT("mode")),1.);
         P->SetBoolField(TEXT("idle_peace"),false);I=Check(VM,S,P);
-        TestFalse(TEXT("Toggle off leaves current stance alone"),I->GetStringField(TEXT("action"))==TEXT("combat_mode"));
+        TestFalse(TEXT("Toggle off leaves current stance alone"),I->HasField(TEXT("action")) && I->GetStringField(TEXT("action"))==TEXT("combat_mode"));
     }
     {
         FACEPluginVM VM;Start(VM);auto S=Snapshot(),P=Profile();P->SetBoolField(TEXT("idle_peace"),true);P->SetBoolField(TEXT("looting"),true);S->SetNumberField(TEXT("combat_mode"),8);
@@ -652,7 +652,8 @@ bool FACEUCMPolicyTest::RunTest(const FString&)
         TestEqual(TEXT("The confirmed ammo stack restores missile attacks"),Check(VM,S,P)->GetStringField(TEXT("action")),FString(TEXT("attack")));
         P->SetBoolField(TEXT("auto_craft_ammo"),false);
         S->SetArrayField(TEXT("inventory"),{MakeShared<FJsonValueObject>(Bow)});
-        TestFalse(TEXT("Disabled ammo automation does not consume bundles"),Check(VM,S,P)->GetStringField(TEXT("action"))==TEXT("craft"));
+        const auto Disabled=Check(VM,S,P);
+        TestFalse(TEXT("Disabled ammo automation does not consume bundles"),Disabled->HasField(TEXT("action")) && Disabled->GetStringField(TEXT("action"))==TEXT("craft"));
     }
     {
         FACEPluginVM VM;Start(VM);auto S=Snapshot(),P=Profile();P->SetBoolField(TEXT("navigation"),true);S->SetNumberField(TEXT("teleport_sequence"),4);

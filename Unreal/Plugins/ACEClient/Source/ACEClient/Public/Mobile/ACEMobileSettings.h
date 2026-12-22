@@ -3,6 +3,11 @@
 #include "UObject/Object.h"
 #include "ACEMobileSettings.generated.h"
 
+enum class ENetworkConnectionType : uint8;
+
+UENUM()
+enum class EACELowDataMode : uint8 { Off, Cellular, Always };
+
 USTRUCT()
 struct FACETouchControl
 {
@@ -14,13 +19,21 @@ struct FACETouchControl
     UPROPERTY(Config) bool bVisible = true;
 };
 
-/** Phone configuration is deliberately separate from desktop and Quest settings. */
+/** The phone project selects its interface independently of saved touch preferences. */
+UCLASS(Config=Game, DefaultConfig)
+class ACECLIENT_API UACEMobilePlatformSettings : public UObject
+{
+    GENERATED_BODY()
+public:
+    UPROPERTY(Config) bool bEnabled = false;
+};
+
 UCLASS(Config=ACEMobile)
 class ACECLIENT_API UACEMobileSettings : public UObject
 {
     GENERATED_BODY()
 public:
-    UPROPERTY(Config) bool bEnabled = false;
+    UPROPERTY(Config) EACELowDataMode LowDataMode = EACELowDataMode::Off;
     UPROPERTY(Config) TArray<FACETouchControl> Controls;
     UPROPERTY(Config) float LookSensitivity = .22f;
     UPROPERTY(Config) float ControlOpacity = .8f;
@@ -28,9 +41,14 @@ public:
     UPROPERTY(Config) bool bPinnedChat = false;
     UPROPERTY(Config) TArray<FString> HiddenHUDPlugins;
     UPROPERTY(Config) TArray<FString> ExtraHUDPlugins;
+    UPROPERTY(Config) TMap<FName,FVector2D> HUDPositions;
     void ResetLayout();
     void Sanitize();
     static bool IsEnabled();
+    static bool IsLowDataActive();
+    bool UsesLowData(ENetworkConnectionType Network) const;
+    FString LowDataLabel() const;
+    void CycleLowDataMode();
     static void ApplyTextureBudget();
 };
 
@@ -50,10 +68,9 @@ namespace ACEMobile
     // least 56 units wide; inventory pages scroll instead of shrinking icons.
     ACECLIENT_API FVector2D LogicalSize(FVector2D Available);
     ACECLIENT_API FSlateRect ControlRect(const FACETouchControl& Control, FVector2D Size);
-    ACECLIENT_API bool HitControl(const FACETouchControl& Control, FVector2D Size, FVector2D Point);
-    ACECLIENT_API bool CanPlace(const TArray<FACETouchControl>& Controls, int32 Index,
-        FVector2D Position, float Diameter, FVector2D Size, float Top=100);
-    ACECLIENT_API void FitLayout(TArray<FACETouchControl>& Controls, FVector2D Size, float Top=100);
+    ACECLIENT_API bool HitControl(const FACETouchControl& Control, FVector2D Size, FVector2D Point,bool IncludeGaps=true);
+    ACECLIENT_API FVector2D ClampCenter(FVector2D Center,FVector2D Extent,FVector2D View);
+    ACECLIENT_API void FitLayout(TArray<FACETouchControl>& Controls,FVector2D Size);
     ACECLIENT_API FVector2D StickVector(FVector2D Delta, float Radius);
     ACECLIENT_API FVector2D MovementAxes(FVector2D Delta, float Radius);
     ACECLIENT_API int32 WheelIndex(FVector2D Delta, int32 Count, float Inner=55, float Outer=230);

@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Mods/ACEPluginCatalog.h"
+#include "Mods/ACEPluginFiles.h"
 #include "Mods/ACEPluginSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Engine/TextureRenderTarget2D.h"
@@ -39,10 +40,11 @@ bool FACEPluginCatalogTest::RunTest(const FString&)
     ON_SCOPE_EXIT{GI->Shutdown();IFileManager::Get().DeleteDirectory(*Root,false,true);};
 
     FEntry E;E.Id=TEXT("catalog_test");E.Name=TEXT("Catalog test");E.Download=TEXT("fixture");
-    auto Package=[&](const FString& Version,const FString& Permissions,const FString& Extra=FString())
+    auto Package=[&](const FString& Version,const FString& Permissions,const FString& Extra=FString(),const FString& Source=TEXT("return function() return {} end"))
     {
         const FString Manifest=TEXT("{\"id\":\"")+E.Id+TEXT("\",\"api\":2,\"mode\":\"companion\",\"name\":\"Test\",\"version\":\"")+Version+TEXT("\",\"permissions\":")+Permissions+TEXT("}");
-        const FString Bundle=TEXT("{\"format\":1,\"files\":{\"plugin.json\":\"")+FBase64::Encode(Manifest)+TEXT("\",\"main.lua\":\"")+FBase64::Encode(FString(TEXT("return function() return {} end")))+TEXT("\"")+Extra+TEXT("}}");
+        FTCHARToUTF8 ScriptUtf8(*Source);
+        const FString Bundle=TEXT("{\"format\":1,\"files\":{\"plugin.json\":\"")+FBase64::Encode(Manifest)+TEXT("\",\"main.lua\":\"")+FBase64::Encode(reinterpret_cast<const uint8*>(ScriptUtf8.Get()),ScriptUtf8.Length())+TEXT("\"")+Extra+TEXT("}}");
         FTCHARToUTF8 Utf8(*Bundle);
         TArray<uint8> Bytes(reinterpret_cast<const uint8*>(Utf8.Get()),Utf8.Length());
         uint8 Hash[SHA256_DIGEST_LENGTH];SHA256(Bytes.GetData(),Bytes.Num(),Hash);
@@ -81,12 +83,27 @@ bool FACEPluginCatalogTest::RunTest(const FString&)
     TestFalse(TEXT("Reject an out-of-package path even with a valid hash"),Install(*Host,E,Bytes,Error));
     Bytes=Package(TEXT("2"),TEXT("[\"ui\"]"),TEXT(",\"DEFAULT.JSON\":\"e30=\""));
     TestFalse(TEXT("Require canonical names for package metadata"),Install(*Host,E,Bytes,Error));
+    const FString Prefix=TEXT("return function() return {} end\n--");
+    // The final character is two UTF-8 bytes, so character counts would miss the boundary.
+    const FString AtLimit=Prefix+FString::ChrN(512*1024-Prefix.Len()-2,' ')+TEXT("\u00e9");
+    const FString Oversized=AtLimit+TEXT("x");
+    Bytes=Package(TEXT("2"),TEXT("[\"ui\"]"),FString(),Oversized);
+    TestFalse(TEXT("Reject a main.lua one byte over 512 KiB"),Install(*Host,E,Bytes,Error));
     TestEqual(TEXT("Failed updates preserve the working revision"),ActiveDirectory(Root,E.Id),Old);
-    Bytes=Package(TEXT("2"),TEXT("[\"ui\"]"));
+    Bytes=Package(TEXT("2"),TEXT("[\"ui\"]"),FString(),AtLimit);
     TestTrue(TEXT("New package digest offers an individual update"),Inspect(*Host,E).State==EInstallState::Update);
     TestTrue(TEXT("Install compatible update"),Install(*Host,E,Bytes,Error));
     P=Host->Find(E.Id);
     TestTrue(TEXT("Existing consent survives same-permissions update"),P&&P->Enabled&&P->Version==TEXT("2"));
+    FString Loaded;
+    FACEPluginVM BoundaryVM;
+    if(!TestTrue(TEXT("Read the installed 512 KiB entry point"),P&&ACEPluginFiles::LoadMainLua(P->Directory,Loaded,Error)))return false;
+    TestTrue(TEXT("Preserve the complete UTF-8 source"),Loaded==AtLimit);
+    TestTrue(TEXT("Load a 512 KiB entry point into Lua"),BoundaryVM.Load(Loaded,Error));
+    TestFalse(TEXT("VM rejects one extra UTF-8 byte"),BoundaryVM.Load(Oversized,Error));
+    const FString ManualDir=Root/TEXT("ManualSource");
+    if(!TestTrue(TEXT("Create oversized manual entry point"),ACEPluginFiles::SaveUtf8(ManualDir/TEXT("main.lua"),Oversized)))return false;
+    TestFalse(TEXT("Manual installs enforce the same disk limit"),ACEPluginFiles::LoadMainLua(ManualDir,Loaded,Error));
     Bytes=Package(TEXT("3"),TEXT("[\"ui\",\"chat\"]"));
     TestTrue(TEXT("Install changed-capability update"),Install(*Host,E,Bytes,Error));
     Host->Discover(); P=Host->Find(E.Id);

@@ -1,6 +1,6 @@
 #include "ACEPluginQuests.h"
 #include "ACEVTObjectClass.h"
-#include "../UI/ACEEquipmentLocation.h"
+#include "ACEEquipmentRules.h"
 #include "ACEPluginEquipment.h"
 #include "ACEItemTools.h"
 #include "ACEPluginTradeAcceptance.h"
@@ -8,6 +8,7 @@
 #include "Mods/ACEPluginPresentation.h"
 #include "Mods/ACEPluginSubsystem.h"
 #include "ACEPluginVM.h"
+#include "Mods/ACEPluginFiles.h"
 #include "ACEClientChatCommands.h"
 #include "ACEWaypoint.h"
 #include "ACEClientSubsystem.h"
@@ -27,6 +28,7 @@
 #include "Misc/SecureHash.h"
 #include "Serialization/JsonSerializer.h"
 #include "ProceduralMeshComponent.h"
+#include "Components/TextRenderComponent.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 
 namespace
@@ -79,13 +81,36 @@ void UACEPluginSubsystem::ObservePluginChat(const FString& Text,const FString& S
 {
     using namespace ACEPluginCompanionPrivate; using ACEPluginCompanionPrivate::S; using ACEPluginCompanionPrivate::N;
     UpdateCompanionChatContext();
-    if(!PluginChatPlayer||!Plugins.ContainsByPredicate([](const auto& P){return P->HasPresentation()&&P->Enabled&&P->Permissions.Contains(TEXT("chat"));}))return;
+    if(!PluginChatPlayer)return;
+    const bool LuaReaders=Plugins.ContainsByPredicate([](const auto& P){return P->HasPresentation()&&P->Enabled&&P->Permissions.Contains(TEXT("chat"));});
+#if PLATFORM_WINDOWS
+    if(!LuaReaders&&!HasDecalHost())return;
+#else
+    if(!LuaReaders)return;
+#endif
     // Subscribe to the client feed at initialization, before its first world
     // maintenance tick. This is independent of UCM, appraisals and UI filters.
     FString Line=Text;
-    if(Type==ACEChatMessageType::Tell)Line=FString::Printf(TEXT("%s tells you, \"%s\""),Sender.IsEmpty()?TEXT("Someone"):*Sender,*Text);
+    if((Type==ACEChatMessageType::Tell || Type==ACEChatMessageType::AdminTell) && !Sender.IsEmpty())
+        Line=FString::Printf(TEXT("%s tells you, \"%s\""),*Sender,*Text);
     else if(Type==ACEChatMessageType::Speech&&!Sender.IsEmpty())Line=Sender.Equals(TEXT("You"),ESearchCase::IgnoreCase)?FString::Printf(TEXT("You say, \"%s\""),*Text):FString::Printf(TEXT("%s says, \"%s\""),*Sender,*Text);
     else if(Type==ACEChatMessageType::Emote&&!Sender.IsEmpty())Line=Sender+TEXT(" ")+Text;
+#if PLATFORM_WINDOWS
+    if(HasDecalHost())
+    {
+        if(Type==ACEChatMessageType::Spellcasting&&!Sender.IsEmpty())
+        {
+            // Decal plugins match the retail first-person incantation to the DAT spell words.
+            const auto Session=PluginChatSession.Pin();
+            const bool Self=Sender.Equals(TEXT("You"),ESearchCase::IgnoreCase)
+                ||(Session&&Sender.Equals(Session->GetPlayerName(),ESearchCase::IgnoreCase));
+            ForwardDecalChat(Self?FString::Printf(TEXT("You say, \"%s\""),*Text)
+                :FString::Printf(TEXT("%s says, \"%s\""),*Sender,*Text),Type);
+        }
+        else ForwardDecalChat(Line,Type);
+    }
+    if(!LuaReaders)return;
+#endif
     Line=Line.Left(4096);const FString Raw=Text.Left(4096),Speaker=Sender.Left(256);
     const int32 Bytes=FTCHARToUTF8(*Line).Length()+FTCHARToUTF8(*Raw).Length()+FTCHARToUTF8(*Speaker).Length();
     auto E=MakeShared<FJsonObject>();E->SetNumberField(TEXT("serial"),++PluginChatSerial);E->SetStringField(TEXT("text"),Line);
@@ -127,10 +152,7 @@ bool UACEPluginSubsystem::StartCompanion(FACEClientPlugin& P, bool bReload)
     }
     if(!bReload && !InitializePluginState(P)){P.CompanionStopped=true;return false;}
     FString Source,Error;auto VM=MakeShared<FACEPluginVM>(GetGameInstance()->GetSubsystem<UACEDatSubsystem>());
-    const FString Path=P.Directory/TEXT("main.lua");
-    if(IFileManager::Get().FileSize(*Path)>FACEPluginVM::CompanionSourceLimit)Error=TEXT("Companion script exceeds 1 MiB");
-    else if(!FFileHelper::LoadFileToString(Source,*Path))Error=TEXT("Cannot read main.lua");
-    if(!Error.IsEmpty()||!VM->Load(Source,Error,FString(),FACEPluginVM::CompanionSourceLimit))
+    if(!ACEPluginFiles::LoadMainLua(P.Directory,Source,Error,FACEPluginVM::CompanionSourceLimit)||!VM->Load(Source,Error,FString(),FACEPluginVM::CompanionSourceLimit))
     {
         Notice = TEXT("Script load failed: ") + Error;
         if (!bReload) { P.CompanionStopped = true; P.Status = Notice; }
@@ -702,7 +724,7 @@ bool UACEPluginSubsystem::CompanionAction(FACEClientPlugin& P,const TSharedPtr<F
             if(Item.CurrentWieldedLocation || !Item.ValidLocations || !(Class==1||Class==2||Class==3||Class==4||Class==9||Class==11||Class==31) ||
                 !Appraisal || !Appraisal->bSuccess || !ACEPluginEquipment::WieldFailure(*Appraisal,C->GetPlayerVitalsView()).IsEmpty())
             {Error=TEXT("Equipment item no longer meets the wield requirements");return false;}
-            const int64 Slot=ACEEquipmentLocation::Resolve(C,Item,0);
+            const int64 Slot=ACEEquipmentRules::ResolveWieldLocation(*C,Item,0);
             if(!Slot || (Slot&Item.ValidLocations)!=Slot){Error=TEXT("No available equipment slot");return false;}
             C->SendGetAndWieldItem(Guid,Slot);
         }
@@ -825,7 +847,7 @@ bool UACEPluginSubsystem::CompanionAction(FACEClientPlugin& P,const TSharedPtr<F
         P.NextCommand=Now+1;
         // Observers request one appraisal without taking UCM's action ownership
         // or changing the player's selection/examination panel.
-        C->GetSession()->SendIdentifyObject(Item.Guid,true);return true;
+        C->RequestBackgroundAppraisal(Item.Guid);return true;
     }
     if(Kind==TEXT("select")||Kind==TEXT("select_item")||Kind==TEXT("waypoint"))
     {
@@ -1228,6 +1250,28 @@ TArray<FACEPluginMarker> UACEPluginSubsystem::GetPluginMarkers() const
     if(C->GetSessionState()!=EACESessionState::InWorld)return Result;
     for(const auto& P:Plugins)if(P->HasPresentation()&&P->Running&&P->Enabled&&P->Player==C->GetPlayerGuid())for(const auto& M:P->Markers)
     {FACEWorldObject O;if(C->GetWorldObject(M.Id,O)&&O.IsSelectableWorldObject()&&!O.bDying&&SameArea(C->GetPlayerPosition(),O.Position)&&FVector::DistSquared(C->GetPlayerPosition().ToUnrealLocation(),O.Position.ToUnrealLocation())<=FMath::Square(24000.)){Result.Add(M);if(Result.Num()>=128)return Result;}}
+#if PLATFORM_WINDOWS
+    TArray<FACEPluginMarker> DecalMarkers;
+    AppendDecalMarkers(DecalMarkers,*C);
+    for(const auto& M:DecalMarkers)
+    {
+        if(Result.Num()>=128)break;
+        if(M.AtCoordinates)
+        {
+            if(FVector::DistSquared(C->GetPlayerPosition().ToUnrealLocation(),M.WorldPosition)<=FMath::Square(24000.))Result.Add(M);
+            continue;
+        }
+        const auto* O=C->FindWorldObject(M.Id);
+        if(!O||!O->IsSelectableWorldObject()||O->bDying||!SameArea(C->GetPlayerPosition(),O->Position)||
+            FVector::DistSquared(C->GetPlayerPosition().ToUnrealLocation(),O->Position.ToUnrealLocation())>FMath::Square(24000.))continue;
+        auto& Visible=Result.Add_GetRef(M);
+        if(M.Shape==TEXT("Text")||M.Shape==TEXT("Cube")||M.Shape==TEXT("Ring"))
+        {
+            Visible.AtCoordinates=true;
+            Visible.WorldPosition=O->Position.ToUnrealLocation()+M.AnchorOffset;
+        }
+    }
+#endif
     return Result;
 }
 
@@ -1236,6 +1280,11 @@ void UACEPluginSubsystem::DrawPluginMarkers()
     using namespace ACEPluginCompanionPrivate; using ACEPluginCompanionPrivate::S; using ACEPluginCompanionPrivate::N;
     const double Now=FPlatformTime::Seconds();if(Now<NextPluginMarkerDraw)return;NextPluginMarkerDraw=Now+.1;
     const auto Markers=GetPluginMarkers();auto* W=GetWorld();
+    TSet<FString> LabelKeys;
+    for(const auto& Marker:Markers)if(Marker.AtCoordinates&&Marker.Shape==TEXT("Text"))LabelKeys.Add(Marker.InstanceKey);
+    for(auto It=CoordinateLabels.CreateIterator();It;++It)
+        if(!LabelKeys.Contains(It.Key())||!It.Value().IsValid()||It.Value()->GetWorld()!=W)
+        {if(It.Value().IsValid())It.Value()->DestroyComponent();It.RemoveCurrent();}
     if(!W||Markers.IsEmpty()){if(PluginMarkerMesh&&PluginMarkerMesh->GetNumSections())PluginMarkerMesh->ClearAllMeshSections();return;}
     if(!PluginMarkerMesh||PluginMarkerMesh->GetWorld()!=W)
     {
@@ -1248,15 +1297,70 @@ void UACEPluginSubsystem::DrawPluginMarkers()
     const auto* PC=GetGameInstance()->GetFirstLocalPlayerController();const FVector Right=PC?PC->GetControlRotation().RotateVector(FVector::RightVector):FVector::RightVector;
     const auto* Presenter=W->GetAuthGameMode()?W->GetAuthGameMode()->FindComponentByClass<UACEWorldPresenterComponent>():nullptr;
     TArray<FVector> Vertices,Normals;TArray<FLinearColor> Colors;TArray<int32> Indices;
-    for(const auto& M:Markers)if(M.World)
+    for(const auto& M:Markers)if(M.World&&M.Icon.IsEmpty())
     {
-        FACEWorldObject O;if(!C->GetWorldObject(M.Id,O))continue;
-        FVector Center=O.Position.ToUnrealLocation()-Origin+FVector(0,0,220);
-        if(auto* Actor=Presenter?Presenter->FindEntityActor(M.Id):nullptr)Center=Actor->GetActorLocation()+FVector(0,0,FMath::Max(30.f,Actor->GetMeleeBodyHeight())+35)-Origin;
-        auto Tri=[&](FVector2D A,FVector2D B,FVector2D D){int Base=Vertices.Num();for(auto V:{A,B,D}){Vertices.Add(Center+Right*V.X+FVector::UpVector*V.Y);Normals.Add(FVector::ForwardVector);Colors.Add(M.Color);}Indices.Append({Base,Base+1,Base+2,Base+2,Base+1,Base});};
+        FVector Center=M.WorldPosition-Origin;
+        if(M.AtCoordinates)
+        {
+            if(M.Shape==TEXT("Text"))
+            {
+                auto& Weak=CoordinateLabels.FindOrAdd(M.InstanceKey);
+                if(!Weak.IsValid())
+                {
+                    auto* Label=NewObject<UTextRenderComponent>(PluginMarkerActor);
+                    PluginMarkerActor->AddInstanceComponent(Label);
+                    Label->SetHorizontalAlignment(EHTA_Center);Label->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+                    Label->SetCastShadow(false);Label->RegisterComponentWithWorld(W);Weak=Label;
+                }
+                auto* Label=Weak.Get();
+                if(Label->Text.ToString()!=M.Label)Label->SetText(FText::FromString(M.Label));
+                const float Size=float(M.IconScale.Z*100.);const FColor Ink=M.Color.ToFColorSRGB();
+                if(Label->WorldSize!=Size)Label->SetWorldSize(Size);
+                if(Label->TextRenderColor!=Ink)Label->SetTextRenderColor(Ink);
+                auto Facing=M.Orientation;
+                if(M.FaceCamera&&PC&&PC->PlayerCameraManager)
+                {
+                    Facing=(PC->PlayerCameraManager->GetCameraLocation()-M.WorldPosition).Rotation();
+                    if(!M.TiltToCamera)Facing.Pitch=0;
+                }
+                Label->SetWorldLocationAndRotation(M.WorldPosition,Facing);
+                continue;
+            }
+            if(M.Shape==TEXT("Cube")||M.Shape==TEXT("Ring"))
+            {
+                // Local forward is the SDK's Y scale (route length).
+                const int32 Base=Vertices.Num();
+                auto Vertex=[&](double Forward,double Side,double Up){
+                    Vertices.Add(Center+M.Orientation.RotateVector(FVector(Forward*M.IconScale.Y,Side*M.IconScale.X,Up*M.IconScale.Z)*50.));
+                    Normals.Add(FVector::UpVector);Colors.Add(M.Color);};
+                auto Quad=[&](int32 A,int32 B,int32 D,int32 E){Indices.Append({Base+A,Base+B,Base+D,Base+A,Base+D,Base+E,Base+D,Base+B,Base+A,Base+E,Base+D,Base+A});};
+                if(M.Shape==TEXT("Cube"))
+                {
+                    for(int32 I=0;I<8;++I)Vertex(I&1?1:-1,I&2?1:-1,I&4?1:-1);
+                    Quad(0,1,3,2);Quad(4,5,7,6);Quad(0,2,6,4);Quad(1,3,7,5);Quad(0,1,5,4);Quad(2,3,7,6);
+                }
+                else for(int32 I=0;I<32;++I)
+                {
+                    const double Angle=2.*PI*I/32.;const double X=FMath::Cos(Angle),Y=FMath::Sin(Angle);
+                    Vertex(X,Y,0);Vertex(.8*X,.8*Y,0);const int32 J=(I+1)%32;Quad(2*I,2*J,2*J+1,2*I+1);
+                }
+                continue;
+            }
+        }
+        else
+        {
+            FACEWorldObject O;if(!C->GetWorldObject(M.Id,O))continue;
+            Center=O.Position.ToUnrealLocation()-Origin+FVector(0,0,220);
+            if(auto* Actor=Presenter?Presenter->FindEntityActor(M.Id):nullptr)Center=Actor->GetActorLocation()+FVector(0,0,FMath::Max(30.f,Actor->GetMeleeBodyHeight())+35)-Origin;
+        }
+        const float MarkerScale=M.Scale*(M.AutoScale?FMath::Clamp(float(Center.Size()/1000.),1.f,4.f):1.f);
+        if(M.BouncePeriod>0)Center.Z+=M.BounceHeight*50.f*(1.-FMath::Cos(Now*2.*PI/M.BouncePeriod));
+        const FVector MarkerRight=FMath::IsNearlyZero(M.SpinPeriod)?Right:
+            Right.RotateAngleAxis(360.*FMath::Fmod(Now,double(M.SpinPeriod))/M.SpinPeriod,FVector::UpVector);
+        auto Tri=[&](FVector2D A,FVector2D B,FVector2D D){int Base=Vertices.Num();for(auto V:{A,B,D}){Vertices.Add(Center+(MarkerRight*V.X+FVector::UpVector*V.Y)*MarkerScale);Normals.Add(FVector::ForwardVector);Colors.Add(M.Color);}Indices.Append({Base,Base+1,Base+2,Base+2,Base+1,Base});};
         auto Rect=[&](float L,float B,float R,float T){Tri({L,B},{R,B},{R,T});Tri({L,B},{R,T},{L,T});};
         if(M.Shape==TEXT("!")){Rect(-4,0,4,24);Rect(-4,-12,4,-5);}
-        else if(M.Shape==TEXT("arrow")){Rect(-4,0,4,22);Tri({-14,0},{14,0},{0,-16});}
+        else if(M.Shape==TEXT("arrow")||M.Shape==TEXT("VerticalArrow")){Rect(-4,0,4,22);Tri({-14,0},{14,0},{0,-16});}
         else{Tri({0,16},{14,0},{0,-16});Tri({0,16},{0,-16},{-14,0});}
     }
     PluginMarkerMesh->SetWorldLocation(Origin);PluginMarkerMesh->CreateMeshSection_LinearColor(0,Vertices,Indices,Normals,{},Colors,{},false);

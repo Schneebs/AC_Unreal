@@ -1,4 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/ScopedCVar.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "HAL/IConsoleManager.h"
@@ -62,21 +63,9 @@ namespace
 
     struct FScopedEffectLightSettings
     {
-        IConsoleVariable* Budget = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightBudget"));
-        IConsoleVariable* MobileBudget = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightBudgetMobile"));
-        IConsoleVariable* Distance = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightMaxDistance"));
-        int32 SavedBudget = Budget->GetInt(), SavedMobileBudget = MobileBudget->GetInt();
-        float SavedDistance = Distance->GetFloat();
-        FScopedEffectLightSettings()
-        {
-            Budget->Set(8, ECVF_SetByCode); MobileBudget->Set(8, ECVF_SetByCode);
-            Distance->Set(3500.f, ECVF_SetByCode);
-        }
-        ~FScopedEffectLightSettings()
-        {
-            Budget->Set(SavedBudget, ECVF_SetByCode); MobileBudget->Set(SavedMobileBudget, ECVF_SetByCode);
-            Distance->Set(SavedDistance, ECVF_SetByCode);
-        }
+        FScopedCVar<int32> Budget{TEXT("ace.FXLightBudget"),8};
+        FScopedCVar<int32> MobileBudget{TEXT("ace.FXLightBudgetMobile"),8};
+        FScopedCVar<float> Distance{TEXT("ace.FXLightMaxDistance"),3500.f};
     };
 
     struct FInteriorTestWorld
@@ -213,6 +202,20 @@ bool FACEAmbientEntranceTest::RunTest(const FString& Parameters)
     FInteriorTestWorld Fixture;
     auto* Dat=Fixture.GI->GetSubsystem<UACEDatSubsystem>();
     if (!TestTrue(TEXT("Retail DAT loads"),Dat->LoadDatDirectory(InteriorTestDatDirectory()))) return false;
+    // The Sawato sound table is available from the retail grid before any render mesh is built.
+    constexpr uint32 Sawato = 0xC95B0013u;
+    const FACEDatAmbientSTBDesc* ColdStb = nullptr;
+    int32 ColdIndex = INDEX_NONE;
+    if (!TestTrue(TEXT("Sound table resolves before terrain is streamed"),
+        Dat->TryResolveAmbientSTBForCell(Sawato, ColdStb, &ColdIndex))) return false;
+    TestEqual(TEXT("Sawato uses the retail outdoor sound table"), ColdStb->SoundTableId, 0x20000030u);
+    TestNull(TEXT("Sound lookup did not install a render mesh"), Dat->FindLandblockMesh(Sawato));
+    if (!TestNotNull(TEXT("Full terrain still builds after the metadata query"),
+        Dat->GetOrBuildLandblockMesh(Sawato & 0xFFFF0000u, 100.f))) return false;
+    const FACEDatAmbientSTBDesc* WarmStb = nullptr;
+    int32 WarmIndex = INDEX_NONE;
+    TestTrue(TEXT("Resident terrain resolves the same descriptor"),
+        Dat->TryResolveAmbientSTBForCell(Sawato, WarmStb, &WarmIndex) && ColdIndex == WarmIndex && ColdStb == WarmStb);
     int32 Exits=0;
     for(uint32 Key:{0x7D640000u,0xC88C0000u,0x09050000u})
     {
@@ -1383,6 +1386,7 @@ bool FACERetailParticleTimingTest::RunTest(const FString& Parameters)
             Client->GetSession()->WorldObjects.Add(Wielder.Guid,Wielder);
             Presenter->Spawned.Add(Reported.Guid,Actor); Presenter->Spawned.Add(Wielder.Guid,Body);
             TestTrue(TEXT("Network item effect resolves its own ready script component"),Presenter->TryPlayEffectOnActor(Reported.Guid,0x41,1.f));
+            TestEqual(TEXT("Network buff on the tableless orb adds no item emitter"),Script->ActiveEmitters.Num(),Before);
             TestEqual(TEXT("Item effect cannot flash a second buff on its wielder"),Body->ScriptComponent->ActiveEmitters.Num(),0);
             TestTrue(TEXT("An explicitly addressed body effect still plays"),Presenter->TryPlayEffectOnActor(Wielder.Guid,0x41,1.f));
             TestTrue(TEXT("Body routing control creates the requested buff particles"),Body->ScriptComponent->ActiveEmitters.Num()>0);
@@ -1876,6 +1880,10 @@ bool FACEPortalClipScratchTest::RunTest(const FString&)
         Out=MoveTemp(Current);return Out.Num()>=3;
     };
     const TArray<FVector> Polygon={{-100,-100,0},{100,-100,0},{100,100,0},{-100,100,0}};
+    TArray<FVector> InPlace=Polygon;
+    TestTrue(TEXT("Single plane accepts reused input"),ACEOutdoorPortalPlan::ClipPolygonAgainstPlane(InPlace,FVector(1,0,0),0,InPlace));
+    TestTrue(TEXT("Single plane preserves intersections and winding"),
+        InPlace==TArray<FVector>({{0,-100,0},{100,-100,0},{100,100,0},{0,100,0}}));
     FConvexVolume Frustum;
     for(const FVector& Normal:{FVector(1,0,0),FVector(-1,0,0),FVector(0,1,0),FVector(0,-1,0),
         FVector(1,1,0).GetSafeNormal(),FVector(-1,-1,0).GetSafeNormal()})

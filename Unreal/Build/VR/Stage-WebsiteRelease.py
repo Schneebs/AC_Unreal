@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -49,6 +50,17 @@ def stage_release(root, release, site, *, replace_unpublished=False):
         require(meta['androidVersion'] == meta['windowsVersion'], 'Android version differs from shared release')
         require(meta['android']['file'] == f'AC-Unreal-Android-v{version}.apk', 'Invalid Android phone artifact name')
         entries.append(('android', meta['android']))
+        if version >= 173:
+            setup = meta.get('androidSetup', {})
+            require(re.fullmatch(rf'AC-Unreal-Android-v{version}-Windows-Setup(?:-r[1-9][0-9]*)?\.zip',
+                                 setup.get('file', '')),
+                    'Android Windows USB setup missing or incorrectly named')
+            entries.append(('androidSetup', setup))
+            if 'androidSetupRepair' in meta:
+                repair = meta['androidSetupRepair']
+                require(repair.get('file') == f'AC-Unreal-Android-v{version}-USB-Setup-Repair.zip',
+                        'Android USB setup repair incorrectly named')
+                entries.append(('androidSetupRepair', repair))
     items = {}
     for key, entry in entries:
         name = entry.get('file', entry.get('name'))

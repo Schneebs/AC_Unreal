@@ -6,6 +6,8 @@
 #include "Dat/ACEDatTextureResolver.h"
 #include "ACETypes.h"
 
+namespace ACEPolygonMeshBuilder { struct FPartSurfaces; }
+
 struct FACEBuiltMeshSection
 {
 	uint32 SurfaceId = 0;
@@ -97,8 +99,8 @@ private:
 	/** Internal build borrows immutable decoded geometry; the public copy API remains available. */
 	const FACEDatGfxObj* FindOrLoadGfxObj(uint32 GfxObjId);
 	bool BuildGfxObjOnly(uint32 GfxObjId, const FACEObjDesc& Appearance, float WorldScale, FACEBuiltSetupMesh& OutMesh, bool bDistanceLevels);
-	void AppendDistanceLevels(const FACEDatGfxObj& Close, int32 PartIndex, const FACEObjDesc* Appearance, float WorldScale, FACEBuiltSetupPart& OutPart);
-	void AppendGfxObjLocal(const FACEDatGfxObj& Gfx, int32 PartIndex, const FACEObjDesc* Appearance, float WorldScale, FACEBuiltSetupPart& OutPart);
+	void AppendDistanceLevels(const FACEDatGfxObj& Close, int32 PartIndex, const FACEObjDesc* Appearance, float WorldScale, FACEBuiltSetupPart& OutPart, ACEPolygonMeshBuilder::FPartSurfaces& Pixels);
+	void AppendGfxObjLocal(const FACEDatGfxObj& Gfx, int32 PartIndex, const FACEObjDesc* Appearance, float WorldScale, FACEBuiltSetupPart& OutPart, ACEPolygonMeshBuilder::FPartSurfaces& Pixels);
 	/** Emit invisible collision-only sections from GfxObj PhysicsPolygons (retail HasPhysics). */
 	void AppendGfxObjPhysicsLocal(const FACEDatGfxObj& Gfx, float WorldScale, FACEBuiltSetupPart& OutPart);
 

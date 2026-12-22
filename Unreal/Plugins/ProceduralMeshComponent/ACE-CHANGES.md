@@ -1,14 +1,19 @@
-# Project override of UE 5.8 ProceduralMeshComponent
+# Project override of UE 5.9 ProceduralMeshComponent
 
-Upstream: installed Epic Games UE 5.8 runtime plugin. Original
+Upstream: installed Epic Games UE 5.9.0 runtime plugin. Original
 `Private/ProceduralMeshComponent.cpp` SHA256:
-`170B578B98C4A3957CF75E69754806B464B2E3CA3B7AE40CF936477BF092E3D7`.
+`50D22A635375F4C065FA1A3616FCD07FFF37AB0B3EB121B76FE5F20ED024D890`.
 
 The raster mesh path reuses the scene proxy's persistent primitive uniform buffer
 instead of allocating one per section, eye, and frame. The scene proxy maintains
 the buffer when transforms and primitive data change. The original allocation
 path remains the fallback when a persistent buffer is unavailable.
 Use `ace.Render.ReusePrimitiveBuffers 0` for a controlled comparison.
+
+Terrain, scenery and character builders use `FScopedSectionUpdate` to publish
+bounds and cook collision once after all material sections are in place.
+`CreateCollisionSection` retains authored physics triangles and hit UVs on
+the CPU. The scene proxy skips GPU buffer allocation for these sections.
 
 Non-colliding particle batches can update a packed prefix of their fixed-capacity
 vertex buffers and submit only its live indices. UV buffers stay unchanged; the
@@ -38,6 +43,11 @@ Actor parts can independently opt into cached submission with
 `ace.Render.CachedActorDraws` (desktop default on, Android default off). The native
 September 27 comparison did not justify enabling it on Android: command setup
 decreased but repeated cached-command construction increased.
+
+Rigid character and held-item sections with identical vertices and indices share
+GPU buffers when actor caching is enabled. Each view selects its authored DAT
+detail level. Camera-facing levels still use a per-view transform. Part poses,
+material effects, collision, and attachment points belong to each actor.
 
 `ACE_ProcMeshCreateProxy` and `ACE_ProcMeshGather` CPU trace scopes distinguish
 buffer/proxy creation from normal submission. `ace.Render.TraceProxyRebuilds 1`

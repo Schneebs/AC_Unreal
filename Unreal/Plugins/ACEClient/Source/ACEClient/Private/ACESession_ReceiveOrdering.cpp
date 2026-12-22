@@ -75,9 +75,10 @@ void FACESession::DispatchReadyGameEvent()
 bool FACESession::AcceptPropertyStamp(const TArray<uint8>& Message)
 {
 	FACEBinaryReader Reader(Message);
-	const uint32 Opcode = Reader.ReadUInt32();
+	const uint32 WireOpcode = Reader.ReadUInt32();
+	bool Public = ACEOpcode::IsPublicStat(WireOpcode), String = false;
+	const uint32 Opcode = Public ? WireOpcode - 1 : WireOpcode;
 	uint32 Family = Opcode;
-	bool Public = false, String = false;
 	int32 ValueBytes = 4;
 	switch (Opcode)
 	{
@@ -95,6 +96,12 @@ bool FACESession::AcceptPropertyStamp(const TArray<uint8>& Message)
 	case ACEOpcode::PrivateRemovePropertyFloat: Family = ACEOpcode::PrivateUpdatePropertyFloat; ValueBytes = 0; break;
 	case ACEOpcode::PublicRemovePropertyString: Public = true; [[fallthrough]];
 	case ACEOpcode::PrivateRemovePropertyString: Family = ACEOpcode::PrivateUpdatePropertyString; ValueBytes = 0; break;
+	case ACEOpcode::PublicRemovePropertyDataID: Public = true; [[fallthrough]];
+	case ACEOpcode::PrivateRemovePropertyDataID: Family = ACEOpcode::PrivateUpdatePropertyDataID; ValueBytes = 0; break;
+	case ACEOpcode::PublicRemoveInstanceId: Public = true; [[fallthrough]];
+	case ACEOpcode::PrivateRemoveInstanceId: Family = ACEOpcode::PrivateUpdateInstanceId; ValueBytes = 0; break;
+	case ACEOpcode::PublicRemovePosition: Public = true; [[fallthrough]];
+	case ACEOpcode::PrivateRemovePosition: Family = ACEOpcode::PrivateUpdatePosition; ValueBytes = 0; break;
 	case ACEOpcode::SetStackSize: Public = true; Family = ACEOpcode::PrivateUpdatePropertyInt; break;
 	case ACEOpcode::PublicUpdatePropertyInt: Public = true; Family = ACEOpcode::PrivateUpdatePropertyInt; break;
 	case ACEOpcode::PublicUpdatePropertyBool: Public = true; Family = ACEOpcode::PrivateUpdatePropertyBool; break;
@@ -136,7 +143,15 @@ bool FACESession::AcceptPropertyStamp(const TArray<uint8>& Message)
 	}
 	// Reject malformed compact stats before consuming their shared timestamp.
 	// Full/level/advancement messages for a stat use one retail WTimeStamper key.
-	if (Opcode == ACEOpcode::PrivateUpdateAttributeLevel || Opcode == ACEOpcode::PrivateUpdateAttribute2ndLevel)
+	if (Opcode == ACEOpcode::PrivateUpdateAttribute || Opcode == ACEOpcode::PrivateUpdateVital)
+	{
+		if (Property < 1 || Property > 6) return false;
+	}
+	else if (Opcode == ACEOpcode::PrivateUpdateSkill)
+	{
+		if (!Property || Property > MAX_int32) return false;
+	}
+	else if (Opcode == ACEOpcode::PrivateUpdateAttributeLevel || Opcode == ACEOpcode::PrivateUpdateAttribute2ndLevel)
 	{
 		if (Property < 1 || Property > 6 || Reader.ReadUInt32() > MAX_int32) return false;
 	}

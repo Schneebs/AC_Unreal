@@ -20,6 +20,7 @@ namespace
 
 	/** Persisted floaty drag offsets are relative to the anchor scheme; bump to invalidate. */
 	constexpr int32 FloatyLayoutSchema = 2;
+	const TCHAR* const SmartBoxName = TEXT("RootGameplay_SmartBox_Field");
 
 	bool IsVitalsFloaty(const TSharedPtr<FACEUIElement>& Floaty)
 	{
@@ -30,14 +31,14 @@ namespace
 	bool IsFixedSizeFloaty(const FString& Name)
 	{
 		return Name == TEXT("RootGameplay_FloatyIndicators_Field")
-			|| Name == TEXT("RootGameplay_Radar_Field")
-			|| Name == TEXT("RootGameplay_PowerBar_Field") || Name == TEXT("RootFloatyPowerBar_Field");
+			|| Name == TEXT("RootGameplay_Radar_Field");
 	}
 
 	bool IsSavedLayoutWindow(const FString& Name)
 	{
 		return Name.StartsWith(TEXT("RootGameplay_Floaty"))
-			|| Name == TEXT("RootGameplay_Radar_Field") || Name == TEXT("RootGameplay_PowerBar_Field");
+			|| Name == TEXT("RootGameplay_Radar_Field") || Name == TEXT("RootGameplay_PowerBar_Field")
+			|| Name == SmartBoxName || Name == TEXT("RootGameplay_Admin_Field");
 	}
 
 	bool IsAncestorVisible(const TSharedPtr<FACEUIElement>& Node)
@@ -289,7 +290,13 @@ namespace
 
 			// Only write size when the reflow result changes — elements with agreeing
 			// edges keep authored size, so binder/user-resize mutations survive reflow.
-			const int32 NewW = FMath::Clamp(NewR - NewL, El->MinWidth, FMath::Max(El->MinWidth, El->MaxWidth));
+			int32 NewW = FMath::Clamp(NewR - NewL, El->MinWidth, FMath::Max(El->MinWidth, El->MaxWidth));
+			if (El->ElementName == TEXT("RootGameplay_PowerBar_Field"))
+			{
+				// The jump meter stretches with the desktop before applying its user's width adjustment.
+				El->AuthoredWidth = NewW;
+				NewW = FMath::Clamp(NewW + El->UserResizeW, El->MinWidth, El->MaxWidth);
+			}
 			const int32 NewH = FMath::Clamp(NewB - NewT, El->MinHeight, FMath::Max(El->MinHeight, El->MaxHeight));
 			const bool bChangedW = bForce || NewW != El->LastReflowW;
 			const bool bChangedH = bForce || NewH != El->LastReflowH;
@@ -323,8 +330,7 @@ namespace
 
 void UACEUIElementManager::ApplyEdgeAnchoredLayout(int32 ViewportWidth, int32 ViewportHeight)
 {
-	const int32 Vw = FMath::Max(ACEUI::ReferenceWidth, ViewportWidth);
-	const int32 Vh = FMath::Max(ACEUI::ReferenceHeight, ViewportHeight);
+	if (ViewportWidth < 1 || ViewportHeight < 1) return;
 	const FVector2D CharScale = GetCanvasScale(FVector2D(
 		static_cast<float>(ViewportWidth), static_cast<float>(ViewportHeight)));
 	const float CharS = FMath::Max(KINDA_SMALL_NUMBER, CharScale.X);
@@ -374,16 +380,17 @@ void UACEUIElementManager::ApplyEdgeAnchoredLayout(int32 ViewportWidth, int32 Vi
 
 		// Retail RefreshEvent: resize the root element to the display and let the
 		// authored edge anchors reflow every descendant.
-		if (Root->Width >= ACEUI::ReferenceWidth && Root->Height >= ACEUI::ReferenceHeight
-			&& Root->ElementName.Contains(TEXT("RootGameplay")))
+		if (Root->ElementName == TEXT("RootGameplay_Field"))
 		{
 			if (Root->LayoutAuthoredW < 0)
 			{
 				Root->LayoutAuthoredW = Root->Width;
 				Root->LayoutAuthoredH = Root->Height;
 			}
-			Root->Width = Vw;
-			Root->Height = Vh;
+			// HUD panels retain the classic minimum layout canvas. The renderer's
+			// frame and its grips always use the actual drawable desktop size.
+			Root->Width = FMath::Max(ACEUI::ReferenceWidth, ViewportWidth);
+			Root->Height = FMath::Max(ACEUI::ReferenceHeight, ViewportHeight);
 			Root->EdgeAnchorX = 0;
 			Root->EdgeAnchorY = 0;
 			Root->UserDragX = 0;
@@ -392,6 +399,13 @@ void UACEUIElementManager::ApplyEdgeAnchoredLayout(int32 ViewportWidth, int32 Vi
 
 			for (const TSharedPtr<FACEUIElement>& Child : Root->Children)
 			{
+				if (Child->ElementName == SmartBoxName)
+				{
+					Child->AuthoredWidth = ViewportWidth;
+					Child->AuthoredHeight = ViewportHeight;
+					ApplyFloatyResizeLayout(Child);
+					continue;
+				}
 				FRetailReflow::Reflow(Child,
 					Root->LayoutAuthoredW, Root->LayoutAuthoredH, Root->Width, Root->Height);
 			}
@@ -400,7 +414,8 @@ void UACEUIElementManager::ApplyEdgeAnchoredLayout(int32 ViewportWidth, int32 Vi
 			if (ACERuntimeOptions::Get(TEXT("ConstrainUIWindows")) <= .5f) continue;
 			for (const TSharedPtr<FACEUIElement>& Child : Root->Children)
 			{
-				if (Child && Child->bVisible) ConstrainWindow(Child, FIntPoint(Vw,Vh));
+				if (Child && Child->bVisible && Child->ElementName != SmartBoxName)
+					ConstrainWindow(Child, FIntPoint(Root->Width, Root->Height));
 			}
 		}
 	}
@@ -444,6 +459,7 @@ bool UACEUIElementManager::ViewportToCanvas(
 
 void UACEUIElementManager::ClearRoots()
 {
+	WorldViewElement.Reset();
 	CancelPointerCapture();
 	FocusElement.Reset();
 	HoverElement.Reset();
@@ -542,14 +558,16 @@ TSharedPtr<FACEUIElement> UACEUIElementManager::FindElementUnder(
 		return nullptr;
 	}
 	TArray<TSharedPtr<FACEUIElement>> Ancestors;
+	const auto* Candidates = &Ancestors;
 	if (NameLookupPassDepth > 0 && CVarIndexedUILookups.GetValueOnGameThread() != 0)
 	{
 		BuildNameLookupIndex();
-		if (const auto* Found = NameLookupIndex.Find(AncestorName)) Ancestors = *Found;
+		Candidates = NameLookupIndex.Find(AncestorName);
+		if (!Candidates) return nullptr;
 	}
 	else CollectByName(SyntheticRoot, AncestorName, Ancestors);
 	TSharedPtr<FACEUIElement> Fallback;
-	for (const auto& Ancestor : Ancestors)
+	for (const auto& Ancestor : *Candidates)
 	{
 		if (auto Child = FindElementByNameRecursive(Ancestor, ElementName))
 		{
@@ -570,7 +588,18 @@ bool UACEUIElementManager::SetElementVisibleByName(const FString& ElementName, b
 	El->bVisible = bVisible;
 	if (bVisible)
 	{
-		SyncLockedChromeVisibility();
+		// A mode change can reveal several nested panels in succession. Only
+		// their own chrome needs refreshing. Lock changes and layout loads
+		// still walk every window, including currently hidden ones.
+		if (El == SyntheticRoot || El->ElementName == TEXT("RootGameplay_Field")
+			|| El->ElementName == SmartBoxName || El->Type == ACEUI::ElementType::Resizebar)
+		{
+			SyncLockedChromeVisibility();
+		}
+		else
+		{
+			SyncLockedChromeRecursive(El, IsUiLocked());
+		}
 	}
 	return true;
 }
@@ -611,15 +640,44 @@ void UACEUIElementManager::SyncLockedChromeVisibility()
 		return;
 	}
 	SyncLockedChromeRecursive(SyntheticRoot, IsUiLocked());
+	if (const auto View = FindElementByName(SmartBoxName))
+	{
+		WorldViewElement = View;
+		View->bVisible = bDesktopWorldView;
+		View->bActivatable = false;
+		for (const auto& Child : View->Children)
+			if (Child->Type == ACEUI::ElementType::Resizebar) Child->bVisible = !IsUiLocked();
+	}
+}
+
+void UACEUIElementManager::SetDesktopWorldViewEnabled(bool bEnabled)
+{
+	if (bEnabled == bDesktopWorldView) return;
+	bDesktopWorldView = bEnabled;
+	SyncLockedChromeVisibility();
+}
+
+FIntRect UACEUIElementManager::GetWorldViewRect(FIntPoint CanvasSize) const
+{
+	const FIntRect Canvas(FIntPoint::ZeroValue, CanvasSize);
+	if (bDesktopWorldView)
+	{
+		if (const auto View = WorldViewElement.Pin(); View && View->bVisible)
+		{
+			const FIntPoint Origin = View->GetScreenOrigin();
+			FIntRect Rect(Origin, Origin + FIntPoint(View->Width, View->Height));
+			Rect.Clip(Canvas);
+			if (!Rect.IsEmpty()) return Rect;
+		}
+	}
+	return Canvas;
 }
 
 TSharedPtr<FACEUIElement> UACEUIElementManager::FindFloatyRoot(const TSharedPtr<FACEUIElement>& Element)
 {
 	for (TSharedPtr<FACEUIElement> Cur = Element; Cur.IsValid(); Cur = Cur->Parent.Pin())
 	{
-		if (Cur->ElementName.StartsWith(TEXT("RootGameplay_Floaty"))
-			|| Cur->ElementName == TEXT("RootGameplay_Radar_Field")
-			|| Cur->ElementName == TEXT("RootGameplay_PowerBar_Field")
+		if (IsSavedLayoutWindow(Cur->ElementName)
 			|| Cur->ElementName == TEXT("RootFloatyPowerBar_Field"))
 		{
 			return Cur;
@@ -665,29 +723,8 @@ bool UACEUIElementManager::IsFloatyResizeHandle(const TSharedPtr<FACEUIElement>&
 	}
 	const auto Floaty = FindFloatyRoot(Element);
 	if (!Floaty || IsFixedSizeFloaty(Floaty->ElementName)) return false;
-	if (Floaty->ElementName == TEXT("RootGameplay_FloatyCombatPanel_Field"))
-	{
-		TFunction<bool(const TSharedPtr<FACEUIElement>&)> HasSpells = [&](const auto& Node) -> bool
-		{
-			if (Node->ElementName == TEXT("Spellcasting")) return Node->bVisible;
-			for (const auto& Child : Node->Children) if (HasSpells(Child)) return true;
-			return false;
-		};
-		if (HasSpells(Floaty))
-			return Element->ElementName.Contains(TEXT("LeftBorder")) || Element->ElementName.Contains(TEXT("RightBorder"))
-				|| Element->ElementName.Contains(TEXT("LeftCorner")) || Element->ElementName.Contains(TEXT("RightCorner"));
-	}
-	if (IsChatFloaty(Floaty) || IsVitalsFloaty(Floaty) || Floaty->ElementName == TEXT("RootGameplay_FloatyEnvPanel_Field"))
-		return Element->bResizeLeft || Element->bResizeRight || Element->bResizeTop || Element->bResizeBottom;
-	if (Floaty->ElementName == TEXT("RootGameplay_FloatyToolbar_Field"))
-		return Element->Type == ACEUI::ElementType::Resizebar && Element->bResizeBottom;
-	// Bottom border / Resizebar — works locked or unlocked (chrome variant may differ).
-	const FString& Name = Element->ElementName;
-	if (Element->Type == ACEUI::ElementType::Resizebar && Name.Contains(TEXT("BottomBorder")))
-	{
-		return true;
-	}
-	return Name.Contains(TEXT("BottomBorder"));
+	return Element->Type == ACEUI::ElementType::Resizebar
+		&& (Element->bResizeLeft || Element->bResizeRight || Element->bResizeTop || Element->bResizeBottom);
 }
 
 EMouseCursor::Type UACEUIElementManager::GetWindowCursor(FVector2D ViewportPos, FVector2D ViewportSize) const
@@ -699,12 +736,6 @@ EMouseCursor::Type UACEUIElementManager::GetWindowCursor(FVector2D ViewportPos, 
 	if (!Hit || !Hit->IsPaintVisible() || !FindFloatyRoot(Hit)) return EMouseCursor::Default;
 	if (IsFloatyResizeHandle(Hit))
 	{
-		if (FindFloatyRoot(Hit)->ElementName == TEXT("RootGameplay_FloatyCombatPanel_Field"))
-			return EMouseCursor::ResizeLeftRight;
-		// Panel stacks expose their bottom grip. Chat and vitals frames use
-		// their authored retail edge flags, including chat corner handles.
-		if (!IsChatFloaty(FindFloatyRoot(Hit)) && !IsVitalsFloaty(FindFloatyRoot(Hit))
-			&& FindFloatyRoot(Hit)->ElementName != TEXT("RootGameplay_FloatyEnvPanel_Field")) return EMouseCursor::ResizeUpDown;
 		const bool H = Hit->bResizeLeft || Hit->bResizeRight;
 		const bool V = Hit->bResizeTop || Hit->bResizeBottom;
 		if (H && V) return Hit->bResizeLeft == Hit->bResizeTop
@@ -721,17 +752,69 @@ void UACEUIElementManager::ApplyFloatyResizeLayout(const TSharedPtr<FACEUIElemen
 	{
 		return;
 	}
+	if (Floaty->ElementName == SmartBoxName)
+	{
+		const auto Parent = Floaty->Parent.Pin();
+		if (!Parent) return;
+		if (Floaty->LayoutAuthoredW < 0)
+		{
+			Floaty->LayoutAuthoredW = Floaty->Width;
+			Floaty->LayoutAuthoredH = Floaty->Height;
+		}
+		if (Floaty->AuthoredWidth < 0) Floaty->AuthoredWidth = Parent->Width;
+		if (Floaty->AuthoredHeight < 0) Floaty->AuthoredHeight = Parent->Height;
+		const int32 CanvasW = Floaty->AuthoredWidth, CanvasH = Floaty->AuthoredHeight;
+		const int32 H = FMath::Clamp(CanvasH + Floaty->UserResizeH,
+			FMath::Min(Floaty->MinHeight, CanvasH), CanvasH);
+		// gmSmartBoxUI::ResizeTo enforces a minimum width of 0.8 times height.
+		const int32 W = FMath::Clamp(CanvasW + Floaty->UserResizeW,
+			FMath::Min(CanvasW, FMath::Max(Floaty->MinWidth, H * 4 / 5)), CanvasW);
+		Floaty->EdgeAnchorX = FMath::Clamp(Floaty->UserDragX, 0, CanvasW - W) - Floaty->UserDragX;
+		Floaty->EdgeAnchorY = FMath::Clamp(Floaty->UserDragY, 0, CanvasH - H) - Floaty->UserDragY;
+		Floaty->RecomputeLayoutOffset();
+		if (W != Floaty->Width || H != Floaty->Height)
+		{
+			Floaty->Width = W;
+			Floaty->Height = H;
+			for (const auto& Child : Floaty->Children)
+				FRetailReflow::Reflow(Child, Floaty->LayoutAuthoredW, Floaty->LayoutAuthoredH, W, H);
+		}
+		return;
+	}
 	if (Floaty->AuthoredHeight < 0)
 	{
 		Floaty->AuthoredHeight = Floaty->Height;
 	}
+	if (Floaty->ElementName == TEXT("RootGameplay_PowerBar_Field") || Floaty->ElementName == TEXT("RootFloatyPowerBar_Field"))
+	{
+		if (Floaty->LayoutAuthoredW < 0)
+		{
+			Floaty->LayoutAuthoredW = Floaty->Width;
+			Floaty->LayoutAuthoredH = Floaty->Height;
+		}
+		if (Floaty->AuthoredWidth < 0) Floaty->AuthoredWidth = Floaty->LayoutAuthoredW;
+		Floaty->Width = FMath::Clamp(Floaty->AuthoredWidth + Floaty->UserResizeW, Floaty->MinWidth, Floaty->MaxWidth);
+		for (const auto& Child : Floaty->Children)
+			FRetailReflow::Reflow(Child, Floaty->LayoutAuthoredW, Floaty->LayoutAuthoredH, Floaty->Width, Floaty->Height);
+		return;
+	}
 	if (Floaty->ElementName == TEXT("RootGameplay_FloatyCombatPanel_Field"))
 	{
-		// The combat binder lays out the frame and controls for each stance.
-		// Reflowing its children here adds edge offsets a second time to the
-		// binder's explicit positions (Cast and the right border drift inward).
-		if (Floaty->AuthoredWidth >= 0)
-			Floaty->Width = FMath::Clamp(Floaty->AuthoredWidth + Floaty->UserResizeW, Floaty->MinWidth, Floaty->MaxWidth);
+		if (Floaty->LayoutAuthoredW < 0) Floaty->LayoutAuthoredW = Floaty->Width;
+		if (Floaty->LayoutAuthoredH < 0) Floaty->LayoutAuthoredH = Floaty->Height;
+		if (Floaty->AuthoredWidth < 0) Floaty->AuthoredWidth = Floaty->LayoutAuthoredW;
+		Floaty->Width = FMath::Clamp(Floaty->AuthoredWidth + Floaty->UserResizeW, Floaty->MinWidth, Floaty->MaxWidth);
+		Floaty->Height = FMath::Clamp(Floaty->GetLayoutHeight(), Floaty->MinHeight, Floaty->MaxHeight);
+		for (const auto& Child : Floaty->Children)
+		{
+			if (Child->ElementName == TEXT("Spellcasting"))
+			{
+				// The spell binder places its scrolling icon strip and Cast button.
+				Child->Width = Floaty->Width - 10;
+				Child->Height = Floaty->Height - 10;
+			}
+			else FRetailReflow::Reflow(Child, Floaty->LayoutAuthoredW, Floaty->LayoutAuthoredH, Floaty->Width, Floaty->Height);
+		}
 		return;
 	}
 	if (Floaty->ElementName == TEXT("RootGameplay_FloatyPanel_Field"))
@@ -767,7 +850,8 @@ void UACEUIElementManager::ApplyFloatyResizeLayout(const TSharedPtr<FACEUIElemen
 	}
 	if (Floaty->ElementName == TEXT("RootGameplay_FloatyToolbar_Field"))
 		Floaty->UserResizeH = FMath::Clamp(Floaty->GetLayoutHeight(), Floaty->MinHeight, Floaty->MaxHeight) - Floaty->AuthoredHeight;
-	if (IsChatFloaty(Floaty) || IsVitalsFloaty(Floaty) || Floaty->ElementName == TEXT("RootGameplay_FloatyEnvPanel_Field"))
+	if (IsChatFloaty(Floaty) || IsVitalsFloaty(Floaty) || Floaty->ElementName == TEXT("RootGameplay_FloatyEnvPanel_Field")
+		|| Floaty->ElementName == TEXT("RootGameplay_Admin_Field"))
 	{
 		// Retail vitals carry horizontal resize flags and fixed min/max heights.
 		// Reflow their authored anchors so meters, caps and labels follow width.
@@ -1028,41 +1112,26 @@ void UACEUIElementManager::NotifyMouseMove(FVector2D ViewportPos, FVector2D View
 	}
 	PointerCanvas = FIntPoint(Cx, Cy);
 
-	if (ResizeFloaty.IsValid() && !IsUiLocked() && bResizeChat)
+	if (ResizeFloaty.IsValid() && !IsUiLocked())
 	{
 		const int32 Dx=Cx-ResizeGrabCanvasX, Dy=Cy-ResizeGrabCanvasY;
 		if (FMath::Abs(Dx)>2 || FMath::Abs(Dy)>2) bDragMoved=true;
 		const int32 W=ResizeFloaty->AuthoredWidth, H=ResizeFloaty->AuthoredHeight;
-		const int32 NewW=FMath::Clamp(W+ResizeStartUserW+(bResizeLeft ? -Dx : bResizeRight ? Dx : 0),ResizeFloaty->MinWidth,ResizeFloaty->MaxWidth);
-		const int32 NewH=FMath::Clamp(H+ResizeStartUserH+(bResizeTop ? -Dy : bResizeBottom ? Dy : 0),ResizeFloaty->MinHeight,ResizeFloaty->MaxHeight);
+		int32 MaxW=ResizeFloaty->MaxWidth, MaxH=ResizeFloaty->MaxHeight;
+		const bool bWorldView = ResizeFloaty->ElementName == SmartBoxName;
+		if (bWorldView)
+		{
+			MaxW = bResizeLeft ? ResizeStartUserDragX + W + ResizeStartUserW : W - ResizeStartUserDragX;
+			MaxH = bResizeTop ? ResizeStartUserDragY + H + ResizeStartUserH : H - ResizeStartUserDragY;
+		}
+		const int32 NewH=FMath::Clamp(H+ResizeStartUserH+(bResizeTop ? -Dy : bResizeBottom ? Dy : 0),FMath::Min(ResizeFloaty->MinHeight, MaxH),MaxH);
+		const int32 MinW = bWorldView ? FMath::Max(ResizeFloaty->MinWidth, NewH * 4 / 5) : ResizeFloaty->MinWidth;
+		const int32 NewW=FMath::Clamp(W+ResizeStartUserW+(bResizeLeft ? -Dx : bResizeRight ? Dx : 0),FMath::Min(MinW, MaxW),MaxW);
 		ResizeFloaty->UserResizeW=NewW-W; ResizeFloaty->UserResizeH=NewH-H;
 		if (bResizeLeft) ResizeFloaty->UserDragX=ResizeStartUserDragX-(NewW-W-ResizeStartUserW);
 		if (bResizeTop) ResizeFloaty->UserDragY=ResizeStartUserDragY-(NewH-H-ResizeStartUserH);
 		ResizeFloaty->RecomputeLayoutOffset(); ApplyFloatyResizeLayout(ResizeFloaty);
-		ConstrainWindow(ResizeFloaty,GetScreenLayoutSize());
-		HoverElement=ResizeFloaty; return;
-	}
-	if (ResizeFloaty.IsValid() && !IsUiLocked())
-	{
-		const int32 Dy = Cy - ResizeGrabCanvasY;
-		if (FMath::Abs(Dy) > 2)
-		{
-			bDragMoved = true;
-		}
-		// Panel grows downward; bottom-anchored chat grows upward (lift via UserDragY).
-		const int32 MinH = ResizeFloaty->MinHeight;
-		const int32 AuthH = ResizeFloaty->AuthoredHeight >= 0
-			? ResizeFloaty->AuthoredHeight : ResizeFloaty->Height;
-		int32 NewExtra = ResizeStartUserH + (bResizeBottomAnchored ? -Dy : Dy);
-		NewExtra = FMath::Clamp(NewExtra, MinH - AuthH, ResizeFloaty->MaxHeight - AuthH);
-		ResizeFloaty->UserResizeH = NewExtra;
-		if (bResizeBottomAnchored)
-		{
-			ResizeFloaty->UserDragY = ResizeStartUserDragY - (NewExtra - ResizeStartUserH);
-			ResizeFloaty->RecomputeLayoutOffset();
-		}
-		ApplyFloatyResizeLayout(ResizeFloaty);
-		ConstrainWindow(ResizeFloaty,GetScreenLayoutSize());
+		if (!bWorldView) ConstrainWindow(ResizeFloaty,GetScreenLayoutSize());
 		HoverElement = ResizeFloaty;
 		return;
 	}
@@ -1171,27 +1240,20 @@ void UACEUIElementManager::NotifyMouseDown(FVector2D ViewportPos, FVector2D View
 					Floaty->AuthoredHeight = Floaty->Height;
 				}
 				ResizeFloaty = Floaty;
-				bResizeChat=IsChatFloaty(Floaty) || IsVitalsFloaty(Floaty)
-					|| Floaty->ElementName == TEXT("RootGameplay_FloatyEnvPanel_Field");
-				const bool bSpellResize = Floaty->ElementName == TEXT("RootGameplay_FloatyCombatPanel_Field")
-					&& (Hit->ElementName.Contains(TEXT("Left")) || Hit->ElementName.Contains(TEXT("Right")));
-				bResizeChat |= bSpellResize;
 				if (Floaty->AuthoredWidth<0) Floaty->AuthoredWidth=Floaty->Width;
 				ResizeGrabCanvasX=Cx; ResizeStartUserW=Floaty->UserResizeW; ResizeStartUserDragX=Floaty->UserDragX;
 				bResizeLeft=Hit->bResizeLeft; bResizeRight=Hit->bResizeRight;
 				bResizeTop=Hit->bResizeTop; bResizeBottom=Hit->bResizeBottom;
-				if (bSpellResize)
-				{
-					bResizeLeft=Hit->ElementName.Contains(TEXT("Left")); bResizeRight=!bResizeLeft;
-					bResizeTop=bResizeBottom=false;
-				}
 				ResizeGrabCanvasY = Cy;
 				ResizeStartUserH = Floaty->UserResizeH;
 				ResizeStartUserDragY = Floaty->UserDragY;
-				bResizeBottomAnchored =
-					Floaty->ElementName == TEXT("RootGameplay_FloatyMainChat_Field")
-					|| Floaty->ElementName == TEXT("RootGameplay_FloatyCombatPanel_Field")
-					|| Floaty->ElementName == TEXT("RootGameplay_FloatyEnvPanel_Field");
+				if (Floaty->ElementName == SmartBoxName)
+				{
+					ResizeStartUserW = Floaty->Width - Floaty->AuthoredWidth;
+					ResizeStartUserH = Floaty->Height - Floaty->AuthoredHeight;
+					ResizeStartUserDragX = Floaty->UserDragX = Floaty->GetDrawX();
+					ResizeStartUserDragY = Floaty->UserDragY = Floaty->GetDrawY();
+				}
 			}
 		}
 		else if (!IsUiLocked() && Button == EKeys::LeftMouseButton && IsFloatyDragHandle(Hit))
@@ -1276,6 +1338,8 @@ void UACEUIElementManager::NotifyMouseUp(FVector2D ViewportPos, FVector2D Viewpo
 
 bool UACEUIElementManager::IsCanvasOverUI(int32 CanvasX, int32 CanvasY) const
 {
+	if (bDesktopWorldView && !GetWorldViewRect(GetScreenLayoutSize()).Contains(FIntPoint(CanvasX, CanvasY)))
+		return true;
 	if (HitTestCanvas(CanvasX, CanvasY).IsValid())
 	{
 		return true;
@@ -1340,6 +1404,7 @@ void UACEUIElementManager::SaveFloatyLayout() const
 				continue;
 			}
 			const FString Key = Child->ElementName;
+			if (Key == SmartBoxName && !bDesktopWorldView) continue;
 			GConfig->SetInt(Section, *(Key + TEXT("_DragX")), Child->UserDragX, GGameUserSettingsIni);
 			GConfig->SetInt(Section, *(Key + TEXT("_DragY")), Child->GetPersistentDragY(), GGameUserSettingsIni);
 			// Fixed-size indicators must not persist a leftover resize height.
@@ -1423,6 +1488,12 @@ FString UACEUIElementManager::ExportScreenLayout() const
 	for (const auto& Window : ACERetailUILayout::Windows)
 		if (const auto Node = FindElementByName(Window.Element))
 		{
+			if (Node->ElementName == SmartBoxName && !bDesktopWorldView)
+			{
+				const FIntPoint Size = GetScreenLayoutSize();
+				Text += FString::Printf(TEXT("<SBOX> X:0 Y: 0 W: %d H: %d\n"), Size.X, Size.Y);
+				continue;
+			}
 			const int32 Y = Node->GetDrawY() + Node->GetPersistentDragY() - Node->UserDragY;
 			const int32 H = Node->ChatPeekRestore.IsSet() ? Node->AuthoredHeight + Node->GetPersistentResizeH() : Node->Height;
 			Text += FString::Printf(TEXT("<%s> X:%d Y: %d W: %d H: %d\n"), Window.Tag,
@@ -1438,18 +1509,28 @@ bool UACEUIElementManager::ImportScreenLayout(const FString& Text, FString& Erro
 	const FIntPoint Size = GetScreenLayoutSize();
 	if (Size.X <= 0 || Size.Y <= 0) { Error = TEXT("UI layouts can only be loaded while playing a character."); return false; }
 	CancelPointerCapture();
-	ApplyEdgeAnchoredLayout(Size.X, Size.Y);
+	const auto View = WorldViewElement.Pin();
+	const FIntPoint DesktopSize = View && View->AuthoredWidth > 0 && View->AuthoredHeight > 0
+		? FIntPoint(View->AuthoredWidth, View->AuthoredHeight) : Size;
+	ApplyEdgeAnchoredLayout(DesktopSize.X, DesktopSize.Y);
     const bool Constrain=ACERuntimeOptions::Get(TEXT("ConstrainUIWindows"))>.5f;
 	for (const auto& Rect : Rects)
 	{
-		// Unreal always renders the world to the full viewport, particularly in VR.
-		// Accept retail's SBOX record without clipping/repositioning the 3D view.
-		if (Rect.Tag == TEXT("SBOX")) continue;
+		if (Rect.Tag == TEXT("SBOX") && !bDesktopWorldView) continue;
 		for (const auto& Window : ACERetailUILayout::Windows)
 		{
 			if (Rect.Tag != Window.Tag) continue;
 			const auto Node = FindElementByName(Window.Element);
 			if (!Node) break;
+			if (Node->ElementName == SmartBoxName)
+			{
+				Node->UserDragX = FMath::Clamp(Rect.X, 0, DesktopSize.X);
+				Node->UserDragY = FMath::Clamp(Rect.Y, 0, DesktopSize.Y);
+				Node->UserResizeW = FMath::Min(Rect.W, DesktopSize.X) - DesktopSize.X;
+				Node->UserResizeH = FMath::Min(Rect.H, DesktopSize.Y) - DesktopSize.Y;
+				ApplyFloatyResizeLayout(Node);
+				break;
+			}
 			Node->ChatPeekRestore.Reset();
 			const int32 W = FMath::Clamp(Rect.W, Node->MinWidth, FMath::Max(Node->MinWidth, Constrain?FMath::Min(Node->MaxWidth, Size.X):Node->MaxWidth));
 			const int32 H = IsFixedSizeFloaty(Node->ElementName) ? Node->Height

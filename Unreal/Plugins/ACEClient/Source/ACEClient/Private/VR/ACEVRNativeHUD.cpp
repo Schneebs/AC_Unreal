@@ -3,6 +3,7 @@
 #include "ACESession.h"
 #include "ACEPlayerController.h"
 #include "UI/ACEUIGameplayBinder.h"
+#include "UI/ACERadarVisuals.h"
 #include "Components/WidgetComponent.h"
 #include "Camera/CameraComponent.h"
 
@@ -44,7 +45,9 @@ void UACEVRComponent::UpdateNativeHUD(bool Available, float Dt)
  // Read the live object map without allocating/copying every world object.
  // A fixed marker cap and 10Hz sampling bound radar work in dense areas.
  const auto Session=Client->GetSession();
- const FACEPosition Self=PC->bHavePredictedPose?PC->PredictedPose:Session->GetPlayerPosition();
+ FACEPosition Self=Session->GetPlayerPosition();
+ PC->TryGetLocallyPredictedPosition(Self);
+ const float Range=ACERadarVisuals::RangeAc(Self.CellId);
  const FVector Feet=Self.ToUnrealLocation(PC->WorldScale);
  // Indoor cells retain their landblock-relative position. Changing cell at a
  // doorway must not replace geographic coordinates with a debug cell address.
@@ -59,7 +62,7 @@ void UACEVRComponent::UpdateNativeHUD(bool Available, float Dt)
   const auto& O=Pair.Value;
   if(!UACEUIGameplayBinder::ShouldShowOnRadar(O,Client->GetPlayerGuid()))continue;
   const FVector Delta=(O.Position.ToUnrealLocation(PC->WorldScale)-Feet)/PC->WorldScale;
-  const double D=Delta.SizeSquared2D();if(D>3600 || FMath::Abs(Delta.Z)>60)continue;
+  const double D=Delta.SizeSquared2D();if(!ACERadarVisuals::InsideBlipRange(D,Range))continue;
   const double Priority=O.Guid==Selected?-1:D;
   int32 Index=0;while(Index<Nearby.Num() && Nearby[Index].Distance<Priority)++Index;
   if(Index>=64)continue;
@@ -69,7 +72,8 @@ void UACEVRComponent::UpdateNativeHUD(bool Available, float Dt)
  for(const auto& C:Nearby)
  {
   const FVector Local=C.Delta; // Store world bearing; heading rotates cached blips during painting/picking.
-  FACEVRRadarMarker M;M.Point={200+float(Local.Y)*2.6f,200-float(Local.X)*2.6f};M.Guid=C.Object->Guid;
+  const float PixelsPerMeter=156.f/Range;
+  FACEVRRadarMarker M;M.Point={200+float(Local.Y)*PixelsPerMeter,200-float(Local.X)*PixelsPerMeter};M.Guid=C.Object->Guid;
   M.Color=UACEUIGameplayBinder::ColorFromRadarBlip(UACEUIGameplayBinder::ResolveRadarColor(*C.Object,&Fellowship));
   M.Selected=M.Guid==Selected;M.Height=C.Delta.Z>3?1:C.Delta.Z<-3?-1:0;
   NativeCompass->Markers.Add(M);

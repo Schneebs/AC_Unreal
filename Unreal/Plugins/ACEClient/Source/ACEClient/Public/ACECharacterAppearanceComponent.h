@@ -47,6 +47,9 @@ public:
 	bool IsMovementLockedByAction() const;
 	bool HasPendingCombatForwardMotion() const;
 	bool HasPendingCastForwardMotion() const;
+	bool HasPendingEmoteForwardMotion() const;
+	bool IsPlayingSocialAction() const;
+	bool EmoteBlocksMovementModifiers() const;
 	FTransform AdvanceWalkingMotion(float Dt, float& CycleSeconds);
 	void SetRemoteWalkingFrame(const ACEWalkingMotion::FLink& Link, float CycleSeconds, bool bHadTransition, float CycleTime = -1.f);
 	bool HasWalkingTransition() const { return WalkingMotion.HasPending(); }
@@ -55,8 +58,9 @@ public:
 	bool bUseWorldLighting = false;
 	bool HasAuthoredPhysicsGeometry() const;
 	void UpdateCellLighting(uint32 CellId);
-	UPROPERTY() TArray<TObjectPtr<UMaterialInstanceDynamic>> WorldLightingInstances;
-	/** Keep shared source assets alive while this appearance uses private lighting copies. */
+	/** Outdoor material and its active lighting variant. Room lighting is private to this body. */
+	UPROPERTY() TMap<TObjectPtr<UMaterialInstanceDynamic>, TObjectPtr<UMaterialInstanceDynamic>> WorldLightingInstances;
+	/** Keep appearance textures and their source cache keys alive while worn. */
 	UPROPERTY() TArray<TObjectPtr<class UMaterialInterface>> AppearanceSourceMaterials;
 	bool bWorldLightingInterior = false;
 	bool bWorldLightingEnclosed = false;

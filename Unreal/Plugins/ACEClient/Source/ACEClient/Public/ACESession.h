@@ -12,6 +12,7 @@
 #include "Protocol/ACEBinaryReader.h"
 #include "Containers/Queue.h"
 
+class FInternetAddr;
 class FSocket;
 
 struct FACEConfirmation
@@ -60,6 +61,8 @@ DECLARE_MULTICAST_DELEGATE_TwoParams(FACEOnSpellCastRequested, int32 /*SpellId*/
 DECLARE_MULTICAST_DELEGATE_TwoParams(FACEOnItemUseRequested, int32 /*SourceGuid*/, int32 /*TargetGuid*/);
 DECLARE_MULTICAST_DELEGATE_OneParam(FACEOnMoveToFailed, uint32 /*WeenieError*/);
 DECLARE_MULTICAST_DELEGATE(FACEOnFellowshipChanged);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FACEOnWorldMessage,bool /* inbound */,const TArray<uint8>&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FACEOnPlayerDeath, const FString&);
 DECLARE_MULTICAST_DELEGATE(FACEOnAllegianceChanged);
 DECLARE_MULTICAST_DELEGATE(FACEOnFriendsChanged);
 DECLARE_MULTICAST_DELEGATE(FACEOnContractsChanged);
@@ -73,6 +76,15 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FACEOnLinkStatusChanged, const FACELinkStatu
 DECLARE_MULTICAST_DELEGATE_TwoParams(FACEOnNPCSpeech, int32, const FString&);
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FACEOnHealthFeedback, int32, int32, uint32);
 DECLARE_MULTICAST_DELEGATE_FourParams(FACEOnCombatFeedback, const FString&, int32, bool, bool);
+
+/** Retail APIManager queries the active ACPlugin provider, separate from Decal and Lua. */
+class IACEPluginQueryProvider
+{
+public:
+	virtual ~IACEPluginQueryProvider() = default;
+	virtual FString QueryPluginList() const = 0;
+	virtual void QueryPluginInformation(const FString& Name, FString& Author, FString& Email, FString& Webpage) const = 0;
+};
 
 /**
  * Retail-compatible ACE UDP session (client version "1802").
@@ -134,6 +146,7 @@ class ACECLIENT_API FACESession : public TSharedFromThis<FACESession>
 	friend class FACEItemPresentationTest;
 	friend class FACESelectionToolbarTest;
     friend class FACEActionDeckTest;
+    friend class FACEPanelRangeTest;
     friend class FACERetailCursorTest;
 	friend class FACEWorldLootPlacementTest;
 	friend class FACEChatParityTest;
@@ -192,6 +205,7 @@ class ACECLIENT_API FACESession : public TSharedFromThis<FACESession>
 	friend class FACEWalkingStepTest;
 	friend class FACERetailPkStatusTest;
 	friend class FACERetailScreenTest;
+	friend class FACECharacterTitlesTest;
 	friend struct FACERetailVendorUIFixture;
 	friend class FACECharacterInfoParityTest;
 	friend class FACECameraEdgeTest;
@@ -215,6 +229,9 @@ public:
 	FACESession();
 	~FACESession();
 
+	/** Only bound for the lifetime of a ready IACPlugin implementation. */
+	TWeakPtr<IACEPluginQueryProvider> PluginQueryProvider;
+
 	FACEOnSessionStateChanged OnStateChanged;
 	FACEOnCharacterList OnCharacterList;
 	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnCharacterCreated, uint32, const FACECharacterInfo&);
@@ -226,8 +243,13 @@ public:
 	const FString& GetCharacterManagementError() const { return CharacterManagementError; }
 	bool IsCharacterCreationPending() const { return bCharacterCreationPending; }
 	int32 GetCharacterSlotCount() const { return CharacterSlotCount; }
+	uint32 GetConnectionGeneration() const { return ConnectionGeneration; }
+	uint32 GetCharacterSelectionRevision() const { return CharacterSelectionRevision; }
+	int32 GetRetryableEnterCharacter() const { return RetryableEnterCharacter; }
 	FACEOnEnteredWorld OnEnteredWorld;
 	FACEOnPositionUpdate OnPositionUpdate;
+	/** Last observed source position before an accepted remote player teleport. */
+	FACEOnPositionUpdate OnRemotePlayerTeleport;
 	FACEOnMotionUpdate OnMotionUpdate;
 	FACEOnVectorUpdate OnVectorUpdate;
 	FACEOnObjectCreated OnObjectCreated;
@@ -242,16 +264,22 @@ public:
 	FACEOnPlayEffect OnPlayEffect;
 	FACEOnChatMessage OnChatMessage;
 	FACEOnRoutedChatMessage OnRoutedChatMessage;
-	void EmitChatMessage(const FString& Text, const FString& Sender, int32 Type, int32 FilterType = INDEX_NONE);
+	void EmitChatMessage(const FString& Text, const FString& Sender, int32 Type, int32 FilterType = INDEX_NONE, const FString& RetailLine = {});
+	// Available synchronously to the display relay. Keep structured text and sender intact for other observers.
+	const FString* GetRetailChatLine() const { return CurrentRetailChatLine; }
 	FACEOnPlayerTell OnPlayerTell;
 	FACEOnVitalsUpdated OnVitalsUpdated;
 	TFunction<void(FACEPlayerVitals&, const TArray<FACEActiveEnchantment>&)> StatResolver;
+	TFunction<FString(uint16)> SpellNameResolver;
 	void NotifyVitalsChanged();
 	FACEOnObjectHealth OnObjectHealth;
 	FACEOnAppraisal OnAppraisal;
+	FACEOnObjectStringQuality OnObjectStringQuality;
 	FACEOnSelectionChanged OnSelectionChanged;
 	FACEOnLogMessage OnLog;
 	FACEOnViewContentsExternal OnViewContentsExternal;
+	// The container named in the server's ViewContents, including nested packs.
+	FACEOnViewContentsExternal OnContainerContentsReceived;
 	FACEOnCloseGroundContainer OnCloseGroundContainer;
 	FACEOnApproachVendor OnApproachVendor;
 	FACEOnTradeEvent OnTradeEvent;
@@ -265,6 +293,10 @@ public:
 	/** Shared local/server approach failure path: cancel movement and show the retail error. */
 	void ReportMoveToFailure(uint32 Error);
 	FACEOnFellowshipChanged OnFellowshipChanged;
+	FACEOnWorldMessage OnWorldMessage;
+	bool FellowshipUpdatesRequested() const { return bFellowshipUpdatesRequested; }
+	const TMap<uint32,FACEPosition>& GetPlayerPositionQualities() const { return PlayerPositionQualities; }
+	FACEOnPlayerDeath OnPlayerDeath;
 	FACEOnAllegianceChanged OnAllegianceChanged;
 	FACEOnFriendsChanged OnFriendsChanged;
 	FACEOnContractsChanged OnContractsChanged;
@@ -303,6 +335,8 @@ public:
 	/** Retail logoff presentation starts 3 seconds after requesting (23 for PK/PKLite). */
 	double GetLogOffPortalStartTime() const { return LogOffPortalStartTime; }
 	void Tick(float DeltaSeconds);
+	void EnterMobileBackground();
+	void ResumeMobileSession();
 	/** Retail CObjectMaint grace period outside cell/PVS interest, independent of the camera. */
 	void MaintainWorldObjectVisibility(double Now, TFunctionRef<bool(int32)> IsCellInPVS);
 	const TArray<FACEConfirmation>& GetConfirmations() const { return Confirmations; }
@@ -323,10 +357,12 @@ public:
 	 */
 	double GetPortalYearTicks() const;
 	bool HasServerTime() const { return bHasServerTime; }
+	bool HasEnvironmentFogOverride() const { return bEnvironmentFogOverride; }
 	const TArray<FACECharacterInfo>& GetCharacters() const { return Characters; }
 	int32 GetPreferredCharacterId() const { return PreferredCharacterId; }
 	void SetPreferredCharacterId(int32 Id) { PreferredCharacterId = Id; }
 	int32 GetPlayerGuid() const { return PlayerGuid; }
+	bool IsPortalStormActive(double Now) const { return Now < PortalStormExpiresAt; }
 	const FACEPosition& GetPlayerPosition() const { return PlayerPosition; }
 	/** Server position qualities, including retail LastOutsideDeath (14). */
 	const TMap<uint32,uint32>& GetPlayerDataIds() const { return PlayerDataIds; }
@@ -337,11 +373,13 @@ public:
 	uint16 GetForcePositionSeq() const { return ForcePositionSeq; }
 	const FString& GetAccountName() const { return AccountName; }
 	const FString& GetServerName() const { return ServerName; }
+	int32 GetServerPopulation() const { return ServerPopulation; }
 	/** Non-secret endpoint identity for same-server local client channels. */
 	FString GetClientChannelScope() const { return Creds.Host.TrimStartAndEnd().ToLower()+TEXT(":")+FString::FromInt(Creds.Port)+TEXT("/")+ServerName; }
 	const TMap<int32, FACEWorldObject>& GetWorldObjects() const { return WorldObjects; }
 	bool GetWorldObject(int32 Guid, FACEWorldObject& Out) const;
 	const FACEPlayerVitals& GetPlayerVitals() const { return PlayerVitals; }
+	bool HasPlayerDescription() const { return bHasPlayerDescription; }
 	const FACESelectedObject& GetSelectedObject() const { return SelectedObject; }
 	int32 GetPreviousSelectedObjectGuid() const { return PreviousSelectedObjectGuid; }
 	int32 GetGiveRecipientGuid() const { return GiveRecipientGuid; }
@@ -460,6 +498,7 @@ public:
 	const FString& GetLastMonarchTellSenderName() const { return LastMonarchTellSenderName; }
 
 	/** Client selection and retail health/item-mana subscription. Guid 0 clears. */
+	bool CanQueryObjectHealth(int32 Guid) const;
 	void SelectObject(int32 ObjectGuid, bool bInventorySelection = false);
 
 	/** Background assessments must not become the user's server-command target. */
@@ -566,6 +605,11 @@ public:
 	int32 GetTradeAcceptedGuid() const { return bTradeSelfAccepted ? PlayerGuid : bTradePartnerAccepted ? TradePartnerGuid : 0; }
 	/** Merchandise from the last ApproachVendor (GameDataOnly PublicWeenieDesc list). */
 	const TArray<FACEWorldObject>& GetVendorMerchandise() const { return VendorMerchandise; }
+	uint64 GetVendorQuoteRevision() const { return VendorQuoteRevision; }
+	uint32 GetVendorItemTypes() const { return VendorItemTypes; }
+	int32 GetVendorMinValue() const { return VendorMinValue; }
+	int32 GetVendorMaxValue() const { return VendorMaxValue; }
+	uint32 GetVendorDealMagic() const { return VendorDealMagic; }
 	float GetVendorBuyRate() const { return VendorBuyRate; }
 	float GetVendorSellRate() const { return VendorSellRate; }
 	FString GetVendorCurrencyName() const { return VendorCurrencyName; }
@@ -586,6 +630,10 @@ public:
 
 	/** GameAction AddShortCut (0x019C) — drag inventory item onto hotbar slot. */
 	void SendAddShortcut(int32 SlotIndex, int32 ObjectGuid);
+	static constexpr int32 NumItemShortcuts = 18;
+	enum class EShortcutAccess { Unavailable, Carried, Pickup };
+	EShortcutAccess GetShortcutAccess(int32 ObjectGuid) const;
+	void PlaceItemShortcut(int32 SlotIndex, int32 ObjectGuid, int32 SourceSlot, int32 PickupContainer, int32 MergeTarget);
 
 	/** GameAction RemoveShortCut (0x019D). */
 	void SendRemoveShortcut(int32 SlotIndex);
@@ -619,6 +667,8 @@ public:
 	/** GameAction Use (0x36) — server approaches and activates (doors, etc.). */
 	void SendUseItem(int32 ObjectGuid);
 	bool IsCombatTarget(int32 Guid) const;
+	/** ClientCombatSystem::GetAttackTarget resolves a selected attachment to its owning actor. */
+	int32 ResolveCombatTarget(int32 SelectionGuid) const;
 
 	/** True while a Use / UseWithTarget is outstanding (cleared by UseDone 0x01C7). */
 	void WatchNamedDrop(int32 Item) { WatchedNamedDrop=Item; bNamedDropConfirmed=false; }
@@ -631,6 +681,9 @@ public:
 	int32 GetPendingEquipmentGuid() const { return PendingEquipmentGuid; }
 	bool IsEquipmentSwapPending() const { return PendingEquipmentGuid != 0; }
 	bool IsInventoryTransferPending() const { return !PendingInventoryTransfers.IsEmpty(); }
+	bool IsFullStackMergePending(int32 SourceGuid) const;
+	// Decal HooksWrapper inventory operation and source GUID, until the server acknowledges it.
+	TPair<int32,int32> GetInventoryBusyState() const;
 	bool IsPendingWorldUse(int32 Guid) const { return bUseBusy && UseSourceGuid == Guid && UseTargetGuid == 0 && PendingEquipmentGuid == 0; }
 	/** Cancel only an outstanding direct world interaction when its approach stops. */
 	void CancelWorldUseApproach();
@@ -654,6 +707,8 @@ public:
 	/** Fellowship / allegiance / friends (DAT Social panel). */
 	const FACEFellowshipInfo& GetFellowship() const { return Fellowship; }
 	const FACEAllegianceInfo& GetAllegiance() const { return Allegiance; }
+	const TArray<uint8>& GetLastAllegianceMessage() const { return LastAllegianceMessage; }
+	uint64 GetAllegianceProfileRevision() const { return AllegianceProfileRevision; }
 	const TArray<FACEFriendInfo>& GetFriends() const { return Friends; }
 	/** Contract tracker rows; names/details come from the DAT ContractTable. */
 	const TArray<FACEContractEntry>& GetContracts() const { return Contracts; }
@@ -661,6 +716,8 @@ public:
 	void SendAbandonContract(int32 ContractId);
 	/** Housing panel state from GameEvent HouseData / HouseStatus. */
 	const FACEHouseInfo& GetHouseInfo() const { return House; }
+	bool CanEnterRestrictedCell(int32 RestrictionGuid) const;
+	bool TryEnterRestrictedCell(int32 RestrictionGuid, float SpeedMetresPerSecond);
 	const FACEHouseProfile& GetHouseProfile() const { return HouseOffer; }
 	const FACEBarberProfile& GetBarberProfile() const { return BarberProfile; }
 	bool IsBarberOpen() const { return bBarberOpen; }
@@ -798,6 +855,7 @@ public:
 	void SetReportedContact(bool bContact) { bAutoPosContact = bContact; }
 
 private:
+	const FString* CurrentRetailChatLine = nullptr;
     friend class FACEUCMProfileStorageTest;
     friend class FACEUCMRouteSaveEndToEndTest;
 	void AdoptPlayerPhysicsTimestamps(const FACEWorldObject& Object);
@@ -891,7 +949,7 @@ private:
 	void HandleServerMessage(FACEBinaryReader& Reader);
 	void HandleHearSpeech(FACEBinaryReader& Reader);
 	void HandleHearRangedSpeech(FACEBinaryReader& Reader);
-	void HandleSoulEmote(FACEBinaryReader& Reader);
+	void HandleEmote(FACEBinaryReader& Reader, bool bSoulEmote);
 	void HandleTurbineChat(FACEBinaryReader& Reader);
 	void HandleSetTurbineChatChannels(FACEBinaryReader& Reader);
 	void HandleGameEvent(FACEBinaryReader& Reader, double ReceivedAt = FPlatformTime::Seconds());
@@ -906,12 +964,13 @@ private:
 	void HandleTransientString(FACEBinaryReader& Reader);
 	void HandleTell(FACEBinaryReader& Reader);
 	void HandlePlayerDescription(FACEBinaryReader& Reader);
-	void HandlePrivateUpdateAttribute(FACEBinaryReader& Reader);
-	void HandlePrivateUpdateAttributeLevel(FACEBinaryReader& Reader);
-	void HandlePrivateUpdateVital(FACEBinaryReader& Reader);
-	void HandlePrivateUpdateAttribute2ndLevel(FACEBinaryReader& Reader);
-	void HandlePrivateUpdateSkill(FACEBinaryReader& Reader);
-	void HandlePrivateUpdateSkillValue(FACEBinaryReader& Reader, bool bAdvancementClass);
+	bool ReadPlayerStatHeader(FACEBinaryReader& Reader, bool bPublic, int32 PayloadBytes) const;
+	void HandlePrivateUpdateAttribute(FACEBinaryReader& Reader, bool bPublic = false);
+	void HandlePrivateUpdateAttributeLevel(FACEBinaryReader& Reader, bool bPublic = false);
+	void HandlePrivateUpdateVital(FACEBinaryReader& Reader, bool bPublic = false);
+	void HandlePrivateUpdateAttribute2ndLevel(FACEBinaryReader& Reader, bool bPublic = false);
+	void HandlePrivateUpdateSkill(FACEBinaryReader& Reader, bool bPublic = false);
+	void HandlePrivateUpdateSkillValue(FACEBinaryReader& Reader, bool bAdvancementClass, bool bPublic = false);
 	FACESkillInfo& FindOrAddPlayerSkill(int32 SkillId);
 	void UpdatePlayerSkillFallback(FACESkillInfo& Skill);
 	void HandlePrivateUpdatePropertyInt(FACEBinaryReader& Reader);
@@ -926,7 +985,6 @@ private:
 	void HandleUpdateHealth(FACEBinaryReader& Reader);
 	void HandleQueryItemManaResponse(FACEBinaryReader& Reader);
 	bool CanQueryItemMana(int32 Guid) const;
-	bool CanQueryObjectHealth(int32 Guid) const;
 	void HandleIdentifyObjectResponse(FACEBinaryReader& Reader);
 	void HandleViewContents(FACEBinaryReader& Reader);
 	void HandleCloseGroundContainer(FACEBinaryReader& Reader);
@@ -948,7 +1006,7 @@ private:
 	void HandleFellowshipQuitEvent(FACEBinaryReader& Reader);
 	void HandleFellowshipDismissEvent(FACEBinaryReader& Reader);
 	void HandleFellowshipDisband(FACEBinaryReader& Reader);
-	void HandleAllegianceUpdate(FACEBinaryReader& Reader);
+	bool HandleAllegianceUpdate(FACEBinaryReader& Reader);
 	void HandleAllegianceInfoResponse(FACEBinaryReader& Reader);
 	void HandleAllegianceLoginNotification(FACEBinaryReader& Reader);
 	void HandleFriendsListUpdate(FACEBinaryReader& Reader);
@@ -1010,13 +1068,23 @@ private:
 	bool UpdateEquipmentRemovalEvidence(int32 Guid, uint8 Evidence, bool bSet = true);
 	void RemoveInventoryObject(int32 ItemGuid);
 	int32 PendingEquipmentGuid = 0;
-	TMap<int32,double> PendingInventoryTransfers;
+	struct FPendingInventoryTransfer { double ExpiresAt; int32 BusyState; };
+	TMap<int32,FPendingInventoryTransfer> PendingInventoryTransfers;
 	struct FPendingStackMerge
 	{
 		int32 Source, Target, Amount, TargetAfter;
 		double ExpiresAt;
+		bool bConsumesSource = false;
 	};
 	TArray<FPendingStackMerge> PendingStackMerges;
+	// ACE can publish the old, now ownerless source on SmartboxQueue after
+	// UIQueue removed it. Only a confirmed full merge qualifies.
+	struct FRemovedMergeSource
+	{
+		int32 WeenieClassId;
+		double ExpiresAt;
+	};
+	TMap<int32, FRemovedMergeSource> RemovedMergeSources;
 	int32 StackCountWithPendingMerges(const FACEWorldObject& Target) const;
 	void ConfirmStackCount(int32 Target, int32 Count);
 	void RejectStackMerge(int32 ItemGuid);
@@ -1070,9 +1138,10 @@ private:
 	void HandleMagicUpdateSpell(FACEBinaryReader& Reader);
 	void HandleMagicRemoveSpell(FACEBinaryReader& Reader);
 	void HandleMagicUpdateEnchantment(FACEBinaryReader& Reader);
-	void HandleMagicRemoveEnchantment(FACEBinaryReader& Reader);
+	void HandleMagicRemoveEnchantment(FACEBinaryReader& Reader, bool NotifyExpiry = true);
+	void ReportEnchantmentExpiry(uint16 SpellId);
 	void HandleMagicUpdateMultipleEnchantments(FACEBinaryReader& Reader);
-	void HandleMagicRemoveMultipleEnchantments(FACEBinaryReader& Reader);
+	void HandleMagicRemoveMultipleEnchantments(FACEBinaryReader& Reader, bool NotifyExpiry = true);
 	void HandleMagicPurgeEnchantments(FACEBinaryReader& Reader);
 	void HandleMagicPurgeBadEnchantments(FACEBinaryReader& Reader);
 	void HandleMagicDispelEnchantment(FACEBinaryReader& Reader);
@@ -1102,7 +1171,6 @@ private:
 	void SendGameAction(uint32 ActionType, const TArray<uint8>& ActionPayload, uint16 Queue);
 	void SendRawPacket(EACEPacketHeaderFlags Flags, const TArray<uint8>& Body, const TArray<TArray<uint8>>& Fragments, bool bToS2CPort, bool bEncrypted, uint16 HeaderId);
 	uint16 PacketIntervalAt(double Now) const;
-	void SendAckIfNeeded();
 	void SendEchoResponse(float ClientTime);
 	/** Cleartext C2S NAK — retail PacketHeaderFlags.RequestRetransmit (no EncryptedChecksum). */
 	void SendRequestRetransmit(const TArray<uint32>& MissingSequences);
@@ -1113,7 +1181,8 @@ private:
 	void DrainOutOfOrderS2C(double FrameStartedAt = 0.0);
 	double NetworkDispatchAge(double Now) const;
 	double NetworkPumpBudgetSeconds(bool bSocketBacklog) const;
-	void RequestMissingS2CPackets(double Now);
+	void SendPacketFeedback(double Now, bool bLowData = false);
+	void TickEcho(float DeltaSeconds, double Now, bool bLowData);
 	void ProcessReceivedFragment(const FReceivedFragment& Fragment, double ReceivedAt = FPlatformTime::Seconds());
 	void ResetReceivedMessages();
 	void RemovePartialMessage(uint64 BlobId);
@@ -1154,7 +1223,10 @@ private:
 	TArray<FACEServerPopup> ServerPopups;
 	uint64 NextServerPopupId = 0;
 	double LastServerPacketAt = 0.0;
-	double LastServerDatagramAt = 0.0;
+	double LastServerDatagramAt = 0.0, LastValidControlAt = 0.0, LastTransportTickAt = 0.0;
+	struct FBackgroundHeartbeat;
+	TUniquePtr<FBackgroundHeartbeat> BackgroundHeartbeat;
+	double MobileResumeGraceUntil = 0.0;
 	double LastReceivePortKeepaliveAt = 0.0;
 	// Mobile networks can expire the inbound UDP mapping after only 60 seconds.
 	double ReceivePortKeepaliveInterval = PLATFORM_ANDROID ? 20.0 : 110.0;
@@ -1162,8 +1234,13 @@ private:
 	void MaintainReceivePort(double Now);
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FACEReceiveKeepaliveTest;
+	friend class FACEMobileSessionResumeTest;
+	friend class FACEMobileLowDataTest;
 #endif
 	double LoginRequestAt = 0.0;
+	bool bCanRetryLogoutLogin = false;
+	double LogoutLoginRetryAt = 0.;
+	void ReconnectToCharacterSelect();
 	double PacketTimeOrigin = 0.0;
 	bool HasConnectionTimedOut(double Now) const;
 	bool bRecoverLostConnection = false;
@@ -1209,8 +1286,10 @@ private:
 	uint32 NextGameActionSequence = 1;
 	/** Contiguous S2C cursor (server PacketSequence first data is typically 2). */
 	uint32 LastReceivedPacketSequence = 1;
-	float AckTimer = 0.f;
-	double LastRequestForRetransmitTime = 0.0;
+	uint32 HighestServerSequence = 1, LastPeerAck = 1;
+	double LastPacketFeedbackAt = 0.0, LastGapLogAt = 0.0;
+	uint32 LastAcknowledgedServerSequence = 0;
+	uint32 GapRequests = 0, RetransmitsSent = 0, RetransmitsUnavailable = 0;
 	TMap<uint32, FCachedC2SPacket> CachedC2SPackets;
 	TMap<uint32, FPendingS2CPacket> OutOfOrderS2CPackets;
 	TQueue<uint32> PendingS2CDispatch;
@@ -1251,9 +1330,10 @@ private:
 	float ConnectResponseRetryTimer = 0.f;
 	float CharacterListWaitTimer = 0.f;
 	int32 ConnectResponseRetriesSent = 0;
-	bool bNeedAck = false;
 	bool bEnteredWorldSent = false;
 	int32 PendingEnterCharacterId = 0;
+	uint32 ConnectionGeneration = 0, CharacterSelectionRevision = 0;
+	int32 RetryableEnterCharacter = 0;
 	bool bLoginCompleteSent = false;
 	bool bMoving = false;
 	bool bReportedTranslation = false;
@@ -1264,26 +1344,32 @@ private:
 	/** True after RequestLogOff until CharacterList returns us to character select. */
 	bool bLogOffPending = false;
 	double LogOffPortalStartTime = 0.;
-	/** Force Disconnect if the server never answers CharacterLogOff. */
-	float LogOffTimeout = 0.f;
-	/** Retransmit CharacterLogOff while waiting (UDP loss). */
-	float LogOffRetransmitTimer = 0.f;
+	/** Reconnect for a fresh roster if the current session never supplies one. */
+	double LogOffDeadline = 0.;
+	/** Next request retry, cleared when the server confirms character logoff. */
+	double NextLogOffRetryAt = 0.;
 
 	TArray<FACECharacterInfo> Characters;
 	int32 NextLoginId = 0;
     int32 PreferredCharacterId = 0;
 	FString ServerName;
+	/** Connection count supplied by ServerName, not an estimate from visible players. */
+	int32 ServerPopulation = 0;
 	int32 PlayerGuid = 0;
+	double PortalStormExpiresAt = 0.0;
 	FACEPosition PlayerPosition;
 	TMap<uint32, FACEPosition> PlayerPositionQualities;
 	TMap<uint32,uint32> PlayerDataIds, PlayerInstanceIds;
 	FACEPlayerVitals PlayerVitals;
+	bool bHasPlayerDescription = false;
 	FACESelectedObject SelectedObject;
 	int32 ManualAppraisalGuid = 0;
 	bool bBackgroundAppraisalContext = false;
 	void RestoreManualAppraisalContext();
 	int32 SelectedManaQueryGuid = 0;
 	friend class FACESelectionManaTest;
+	friend class FACEDecalCombatSceneTest;
+	friend class FACEMagCompatibilityTest;
 	int32 PreviousSelectedObjectGuid = 0;
 	// Inventory/merchant browsing must not replace the world recipient for Give.
 	int32 GiveRecipientGuid = 0;
@@ -1318,6 +1404,8 @@ private:
 	mutable uint32 VendorPurseWeenie = 0;
 	mutable int32 VendorPurseCount = 0;
 	uint32 VendorCurrencyWeenie = 0;
+	uint64 VendorQuoteRevision = 0;
+	uint32 VendorDealMagic = 0;
 	uint32 VendorItemTypes = MAX_uint32;
 	int32 VendorMinValue = -1;
 	int32 VendorMaxValue = -1;
@@ -1362,6 +1450,8 @@ private:
 	FACEFellowshipInfo Fellowship;
 	bool bFellowshipUpdatesRequested = false;
 	FACEAllegianceInfo Allegiance;
+	TArray<uint8> LastAllegianceMessage;
+	uint64 AllegianceProfileRevision = 0;
 	TArray<FACEFriendInfo> Friends;
 	TArray<FACEContractEntry> Contracts;
 	TArray<FACESquelchEntry> Squelches;
@@ -1411,6 +1501,10 @@ private:
 	FACELinkStatus GetLinkStatusAt(double Now) const;
 	/** Retail shortcut bar, zero-based slots. Value is an inventory object GUID. */
 	TArray<int32> ShortcutObjects;
+	void WriteAddShortcut(int32 SlotIndex, int32 ObjectGuid);
+	void TransferMergedShortcut(int32 Source, int32 Target);
+	void RemoveObjectShortcuts(int32 ObjectGuid);
+	void CheckRestoredShortcuts();
 
 	/** PlayerDescription CharacterOptions1 / CharacterOptions2 bitfields. */
 	uint32 CharacterOptions1 = 0;
@@ -1448,6 +1542,7 @@ private:
 
 	/** Authenticated server sample and arrival time; survives portals, never server changes. */
 	bool bHasServerTime = false;
+	bool bEnvironmentFogOverride = false;
 	double PortalYearTicksAtConnect = 0.0;
 	double PortalYearTicksRealtime = 0.0;
 

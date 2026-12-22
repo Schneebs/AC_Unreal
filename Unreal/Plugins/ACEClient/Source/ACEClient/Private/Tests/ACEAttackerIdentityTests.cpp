@@ -162,6 +162,7 @@ bool FACEAttackerIdentityTest::RunTest(const FString&)
 	Session->PlayerPosition = PC->PredictedPose = Start; PC->bHavePredictedPose = true;
 	Pawn->SetActorLocationAndRotation(Start.ToUnrealLocation(PC->WorldScale) + FVector(0, 0, 88), Start.ToUnrealQuat());
 	Mob = FACEWorldObject(); Mob.Guid = First; Mob.Name = TEXT("Drudge"); Mob.ItemType = ACEItemType::Creature;
+	Mob.RadarBehavior = ACERadarBehavior::ShowMovement;
 	Mob.ObjectDescriptionFlags = ACEObjectDescFlag::Attackable; Mob.bHasPosition = true;
 	Mob.Position = Start; Mob.Position.Location.X += 2; Session->WorldObjects.Add(First, Mob);
 	Mob.Guid = Second; Mob.Position.Location.X += 10; Session->WorldObjects.Add(Second, Mob);
@@ -172,6 +173,11 @@ bool FACEAttackerIdentityTest::RunTest(const FString&)
 	Session->LastAttackerTimeSeconds = FPlatformTime::Seconds() - 20.0;
 	Client->SelectObject(0); Binder->TryAutoTargetOnCombatEnter();
 	TestEqual(TEXT("Expired retaliation falls back to nearest target"), Client->GetSelectedObject().Guid, First);
+	Session->WorldObjects[First].RadarBehavior = ACERadarBehavior::ShowNever;
+	Client->SelectObject(0); Binder->TryAutoTargetOnCombatEnter();
+	TestEqual(TEXT("Expired retaliation skips the nearer radar-hidden monster"), Client->GetSelectedObject().Guid, Second);
+	Session->WorldObjects[First].RadarBehavior = ACERadarBehavior::ShowMovement;
+	Client->SelectObject(First);
 	ACEInputBindings::BeginEdit(); ACEInputBindings::Defaults(); ACEInputBindings::Commit();
 	auto Press = [&](FKey Key)
 	{

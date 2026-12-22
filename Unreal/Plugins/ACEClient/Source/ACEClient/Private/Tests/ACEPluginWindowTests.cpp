@@ -51,9 +51,8 @@ bool FACEPluginWindowTest::RunTest(const FString&)
     {
         AddWarning(TEXT("Desktop plugin window regression skipped in forced mobile mode."));return true;
     }
-    auto* MobileDefaults=GetMutableDefault<UACEMobileSettings>();
-    const bool WasMobileEnabled=MobileDefaults->bEnabled;MobileDefaults->bEnabled=false;
-    ON_SCOPE_EXIT {MobileDefaults->bEnabled=WasMobileEnabled;};
+    auto* MobileDefaults=GetMutableDefault<UACEMobilePlatformSettings>();
+    TGuardValue<bool> MobileModeGuard(MobileDefaults->bEnabled, false);
 
     const auto Values=UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
     auto* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Values);
@@ -254,6 +253,20 @@ bool FACEPluginWindowTest::RunTest(const FString&)
     Host->TogglePluginWindow(Generic->Id);
     if(!Click(StandaloneManager,*Generic->Id))return false;
     TestTrue(TEXT("Ordinary plugin reopens with the same widget"),Dock->IsOpen(Generic->Id)&&Dock->Windows.FindChecked(Generic->Id).Widget==GenericWidget);
+    {
+        auto& Map=Dock->Windows.FindChecked(TEXT("waypoint.map"));
+        auto& Tool=Dock->Windows.FindChecked(Generic->Id);
+        Tool.Priority=2;
+        Dock->SortWindowLayers();
+        Dock->Raise(TEXT("waypoint.map"));
+        TestTrue(TEXT("A forced VVS layer stays above a raised normal window"),Tool.Slot->GetZOrder()>Map.Slot->GetZOrder());
+        Tool.Priority=-8;
+        Dock->Raise(Generic->Id);
+        TestTrue(TEXT("A ghosted VVS layer stays below a normal window"),Tool.Slot->GetZOrder()<Map.Slot->GetZOrder());
+        Tool.Priority=0;
+        Dock->SortWindowLayers();
+        TestTrue(TEXT("Removing forced priority restores activation order"),Tool.Slot->GetZOrder()>Map.Slot->GetZOrder());
+    }
 
     // Find route opens a distinct dock-owned window. Closing NAV/Map must not
     // destroy its buttons or their ability to navigate, and replanning reuses it.

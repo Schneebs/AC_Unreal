@@ -1,4 +1,5 @@
 #include "ACELandblockActor.h"
+#include "ACERuntimeOptions.h"
 #include "Sky/ACELegionsEnvironment.h"
 #include "ACEDatSubsystem.h"
 #include "ACEClientSubsystem.h"
@@ -605,14 +606,10 @@ void AACELandblockActor::SetFullResDetail(bool bFull)
 
 void AACELandblockActor::SetTerrainLod(int32 PolySize, int32 TransDir)
 {
-	const int32 UsePoly = (PolySize == 2 || PolySize == 4 || PolySize == 8) ? PolySize : 1;
+	const int32 UsePoly = ACERuntimeOptions::ClassicRendering() && (PolySize == 2 || PolySize == 4 || PolySize == 8) ? PolySize : 1;
 	const int32 UseDir = (UsePoly > 1) ? TransDir : 0;
-	if (TerrainMesh && TerrainMesh->GetNumSections() > 0)
+	if (TerrainMesh && TerrainMesh->GetNumSections() > 0 && AppliedPolySize == UsePoly && AppliedTransDir == UseDir)
 	{
-		// Runtime terrain keeps the complete heightfield and uses texture mipmaps.
-		// Moving between distance rings must not rebuild/cook an unchanged mesh.
-		AppliedPolySize = UsePoly;
-		AppliedTransDir = UseDir;
 		return;
 	}
 	if (TerrainMesh && TerrainMesh->bHiddenInGame && TerrainMesh->GetNumSections() == 0)
@@ -1508,7 +1505,7 @@ bool AACELandblockActor::LoadLandblock(int32 InLandblockId, float InWorldScale, 
 	}
 
 	UACEDatSubsystem* Dat = GI->GetSubsystem<UACEDatSubsystem>();
-	const int32 UsePoly = (PolySize == 2 || PolySize == 4 || PolySize == 8) ? PolySize : 1;
+	const int32 UsePoly = ACERuntimeOptions::ClassicRendering() && (PolySize == 2 || PolySize == 4 || PolySize == 8) ? PolySize : 1;
 	const int32 UseDir = (UsePoly > 1) ? TransDir : 0;
 	if (!Dat || !Dat->ApplyLandblockToProceduralMesh(TerrainMesh, LandblockId, WorldScale, UsePoly, UseDir))
 	{

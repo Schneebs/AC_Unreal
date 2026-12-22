@@ -17,7 +17,7 @@ foreach($renderer in $Renderers) {
   $exe=Join-Path $unreal 'Saved/VRWindowsArchive/Windows/ACUnreal/Binaries/Win64/ACUnreal.exe'
   $arguments+=@('-windowed','-ResX=1280','-ResY=720',"-UserDir=$unreal/Saved/VR$Version-RenderRegressionUser","-ExecCmds=`"Automation RunTests $tests`"")
  } else {
-  $exe='C:/Program Files/Epic Games/UE_5.8/Engine/Binaries/Win64/UnrealEditor-Cmd.exe'
+  $exe='C:/Program Files/Epic Games/UE_5.9/Engine/Binaries/Win64/UnrealEditor-Cmd.exe'
   $arguments=@("$unreal/ACUnreal.uproject")+$arguments+@('-game','-FeatureLevelES31',
    '-ini:Engine:[/Script/Engine.RendererSettings]:r.MobileHDR=False',"-ExecCmds=`"r.Mobile.AntiAliasing 3,Automation RunTests $tests`"")
  }

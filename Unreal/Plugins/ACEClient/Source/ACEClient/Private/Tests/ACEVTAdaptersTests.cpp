@@ -53,6 +53,22 @@ bool FACEVTAdaptersTest::RunTest(const FString&)
         Corpse->SetStringField(TEXT("killer"),TEXT("Stranger"));TestFalse(TEXT("Other corpses require all-corpses option"),Opens());P->SetBoolField(TEXT("loot_all_corpses"),true);TestTrue(TEXT("Unreserved stranger corpse opens"),Opens());
         Corpse->SetNumberField(TEXT("observed_age"),99);TestFalse(TEXT("All-corpses does not ignore reservation"),Opens());
         Corpse->SetNumberField(TEXT("observed_age"),200);Corpse->SetBoolField(TEXT("rare"),true);TestFalse(TEXT("Other player's rare stays excluded"),Opens());
+        auto Candidates=AdapterJSON(TEXT(R"({"corpses":[
+            {"id":11,"name":"Pending","distance":1,"ownership_available":true},
+            {"id":12,"name":"Normal","distance":2,"identified":true,"ownership_available":true,"killer":"Alice"},
+            {"id":13,"name":"Reserved","distance":3,"identified":true,"ownership_available":true,"killer":"Bob","rare":true,"observed_age":120},
+            {"id":14,"name":"Rare","distance":7,"identified":true,"ownership_available":true,"killer":"Alice","rare":true},
+            {"id":15,"name":"Near rare","distance":5,"identified":true,"ownership_available":true,"killer":"Alice","rare":true}
+        ]})"));
+        const auto& Rows=Candidates->GetArrayField(TEXT("corpses"));
+        S->SetArrayField(TEXT("corpses"),Rows);
+        TestTrue(TEXT("Nearest eligible rare outranks closer ordinary, reserved and unassessed corpses"),Opens()&&Intent->GetNumberField(TEXT("item"))==15);
+        Rows[4]->AsObject()->SetBoolField(TEXT("line_of_sight"),false);
+        TestTrue(TEXT("Rare priority respects sight"),Opens()&&Intent->GetNumberField(TEXT("item"))==14);
+        P->SetNumberField(TEXT("loot_range"),6);
+        TestTrue(TEXT("Out of range rare does not prevent ordinary pickup"),Opens()&&Intent->GetNumberField(TEXT("item"))==12);
+        P->SetBoolField(TEXT("loot_only_rare"),true);
+        TestTrue(TEXT("Remaining unknown corpse is assessed before ownership is assumed"),!Opens()&&Intent&&Intent->GetStringField(TEXT("action"))==TEXT("identify")&&Intent->GetNumberField(TEXT("item"))==11);
     }
     for(const FString Args:{TEXT("start"),TEXT("stop"),TEXT("jump 90 true 600 strafeleft"),TEXT("tapjump"),TEXT("forcebuff"),TEXT("cancelforcebuff"),TEXT("echo Some message"),TEXT("setmetastate Test state"),TEXT("mexec 1+2"),TEXT("opt set AttackDistance 0.2"),TEXT("enablecombat true"),TEXT("enablebuffing false"),TEXT("enablenav true"),TEXT("enablelooting false"),TEXT("nav load Walk home"),TEXT("meta load Example"),TEXT("loot load Rings"),TEXT("looting load Rings"),TEXT("settings load Mage")})
     {
@@ -493,6 +509,44 @@ bool FACEVTAdaptersTest::RunTest(const FString&)
         Buff.Step(Snap,Profile,Intent,Error);if(Intent)TestFalse(TEXT("Unavailable buff tier does not stop the scheduler"),Intent->HasField(TEXT("action")));
     }
     {
+        FACEPluginVM Crossing;
+        TestTrue(TEXT("Portal follow policy loads"),Crossing.Load(Script,Error));
+        auto Profile=AdapterJSON(TEXT(R"({"buffing":false,"recovery":false,"combat":"off","navigation":true,"follow_id":8})"));
+        auto Snap=AdapterJSON(TEXT(R"({"time":100,"health":100,"max_health":100,"mana":100,"max_mana":100,"position":{"cell":2139029505,"x":0,"y":0,"z":12},"route_objects":[],"follow_portal":{"leader_id":8,"leader_name":"Friend","id":1879048193,"name":"Departure","cell":2139029505,"x":5,"y":6,"z":12}})"));
+        auto Step=[&]()
+        {
+            Snap->SetNumberField(TEXT("time"),Snap->GetNumberField(TEXT("time"))+1);
+            if(!TestTrue(*Error,Crossing.Step(Snap,Profile,Intent,Error))||!Intent)return FString(TEXT("error"));
+            FString Action;Intent->TryGetStringField(TEXT("action"),Action);return Action;
+        };
+        TestTrue(TEXT("Disabled by default"),Step().IsEmpty());
+        Profile->SetBoolField(TEXT("follow_portals"),true);
+        Profile->SetNumberField(TEXT("follow_id"),9);
+        TestTrue(TEXT("Other players cannot cause portal use"),Step().IsEmpty());
+        Profile->SetNumberField(TEXT("follow_id"),8);
+        TestEqual(TEXT("Direct follow uses the source portal"),Step(),FString(TEXT("use_world")));
+        if(Intent)TestEqual(TEXT("Uses the observed portal ID"),Intent->GetNumberField(TEXT("item")),1879048193.);
+        Snap->RemoveField(TEXT("follow_portal"));
+        TestTrue(TEXT("A missing leader alone does not trigger use"),Step().IsEmpty());
+        Profile->SetStringField(TEXT("follow_name"),TEXT("Friend"));
+        Profile->SetBoolField(TEXT("follow_corners"),true);
+        auto Leader=AdapterJSON(TEXT(R"({"id":8,"object_class":24,"name":"Friend","distance":5,"cell":2139029505,"x":5,"y":0,"z":12})"));
+        Snap->SetArrayField(TEXT("route_objects"),{MakeShared<FJsonValueObject>(Leader)});
+        TestEqual(TEXT("Follow starts on the approach leg"),Step(),FString(TEXT("move")));
+        Snap->SetArrayField(TEXT("route_objects"),{});
+        Snap->SetObjectField(TEXT("follow_portal"),AdapterJSON(TEXT(R"({"leader_id":8,"leader_name":"Friend","id":1879048193,"name":"Departure","cell":2139029505,"x":5,"y":6,"z":12})")));
+        TestEqual(TEXT("The follower finishes the bend before entering"),Step(),FString(TEXT("move")));
+        if(Intent)TestEqual(TEXT("Corner preserved"),Intent->GetNumberField(TEXT("y")),0.);
+        Snap->GetObjectField(TEXT("position"))->SetNumberField(TEXT("x"),5);
+        TestEqual(TEXT("Name-based corner follow hands off to Use"),Step(),FString(TEXT("use_world")));
+        Snap->RemoveField(TEXT("follow_portal"));
+        Snap->SetNumberField(TEXT("teleport_sequence"),1);
+        TestTrue(TEXT("The old trail is discarded after arrival"),Step().IsEmpty());
+        Leader->SetNumberField(TEXT("y"),9);
+        Snap->SetArrayField(TEXT("route_objects"),{MakeShared<FJsonValueObject>(Leader)});
+        TestEqual(TEXT("Follows again after the leader materializes"),Step(),FString(TEXT("move")));
+    }
+    {
         FACEPluginVM Follow;Follow.Load(Script,Error);
         auto Profile=AdapterJSON(TEXT(R"({"buffing":false,"recovery":false,"combat":"off","navigation":true,"follow_corners":true,"follow_id":8})"));
         auto Snap=AdapterJSON(TEXT(R"({"time":100,"health":100,"max_health":100,"mana":100,"max_mana":100,"position":{"cell":2139029505,"x":0,"y":0,"z":12},"route_objects":[{"id":8,"name":"Friend","cell":2139029505,"x":10,"y":0,"z":12,"distance":10}]})"));
@@ -505,6 +559,27 @@ bool FACEVTAdaptersTest::RunTest(const FString&)
         TestTrue(*Error,Follow.Step(Snap,Profile,Intent,Error));
         TestEqual(TEXT("Nearby leader across a wall cannot skip the first corner"),Intent->GetNumberField(TEXT("x")),10.);
         TestEqual(TEXT("Nearby returning segment cannot replace the oldest footstep"),Intent->GetNumberField(TEXT("y")),0.);
+        Leader->SetBoolField(TEXT("line_of_sight"),false);
+        TestTrue(*Error,Follow.Step(Snap,Profile,Intent,Error));
+        TestEqual(TEXT("A wall prevents a close pass from discarding the trail"),Intent->GetNumberField(TEXT("x")),10.);
+        FACEPluginVM Rejoin;
+        TestTrue(TEXT("Rejoin policy loads"),Rejoin.Load(Script,Error));
+        Leader->SetNumberField(TEXT("x"),10);Leader->SetNumberField(TEXT("distance"),10);
+        TestTrue(*Error,Rejoin.Step(Snap,Profile,Intent,Error));
+        Leader->SetNumberField(TEXT("x"),0);Leader->SetNumberField(TEXT("distance"),1);
+        Leader->SetBoolField(TEXT("line_of_sight"),true);
+        TestTrue(*Error,Rejoin.Step(Snap,Profile,Intent,Error));
+        TestFalse(TEXT("Meeting the visible leader ends a stale lap"),Intent->HasField(TEXT("action")));
+        Leader->SetNumberField(TEXT("x"),6);Leader->SetNumberField(TEXT("distance"),6);
+        TestTrue(*Error,Rejoin.Step(Snap,Profile,Intent,Error));
+        TestEqual(TEXT("Leaving the meeting point keeps its turn"),Intent->GetNumberField(TEXT("x")),0.);
+        TestEqual(TEXT("The first goal is the meeting point"),Intent->GetNumberField(TEXT("y")),1.);
+        Snap->GetObjectField(TEXT("position"))->SetNumberField(TEXT("y"),1);
+        TestTrue(*Error,Rejoin.Step(Snap,Profile,Intent,Error));
+        TestEqual(TEXT("After the turn, new movement follows the leader without replaying the lap"),Intent->GetNumberField(TEXT("x")),6.);
+        Snap->GetObjectField(TEXT("position"))->SetNumberField(TEXT("y"),0);
+        Leader->SetNumberField(TEXT("x"),0);Leader->SetNumberField(TEXT("distance"),1);
+        Leader->RemoveField(TEXT("line_of_sight"));
         Snap->GetObjectField(TEXT("position"))->SetNumberField(TEXT("x"),10);
         Follow.Step(Snap,Profile,Intent,Error);
         TestEqual(TEXT("Reaching one corner advances only to the next corner"),Intent->GetNumberField(TEXT("y")),10.);
@@ -529,6 +604,92 @@ bool FACEVTAdaptersTest::RunTest(const FString&)
         Profile->SetBoolField(TEXT("follow_corners"),false);
         Straight.Step(Snap,Profile,Intent,Error);
         TestEqual(TEXT("Disabling Corners resumes direct following"),Intent->GetNumberField(TEXT("x")),Leader->GetNumberField(TEXT("x")));
+    }
+    {
+        FACEPluginVM GateFollow;TestTrue(TEXT("Door follow loads"),GateFollow.Load(Script,Error));
+        auto Profile=AdapterJSON(TEXT(R"({"buffing":false,"recovery":false,"combat":"off","navigation":true,"open_doors":true,"follow_corners":true,"follow_id":8,"follow_distance":3})"));
+        auto Snap=AdapterJSON(TEXT(R"({"time":100,"health":100,"max_health":100,"mana":100,"max_mana":100,"position":{"cell":30998796,"x":25,"y":-40,"z":0},"route_objects":[{"id":8,"object_class":24,"name":"Friend","cell":30998796,"x":27,"y":-40,"z":0,"distance":2,"line_of_sight":false},{"id":21,"name":"Door","object_class":26,"cell":30998796,"x":26,"y":-40,"z":0,"distance":1,"door_open":false}]})"));
+        if(!TestTrue(*Error,GateFollow.Step(Snap,Profile,Intent,Error)&&Intent.IsValid()))return false;
+        TestEqual(TEXT("Closed gate inside follow distance still opens"),Intent->GetStringField(TEXT("action")),FString(TEXT("use_world")));
+        TestEqual(TEXT("Follower uses the gate"),Intent->GetNumberField(TEXT("item")),21.);
+        Snap->GetArrayField(TEXT("route_objects"))[1]->AsObject()->SetBoolField(TEXT("door_open"),true);
+        auto Leader=Snap->GetArrayField(TEXT("route_objects"))[0]->AsObject();
+        Leader->SetBoolField(TEXT("line_of_sight"),true);
+        Leader->SetNumberField(TEXT("x"),30);Leader->SetNumberField(TEXT("distance"),5);
+        if(!TestTrue(*Error,GateFollow.Step(Snap,Profile,Intent,Error)&&Intent.IsValid()))return false;
+        TestEqual(TEXT("Walk through the open gate without toggling it shut"),Intent->GetStringField(TEXT("action")),FString(TEXT("move")));
+    }
+    {
+        // Red Rat Cave. The characters start on opposite sides of a wall.
+        FACEPluginVM WallFollow;TestTrue(TEXT("Cave policy loads"),WallFollow.Load(Script,Error));
+        auto Profile=AdapterJSON(TEXT(R"({"buffing":false,"recovery":false,"combat":"off","navigation":true,"follow_corners":true,"follow_id":8})"));
+        auto Snap=AdapterJSON(TEXT(R"({"time":100,"health":100,"max_health":100,"mana":100,"max_mana":100,"movement_blocked_serial":0,"position":{"cell":30998787,"x":21.8,"y":-31.12,"z":0},"route_objects":[{"id":8,"object_class":24,"name":"Friend","cell":30998785,"x":3,"y":-49.9,"z":0,"distance":26.57,"line_of_sight":false}]})"));
+        auto Leader=Snap->GetArrayField(TEXT("route_objects"))[0]->AsObject();
+        if(!TestTrue(*Error,WallFollow.Step(Snap,Profile,Intent,Error)&&Intent.IsValid()))return false;
+        Snap->SetNumberField(TEXT("movement_blocked_serial"),1);
+        Leader->SetNumberField(TEXT("x"),30);Leader->SetNumberField(TEXT("distance"),20);
+        if(!TestTrue(*Error,WallFollow.Step(Snap,Profile,Intent,Error)&&Intent.IsValid()))return false;
+        TestEqual(TEXT("A blocked follow cannot skip to another hidden step"),Intent->GetNumberField(TEXT("x")),3.);
+        Leader->SetBoolField(TEXT("line_of_sight"),true);Leader->SetNumberField(TEXT("y"),-27);
+        if(!TestTrue(*Error,WallFollow.Step(Snap,Profile,Intent,Error)&&Intent.IsValid()))return false;
+        TestEqual(TEXT("When sight returns, leave the blocked wall"),Intent->GetNumberField(TEXT("x")),30.);
+        TestEqual(TEXT("Rejoin at the latest visible step"),Intent->GetNumberField(TEXT("y")),-27.);
+        Leader->SetNumberField(TEXT("y"),-20);
+        if(!TestTrue(*Error,WallFollow.Step(Snap,Profile,Intent,Error)&&Intent.IsValid()))return false;
+        TestEqual(TEXT("Recovery does not disable subsequent corner tracking"),Intent->GetNumberField(TEXT("y")),-27.);
+    }
+    {
+        FACEPluginVM Follow;TestTrue(TEXT("Long follow policy loads"),Follow.Load(Script,Error));
+        auto Profile=AdapterJSON(TEXT(R"({"buffing":false,"recovery":false,"combat":"off","navigation":true,"follow_corners":true,"follow_name":"Cleavus Maximus","route":[{"cell":2139029505,"x":40,"y":0,"z":12}]})"));
+        auto Snap=AdapterJSON(TEXT(R"({"time":100,"health":100,"max_health":100,"mana":100,"max_mana":100,"teleport_sequence":1,"position":{"cell":2139029505,"x":0,"y":0,"z":12},"route_objects":[{"id":8,"name":"Cleavus Maximus","cell":2139029505,"x":10,"y":0,"z":12,"distance":10}]})"));
+        const auto Visible=Snap->GetArrayField(TEXT("route_objects"));
+        auto Pos=Snap->GetObjectField(TEXT("position"));
+        auto StepFollow=[&](){return TestTrue(*Error,Follow.Step(Snap,Profile,Intent,Error)&&Intent.IsValid());};
+        for(int32 Obstruction=0;Obstruction<=26;++Obstruction)
+        {
+            Snap->SetNumberField(TEXT("time"),100+6*Obstruction);
+            Snap->SetNumberField(TEXT("movement_blocked_serial"),Obstruction);
+            if(!StepFollow())return false;
+            TestEqual(TEXT("Watchdog retries keep Follow enabled"),Intent->GetStringField(TEXT("action")),FString(TEXT("move")));
+            TestFalse(TEXT("Following with a saved route never records a waypoint detour"),Intent->GetBoolField(TEXT("route_track_movement")));
+        }
+        Snap->SetArrayField(TEXT("route_objects"),{});
+        Snap->SetNumberField(TEXT("follow_motion_target"),8);
+        Snap->SetArrayField(TEXT("follow_motion"),AdapterJSON(TEXT(R"({"v":[{"cell":2139029505,"x":10,"y":8,"z":12}]})"))->GetArrayField(TEXT("v")));
+        Snap->SetBoolField(TEXT("route_motion_overflow"),true);
+        Snap->SetBoolField(TEXT("follow_motion_overflow"),true);
+        if(!StepFollow())return false;
+        TestEqual(TEXT("Losing sight preserves the first corner"),Intent->GetNumberField(TEXT("y")),0.);
+        Snap->SetArrayField(TEXT("follow_motion"),{});
+        Pos->SetNumberField(TEXT("x"),10);
+        if(!StepFollow())return false;
+        TestEqual(TEXT("Follow traverses buffered footsteps after loss of sight"),Intent->GetNumberField(TEXT("y")),8.);
+        Pos->SetNumberField(TEXT("y"),8);
+        if(!StepFollow())return false;
+        TestEqual(TEXT("Wait only at the last known position"),Intent->GetStringField(TEXT("status")),FString(TEXT("Waiting for follow target to enter range")));
+        Snap->SetArrayField(TEXT("route_objects"),Visible);
+        if(!StepFollow())return false;
+        TestEqual(TEXT("Reacquisition needs no manual resume"),Intent->GetStringField(TEXT("action")),FString(TEXT("move")));
+        Snap->SetNumberField(TEXT("teleport_sequence"),2);
+        Snap->SetArrayField(TEXT("route_objects"),{});
+        if(!StepFollow())return false;
+        TestEqual(TEXT("Teleport discards old footsteps"),Intent->GetStringField(TEXT("status")),FString(TEXT("Waiting for follow target to enter range")));
+        Snap->SetArrayField(TEXT("route_objects"),Visible);
+        Snap->SetBoolField(TEXT("route_motion_overflow"),false);
+        Snap->SetBoolField(TEXT("follow_motion_overflow"),false);
+        // Each turn is long enough to count as a new detour point. A hunt
+        // that exceeds the waypoint detour limit must still follow the leader.
+        for(int32 Footstep=0;Footstep<2100;++Footstep)
+        {
+            const double WalkX=20+(Footstep%2)*3,WalkY=20+((Footstep/2)%2)*3;
+            Visible[0]->AsObject()->SetNumberField(TEXT("x"),WalkX);
+            Visible[0]->AsObject()->SetNumberField(TEXT("y"),WalkY);
+            Snap->SetNumberField(TEXT("time"),300+Footstep);
+            if(!StepFollow())return false;
+            if(!TestEqual(TEXT("Long follow remains active"),Intent->GetStringField(TEXT("action")),FString(TEXT("move"))))return false;
+            Pos->SetNumberField(TEXT("x"),WalkX);
+            Pos->SetNumberField(TEXT("y"),WalkY);
+        }
     }
     {
         FACEPluginVM RouteDialog;RouteDialog.Load(Script,Error);

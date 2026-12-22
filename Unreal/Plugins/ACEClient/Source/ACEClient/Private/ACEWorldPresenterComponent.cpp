@@ -163,7 +163,7 @@ void UACEWorldPresenterComponent::TickComponent(float DeltaTime, ELevelTick Tick
 
 	static double LastPerfLog = 0.0;
 	const double Now = FPlatformTime::Seconds();
-	if (Now - LastPerfLog >= 5.0)
+	if (Now - LastPerfLog >= 5.0 && UE_LOG_ACTIVE(LogTemp, Verbose))
 	{
 		LastPerfLog = Now;
 		int32 ScriptTicks = 0;
@@ -823,10 +823,11 @@ void UACEWorldPresenterComponent::RehomePlayerChildren(int32 PlayerGuid)
 	}
 
 	// ObjDesc / equip can leave held gear in session without a spawned actor — ensure meshes.
-	if (Client)
+	if (const auto Session = Client ? Client->GetSession() : nullptr)
 	{
-		for (const FACEWorldObject& Obj : Client->GetWorldObjects())
+		for (const auto& Pair : Session->GetWorldObjects())
 		{
+			const FACEWorldObject& Obj = Pair.Value;
 			if (Obj.ParentGuid != PlayerGuid || Obj.ParentLocation == 0)
 			{
 				continue;
@@ -1211,24 +1212,30 @@ void UACEWorldPresenterComponent::DrainPendingDatAppearance()
 	{
 		// Snapshot each key once: the comparator used to copy entire object
 		// descriptions (clothing, properties, etc.) several times per comparison.
-		TMap<int32, TPair<int32, float>> SortKeys;
+		struct FAppearancePriority
+		{
+			int32 Guid;
+			int32 Rank;
+			float Distance;
+		};
+		TArray<FAppearancePriority, TInlineAllocator<32>> Priorities;
+		Priorities.Reserve(PendingDatAppearance.Num());
 		const FACEPosition PlayerPos = Client ? Client->GetPlayerPosition() : FACEPosition();
 		const FVector PlayerLocation = PlayerPos.ToUnrealLocation(WorldScale);
 		for (int32 Guid : PendingDatAppearance)
 		{
-			FACEWorldObject Obj;
-			const bool bFound = Client && Client->GetWorldObject(Guid, Obj);
-			const int32 Rank = !bFound ? 2 : (Obj.bIsPlayer || (Obj.ItemType & ACEItemType::Creature) || Obj.IsVendor()) ? 0 : 1;
-			const float Distance = !bFound || !Obj.bHasPosition ? TNumericLimits<float>::Max()
-				: !PlayerPos.IsValid() ? 0.f : static_cast<float>(FVector::DistSquared(Obj.Position.ToUnrealLocation(WorldScale), PlayerLocation));
-			SortKeys.Add(Guid, TPair<int32, float>(Rank, Distance));
+			const FACEWorldObject* Obj = Client->FindWorldObject(Guid);
+			const int32 Rank = !Obj ? 2 : (Obj->bIsPlayer || (Obj->ItemType & ACEItemType::Creature) || Obj->IsVendor()) ? 0 : 1;
+			const float Distance = !Obj || !Obj->bHasPosition ? TNumericLimits<float>::Max()
+				: !PlayerPos.IsValid() ? 0.f : static_cast<float>(FVector::DistSquared(Obj->Position.ToUnrealLocation(WorldScale), PlayerLocation));
+			Priorities.Add({Guid, Rank, Distance});
 		}
-		PendingDatAppearance.StableSort([&SortKeys](int32 A, int32 B)
+		Priorities.StableSort([](const FAppearancePriority& A, const FAppearancePriority& B)
 		{
-			const auto& Ka = SortKeys.FindChecked(A);
-			const auto& Kb = SortKeys.FindChecked(B);
-			return Ka.Key != Kb.Key ? Ka.Key < Kb.Key : Ka.Value < Kb.Value;
+			return A.Rank != B.Rank ? A.Rank < B.Rank : A.Distance < B.Distance;
 		});
+		for (int32 Index = 0; Index < Priorities.Num(); ++Index)
+			PendingDatAppearance[Index] = Priorities[Index].Guid;
 	}
 	// A failed GUID is requeued for another frame, not retried repeatedly in
 	// this drain. Otherwise one missing setup can consume the entire budget.
@@ -1355,6 +1362,18 @@ void UACEWorldPresenterComponent::HandlePositionUpdate(int32 ObjectGuid, const F
 			{
 				Live.Position = Position;
 				Live.bHasPosition = true;
+				// A non-contact update only changes a resident player on a
+				// new teleport. Test streaming against the cell MoveOrTeleport
+				// actually accepted, otherwise an ignored packet can despawn it.
+				if (Live.bIsPlayer && Position.bHasContactState && !Position.bIsGrounded
+					&& !(*Found)->IsAttachedToParent() && !(*Found)->GetParentGuid())
+				{
+					(*Found)->ApplyPositionPlacement(Live.PlacementId);
+					(*Found)->ApplyACEPosition(Position);
+					Live.Position.CellId = (*Found)->GetLastAceCellId();
+					if (!ShouldStreamObject(Live)) DestroySpawnedGuid(ObjectGuid);
+					return;
+				}
 				if (!ShouldStreamObject(Live))
 				{
 					DestroySpawnedGuid(ObjectGuid);
@@ -1373,12 +1392,26 @@ void UACEWorldPresenterComponent::HandlePositionUpdate(int32 ObjectGuid, const F
 	{
 		if (Pending.Guid == ObjectGuid)
 		{
+			// SmartBox::HandleCreateObject enters the descriptor's cell before
+			// processing queued positions. Preserve that ordering even when
+			// Unreal has deferred constructing the actor for its spawn budget.
+			if (Pending.bIsPlayer && !Pending.ParentGuid && Pending.bHasPosition && Pending.Position.IsValid()
+				&& Position.bHasContactState && !Position.bIsGrounded)
+			{
+				const uint16 Epoch = Pending.bHasPhysicsTimestamps
+					? Pending.PhysicsTimestamps[ACEPhysicsTimeStamp::Teleport] : Pending.Position.TeleportSequence;
+				const auto* Terrain = GetOwner()->FindComponentByClass<UACETerrainPresenterComponent>();
+				if ((!Position.bHasTeleportSequence || Epoch == Position.TeleportSequence)
+					&& (!Terrain || Terrain->IsObjectCellCollisionReady(Pending.Position.CellId))) return;
+			}
 			// Queue entries may still contain an inventory/held placement from
 			// before the drop. Carry the accepted descriptor through spawn as well.
 			FACEWorldObject Live;
 			if (Client && Client->GetWorldObject(ObjectGuid, Live)) Pending = MoveTemp(Live);
 			Pending.Position = Position;
 			Pending.bHasPosition = true;
+			if (Pending.bHasPhysicsTimestamps && Position.bHasTeleportSequence)
+				Pending.PhysicsTimestamps[ACEPhysicsTimeStamp::Teleport] = Position.TeleportSequence;
 			return;
 		}
 	}

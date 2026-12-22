@@ -1,6 +1,9 @@
 #include "Mods/ACEPluginSubsystem.h"
+#include "Mods/ACEPluginFiles.h"
 #include "ACEClientSubsystem.h"
+#include "Async/Async.h"
 #include "Engine/GameInstance.h"
+#include "HAL/PlatformOutputDevices.h"
 #include "Misc/Paths.h"
 
 namespace
@@ -8,12 +11,45 @@ namespace
     FString Field(const TSharedPtr<FJsonObject>& O,const TCHAR* Key)
     {FString V;if(O)O->TryGetStringField(Key,V);return V;}
 }
-void UACEPluginSubsystem::FlushUCMLog()
+void UACEPluginSubsystem::SetUCMLoggingReduced(bool bReduced)
 {
-    if(!UCMLog.Dirty)return;
-    UCMLogSaveError=UCMLog.Save(UserDirectory()/TEXT("ucm-log.json"))?FString():TEXT("Could not save UCM log. History is still available in this session.");
+    if (bReduceUCMLogging == bReduced) return;
+    bReduceUCMLogging = bReduced;
+    NextUCMLogSave = 0;
+    UCMLogSaveError.Reset();
+    Settings->SetBoolField(TEXT("ucm.reduce_logging"), bReduced);
+    SaveSettings();
 }
-void UACEPluginSubsystem::ClearUCMLog() { UCMLog.Clear();FlushUCMLog(); }
+void UACEPluginSubsystem::FlushUCMLog(bool bExplicitClear)
+{
+    if (!UCMLog.Dirty) return;
+    const double Now = FPlatformTime::Seconds();
+    if (!bExplicitClear && (bReduceUCMLogging || (!UCMLogSaveError.IsEmpty() && Now < NextUCMLogSave))) return;
+    const bool bSaved = UCMLog.Save(UserDirectory() / TEXT("ucm-log.json"));
+    NextUCMLogSave = Now + (bSaved ? 10.0 : 60.0);
+    UCMLogSaveError = bSaved ? FString() : TEXT("Could not save UCM log. History is still available in this session.");
+}
+void UACEPluginSubsystem::ClearUCMLog() { UCMLog.Clear();FlushUCMLog(true); }
+void UACEPluginSubsystem::CleanLogFiles()
+{
+    if (bCleaningLogFiles) return;
+    bCleaningLogFiles = true;
+    LogCleanupStatus = TEXT("Cleaning old log files…");
+    TWeakObjectPtr<UACEPluginSubsystem> Weak(this);
+    Async(EAsyncExecution::ThreadPool, [Weak, LogDir=FPaths::ProjectLogDir(), PluginDir=UserDirectory(),
+        ActiveLog=FPlatformOutputDevices::GetAbsoluteLogFilename()]()
+    {
+        FString Result = ACEPluginFiles::CleanOldLogFiles(LogDir, PluginDir, ActiveLog);
+        AsyncTask(ENamedThreads::GameThread, [Weak, Result=MoveTemp(Result)]() mutable
+        {
+            if (auto* Host = Weak.Get())
+            {
+                Host->LogCleanupStatus = MoveTemp(Result);
+                Host->bCleaningLogFiles = false;
+            }
+        });
+    });
+}
 void UACEPluginSubsystem::LogUCMEvent(const FACEClientPlugin& P,const FString& Message,EACEUCMLogLevel Level,const TSharedPtr<FJsonObject>& Intent)
 {
     if(P.Api>=2)if(auto Current=Find(P.Id))
@@ -22,6 +58,7 @@ void UACEPluginSubsystem::LogUCMEvent(const FACEClientPlugin& P,const FString& M
         if(Current->LogEntries.Num()>=200)Current->LogEntries.RemoveAt(0);Current->LogEntries.Add(MakeShared<FJsonValueObject>(E));
     }
     if(P.Id!=TEXT("ucm")&&!P.UsesCompactControls())return;
+    if (bReduceUCMLogging && Level == EACEUCMLogLevel::Info) return;
     FString Context=TEXT("Character: ")+Field(P.ProfileLinks,TEXT("Character")).Left(128);
     FString Route=Field(P.ProfileLinks,TEXT("Routes"));if(Route.IsEmpty())Route=Field(P.Profile,TEXT("nav_source"));
     if(!Route.IsEmpty())Context+=TEXT(" | Route: ")+FPaths::GetCleanFilename(Route).Left(128);

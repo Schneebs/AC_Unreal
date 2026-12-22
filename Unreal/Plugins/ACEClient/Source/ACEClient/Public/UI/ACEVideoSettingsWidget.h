@@ -44,6 +44,7 @@ public:
  UFUNCTION() void ChangeCursorScale(float Value);
  UFUNCTION() void ChangeObjectGlow(bool bEnabled);
  UFUNCTION() void ChangeUniformDungeonLighting(bool bEnabled);
+ UFUNCTION() void ChangeDesktopLumenGI(bool bEnabled);
  UFUNCTION() void ChangeLegionsSky(bool bEnabled);
  UFUNCTION() void ChangeLegionsEnvironment(bool bEnabled);
  void RefreshLegionsOptions();
@@ -77,6 +78,7 @@ private:
  UPROPERTY() TObjectPtr<UCheckBox> ShowFrameRate;
  UPROPERTY() TObjectPtr<UCheckBox> ObjectGlow;
  UPROPERTY() TObjectPtr<UCheckBox> UniformDungeonLighting;
+ UPROPERTY() TObjectPtr<UCheckBox> DesktopLumenGI;
  UPROPERTY() TObjectPtr<UCheckBox> LegionsSky;
  UPROPERTY() TMap<FString,TObjectPtr<UCheckBox>> LegionsEnvironmentChecks;
  UPROPERTY() TObjectPtr<UEditableTextBox> LegionsDirectory;

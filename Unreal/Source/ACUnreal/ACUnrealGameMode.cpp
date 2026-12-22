@@ -149,10 +149,6 @@ void AACUnrealGameMode::StartPlay()
 	{
 		EyeAdapt->Set(0, ECVF_SetByCode);
 	}
-	if (IConsoleVariable* Gi = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DynamicGlobalIlluminationMethod")))
-	{
-		Gi->Set(0, ECVF_SetByCode);
-	}
 	if (IConsoleVariable* Refl = IConsoleManager::Get().FindConsoleVariable(TEXT("r.ReflectionMethod")))
 	{
 		Refl->Set(0, ECVF_SetByCode);
@@ -190,7 +186,7 @@ void AACUnrealGameMode::StartPlay()
 	// The engine restores GameUserSettings before creating the window.
 	// Do not overwrite the saved mode and resolution at every StartPlay.
 
-	UE_LOG(LogTemp, Warning, TEXT("ACE: AACUnrealGameMode::StartPlay — DefaultPlayerControllerClass=%s"),
+	UE_LOG(LogTemp, Verbose, TEXT("ACE: AACUnrealGameMode::StartPlay — DefaultPlayerControllerClass=%s"),
 		PlayerControllerClass ? *PlayerControllerClass->GetName() : TEXT("NULL"));
 
 	if (UWorld* World = GetWorld())
@@ -418,8 +414,8 @@ void AACUnrealGameMode::HideConflictingTemplateActors()
 			PPV->bEnabled = false;
 			PPV->bUnbound = false;
 			PPV->BlendWeight = 0.f;
-			PPV->Settings.bOverride_DynamicGlobalIlluminationMethod = true;
-			PPV->Settings.DynamicGlobalIlluminationMethod = EDynamicGlobalIlluminationMethod::None;
+			// Inherit the applied desktop/classic GI preference in each game view.
+			PPV->Settings.bOverride_DynamicGlobalIlluminationMethod = false;
 			PPV->Settings.bOverride_ReflectionMethod = true;
 			PPV->Settings.ReflectionMethod = EReflectionMethod::None;
 			PPV->Settings.bOverride_bMegaLights = true;
@@ -629,7 +625,7 @@ void AACUnrealGameMode::TryForceShowLoginUI()
 	APlayerController* PC = UGameplayStatics::GetPlayerController(GetWorld(), 0);
 	AACEPlayerController* AcePC = Cast<AACEPlayerController>(PC);
 
-	UE_LOG(LogTemp, Warning, TEXT("ACE: TryForceShowLoginUI attempt %d — PC=%s AcePC=%s LoginUIVisible=%d"),
+	UE_LOG(LogTemp, Verbose, TEXT("ACE: TryForceShowLoginUI attempt %d — PC=%s AcePC=%s LoginUIVisible=%d"),
 		ForceLoginUIAttempts,
 		PC ? *PC->GetClass()->GetName() : TEXT("NULL"),
 		AcePC ? TEXT("valid") : TEXT("NULL"),

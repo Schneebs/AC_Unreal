@@ -43,6 +43,7 @@ struct FGrassMeadow
 };
 struct FEnvironment
 {
+	bool bClassicRendering = false;
 	uint8 Enabled = 0;
 	uint32 ContentCrc = 0;
 	TMap<uint32, TArray<FACEDatDecodedSurface>> Surfaces; // Native mips for AC1 TexMerge filtering
@@ -79,7 +80,7 @@ struct FEnvironment
 bool IsMappedTree(uint32 SetupId);
 bool IsMappedScenery(uint32 SetupId);
 bool IsBoulderTexture(uint32 TextureId);
-bool LoadEnvironment(const FString& Path, uint8 Selected, FEnvironment& Out);
+bool LoadEnvironment(const FString& Path, uint8 Selected, FEnvironment& Out, bool WantCards = true);
 using FEnvironmentPtr = TSharedPtr<const FEnvironment, ESPMode::ThreadSafe>;
 FEnvironmentPtr ActiveEnvironment();
 void RefreshEnvironment();

@@ -1,4 +1,5 @@
 #include "ACEEffectLightSubsystem.h"
+#include "ACEGameEngine.h"
 #include "ACEProfiling.h"
 #include "ACERuntimeOptions.h"
 #include "ACELandblockActor.h"
@@ -10,6 +11,7 @@
 #include "Camera/PlayerCameraManager.h"
 #include "CollisionQueryParams.h"
 #include "Components/ActorComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -320,6 +322,7 @@ UPointLightComponent* UACEEffectLightSubsystem::CreatePoolLight()
 void UACEEffectLightSubsystem::SelectLights(int32 Budget, const FVector* ViewPosition, float MaxDistance, const FACEBuiltEnvCellMesh* PlayerCell)
 {
 	TArray<FChoice> Candidates;
+	ClassicFixtures.Reset();
 	const int32 FixtureMode = LastFixtureMode;
 	int32 IndependentCandidateCount = 0;
 	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
@@ -330,7 +333,9 @@ void UACEEffectLightSubsystem::SelectLights(int32 Budget, const FVector* ViewPos
 		auto Add = [&](FACEEffectLightRequest Request, bool bScript, bool bFixture=false, uint32 Index=0)
 		{
 			if (bFixture) Request.Position = Pair.Key->GetOwner()->GetActorTransform().TransformPosition(Request.Position);
-			if (!IsValidRequest(Request) || (!(bFixture && FixtureMode) && DistanceFade(Request.Position, ViewPosition, MaxDistance) <= 0.f)) return;
+			if (!IsValidRequest(Request)) return;
+			if (bFixture && bCollectClassicLights) ClassicFixtures.Add(Request);
+			if (!(bFixture && FixtureMode) && DistanceFade(Request.Position, ViewPosition, MaxDistance) <= 0.f) return;
 			FChoice Choice;
 			Choice.Key = {Pair.Key, bFixture ? Index : Request.EmitterId, bScript, bFixture};
 			Choice.Request = Request;
@@ -358,6 +363,26 @@ void UACEEffectLightSubsystem::SelectLights(int32 Budget, const FVector* ViewPos
 		if (A.Key.bScript != B.Key.bScript) return A.Key.bScript;
 		return A.Key.EmitterId < B.Key.EmitterId;
 	});
+	if (ViewPosition && !ClassicFixtures.IsEmpty())
+	{
+		ClassicFixtures.Sort([&](const FACEEffectLightRequest& A, const FACEEffectLightRequest& B)
+		{
+			return FVector::DistSquared(A.Position, *ViewPosition) < FVector::DistSquared(B.Position, *ViewPosition);
+		});
+	}
+	ClassicFixtures.SetNum(FMath::Min(ClassicFixtures.Num(), UACEDatSubsystem::ClassicStaticLightLimit), EAllowShrinking::No);
+	ClassicDynamicLights.Reset();
+	if (bCollectClassicLights)
+	{
+		// The viewer occupies one dynamic slot. A static torch must never displace a carried light.
+		for (const FChoice& Choice : Candidates)
+		{
+			if (Choice.Key.bFixture || ClassicDynamicLights.ContainsByPredicate([&](const FLightKey& Key)
+				{ return Key.Source == Choice.Key.Source; }) || IsPortalOccluded(Choice)) continue;
+			ClassicDynamicLights.Add(Choice.Key);
+			if (ClassicDynamicLights.Num() == ACERuntimeOptions::ClassicDynamicLightLimit - 1) break;
+		}
+	}
 	TArray<FChoice, TInlineAllocator<64>> Chosen;
 	TSet<TWeakObjectPtr<UActorComponent>> ChosenSources;
 	int32 EffectCount=0, IndependentFixtures=0;
@@ -470,6 +495,29 @@ void UACEEffectLightSubsystem::UpdateSelectedLights(const FVector* ViewPosition,
 	}
 }
 
+void UACEEffectLightSubsystem::UpdateClassicObjectLights(UACEDatSubsystem& Dat, const FVector& ViewerLight, float WorldScale)
+{
+	TArray<FVector4f, TInlineAllocator<2 * UACEDatSubsystem::ClassicLightRows>> Records;
+	auto Append = [&](const FVector& Position, float Range, const FLinearColor& Color, float Intensity)
+	{
+		Records.Emplace(FVector3f(Position), Range);
+		Records.Emplace(Color.R * Intensity * WorldScale, Color.G * Intensity * WorldScale, Color.B * Intensity * WorldScale, 0.f);
+	};
+	// SmartBox::set_viewer; PrimD3DRender::config_hardware_light sets range to 1.5 * falloff.
+	Append(ViewerLight, 15.f * WorldScale, FLinearColor::White, 2.25f);
+	for (const FLightKey& Key : ClassicDynamicLights)
+	{
+		if (const auto* Request = FindRequest(Key))
+			Append(Request->Position, Request->Radius, Request->Color, Request->Intensity);
+	}
+	for (const auto& Light : ClassicFixtures)
+	{
+		// Cell mesh records carry the baked vertex-light radius (falloff * 1.3).
+		Append(Light.Position, Light.Radius * (1.5f / 1.3f), Light.Color, Light.Intensity);
+	}
+	Dat.UpdateClassicObjectLights(Records);
+}
+
 void UACEEffectLightSubsystem::RefreshLights(float DeltaSeconds)
 {
 	ACE_PROFILE_SCOPE(EffectLights);
@@ -503,9 +551,23 @@ void UACEEffectLightSubsystem::RefreshLights(float DeltaSeconds)
 		if (State.bScriptEnabled) State.Script.Position = Source->GetOwner()->GetActorLocation();
 		if (State.Particles.IsEmpty() && State.Fixtures.IsEmpty() && !State.bScriptEnabled) { It.RemoveCurrent(); bSelectionDirty = true; }
 	}
+	// Continue expiring sources above, but don't select or reposition lights
+	// for an invisible view. Rebuild from current sources on the next draw.
+	if (ACEBackgroundActivity::IsWorldViewHidden(GetWorld()))
+	{
+		bSelectionDirty = true;
+		return;
+	}
 	const bool bMobile = GetWorld()->GetFeatureLevel() <= ERHIFeatureLevel::ES3_1;
 	const int32 LightingQuality = ACERuntimeOptions::DynamicLightingQuality();
-	const int32 BudgetLimit = LightingQuality == 0 ? 0 : LightingQuality == 1 ? 2 : 64;
+	const auto* GI = GetWorld()->GetGameInstance();
+	const auto* Client = GI ? GI->GetSubsystem<UACEClientSubsystem>() : nullptr;
+	const uint32 CellId = Client ? Client->GetPlayerPosition().CellId : 0;
+	// Retail's outdoor sunlight pass excludes local point lights. An authored SetLight
+	// can still contribute to the vertex lights on objects inside a visible room.
+	const bool bClassic = ACERuntimeOptions::ClassicRendering();
+	const int32 ClassicBudget = uint16(CellId) >= 0x100 ? ACERuntimeOptions::ClassicDynamicLightLimit : 0;
+	const int32 BudgetLimit = bClassic ? ClassicBudget : LightingQuality == 0 ? 0 : LightingQuality == 1 ? 2 : 64;
 	const int32 Budget = FMath::Clamp(bMobile ? CVarEffectLightBudgetMobile.GetValueOnGameThread()
 		: CVarEffectLightBudget.GetValueOnGameThread(), 0, BudgetLimit);
 	int32 FixtureMode=0;
@@ -536,17 +598,22 @@ void UACEEffectLightSubsystem::RefreshLights(float DeltaSeconds)
 	}
 	// Keep source lifetimes current so re-enabling works, but do not rank
 	// candidates or allocate renderer lights while illumination is disabled.
-	if (Budget == 0 && !FixtureMode) return;
 	FVector ViewPosition;
 	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
-	const auto* GI = GetWorld()->GetGameInstance();
-	const auto* Client = GI ? GI->GetSubsystem<UACEClientSubsystem>() : nullptr;
-	const uint32 CellId = Client ? Client->GetPlayerPosition().CellId : 0;
+	auto* Dat = GI ? GI->GetSubsystem<UACEDatSubsystem>() : nullptr;
+	const bool CollectClassic = bClassic && Dat && Dat->HasClassicObjectLightTexture() && PC;
+	if (CollectClassic != bCollectClassicLights)
+	{
+		bCollectClassicLights = CollectClassic;
+		bSelectionDirty = true;
+		if (!CollectClassic && Dat) Dat->UpdateClassicObjectLights({});
+	}
+	if (Budget == 0 && !FixtureMode && !CollectClassic) return;
 	const FACEBuiltEnvCellMesh* PlayerCell = nullptr;
 	if (uint16(CellId) >= 0x100)
 	{
 		const auto* Controller = Cast<AACEPlayerController>(PC);
-		if (const auto* Dat = GI->GetSubsystem<UACEDatSubsystem>())
+		if (Dat)
 			PlayerCell = Dat->FindEnvCellMesh(CellId, Controller ? Controller->WorldScale : 100.f);
 	}
 	const FVector* View = nullptr;
@@ -570,4 +637,22 @@ void UACEEffectLightSubsystem::RefreshLights(float DeltaSeconds)
 		SelectLights(Budget, View, MaxDistance, PlayerCell);
 	}
 	UpdateSelectedLights(View, MaxDistance, PlayerCell);
+	if (CollectClassic)
+	{
+		const auto* Controller = Cast<AACEPlayerController>(PC);
+		const float Scale = Controller ? Controller->WorldScale : 100.f;
+		FVector LightPosition;
+		if (const APawn* Pawn = PC->GetPawn())
+		{
+			LightPosition = Pawn->GetActorLocation() + Pawn->GetActorUpVector() * (2.f * Scale);
+			if (const auto* Capsule = Cast<UCapsuleComponent>(Pawn->GetRootComponent()))
+				LightPosition -= Pawn->GetActorUpVector() * Capsule->GetScaledCapsuleHalfHeight();
+		}
+		else
+		{
+			FRotator Rotation;
+			PC->GetPlayerViewPoint(LightPosition, Rotation);
+		}
+		UpdateClassicObjectLights(*Dat, LightPosition, Scale);
+	}
 }

@@ -43,13 +43,17 @@ bool FACEVTWorkflowTest::RunTest(const FString&)
   S->SetNumberField(TEXT("health"),100);S->SetNumberField(TEXT("action_serial"),3);S->SetNumberField(TEXT("action_error"),1);
   TestFalse(TEXT("Healing error cannot fail or repeat a purchase"),Step(VM,S,P)->HasField(TEXT("action")));
   auto Items=S->GetArrayField(TEXT("inventory"));auto Scarabs=Json(TEXT(R"({"id":600,"wcid":300,"name":"Scarab","count":100})"));
-  // v167 confirms a purchase only once both the items and the spent pyreals (10 each) replicate.
-  Items.Add(MakeShared<FJsonValueObject>(Scarabs));S->SetArrayField(TEXT("inventory"),Items);S->SetNumberField(TEXT("pyreals"),9000);
-  I=Step(VM,S,P);TestEqual(TEXT("Inventory confirmation permits next batch"),Action(I),FString(TEXT("buy")));
+  Items.Add(MakeShared<FJsonValueObject>(Scarabs));S->SetArrayField(TEXT("inventory"),Items);
+  TestFalse(TEXT("Inventory alone cannot repeat a purchase while payment is pending"),Step(VM,S,P)->HasField(TEXT("action")));
+  S->SetNumberField(TEXT("pyreals"),9000);
+  I=Step(VM,S,P);TestEqual(TEXT("Inventory and payment confirmation permit next batch"),Action(I),FString(TEXT("buy")));
   TestEqual(TEXT("Second batch is bounded"),I->GetNumberField(TEXT("count")),100.);
-  Scarabs->SetNumberField(TEXT("count"),200);S->SetNumberField(TEXT("pyreals"),8000);I=Step(VM,S,P);TestEqual(TEXT("Final batch is only shortfall"),I->GetNumberField(TEXT("count")),50.);
+  S->SetNumberField(TEXT("pyreals"),8000);
+  TestFalse(TEXT("Payment alone cannot repeat a purchase while delivery is pending"),Step(VM,S,P)->HasField(TEXT("action")));
+  Scarabs->SetNumberField(TEXT("count"),200);I=Step(VM,S,P);TestEqual(TEXT("Final batch is only shortfall"),I->GetNumberField(TEXT("count")),50.);
   TestFalse(TEXT("Does not close vendor before final purchase replicates"),Step(VM,S,P)->HasField(TEXT("action")));
-  Scarabs->SetNumberField(TEXT("count"),250);S->SetNumberField(TEXT("pyreals"),7500);I=Step(VM,S,P);
+  S->SetNumberField(TEXT("pyreals"),7500);
+  Scarabs->SetNumberField(TEXT("count"),250);I=Step(VM,S,P);
   TestEqual(TEXT("Satisfied restock advances to Close Vendor"),Action(I),FString(TEXT("close_vendor")));
   TestEqual(TEXT("Closes exact current vendor"),I->GetNumberField(TEXT("vendor")),500.);
   TestFalse(TEXT("Closing waits for vendor state without resending"),Step(VM,S,P)->HasField(TEXT("action")));

@@ -2,8 +2,7 @@
 #include "Mods/ACEPluginSubsystem.h"
 #include "Mods/ACEPluginCosmetics.h"
 #include "ACEPluginVM.h"
-#include "Misc/FileHelper.h"
-#include "HAL/FileManager.h"
+#include "Mods/ACEPluginFiles.h"
 #include "Widgets/Text/STextBlock.h"
 
 void UACEPluginSubsystem::RegisterLocalService(const FString& Id, const TSharedRef<FACEPluginLocalService>& Service)
@@ -27,9 +26,8 @@ bool UACEPluginSubsystem::StartLocalService(FACEClientPlugin& P)
     if(!P.Enabled || !Service || P.Permissions!=Required || (*Service)->Api!=1)
     { if(!P.Status.StartsWith(TEXT("Plugin configuration:"))) P.Status=TEXT("Requires a client build with the declared local service API and capabilities. Update the client, then re-enable this plugin."); return false; }
     if(P.Running) Stop(P.Id);
-    FString Source,Error; const FString Path=P.Directory/TEXT("main.lua");
-    if(IFileManager::Get().FileSize(*Path)>FACEPluginVM::StandardSourceLimit || !FFileHelper::LoadFileToString(Source,*Path))
-    { P.Status=FString::Printf(TEXT("Cannot read main.lua (maximum %d KiB)"),FACEPluginVM::StandardSourceLimit/1024); return false; }
+    FString Source,Error;
+    if(!ACEPluginFiles::LoadMainLua(P.Directory,Source,Error)) { P.Status=Error; return false; }
     auto VM=MakeShared<FACEPluginVM>();
     if(!VM->Load(Source,Error)) { P.Status=TEXT("Script load failed: ")+Error; return false; }
     P.VM=VM; P.Running=true; P.LocalServiceStopped=false; P.NextDecision=0; P.Status=TEXT("Starting local cosmetics");

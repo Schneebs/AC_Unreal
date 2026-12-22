@@ -16,6 +16,7 @@ DECLARE_CYCLE_STAT_EXTERN(TEXT("HUD refresh"), STAT_ACEHUD, STATGROUP_ACE, ACECL
 DECLARE_CYCLE_STAT_EXTERN(TEXT("Plugin tick"), STAT_ACEPlugins, STATGROUP_ACE, ACECLIENT_API);
 DECLARE_CYCLE_STAT_EXTERN(TEXT("Plugin snapshot"), STAT_ACEPluginSnapshot, STATGROUP_ACE, ACECLIENT_API);
 DECLARE_CYCLE_STAT_EXTERN(TEXT("Plugin Lua"), STAT_ACEPluginLua, STATGROUP_ACE, ACECLIENT_API);
+DECLARE_CYCLE_STAT_EXTERN(TEXT("Decal host tick"), STAT_ACEDecal, STATGROUP_ACE, ACECLIENT_API);
 
 DECLARE_CYCLE_STAT_EXTERN(TEXT("Sky presentation"), STAT_ACESky, STATGROUP_ACE, ACECLIENT_API);
 DECLARE_CYCLE_STAT_EXTERN(TEXT("Sky fog / world materials"), STAT_ACESkyFog, STATGROUP_ACE, ACECLIENT_API);
@@ -30,7 +31,7 @@ DECLARE_CYCLE_STAT_EXTERN(TEXT("Shared effect lights"), STAT_ACEEffectLights, ST
 DECLARE_CYCLE_STAT_EXTERN(TEXT("Particle render submissions"), STAT_ACEParticleUpload, STATGROUP_ACE, ACECLIENT_API);
 namespace ACEProfiling
 {
-enum class EScope : uint8 { Network,World,Terrain,Visibility,Remote,Animation,Appearance,Effects,HUD,Sky,SkyFog,SkyLighting,Player,Plugins,PluginSnapshot,PluginLua,DatMaintenance,EffectScripts,EffectSimulation,EffectLights,ParticleUpload,Count };
+enum class EScope : uint8 { Network,World,Terrain,Visibility,Remote,Animation,Appearance,Effects,HUD,Sky,SkyFog,SkyLighting,Player,Plugins,PluginSnapshot,PluginLua,DatMaintenance,EffectScripts,EffectSimulation,EffectLights,ParticleUpload,Decal,Count };
 // Fixed storage, no history or per-frame allocation. These are inclusive CPU
 // times; nested categories must not be added together as a total frame time.
 struct FFrameCosts
@@ -64,5 +65,6 @@ private:
  uint64 Start=0,Frame=0;
 };
 ACECLIENT_API FString DescribeLastFrame();
+const FFrameCosts* LastFrameCosts();
 }
 #define ACE_PROFILE_SCOPE(Name) SCOPE_CYCLE_COUNTER(STAT_ACE##Name); TRACE_CPUPROFILER_EVENT_SCOPE(ACE_##Name); ACEProfiling::FScope UE_JOIN(ACEFrameScope_,__LINE__)(ACEProfiling::EScope::Name)

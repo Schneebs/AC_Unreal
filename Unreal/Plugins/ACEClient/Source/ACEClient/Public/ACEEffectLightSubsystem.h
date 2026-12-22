@@ -84,6 +84,10 @@ private:
 	void ReleaseSourceSlots(UActorComponent* Source, bool bParticles, bool bScript, const uint32* EmitterId = nullptr);
 	void SelectLights(int32 Budget, const FVector* ViewPosition, float MaxDistance, const FACEBuiltEnvCellMesh* PlayerCell);
 	void UpdateSelectedLights(const FVector* ViewPosition, float MaxDistance, const FACEBuiltEnvCellMesh* PlayerCell);
+	void UpdateClassicObjectLights(class UACEDatSubsystem& Dat, const FVector& ViewerLight, float WorldScale);
+	TArray<FACEEffectLightRequest> ClassicFixtures;
+	TArray<FLightKey> ClassicDynamicLights;
+	bool bCollectClassicLights = false;
 	UPointLightComponent* CreatePoolLight();
 	void OnWorldPostActorTick(UWorld* World, ELevelTick TickType, float DeltaSeconds);
 

@@ -37,10 +37,26 @@ namespace
                     FPlatformApplicationMisc::ClipboardCopy(*Text);return FReply::Handled();
                 })];
             Controls->AddSlot().AutoWidth().Padding(6,0,0,0)[SNew(SACEPluginButton).ContentPadding(FMargin(FACEPluginStyle::ButtonPadding)).ButtonStyle(&FACEPluginStyle::Current()->Button).IsFocusable(false)
-                .Text(FText::FromString(TEXT("Clear"))).OnClicked_Lambda([this]{if(Host.IsValid())Host->ClearUCMLog();Refresh();return FReply::Handled();})];
+                .Text(FText::FromString(TEXT("Clear history"))).OnClicked_Lambda([this]{if(Host.IsValid())Host->ClearUCMLog();Refresh();return FReply::Handled();})];
             ChildSlot[SNew(SBorder).Padding(12).BorderImage(&FACEPluginStyle::Current()->Background)
                 [SNew(SVerticalBox)
                 +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,8)[Controls]
+                +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,8)[SNew(SHorizontalBox)
+                    +SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[SNew(SCheckBox).Style(&FACEPluginStyle::Current()->Check)
+                    .ToolTipText(FText::FromString(TEXT("Keep new warnings and errors in memory and pause automatic UCM log saves.")))
+                    .IsChecked_Lambda([this]{return Host.IsValid() && Host->IsUCMLoggingReduced() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;})
+                    .OnCheckStateChanged_Lambda([this](ECheckBoxState Value){if (Host.IsValid()) Host->SetUCMLoggingReduced(Value == ECheckBoxState::Checked);})
+                    [SNew(SACEPluginText).Text(FText::FromString(TEXT("Reduce logging")))]]
+                    +SHorizontalBox::Slot().FillWidth(1).HAlign(HAlign_Right)
+                    [SNew(SACEPluginButton).ContentPadding(FMargin(FACEPluginStyle::ButtonPadding)).ButtonStyle(&FACEPluginStyle::Current()->Button).IsFocusable(false)
+                    .Text(FText::FromString(TEXT("Clean log files")))
+                    .ToolTipText(FText::FromString(TEXT("Delete archived client logs and UCM temporary log files older than one day.")))
+                    .IsEnabled_Lambda([this]{return Host.IsValid() && !Host->bCleaningLogFiles;})
+                    .OnClicked_Lambda([this]{if (Host.IsValid()) Host->CleanLogFiles(); return FReply::Handled();})]]
+                +SVerticalBox::Slot().AutoHeight()
+                    [SNew(SACEPluginText).AutoWrapText(true)
+                    .Visibility_Lambda([this]{return Host.IsValid() && !Host->LogCleanupStatus.IsEmpty() ? EVisibility::Visible : EVisibility::Collapsed;})
+                    .Text_Lambda([this]{return Host.IsValid() ? FText::FromString(Host->LogCleanupStatus) : FText::GetEmpty();})]
                 +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,8)[SNew(SACEPluginText).AutoWrapText(true)
                     .ColorAndOpacity(Color(EACEUCMLogLevel::Warning)).Text_Lambda([this]
                     {

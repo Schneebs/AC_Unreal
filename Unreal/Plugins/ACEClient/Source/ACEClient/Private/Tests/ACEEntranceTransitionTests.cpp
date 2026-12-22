@@ -53,6 +53,52 @@ bool FACEEntranceTransitionTest::RunTest(const FString&)
  FParse::Value(FCommandLine::Get(),TEXT("RetailDatDir="),DatDirectory);
  if(!Dat->LoadDatDirectory(DatDirectory))return false;
  auto Session=Client->GetSession();
+ // Exercise a real land-cell restriction independently of building geometry.
+ // Start 10 cm outside its boundary, above the building's indoor BSP.
+ bool CheckedRestriction = false;
+ for (uint32 LB : {0xA9A10000u, 0xA9A00000u, 0xA8A10000u, 0xAAA10000u, 0xA9A20000u})
+ {
+  const auto Info = Dat->GetLandblockInfo(LB);
+  if (!Info || Info->RestrictionObjects.IsEmpty()) continue;
+  for (const auto& Restriction : Info->RestrictionObjects)
+  {
+   const uint32 Cell = Restriction.Key;
+   const int32 Index = int32(Cell & 0xffffu) - 1;
+   if (Index < 0 || Index >= 64 || !Restriction.Value) continue;
+   const int32 X = Index / 8, Y = Index % 8;
+   const double Direction = X > 0 ? 1.0 : -1.0;
+   FACEPosition From;
+   From.CellId = static_cast<int32>(LB | 1u);
+   From.Location = FVector((X > 0 ? X : 1) * 24. - Direction * .1, Y * 24. + 12., 900.);
+   From.NormalizeOutdoorLandblock();
+   FACEPosition To = From; To.Location.X += Direction * .2; To.NormalizeOutdoorLandblock();
+   TestEqual(TEXT("Outdoor prediction already identifies the restricted land cell"),uint32(To.CellId),Cell);
+   uint32 Result = 0;
+   auto Cross = [&](const FACEPosition& Start, const FACEPosition& End, bool Permit)
+   {
+    return ACECellTransit::ResolvePathCellId(*Dat, Start.CellId, Start.ToUnrealLocation(100),
+        End.ToUnrealLocation(100), 30, 100, Result, [&](int32 Guid)
+        {
+         TestEqual(TEXT("Lookup uses the DAT restriction controller"), Guid, Restriction.Value);
+         return Permit;
+        });
+   };
+   // A 30 cm collision sphere reaches the house before the player's center does.
+   FACEPosition Outside = From; Outside.Location.X -= Direction * .3;
+   TestFalse(TEXT("A visitor cannot overlap the restricted edge"),Cross(Outside,From,false));
+   TestEqual(TEXT("Rejected overlap retains the outdoor cell"),Result,uint32(From.CellId));
+   TestTrue(TEXT("A guest can approach the same edge"),Cross(Outside,From,true));
+   TestTrue(TEXT("A visitor placed on the edge can back away"),Cross(From,Outside,false));
+   TestFalse(TEXT("Denied crossing fails before committing the destination"),Cross(From,To,false));
+   TestEqual(TEXT("Denied crossing retains the previous cell"),Result,uint32(From.CellId));
+   TestTrue(TEXT("Granted crossing succeeds on the same step"),Cross(From,To,true));
+   TestEqual(TEXT("Granted crossing commits the new cell"),Result,Cell);
+   CheckedRestriction = true;
+   break;
+  }
+  if (CheckedRestriction) break;
+ }
+ TestTrue(TEXT("Mansion area contains a restricted outdoor cell"), CheckedRestriction);
  auto* Host=World->SpawnActor<AActor>();auto* Terrain=NewObject<UACETerrainPresenterComponent>(Host);
  Host->AddInstanceComponent(Terrain);Terrain->Client=Client;Terrain->bHasKnownCell=true;
  const uint32 Block=0x7D640000;

@@ -3,6 +3,7 @@
 #include "ACEVTProfile.h"
 #include "Misc/SecureHash.h"
 #include "Mods/ACEUCMProfiles.h"
+#include "Mods/ACEDecalInstallation.h"
 #include "Mods/ACEAutoCraft.h"
 #include "ACEClassicLootStream.h"
 #include "ACEUCMLootPresentation.h"
@@ -283,7 +284,9 @@ namespace ACEUCMPanelPrivate
             Add(Toggle(TEXT("loot_priority"),TEXT("Prioritize loot"),TEXT("Finish nearby corpses before selecting another combat target.")));
             Add(Toggle(TEXT("nav_priority"),TEXT("Prioritize navigation"),TEXT("Prefer route navigation over combat. Recovery, buffs and prioritized looting still take precedence.")));
             Add(Toggle(TEXT("idle_peace"),TEXT("Peace mode when idle"),TEXT("Enter peace mode when no nearby mobs need attention.")));
-            Add(Toggle(TEXT("suspend_world_rendering"),TEXT("Suspend 3D view while UCM runs"),TEXT("Desktop only. Keeps UCM, networking and the interface active.")));
+            Add(Toggle(TEXT("stop_on_death"),TEXT("Stop on death"),
+                TEXT("Uncheck to let metas handle death and resume automatically after resurrection. Saves to the Character profile."),
+                Plugin->StopsOnDeath()));
         }
         TSharedRef<SWidget> Header()
         {
@@ -930,6 +933,7 @@ namespace ACEUCMPanelPrivate
                     Options->AddSlot(LootNarrow?0:OptionIndex%2,LootNarrow?OptionIndex:OptionIndex/2)[Toggle(Key,Label,Help,Default)];++OptionIndex;};
                 Option(TEXT("open_doors"),TEXT("Open doors along route"),TEXT("Use a closed door only when it lies on the current walking segment."),true);
                 Option(TEXT("follow_corners"),TEXT("Follow around corners"),TEXT("Follow the selected player's observed footsteps in order, retaining bends and elevation changes."));
+                Option(TEXT("follow_portals"),TEXT("Follow leader through portals"),TEXT("Use the same portal when the leader enters it. If the portal is unclear, wait for the leader instead."));
                 Option(TEXT("loop_route"),TEXT("Loop route"),TEXT("Repeat from the first point when the route finishes."));
                 Option(TEXT("reverse_route"),TEXT("Reverse at route ends"),TEXT("VT Linear mode: walk back along the same points. Takes priority over Loop."));Add(Options);
                 auto Follow=SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(5,5));

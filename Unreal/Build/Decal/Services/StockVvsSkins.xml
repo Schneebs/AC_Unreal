@@ -1,0 +1,1507 @@
+<skins>
+  <vvstheme name="Float">
+    <element name="VScrollBarUpArrow" type="filloption">
+      <portalimageraw value="6004C6C" />
+    </element>
+    <element name="VScrollBarDownArrow" type="filloption">
+      <portalimageraw value="6004C69" />
+    </element>
+    <element name="VScrollBarBackground" type="filloption">
+      <color value="DC000000" />
+    </element>
+    <element name="VScrollBarBubble" type="filloption">
+      <color value="FF0000FF" />
+    </element>
+    <element name="VScrollBarBubbleTop" type="filloption">
+      <portalimageraw value="6004C60" />
+    </element>
+    <element name="VScrollBarBubbleBottom" type="filloption">
+      <portalimageraw value="6004C66" />
+    </element>
+    <element name="VScrollBarBubbleMiddle" type="filloption">
+      <portalimageraw value="6004C63" />
+    </element>
+    <element name="GhostButtonUp" type="filloption">
+      <resource value="VirindiViewService.HudViews.Themes.Decal_Theme_Images.pin1.png" />
+    </element>
+    <element name="GhostButtonDown" type="filloption">
+      <resource value="VirindiViewService.HudViews.Themes.Decal_Theme_Images.pin2.png" />
+    </element>
+    <element name="DefaultTextFontFace" type="string" value="Times New Roman" />
+    <element name="DefaultTextFontSize" type="int" value="8" />
+    <element name="DefaultTextFontWeight" type="int" value="1" />
+    <element name="DefaultTextFontShadowSize" type="int" value="0" />
+    <element name="DefaultTextFontShadowAlpha" type="int" value="255" />
+    <element name="DefaultTextFontShadowColor" type="color" value="FF000000" />
+    <element name="ViewBackground" type="filloption">
+      <color value="B4000000" />
+    </element>
+    <element name="TextBoxBackground" type="filloption">
+      <color value="DC000000" />
+    </element>
+    <element name="TextBoxForeground" type="color" value="FFFFFFFF" />
+    <element name="TextBoxCaret" type="color" value="FFFFFFFF" />
+    <element name="TextBoxTextFontFace" type="string" value="Times New Roman" />
+    <element name="TextBoxTextFontSize" type="float" value="10" />
+    <element name="TextBoxTextFontWeight" type="int" value="0" />
+    <element name="TextBoxTextFontShadowColor" type="color" value="FF000000" />
+    <element name="TextBoxTextFontShadowSize" type="int" value="0" />
+    <element name="TextBoxTextFontShadowAlpha" type="int" value="255" />
+    <element name="ButtonBackground" type="filloption">
+      <color value="DC000000" />
+    </element>
+    <element name="ButtonBackground_Down" type="filloption">
+      <color value="DC000000" />
+    </element>
+    <element name="ButtonShadow" type="filloption">
+      <color value="FF67553B" />
+    </element>
+    <element name="ButtonHighlight" type="filloption">
+      <color value="FF8F7854" />
+    </element>
+    <element name="ButtonText" type="color" value="FFFFFFFF" />
+    <element name="ViewText" type="color" value="FFFFFFFF" />
+    <element name="CheckBoxText" type="color" value="FFFFFFFF" />
+    <element name="CheckBoxUnchecked" type="filloption">
+      <portalimageraw value="6004D15" />
+    </element>
+    <element name="CheckBoxChecked" type="filloption">
+      <portalimageraw value="6004D17" />
+    </element>
+    <element name="ListBackground" type="filloption">
+      <color value="DC000000" />
+    </element>
+    <element name="ListText" type="color" value="FFFFFFFF" />
+    <element name="ComboArrowDown" type="filloption">
+      <portalimageraw value="60012B1" />
+    </element>
+    <element name="ComboBackground_Unselected" type="filloption">
+      <color value="DC000000" />
+    </element>
+    <element name="SliderNub" type="filloption">
+      <portalimageraw value="6001286" />
+    </element>
+    <element name="SliderNubWidth" type="int" value="7" />
+    <element name="SliderNubHeight" type="int" value="12" />
+    <element name="SliderBarOuter" type="color" value="FF907854" />
+    <element name="SliderBarInner" type="color" value="FFCBA767" />
+    <element name="VScrollBarButtonSize" type="int" value="16" />
+    <element name="VScrollBarStretch" type="bool" value="True" />
+    <element name="VScrollBarBarTBHeight" type="int" value="3" />
+    <element name="VScrollBarBarMinHeight" type="int" value="12" />
+    <element name="ProgressBarFilled" type="filloption">
+      <color value="DC907854" />
+    </element>
+    <element name="ProgressBarEmpty" type="filloption">
+      <color value="DC000000" />
+    </element>
+    <element name="TabTextFontShadowSize_Selected" type="int" value="0" />
+    <element name="TabTextFontShadowAlpha_Selected" type="int" value="255" />
+    <element name="TabTextFontShadowColor_Selected" type="color" value="FFFFFFFF" />
+    <element name="TabTextFontShadowSize_Deselected" type="int" value="0" />
+    <element name="TabTextFontShadowAlpha_Deselected" type="int" value="255" />
+    <element name="TabTextFontShadowColor_Deselected" type="color" value="FFFFFFFF" />
+    <element name="TabTextFontName_Selected" type="string" value="Times New Roman" />
+    <element name="TabTextFontName_Deselected" type="string" value="Times New Roman" />
+    <element name="TabTextFontSize_Selected" type="float" value="7" />
+    <element name="TabTextFontSize_Deselected" type="float" value="7" />
+    <element name="TabTextFontWeight_Selected" type="int" value="1" />
+    <element name="TabTextFontWeight_Deselected" type="int" value="1" />
+    <element name="TabTextFontColor_Selected" type="color" value="FFDAA520" />
+    <element name="TabTextFontColor_Deselected" type="color" value="FF808080" />
+    <element name="TabTextHPadding" type="int" value="6" />
+    <element name="TabHeight" type="int" value="16" />
+    <element name="TabLeftBorder_Size" type="int" value="0" />
+    <element name="TabRightBorder_Size" type="int" value="0" />
+    <element name="TabViewSelected_Left" type="filloption">
+      <color value="B4000000" />
+    </element>
+    <element name="TabViewNormal_Left" type="filloption">
+      <color value="B4000000" />
+    </element>
+    <element name="TabViewSelected_Center" type="filloption">
+      <color value="B4000000" />
+    </element>
+    <element name="TabViewNormal_Center" type="filloption">
+      <color value="B4000000" />
+    </element>
+    <element name="TabViewSelected_Right" type="filloption">
+      <color value="B4000000" />
+    </element>
+    <element name="TabViewNormal_Right" type="filloption">
+      <color value="B4000000" />
+    </element>
+    <element name="CloseButtonUp" type="filloption">
+      <color value="FF000000" />
+      <portalimageraw value="6001932" />
+    </element>
+    <element name="CloseButtonDown" type="filloption">
+      <color value="FF000000" />
+      <portalimageraw value="6001933" />
+    </element>
+    <element name="IconX" type="int" value="2" />
+    <element name="IconY" type="int" value="0" />
+    <element name="IconSize" type="int" value="16" />
+    <element name="TitleX" type="int" value="24" />
+    <element name="TitleY" type="int" value="0" />
+    <element name="ButtonsLeft" type="int" value="1" />
+    <element name="ButtonsDown" type="int" value="1" />
+    <element name="ButtonSpacing" type="int" value="2" />
+    <element name="ButtonSize" type="int" value="14" />
+    <element name="ButtonCloseShow" type="bool" value="True" />
+    <element name="ButtonAlphaShow" type="bool" value="False" />
+    <element name="AlphaUpButtonUp" type="filloption"><portalimageraw value="6004C7B" /></element>
+    <element name="AlphaUpButtonDown" type="filloption"><portalimageraw value="6004C79" /></element>
+    <element name="AlphaDownButtonUp" type="filloption"><portalimageraw value="6004C7E" /></element>
+    <element name="AlphaDownButtonDown" type="filloption"><portalimageraw value="6004C7C" /></element>
+    <element name="TitleFontSize" type="float" value="8" />
+    <element name="TitleFontName" type="string" value="Times New Roman" />
+    <element name="TitleFontWeight" type="int" value="400" />
+    <element name="TitleTextOptions" type="int" value="33" />
+    <element name="TitleFontColor" type="color" value="FF787878" />
+    <element name="TitleFontSize_Selected" type="float" value="8" />
+    <element name="TitleFontName_Selected" type="string" value="Times New Roman" />
+    <element name="TitleFontWeight_Selected" type="int" value="400" />
+    <element name="TitleTextOptions_Selected" type="int" value="33" />
+    <element name="TitleFontColor_Selected" type="color" value="FFFFFFFF" />
+    <element name="TitleFontShadowSize" type="int" value="0" />
+    <element name="TitleFontShadowAlpha" type="int" value="255" />
+    <element name="TitleFontShadowColor" type="color" value="FFFFFFFF" />
+    <element name="TitleFontShadowSize_Selected" type="int" value="0" />
+    <element name="TitleFontShadowAlpha_Selected" type="int" value="255" />
+    <element name="TitleFontShadowColor_Selected" type="color" value="FFFFFFFF" />
+    <element name="ViewTopBackground" type="filloption">
+      <color value="B4000000" />
+    </element>
+    <element name="ViewTopBackground_Selected" type="filloption">
+      <color value="B4000000" />
+    </element>
+    <element name="ViewTitleBottomBorder_Size" type="int" value="3" />
+    <element name="ViewBorderTop_Size" type="int" value="5" />
+    <element name="ViewBorderBottom_Size" type="int" value="5" />
+    <element name="ViewBorderLeft_Size" type="int" value="5" />
+    <element name="ViewBorderRight_Size" type="int" value="5" />
+    <element name="ViewBorderTop_Size_Resizeable" type="int" value="5" />
+    <element name="ViewBorderBottom_Size_Resizeable" type="int" value="5" />
+    <element name="ViewBorderLeft_Size_Resizeable" type="int" value="5" />
+    <element name="ViewBorderRight_Size_Resizeable" type="int" value="5" />
+    <element name="ViewTitleBar_Size" type="int" value="16" />
+    <element name="TitleTextCenter" type="bool" value="True" />
+    <element name="ViewTitleBottomBorder" type="filloption">
+      <portalimageraw value="600612A" />
+    </element>
+    <element name="ViewBorderTop" type="filloption">
+      <color value="FFFFFF" relh="0.5" />
+      <color value="FF000000" rely="0.5" relh="99" />
+      <portalimageraw value="600612A" />
+    </element>
+    <element name="ViewBorderBottom" type="filloption">
+      <color value="FF000000" relh="0.5" />
+      <color value="FFFFFF" rely="0.5" relh="99" />
+      <portalimageraw value="600612A" />
+    </element>
+    <element name="ViewBorderLeft" type="filloption">
+      <color value="FFFFFF" relw="0.5" />
+      <color value="FF000000" relx="0.5" relw="99" />
+      <portalimageraw value="600612B" />
+    </element>
+    <element name="ViewBorderRight" type="filloption">
+      <color value="FF000000" relw="0.5" />
+      <color value="FFFFFF" relx="0.5" relw="99" />
+      <portalimageraw value="600612B" />
+    </element>
+    <element name="ViewCornerUL" type="filloption">
+      <portalimageraw value="6006129" />
+    </element>
+    <element name="ViewCornerLL" type="filloption">
+      <portalimageraw value="6006129" />
+    </element>
+    <element name="ViewCornerUR" type="filloption">
+      <portalimageraw value="6006129" />
+    </element>
+    <element name="ViewCornerLR" type="filloption">
+      <portalimageraw value="6006129" />
+    </element>
+    <element name="TooltipTextColor" type="color" value="FFFFFFFF" />
+    <element name="TooltipTextShadowColor" type="color" value="FF000000" />
+    <element name="TooltipTextShadowSize" type="int" value="0" />
+    <element name="TooltipTextShadowAlpha" type="int" value="255" />
+    <element name="TooltipTextFontSize" type="int" value="8" />
+    <element name="TooltipTextFontName" type="string" value="Times New Roman" />
+    <element name="TooltipBorder_Size" type="int" value="1" />
+    <element name="TooltipPadding" type="int" value="2" />
+    <element name="ConsoleTextFontFace" type="string" value="Palatino Linotype" />
+    <element name="ConsoleTextFontSize" type="float" value="8" />
+    <element name="ConsoleTextFontWeight" type="int" value="0" />
+    <element name="ConsoleTextFontShadowColor" type="color" value="FF000000" />
+    <element name="ConsoleTextFontShadowSize" type="int" value="0" />
+    <element name="ConsoleTextFontShadowAlpha" type="int" value="255" />
+    <element name="Hint_ListTextSelectionColor" type="color" value="FF800080" />
+  </vvstheme>
+  <vvstheme name="Minimalist" base="Float">
+    <element name="VScrollBarUpArrow" type="filloption">
+      <color value="FFD4D0C8" />
+      <color value="FFFFFFFF" relw="0.0834" />
+      <color value="FFFFFFFF" relh="0.0834" />
+      <color value="FF808080" relx="0.9174001" relw="0.0834" />
+      <color value="FF808080" rely="0.9174001" relh="0.0834" />
+      <resource value="VirindiViewService.HudViews.Themes.Minimalist_Theme_Images.arrowup.png" />
+    </element>
+    <element name="VScrollBarDownArrow" type="filloption">
+      <color value="FFD4D0C8" />
+      <color value="FFFFFFFF" relw="0.0834" />
+      <color value="FFFFFFFF" relh="0.0834" />
+      <color value="FF808080" relx="0.9174001" relw="0.0834" />
+      <color value="FF808080" rely="0.9174001" relh="0.0834" />
+      <resource value="VirindiViewService.HudViews.Themes.Minimalist_Theme_Images.arrowdown.png" />
+    </element>
+    <element name="VScrollBarBubbleTop" type="filloption">
+      <color value="FFD4D0C8" />
+      <color value="FF808080" relx="0.9174001" relw="0.0834" />
+      <color value="FFFFFFFF" relw="0.0834" />
+      <color value="FFFFFFFF" relh="0.51" />
+    </element>
+    <element name="VScrollBarBubbleBottom" type="filloption">
+      <color value="FFD4D0C8" />
+      <color value="FF808080" rely="0.51" relh="0.51" />
+      <color value="FF808080" relx="0.9174001" relw="0.0834" />
+      <color value="FFFFFFFF" relw="0.0834" />
+    </element>
+    <element name="VScrollBarBubbleMiddle" type="filloption">
+      <color value="FFD4D0C8" />
+      <color value="FF808080" relx="0.9174001" relw="0.0834" />
+      <color value="FFFFFFFF" relw="0.0834" />
+    </element>
+    <element name="DefaultTextFontShadowColor" type="color" value="FFFFFFFF" />
+    <element name="ViewBackground" type="filloption">
+      <color value="FFD4D0C8" />
+    </element>
+    <element name="TextBoxBackground" type="filloption">
+      <color value="FFFFFFFF" />
+    </element>
+    <element name="TextBoxForeground" type="color" value="FF000000" />
+    <element name="TextBoxCaret" type="color" value="FF000000" />
+    <element name="TextBoxTextFontShadowColor" type="color" value="FFFFFFFF" />
+    <element name="ButtonBackground" type="filloption">
+      <color value="FFD4D0C8" />
+    </element>
+    <element name="ButtonBackground_Down" type="filloption">
+      <color value="FFD4D0C8" />
+    </element>
+    <element name="ButtonShadow" type="filloption">
+      <color value="FF808080" />
+    </element>
+    <element name="ButtonHighlight" type="filloption">
+      <color value="FFFFFFFF" />
+    </element>
+    <element name="ButtonText" type="color" value="FF000000" />
+    <element name="ViewText" type="color" value="FF000000" />
+    <element name="CheckBoxText" type="color" value="FF000000" />
+    <element name="CheckBoxUnchecked" type="filloption">
+      <color value="FFFFFFFF" />
+      <color value="FF808080" relx="0.93" />
+      <color value="FF808080" rely="0.93" />
+      <color value="FFFFFFFF" relh="0.08" />
+      <color value="FFFFFFFF" relw="0.08" />
+    </element>
+    <element name="CheckBoxChecked" type="filloption">
+      <color value="FFFFFFFF" />
+      <color value="FF808080" relx="0.93" />
+      <color value="FF808080" rely="0.93" />
+      <color value="FFFFFFFF" relh="0.08" />
+      <color value="FFFFFFFF" relw="0.08" />
+      <resource value="VirindiViewService.HudViews.Themes.Minimalist_Theme_Images.tickmark.png" />
+    </element>
+    <element name="ListBackground" type="filloption">
+      <color value="FFFFFFFF" />
+    </element>
+    <element name="ListText" type="color" value="FF000000" />
+    <element name="ComboBackground_Unselected" type="filloption">
+      <color value="FFFFFFFF" />
+    </element>
+    <element name="VScrollBarButtonSize" type="int" value="12" />
+    <element name="VScrollBarBarTBHeight" type="int" value="2" />
+    <element name="ProgressBarFilled" type="filloption">
+      <color value="FF0000FF" />
+    </element>
+    <element name="ProgressBarEmpty" type="filloption">
+      <color value="FF000000" />
+    </element>
+    <element name="TabTextFontColor_Selected" type="color" value="FF000000" />
+    <element name="TabTextFontColor_Deselected" type="color" value="FF000000" />
+    <element name="TabTextHPadding" type="int" value="10" />
+    <element name="TabHeight" type="int" value="13" />
+    <element name="TabLeftBorder_Size" type="int" value="2" />
+    <element name="TabRightBorder_Size" type="int" value="3" />
+    <element name="TabViewSelected_Left" type="filloption">
+      <color value="FF808080" rely="0.231" relw="0.51" />
+      <color value="FF808080" relx="0.51" rely="0.154" relw="0.51" relh="0.077" />
+      <color value="FFFFFFFF" relx="0.51" rely="0.231" relw="0.51" />
+    </element>
+    <element name="TabViewSelected_Center" type="filloption">
+      <color value="FFFFFFFF" rely="0.154" />
+      <color value="FF808080" rely="0.077" relh="0.077" />
+    </element>
+    <element name="TabViewSelected_Right" type="filloption">
+      <color value="FF808080" relx="0.34" rely="0.231" relw="0.34" />
+      <color value="FF808080" rely="0.154" relw="0.34" relh="0.077" />
+      <color value="FFFFFFFF" rely="0.231" relw="0.34" />
+      <color value="FF808080" relx="0.68" rely="0.924" relw="0.34" relh="0.077" />
+    </element>
+    <element name="TabViewNormal_Left" type="filloption">
+      <color value="FF808080" rely="0.231" relw="0.51" />
+      <color value="FF808080" relx="0.51" rely="0.154" relw="0.51" relh="0.077" />
+      <color value="FFD4D0C8" relx="0.51" rely="0.231" relw="0.51" />
+      <color value="FF808080" rely="0.924" relh="0.077" />
+    </element>
+    <element name="TabViewNormal_Center" type="filloption">
+      <color value="FFD4D0C8" rely="0.154" />
+      <color value="FF808080" rely="0.077" relh="0.077" />
+      <color value="FF808080" rely="0.924" relh="0.077" />
+    </element>
+    <element name="TabViewNormal_Right" type="filloption">
+      <color value="FF808080" relx="0.34" rely="0.231" relw="0.34" />
+      <color value="FF808080" rely="0.154" relw="0.34" relh="0.077" />
+      <color value="FFD4D0C8" rely="0.231" relw="0.34" />
+      <color value="FF808080" rely="0.924" relh="0.077" />
+    </element>
+    <element name="CloseButtonUp" type="filloption">
+      <color value="FF000000" />
+      <portalimageraw value="6005E64" />
+    </element>
+    <element name="CloseButtonDown" type="filloption">
+      <color value="FF000000" />
+      <portalimageraw value="6005E65" />
+    </element>
+    <element name="IconX" type="int" value="1" />
+    <element name="IconY" type="int" value="1" />
+    <element name="IconSize" type="int" value="10" />
+    <element name="TitleX" type="int" value="13" />
+    <element name="TitleY" type="int" value="-2" />
+    <element name="ButtonSpacing" type="int" value="1" />
+    <element name="ButtonSize" type="int" value="10" />
+    <element name="ButtonAlphaShow" type="bool" value="True" />
+    <element name="TitleTextCenter" type="bool" value="False" />
+    <element name="TitleTextOptions" type="int" value="32" />
+    <element name="TitleFontColor" type="color" value="FFFFFFFF" />
+    <element name="TitleTextOptions_Selected" type="int" value="32" />
+    <element name="ViewTopBackground" type="filloption">
+      <gradient value="FF808080" end="FFBFBFBF" />
+    </element>
+    <element name="ViewTopBackground_Selected" type="filloption">
+      <gradient value="FF0A246A" end="FFA4C8EF" />
+    </element>
+    <element name="ViewTitleBottomBorder_Size" type="int" value="0" />
+    <element name="ViewBorderTop_Size" type="int" value="1" />
+    <element name="ViewBorderBottom_Size" type="int" value="1" />
+    <element name="ViewBorderLeft_Size" type="int" value="1" />
+    <element name="ViewBorderRight_Size" type="int" value="1" />
+    <element name="ViewBorderTop_Size_Resizeable" type="int" value="3" />
+    <element name="ViewBorderBottom_Size_Resizeable" type="int" value="3" />
+    <element name="ViewBorderLeft_Size_Resizeable" type="int" value="3" />
+    <element name="ViewBorderRight_Size_Resizeable" type="int" value="3" />
+    <element name="ViewTitleBar_Size" type="int" value="12" />
+    <element name="ViewTitleBottomBorder" type="filloption">
+      <color value="FF000000" />
+    </element>
+    <element name="ViewBorderTop" type="filloption">
+      <color value="FF000000" />
+    </element>
+    <element name="ViewBorderBottom" type="filloption">
+      <color value="FF000000" />
+    </element>
+    <element name="ViewBorderLeft" type="filloption">
+      <color value="FF000000" />
+    </element>
+    <element name="ViewBorderRight" type="filloption">
+      <color value="FF000000" />
+    </element>
+    <element name="ViewCornerUL" type="filloption">
+      <color value="FF000000" />
+    </element>
+    <element name="ViewCornerLL" type="filloption">
+      <color value="FF000000" />
+    </element>
+    <element name="ViewCornerUR" type="filloption">
+      <color value="FF000000" />
+    </element>
+    <element name="ViewCornerLR" type="filloption">
+      <color value="FF000000" />
+    </element>
+    <element name="TooltipTextColor" type="color" value="FF000000" />
+    <element name="TooltipTextShadowColor" type="color" value="FFFFFFFF" />
+    <element name="ConsoleTextFontShadowColor" type="color" value="FFFFFFFF" />
+  </vvstheme>
+  <vvstheme name="Minimalist Black" base="Minimalist">
+    <element name="AlphaUpButtonUp" type="filloption"><resource value="VirindiViewService.HudViews.Themes.Minimalist_Black_Images.up.png" tint="FFFFFFFF" /></element>
+    <element name="AlphaUpButtonDown" type="filloption"><resource value="VirindiViewService.HudViews.Themes.Minimalist_Black_Images.up.png" tint="FF363636" /></element>
+    <element name="AlphaDownButtonUp" type="filloption"><resource value="VirindiViewService.HudViews.Themes.Minimalist_Black_Images.down.png" tint="FFFFFFFF" /></element>
+    <element name="AlphaDownButtonDown" type="filloption"><resource value="VirindiViewService.HudViews.Themes.Minimalist_Black_Images.down.png" tint="FF363636" /></element>
+    <element name="VScrollBarUpArrow" type="filloption">
+      <color value="FF000000" relh="0.7" />
+      <color value="FF2B2B2B" rely="0.7" relh="0.3" />
+      <color value="FF363636" relw="0.0834" />
+      <color value="FF363636" relh="0.0834" />
+      <color value="FF363636" relx="0.9174001" relw="0.0834" />
+      <color value="FF363636" rely="0.9174001" relh="0.0834" />
+    </element>
+    <element name="VScrollBarDownArrow" type="filloption">
+      <color value="FF2B2B2B" relh="0.3" />
+      <color value="FF000000" rely="0.3" relh="0.7" />
+      <color value="FF363636" relw="0.0834" />
+      <color value="FF363636" relh="0.0834" />
+      <color value="FF363636" relx="0.9174001" relw="0.0834" />
+      <color value="FF363636" rely="0.9174001" relh="0.0834" />
+    </element>
+    <element name="VScrollBarBackground" type="filloption">
+      <color value="FF000000" />
+    </element>
+    <element name="VScrollBarBubbleTop" type="filloption">
+      <color value="FF000000" relw="0.5" />
+      <color value="FF2B2B2B" relx="0.5" relw="0.5" />
+      <color value="FF363636" relx="0.9174001" relw="0.0834" />
+      <color value="FF363636" relw="0.0834" />
+      <color value="FF363636" relh="0.51" />
+    </element>
+    <element name="VScrollBarBubbleBottom" type="filloption">
+      <color value="FF000000" relw="0.5" />
+      <color value="FF2B2B2B" relx="0.5" relw="0.5" />
+      <color value="FF363636" rely="0.51" relh="0.51" />
+      <color value="FF363636" relx="0.9174001" relw="0.0834" />
+      <color value="FF363636" relw="0.0834" />
+    </element>
+    <element name="VScrollBarBubbleMiddle" type="filloption">
+      <color value="FF000000" relw="0.5" />
+      <color value="FF2B2B2B" relx="0.5" relw="0.5" />
+      <color value="FF363636" relx="0.9174001" relw="0.0834" />
+      <color value="FF363636" relw="0.0834" />
+    </element>
+    <element name="DefaultTextFontShadowSize" type="int" value="1" />
+    <element name="DefaultTextFontShadowColor" type="color" value="FF002A2F" />
+    <element name="ViewBackground" type="filloption">
+      <color value="FF000000" />
+    </element>
+    <element name="TextBoxBackground" type="filloption">
+      <color value="FF1C1C1C" />
+    </element>
+    <element name="TextBoxForeground" type="color" value="FFEFF0F2" />
+    <element name="TextBoxCaret" type="color" value="FFEFF0F2" />
+    <element name="TextBoxTextFontShadowColor" type="color" value="FF002A2F" />
+    <element name="TextBoxTextFontShadowSize" type="int" value="1" />
+    <element name="ButtonBackground" type="filloption">
+      <color value="FF2B2B2B" relh="0.47" />
+      <color value="FF20201E" rely="0.47" relh="0.06" />
+      <color value="FF191315" rely="0.53" relh="0.47" />
+    </element>
+    <element name="ButtonBackground_Down" type="filloption">
+      <color value="FF191315" relh="0.47" />
+      <color value="FF20201E" rely="0.47" relh="0.06" />
+      <color value="FF2B2B2B" rely="0.53" relh="0.47" />
+    </element>
+    <element name="ButtonShadow" type="filloption">
+      <color value="FF363636" />
+    </element>
+    <element name="ButtonHighlight" type="filloption">
+      <color value="FF363636" />
+    </element>
+    <element name="ButtonText" type="color" value="FF4DB5C2" />
+    <element name="ViewText" type="color" value="FF4DB5C2" />
+    <element name="CheckBoxText" type="color" value="FF4DB5C2" />
+    <element name="CheckBoxUnchecked" type="filloption">
+      <color value="FF1C1C1C" />
+      <color value="FF363636" position="pixelrelative" xfromside="left" xoffset="0" yfromside="top" yoffset="0" wtype="absolutesize" width="1" htype="fromheight" height="0" />
+      <color value="FF363636" position="pixelrelative" xfromside="left" xoffset="0" yfromside="top" yoffset="0" wtype="fromwidth" width="0" htype="absolutesize" height="1" />
+      <color value="FF363636" position="pixelrelative" xfromside="right" xoffset="1" yfromside="top" yoffset="0" wtype="absolutesize" width="1" htype="fromheight" height="0" />
+      <color value="FF363636" position="pixelrelative" xfromside="left" xoffset="0" yfromside="bottom" yoffset="1" wtype="fromwidth" width="0" htype="absolutesize" height="1" />
+    </element>
+    <element name="CheckBoxChecked" type="filloption">
+      <color value="FF1C1C1C" />
+      <color value="FF363636" position="pixelrelative" xfromside="left" xoffset="0" yfromside="top" yoffset="0" wtype="absolutesize" width="1" htype="fromheight" height="0" />
+      <color value="FF363636" position="pixelrelative" xfromside="left" xoffset="0" yfromside="top" yoffset="0" wtype="fromwidth" width="0" htype="absolutesize" height="1" />
+      <color value="FF363636" position="pixelrelative" xfromside="right" xoffset="1" yfromside="top" yoffset="0" wtype="absolutesize" width="1" htype="fromheight" height="0" />
+      <color value="FF363636" position="pixelrelative" xfromside="left" xoffset="0" yfromside="bottom" yoffset="1" wtype="fromwidth" width="0" htype="absolutesize" height="1" />
+      <resource value="VirindiViewService.HudViews.Themes.Minimalist_Theme_Images.tickmark.png" tint="FF4DB5C2" outline="FF002A2F" />
+    </element>
+    <element name="ListBackground" type="filloption">
+      <color value="FF1C1C1C" />
+    </element>
+    <element name="ListText" type="color" value="FFEFF0F2" />
+    <element name="ComboArrowDown" type="filloption">
+      <color value="FF2B2B2B" relh="0.3" />
+      <color value="FF000000" rely="0.3" relh="0.7" />
+      <color value="FF363636" relw="0.0625" />
+      <color value="FF363636" relh="0.0625" />
+      <color value="FF363636" relx="0.9375" relw="0.0625" />
+      <color value="FF363636" rely="0.9375" relh="0.0625" />
+      <portalimageraw value="60012B1" />
+    </element>
+    <element name="ComboBackground_Unselected" type="filloption">
+      <color value="FF1C1C1C" />
+    </element>
+    <element name="SliderNub" type="filloption">
+      <color value="FF707070" />
+      <color value="FF002A2F" relh="0.08333334" />
+      <color value="FF002A2F" relw="0.1428571" />
+      <color value="FF002A2F" relx="0.8571429" relw="0.1428571" />
+      <color value="FF002A2F" rely="0.9166667" relh="0.08333334" />
+    </element>
+    <element name="SliderBarOuter" type="color" value="FF1C1C1C" />
+    <element name="SliderBarInner" type="color" value="FF363636" />
+    <element name="TabTextFontShadowSize_Selected" type="int" value="1" />
+    <element name="TabTextFontShadowColor_Selected" type="color" value="FF002A2F" />
+    <element name="TabTextFontColor_Selected" type="color" value="FF4DB5C2" />
+    <element name="TabTextFontColor_Deselected" type="color" value="FF363636" />
+    <element name="TabViewSelected_Left" type="filloption">
+      <color value="FF363636" rely="0.231" relw="0.51" />
+      <color value="FF363636" relx="0.51" rely="0.154" relw="0.51" relh="0.077" />
+      <color value="FF1C1C1C" relx="0.51" rely="0.231" relw="0.51" />
+    </element>
+    <element name="TabViewSelected_Center" type="filloption">
+      <color value="FF1C1C1C" rely="0.154" />
+      <color value="FF363636" rely="0.077" relh="0.077" />
+    </element>
+    <element name="TabViewSelected_Right" type="filloption">
+      <color value="FF363636" relx="0.34" rely="0.231" relw="0.34" />
+      <color value="FF363636" rely="0.154" relw="0.34" relh="0.077" />
+      <color value="FF1C1C1C" rely="0.231" relw="0.34" />
+      <color value="FF363636" relx="0.68" rely="0.924" relw="0.34" relh="0.077" />
+    </element>
+    <element name="TabViewNormal_Left" type="filloption">
+      <color value="FF363636" rely="0.231" relw="0.51" />
+      <color value="FF363636" relx="0.51" rely="0.154" relw="0.51" relh="0.077" />
+      <color value="FF000000" relx="0.51" rely="0.231" relw="0.51" />
+      <color value="FF363636" rely="0.924" relh="0.077" />
+    </element>
+    <element name="TabViewNormal_Center" type="filloption">
+      <color value="FF000000" rely="0.154" />
+      <color value="FF363636" rely="0.077" relh="0.077" />
+      <color value="FF363636" rely="0.924" relh="0.077" />
+    </element>
+    <element name="TabViewNormal_Right" type="filloption">
+      <color value="FF363636" relx="0.34" rely="0.231" relw="0.34" />
+      <color value="FF363636" rely="0.154" relw="0.34" relh="0.077" />
+      <color value="FF000000" rely="0.231" relw="0.34" />
+      <color value="FF363636" rely="0.924" relh="0.077" />
+    </element>
+    <element name="CloseButtonUp" type="filloption">
+      <resource value="VirindiViewService.HudViews.Themes.Icons_Simple.9x9_x.png" tint="FFFFFFFF" />
+      <color value="FF363636" relw="0.1" />
+      <color value="FF363636" relh="0.1" />
+      <color value="FF363636" relx="0.9" relw="0.1" />
+      <color value="FF363636" rely="0.9" relh="0.1" />
+    </element>
+    <element name="CloseButtonDown" type="filloption">
+      <resource value="VirindiViewService.HudViews.Themes.Icons_Simple.9x9_x.png" tint="FFFFFFFF" />
+      <color value="FF363636" relw="0.1" />
+      <color value="FF363636" relh="0.1" />
+      <color value="FF363636" relx="0.9" relw="0.1" />
+      <color value="FF363636" rely="0.9" relh="0.1" />
+    </element>
+    <element name="TitleFontColor" type="color" value="FF234245" />
+    <element name="TitleFontColor_Selected" type="color" value="FF4DB5C2" />
+    <element name="TitleFontShadowSize" type="int" value="1" />
+    <element name="TitleFontShadowColor" type="color" value="FF000000" />
+    <element name="TitleFontShadowSize_Selected" type="int" value="1" />
+    <element name="TitleFontShadowColor_Selected" type="color" value="FF002A2F" />
+    <element name="ViewTopBackground" type="filloption">
+      <color value="FF323232" relh="0.5" />
+      <color value="FF000000" rely="0.5" relh="0.5" />
+    </element>
+    <element name="ViewTopBackground_Selected" type="filloption">
+      <color value="FF323232" relh="0.5" />
+      <color value="FF000000" rely="0.5" relh="0.5" />
+    </element>
+    <element name="ViewBorderTop_Size_Resizeable" type="int" value="4" />
+    <element name="ViewBorderBottom_Size_Resizeable" type="int" value="4" />
+    <element name="ViewBorderLeft_Size_Resizeable" type="int" value="4" />
+    <element name="ViewBorderRight_Size_Resizeable" type="int" value="4" />
+    <element name="ViewBorderTop" type="filloption">
+      <color value="FF2F4142" />
+    </element>
+    <element name="ViewBorderBottom" type="filloption">
+      <color value="FF2F4142" />
+    </element>
+    <element name="ViewBorderLeft" type="filloption">
+      <color value="FF2F4142" />
+    </element>
+    <element name="ViewBorderRight" type="filloption">
+      <color value="FF2F4142" />
+    </element>
+    <element name="ViewCornerUL" type="filloption">
+      <color value="FF2F4142" />
+    </element>
+    <element name="ViewCornerLL" type="filloption">
+      <color value="FF2F4142" />
+    </element>
+    <element name="ViewCornerUR" type="filloption">
+      <color value="FF2F4142" />
+    </element>
+    <element name="ViewCornerLR" type="filloption">
+      <color value="FF2F4142" />
+    </element>
+    <element name="TooltipTextColor" type="color" value="FF4DB5C2" />
+    <element name="TooltipTextShadowColor" type="color" value="FF002A2F" />
+    <element name="TooltipTextShadowSize" type="int" value="1" />
+    <element name="ConsoleTextFontShadowColor" type="color" value="FF002A2F" />
+    <element name="ConsoleTextFontShadowSize" type="int" value="1" />
+  </vvstheme>
+  <vvstheme name="Minimalist Green" base="Minimalist Black">
+    <element name="AlphaUpButtonUp" type="filloption"><resource value="VirindiViewService.HudViews.Themes.Icons_Simple.9x9_plus.png" tint="FFFFFFFF" /></element>
+    <element name="AlphaUpButtonDown" type="filloption"><resource value="VirindiViewService.HudViews.Themes.Icons_Simple.9x9_plus.png" tint="FFFF0000" /></element>
+    <element name="AlphaDownButtonUp" type="filloption"><resource value="VirindiViewService.HudViews.Themes.Icons_Simple.9x9_minus.png" tint="FFFFFFFF" /></element>
+    <element name="AlphaDownButtonDown" type="filloption"><resource value="VirindiViewService.HudViews.Themes.Icons_Simple.9x9_minus.png" tint="FFFF0000" /></element>
+    <element name="VScrollBarUpArrow" type="filloption">
+      <color value="FF495F13" />
+      <color value="FF453307" relw="0.0834" />
+      <color value="FF453307" relh="0.0834" />
+      <color value="FF808080" relx="0.9174001" relw="0.0834" />
+      <color value="FF808080" rely="0.9174001" relh="0.0834" />
+    </element>
+    <element name="VScrollBarDownArrow" type="filloption">
+      <color value="FF495F13" />
+      <color value="FF453307" relw="0.0834" />
+      <color value="FF453307" relh="0.0834" />
+      <color value="FF808080" relx="0.9174001" relw="0.0834" />
+      <color value="FF808080" rely="0.9174001" relh="0.0834" />
+    </element>
+    <element name="VScrollBarBubbleTop" type="filloption">
+      <color value="FF495F13" />
+      <color value="FF808080" relx="0.9174001" relw="0.0834" />
+      <color value="FF453307" relw="0.0834" />
+      <color value="FF453307" relh="0.51" />
+    </element>
+    <element name="VScrollBarBubbleBottom" type="filloption">
+      <color value="FF495F13" />
+      <color value="FF808080" rely="0.51" relh="0.51" />
+      <color value="FF808080" relx="0.9174001" relw="0.0834" />
+      <color value="FF453307" relw="0.0834" />
+    </element>
+    <element name="VScrollBarBubbleMiddle" type="filloption">
+      <color value="FF495F13" />
+      <color value="FF808080" relx="0.9174001" relw="0.0834" />
+      <color value="FF453307" relw="0.0834" />
+    </element>
+    <element name="DefaultTextFontFace" type="string" value="Verdana" />
+    <element name="DefaultTextFontSize" type="int" value="7" />
+    <element name="DefaultTextFontWeight" type="int" value="400" />
+    <element name="DefaultTextFontShadowColor" type="color" value="FF453307" />
+    <element name="ViewBackground" type="filloption">
+      <portalimage value="600128A" mode="tile" />
+    </element>
+    <element name="TextBoxBackground" type="filloption" />
+    <element name="TextBoxForeground" type="color" value="FFFFFFFF" />
+    <element name="TextBoxCaret" type="color" value="FFFFFFFF" />
+    <element name="TextBoxTextFontFace" type="string" value="Verdana" />
+    <element name="TextBoxTextFontSize" type="float" value="9" />
+    <element name="TextBoxTextFontWeight" type="int" value="400" />
+    <element name="TextBoxTextFontShadowColor" type="color" value="FF453307" />
+    <element name="ButtonBackground" type="filloption" />
+    <element name="ButtonBackground_Down" type="filloption" />
+    <element name="ButtonShadow" type="filloption" />
+    <element name="ButtonHighlight" type="filloption" />
+    <element name="ButtonText" type="color" value="FFFFFFFF" />
+    <element name="ViewText" type="color" value="FFFFFFFF" />
+    <element name="CheckBoxText" type="color" value="FFFFFFFF" />
+    <element name="CheckBoxUnchecked" type="filloption">
+      <color value="FF495F13" />
+      <color value="FF808080" relx="0.93" />
+      <color value="FF808080" rely="0.93" />
+      <color value="FF453307" relh="0.08" />
+      <color value="FF453307" relw="0.08" />
+    </element>
+    <element name="CheckBoxChecked" type="filloption">
+      <color value="FF495F13" />
+      <color value="FF808080" relx="0.93" />
+      <color value="FF808080" rely="0.93" />
+      <color value="FF453307" relh="0.08" />
+      <color value="FF453307" relw="0.08" />
+      <resource value="VirindiViewService.HudViews.Themes.Minimalist_Theme_Images.tickmark.png" tint="FFFFFFFF" outline="FF453307" />
+    </element>
+    <element name="ListBackground" type="filloption">
+      <portalimage value="600128A" mode="tile" />
+    </element>
+    <element name="ListText" type="color" value="FFFFFFFF" />
+    <element name="ComboArrowDown" type="filloption">
+      <portalimageraw value="60012B1" />
+    </element>
+    <element name="ComboBackground_Unselected" type="filloption" />
+    <element name="SliderNub" type="filloption">
+      <portalimageraw value="6001286" />
+    </element>
+    <element name="SliderBarOuter" type="color" value="FF907854" />
+    <element name="SliderBarInner" type="color" value="FFCBA767" />
+    <element name="ProgressBarFilled" type="filloption">
+      <color value="FF495F13" />
+    </element>
+    <element name="TabTextFontShadowColor_Selected" type="color" value="FF453307" />
+    <element name="TabTextFontShadowSize_Deselected" type="int" value="1" />
+    <element name="TabTextFontShadowColor_Deselected" type="color" value="FF453307" />
+    <element name="TabTextFontName_Selected" type="string" value="Verdana" />
+    <element name="TabTextFontName_Deselected" type="string" value="Verdana" />
+    <element name="TabTextFontWeight_Selected" type="int" value="400" />
+    <element name="TabTextFontWeight_Deselected" type="int" value="400" />
+    <element name="TabTextFontColor_Selected" type="color" value="FFFFFFFF" />
+    <element name="TabTextFontColor_Deselected" type="color" value="FFFFFFFF" />
+    <element name="TabViewSelected_Left" type="filloption">
+      <color value="FF808080" rely="0.231" relw="0.51" />
+      <color value="FF808080" relx="0.51" rely="0.154" relw="0.51" relh="0.077" />
+      <color value="FF495F13" />
+    </element>
+    <element name="TabViewSelected_Center" type="filloption">
+      <color value="FF495F13" />
+      <color value="FF808080" rely="0.077" relh="0.077" />
+    </element>
+    <element name="TabViewSelected_Right" type="filloption">
+      <color value="FF808080" relx="0.34" rely="0.231" relw="0.34" />
+      <color value="FF808080" rely="0.154" relw="0.34" relh="0.077" />
+      <color value="FF495F13" />
+      <color value="FF808080" relx="0.68" rely="0.924" relw="0.34" relh="0.077" />
+    </element>
+    <element name="TabViewNormal_Left" type="filloption">
+      <color value="FF808080" rely="0.231" relw="0.51" />
+      <color value="FF808080" relx="0.51" rely="0.154" relw="0.51" relh="0.077" />
+      <portalimage value="600128A" mode="tile" />
+      <color value="FF808080" rely="0.924" relh="0.077" />
+    </element>
+    <element name="TabViewNormal_Center" type="filloption">
+      <portalimage value="600128A" mode="tile" />
+      <color value="FF808080" rely="0.077" relh="0.077" />
+      <color value="FF808080" rely="0.924" relh="0.077" />
+    </element>
+    <element name="TabViewNormal_Right" type="filloption">
+      <color value="FF808080" relx="0.34" rely="0.231" relw="0.34" />
+      <color value="FF808080" rely="0.154" relw="0.34" relh="0.077" />
+      <portalimage value="600128A" mode="tile" />
+      <color value="FF808080" rely="0.924" relh="0.077" />
+    </element>
+    <element name="CloseButtonUp" type="filloption">
+      <resource value="VirindiViewService.HudViews.Themes.Icons_Simple.9x9_x.png" tint="FF000000" />
+    </element>
+    <element name="CloseButtonDown" type="filloption">
+      <resource value="VirindiViewService.HudViews.Themes.Icons_Simple.9x9_x.png" tint="FF000000" />
+    </element>
+    <element name="IconSize" type="int" value="9" />
+    <element name="ButtonSize" type="int" value="9" />
+    <element name="TitleFontSize" type="float" value="7" />
+    <element name="TitleFontName" type="string" value="Verdana" />
+    <element name="TitleFontColor" type="color" value="FFFFFFFF" />
+    <element name="TitleFontSize_Selected" type="float" value="7" />
+    <element name="TitleFontName_Selected" type="string" value="Verdana" />
+    <element name="TitleFontColor_Selected" type="color" value="FFFFFFFF" />
+    <element name="TitleFontShadowSize" type="int" value="0" />
+    <element name="TitleFontShadowColor" type="color" value="FF453307" />
+    <element name="TitleFontShadowColor_Selected" type="color" value="FF453307" />
+    <element name="ViewTopBackground" type="filloption">
+      <color value="FF453307" />
+    </element>
+    <element name="ViewTopBackground_Selected" type="filloption">
+      <color value="FF495F13" />
+    </element>
+    <element name="ViewBorderTop_Size_Resizeable" type="int" value="3" />
+    <element name="ViewBorderBottom_Size_Resizeable" type="int" value="3" />
+    <element name="ViewBorderLeft_Size_Resizeable" type="int" value="3" />
+    <element name="ViewBorderRight_Size_Resizeable" type="int" value="3" />
+    <element name="ViewTitleBar_Size" type="int" value="11" />
+    <element name="ViewBorderTop" type="filloption">
+      <color value="FFD9BB71" />
+    </element>
+    <element name="ViewBorderBottom" type="filloption">
+      <color value="FFD9BB71" />
+    </element>
+    <element name="ViewBorderLeft" type="filloption">
+      <color value="FFD9BB71" />
+    </element>
+    <element name="ViewBorderRight" type="filloption">
+      <color value="FFD9BB71" />
+    </element>
+    <element name="ViewCornerUL" type="filloption">
+      <color value="FFD9BB71" />
+    </element>
+    <element name="ViewCornerLL" type="filloption">
+      <color value="FFD9BB71" />
+    </element>
+    <element name="ViewCornerUR" type="filloption">
+      <color value="FFD9BB71" />
+    </element>
+    <element name="ViewCornerLR" type="filloption">
+      <color value="FFD9BB71" />
+    </element>
+    <element name="TooltipTextColor" type="color" value="FFFFFFFF" />
+    <element name="TooltipTextShadowColor" type="color" value="FF453307" />
+    <element name="TooltipTextFontSize" type="int" value="7" />
+    <element name="TooltipTextFontName" type="string" value="Verdana" />
+    <element name="ConsoleTextFontFace" type="string" value="Verdana" />
+    <element name="ConsoleTextFontWeight" type="int" value="400" />
+    <element name="ConsoleTextFontShadowColor" type="color" value="FF453307" />
+    <element name="Hint_ListTextSelectionColor" type="color" value="FF495F13" />
+  </vvstheme>
+  <vvstheme name="Minimalist Transparent" base="Minimalist">
+    <element name="VScrollBarUpArrow" type="filloption">
+      <color value="50008080" />
+      <color value="8084BDAA" relw="0.0834" />
+      <color value="8084BDAA" relh="0.0834" />
+      <color value="80008080" relx="0.9174001" relw="0.0834" />
+      <color value="80008080" rely="0.9174001" relh="0.0834" />
+    </element>
+    <element name="VScrollBarDownArrow" type="filloption">
+      <color value="50008080" />
+      <color value="8084BDAA" relw="0.0834" />
+      <color value="8084BDAA" relh="0.0834" />
+      <color value="80008080" relx="0.9174001" relw="0.0834" />
+      <color value="80008080" rely="0.9174001" relh="0.0834" />
+    </element>
+    <element name="VScrollBarBubbleTop" type="filloption">
+      <color value="50008080" />
+      <color value="80008080" relx="0.9174001" relw="0.0834" />
+      <color value="8084BDAA" relw="0.0834" />
+      <color value="8084BDAA" relh="0.51" />
+    </element>
+    <element name="VScrollBarBubbleBottom" type="filloption">
+      <color value="50008080" />
+      <color value="80008080" rely="0.51" relh="0.51" />
+      <color value="80008080" relx="0.9174001" relw="0.0834" />
+      <color value="8084BDAA" relw="0.0834" />
+    </element>
+    <element name="VScrollBarBubbleMiddle" type="filloption">
+      <color value="50008080" />
+      <color value="80008080" relx="0.9174001" relw="0.0834" />
+      <color value="8084BDAA" relw="0.0834" />
+    </element>
+    <element name="DefaultTextFontShadowSize" type="int" value="1" />
+    <element name="DefaultTextFontShadowAlpha" type="int" value="220" />
+    <element name="DefaultTextFontShadowColor" type="color" value="FF000000" />
+    <element name="ViewBackground" type="filloption">
+      <color value="46000000" />
+    </element>
+    <element name="TextBoxBackground" type="filloption">
+      <color value="64000000" />
+    </element>
+    <element name="TextBoxForeground" type="color" value="FFDCDCDC" />
+    <element name="TextBoxCaret" type="color" value="FFDCDCDC" />
+    <element name="TextBoxTextFontShadowColor" type="color" value="FF000000" />
+    <element name="TextBoxTextFontShadowSize" type="int" value="1" />
+    <element name="TextBoxTextFontShadowAlpha" type="int" value="220" />
+    <element name="ButtonBackground" type="filloption">
+      <color value="50008080" />
+    </element>
+    <element name="ButtonBackground_Down" type="filloption">
+      <color value="50008080" />
+    </element>
+    <element name="ButtonShadow" type="filloption">
+      <color value="80008080" />
+    </element>
+    <element name="ButtonHighlight" type="filloption">
+      <color value="8084BDAA" />
+    </element>
+    <element name="ButtonText" type="color" value="FFDCDCDC" />
+    <element name="ViewText" type="color" value="FFDCDCDC" />
+    <element name="CheckBoxText" type="color" value="FFDCDCDC" />
+    <element name="CheckBoxUnchecked" type="filloption">
+      <color value="64000000" />
+      <color value="80008080" relx="0.93" />
+      <color value="80008080" rely="0.93" />
+      <color value="8084BDAA" relh="0.08" />
+      <color value="8084BDAA" relw="0.08" />
+    </element>
+    <element name="CheckBoxChecked" type="filloption">
+      <color value="64000000" />
+      <color value="80008080" relx="0.93" />
+      <color value="80008080" rely="0.93" />
+      <color value="8084BDAA" relh="0.08" />
+      <color value="8084BDAA" relw="0.08" />
+      <resource value="VirindiViewService.HudViews.Themes.Minimalist_Theme_Images.tickmark.png" tint="FFFFFFFF" outline="FF000000" />
+    </element>
+    <element name="ListBackground" type="filloption">
+      <color value="64000000" />
+    </element>
+    <element name="ListText" type="color" value="FFDCDCDC" />
+    <element name="ComboBackground_Unselected" type="filloption">
+      <color value="B4000000" />
+    </element>
+    <element name="TabTextFontShadowSize_Selected" type="int" value="1" />
+    <element name="TabTextFontShadowAlpha_Selected" type="int" value="220" />
+    <element name="TabTextFontShadowColor_Selected" type="color" value="FF000000" />
+    <element name="TabTextFontShadowSize_Deselected" type="int" value="1" />
+    <element name="TabTextFontShadowAlpha_Deselected" type="int" value="220" />
+    <element name="TabTextFontShadowColor_Deselected" type="color" value="FF000000" />
+    <element name="TabTextFontColor_Selected" type="color" value="FF008080" />
+    <element name="TabTextFontColor_Deselected" type="color" value="FFDCDCDC" />
+    <element name="TabViewSelected_Left" type="filloption">
+      <color value="80008080" rely="0.231" relw="0.51" />
+      <color value="80008080" relx="0.51" rely="0.154" relw="0.51" relh="0.077" />
+      <color value="64000000" relx="0.51" rely="0.231" relw="0.51" />
+    </element>
+    <element name="TabViewSelected_Center" type="filloption">
+      <color value="64000000" rely="0.154" />
+      <color value="80008080" rely="0.077" relh="0.077" />
+    </element>
+    <element name="TabViewSelected_Right" type="filloption">
+      <color value="80008080" relx="0.34" rely="0.231" relw="0.34" />
+      <color value="80008080" rely="0.154" relw="0.34" relh="0.077" />
+      <color value="64000000" rely="0.231" relw="0.34" />
+      <color value="80008080" relx="0.68" rely="0.924" relw="0.34" relh="0.077" />
+    </element>
+    <element name="TabViewNormal_Left" type="filloption">
+      <color value="80008080" rely="0.231" relw="0.51" />
+      <color value="80008080" relx="0.51" rely="0.154" relw="0.51" relh="0.077" />
+      <color value="46000000" relx="0.51" rely="0.231" relw="0.51" />
+      <color value="80008080" rely="0.924" relh="0.077" />
+    </element>
+    <element name="TabViewNormal_Center" type="filloption">
+      <color value="46000000" rely="0.154" />
+      <color value="80008080" rely="0.077" relh="0.077" />
+      <color value="80008080" rely="0.924" relh="0.077" />
+    </element>
+    <element name="TabViewNormal_Right" type="filloption">
+      <color value="80008080" relx="0.34" rely="0.231" relw="0.34" />
+      <color value="80008080" rely="0.154" relw="0.34" relh="0.077" />
+      <color value="46000000" rely="0.231" relw="0.34" />
+      <color value="80008080" rely="0.924" relh="0.077" />
+    </element>
+    <element name="TitleFontColor" type="color" value="FFDCDCDC" />
+    <element name="TitleFontColor_Selected" type="color" value="FFDCDCDC" />
+    <element name="TitleFontShadowSize" type="int" value="1" />
+    <element name="TitleFontShadowAlpha" type="int" value="220" />
+    <element name="TitleFontShadowColor" type="color" value="FF000000" />
+    <element name="TitleFontShadowSize_Selected" type="int" value="1" />
+    <element name="TitleFontShadowAlpha_Selected" type="int" value="220" />
+    <element name="TitleFontShadowColor_Selected" type="color" value="FF000000" />
+    <element name="ViewTopBackground" type="filloption">
+      <color value="46000000" />
+    </element>
+    <element name="ViewTopBackground_Selected" type="filloption">
+      <color value="50008080" />
+    </element>
+    <element name="ViewTitleBottomBorder" type="filloption">
+      <color value="FFFFFF" />
+    </element>
+    <element name="ViewBorderTop" type="filloption">
+      <color value="FFFFFF" />
+    </element>
+    <element name="ViewBorderBottom" type="filloption">
+      <color value="FFFFFF" />
+    </element>
+    <element name="ViewBorderLeft" type="filloption">
+      <color value="FFFFFF" />
+    </element>
+    <element name="ViewBorderRight" type="filloption">
+      <color value="FFFFFF" />
+    </element>
+    <element name="ViewCornerUL" type="filloption">
+      <color value="FFFFFF" />
+    </element>
+    <element name="ViewCornerLL" type="filloption">
+      <color value="FFFFFF" />
+    </element>
+    <element name="ViewCornerUR" type="filloption">
+      <color value="FFFFFF" />
+    </element>
+    <element name="ViewCornerLR" type="filloption">
+      <color value="FFFFFF" />
+    </element>
+    <element name="TooltipTextColor" type="color" value="FFDCDCDC" />
+    <element name="TooltipTextShadowColor" type="color" value="FF000000" />
+    <element name="TooltipTextShadowSize" type="int" value="1" />
+    <element name="TooltipTextShadowAlpha" type="int" value="220" />
+    <element name="ConsoleTextFontShadowColor" type="color" value="FF000000" />
+    <element name="ConsoleTextFontShadowSize" type="int" value="1" />
+    <element name="ConsoleTextFontShadowAlpha" type="int" value="220" />
+  </vvstheme>
+  <vvstheme name="Decal" base="Float">
+    <element name="VScrollBarUpArrow" type="filloption">
+      <portalimageraw value="60012B2" />
+    </element>
+    <element name="VScrollBarDownArrow" type="filloption">
+      <portalimageraw value="60012B1" />
+    </element>
+    <element name="VScrollBarBackground" type="filloption">
+      <portalimage value="600126E" mode="tile" />
+    </element>
+    <element name="VScrollBarBubble" type="filloption">
+      <portalimageraw value="60013F8" />
+    </element>
+    <element name="ViewBackground" type="filloption">
+      <portalimage value="600126F" mode="tile" />
+    </element>
+    <element name="TextBoxBackground" type="filloption">
+      <portalimage value="6001276" position="pixelrelative" xfromside="left" xoffset="5" yfromside="top" yoffset="0" wtype="fromwidth" width="10" htype="fromheight" height="0" hassourcerect="true" srcx="5" srcy="0" srcw="263" srch="18" />
+      <portalimage value="6001276" position="pixelrelative" xfromside="left" xoffset="0" yfromside="top" yoffset="0" wtype="absolutesize" width="5" htype="fromheight" height="0" hassourcerect="true" srcx="0" srcy="0" srcw="5" srch="18" />
+      <portalimage value="6001276" position="pixelrelative" xfromside="right" xoffset="5" yfromside="top" yoffset="0" wtype="absolutesize" width="5" htype="fromheight" height="0" hassourcerect="true" srcx="268" srcy="0" srcw="5" srch="18" />
+    </element>
+    <element name="TextBoxForeground" type="color" value="FF000000" />
+    <element name="TextBoxCaret" type="color" value="FF000000" />
+    <element name="ButtonBackground" type="filloption">
+      <color value="FF8C501E" />
+    </element>
+    <element name="ButtonBackground_Down" type="filloption">
+      <color value="FF8C501E" />
+    </element>
+    <element name="ButtonShadow" type="filloption">
+      <color value="FF46280F" />
+    </element>
+    <element name="ButtonHighlight" type="filloption">
+      <color value="FFC5A78E" />
+    </element>
+    <element name="ButtonText" type="color" value="FFF0F078" />
+    <element name="ViewText" type="color" value="FF000000" />
+    <element name="CheckBoxText" type="color" value="FF000000" />
+    <element name="CheckBoxUnchecked" type="filloption">
+      <portalimageraw value="600191F" />
+    </element>
+    <element name="CheckBoxChecked" type="filloption">
+      <portalimageraw value="600191A" />
+    </element>
+    <element name="ListBackground" type="filloption">
+      <portalimage value="600128A" mode="tile" />
+    </element>
+    <element name="ComboBackground_Unselected" type="filloption">
+      <portalimage value="600128A" mode="tile" />
+    </element>
+    <element name="VScrollBarStretch" type="bool" value="False" />
+    <element name="ProgressBarFilled" type="filloption">
+      <color value="FF0000FF" />
+    </element>
+    <element name="ProgressBarEmpty" type="filloption">
+      <color value="FF000000" />
+    </element>
+    <element name="TabTextFontSize_Selected" type="float" value="8" />
+    <element name="TabTextFontSize_Deselected" type="float" value="8" />
+    <element name="TabTextFontColor_Selected" type="color" value="FF000000" />
+    <element name="TabTextFontColor_Deselected" type="color" value="FFC0C0C0" />
+    <element name="TabTextHPadding" type="int" value="10" />
+    <element name="TabLeftBorder_Size" type="int" value="6" />
+    <element name="TabRightBorder_Size" type="int" value="6" />
+    <element name="TabViewSelected_Left" type="filloption">
+      <resource value="VirindiViewService.HudViews.Themes.Decal_Theme_Images.TabActiveLeft.png" mode="tile" />
+    </element>
+    <element name="TabViewSelected_Center" type="filloption">
+      <resource value="VirindiViewService.HudViews.Themes.Decal_Theme_Images.TabActiveCenter.png" mode="tile" />
+    </element>
+    <element name="TabViewSelected_Right" type="filloption">
+      <resource value="VirindiViewService.HudViews.Themes.Decal_Theme_Images.TabActiveRight.png" mode="tile" />
+    </element>
+    <element name="TabViewNormal_Left" type="filloption">
+      <resource value="VirindiViewService.HudViews.Themes.Decal_Theme_Images.TabInactiveLeft.png" mode="tile" />
+    </element>
+    <element name="TabViewNormal_Center" type="filloption">
+      <resource value="VirindiViewService.HudViews.Themes.Decal_Theme_Images.TabInactiveCenter.png" mode="tile" />
+    </element>
+    <element name="TabViewNormal_Right" type="filloption">
+      <resource value="VirindiViewService.HudViews.Themes.Decal_Theme_Images.TabInactiveRight.png" mode="tile" />
+    </element>
+    <element name="CloseButtonUp" type="filloption">
+      <color value="FF000000" />
+      <portalimageraw value="6005E64" />
+    </element>
+    <element name="CloseButtonDown" type="filloption">
+      <color value="FF000000" />
+      <portalimageraw value="6005E65" />
+    </element>
+    <element name="IconX" type="int" value="4" />
+    <element name="IconY" type="int" value="4" />
+    <element name="TitleY" type="int" value="5" />
+    <element name="ButtonsLeft" type="int" value="0" />
+    <element name="ButtonsDown" type="int" value="0" />
+    <element name="ButtonSpacing" type="int" value="0" />
+    <element name="ButtonSize" type="int" value="16" />
+    <element name="ButtonAlphaShow" type="bool" value="True" />
+    <element name="TitleTextCenter" type="bool" value="False" />
+    <element name="TitleFontSize" type="float" value="10" />
+    <element name="TitleFontWeight" type="int" value="700" />
+    <element name="TitleTextOptions" type="int" value="32" />
+    <element name="TitleFontSize_Selected" type="float" value="10" />
+    <element name="TitleFontWeight_Selected" type="int" value="700" />
+    <element name="TitleTextOptions_Selected" type="int" value="32" />
+    <element name="TitleFontColor_Selected" type="color" value="FF000000" />
+    <element name="ViewTopBackground" type="filloption">
+      <portalimage value="600126F" mode="tile" />
+    </element>
+    <element name="ViewTopBackground_Selected" type="filloption">
+      <portalimage value="600126F" mode="tile" />
+    </element>
+    <element name="ViewTitleBottomBorder_Size" type="int" value="0" />
+    <element name="ViewBorderTop_Size" type="int" value="0" />
+    <element name="ViewBorderBottom_Size" type="int" value="0" />
+    <element name="ViewBorderLeft_Size" type="int" value="0" />
+    <element name="ViewBorderRight_Size" type="int" value="0" />
+    <element name="ViewBorderTop_Size_Resizeable" type="int" value="4" />
+    <element name="ViewBorderBottom_Size_Resizeable" type="int" value="4" />
+    <element name="ViewBorderLeft_Size_Resizeable" type="int" value="4" />
+    <element name="ViewBorderRight_Size_Resizeable" type="int" value="4" />
+    <element name="ViewTitleBar_Size" type="int" value="24" />
+    <element name="ViewTitleBottomBorder" type="filloption">
+      <color value="FF322922" />
+    </element>
+    <element name="ViewBorderTop" type="filloption">
+      <color value="FF322922" />
+    </element>
+    <element name="ViewBorderBottom" type="filloption">
+      <color value="FF322922" />
+    </element>
+    <element name="ViewBorderLeft" type="filloption">
+      <color value="FF322922" />
+    </element>
+    <element name="ViewBorderRight" type="filloption">
+      <color value="FF322922" />
+    </element>
+    <element name="ViewCornerUL" type="filloption">
+      <color value="FF322922" />
+    </element>
+    <element name="ViewCornerLL" type="filloption">
+      <color value="FF322922" />
+    </element>
+    <element name="ViewCornerUR" type="filloption">
+      <color value="FF322922" />
+    </element>
+    <element name="ViewCornerLR" type="filloption">
+      <color value="FF322922" />
+    </element>
+    <element name="TooltipTextColor" type="color" value="FF000000" />
+  </vvstheme>
+  <vvstheme name="Minimalist H.S." base="Minimalist">
+    <element name="VScrollBarUpArrow" type="filloption">
+      <color value="FF500000" relh="0.7" />
+      <color value="FFAF0000" rely="0.7" relh="0.3" />
+      <color value="FFAF0000" relw="0.0834" />
+      <color value="FFAF0000" relh="0.0834" />
+      <color value="FF500000" relx="0.9174001" relw="0.0834" />
+      <color value="FF500000" rely="0.9174001" relh="0.0834" />
+    </element>
+    <element name="VScrollBarDownArrow" type="filloption">
+      <color value="FFAF0000" relh="0.3" />
+      <color value="FF500000" rely="0.3" relh="0.7" />
+      <color value="FFAF0000" relw="0.0834" />
+      <color value="FFAF0000" relh="0.0834" />
+      <color value="FF500000" relx="0.9174001" relw="0.0834" />
+      <color value="FF500000" rely="0.9174001" relh="0.0834" />
+    </element>
+    <element name="VScrollBarBackground" type="filloption">
+      <color value="FF000000" />
+    </element>
+    <element name="VScrollBarBubbleTop" type="filloption">
+      <color value="FF500000" relw="0.5" />
+      <color value="FFAF0000" relx="0.5" relw="0.5" />
+      <color value="FF500000" relx="0.9174001" relw="0.0834" />
+      <color value="FFAF0000" relw="0.0834" />
+      <color value="FFAF0000" relh="0.51" />
+    </element>
+    <element name="VScrollBarBubbleBottom" type="filloption">
+      <color value="FF500000" relw="0.5" />
+      <color value="FFAF0000" relx="0.5" relw="0.5" />
+      <color value="FF500000" rely="0.51" relh="0.51" />
+      <color value="FF500000" relx="0.9174001" relw="0.0834" />
+      <color value="FFAF0000" relw="0.0834" />
+    </element>
+    <element name="VScrollBarBubbleMiddle" type="filloption">
+      <color value="FF500000" relw="0.5" />
+      <color value="FFAF0000" relx="0.5" relw="0.5" />
+      <color value="FF500000" relx="0.9174001" relw="0.0834" />
+      <color value="FFAF0000" relw="0.0834" />
+    </element>
+    <element name="DefaultTextFontFace" type="string" value="Sans Serif" />
+    <element name="DefaultTextFontShadowAlpha" type="int" value="100" />
+    <element name="DefaultTextFontShadowColor" type="color" value="FF000000" />
+    <element name="ViewBackground" type="filloption">
+      <color value="FFFF0000" />
+    </element>
+    <element name="TextBoxBackground" type="filloption">
+      <color value="FFFFFF00" />
+    </element>
+    <element name="TextBoxTextFontFace" type="string" value="Sans Serif" />
+    <element name="TextBoxTextFontShadowColor" type="color" value="FF000000" />
+    <element name="TextBoxTextFontShadowAlpha" type="int" value="100" />
+    <element name="ButtonBackground" type="filloption">
+      <color value="FF7F0000" />
+      <color value="FFAF0000" relh="0.47" />
+      <color value="FF500000" rely="0.53" relh="0.47" />
+    </element>
+    <element name="ButtonBackground_Down" type="filloption">
+      <color value="FF7F0000" />
+      <color value="FF500000" relh="0.47" />
+      <color value="FFAF0000" rely="0.53" relh="0.47" />
+    </element>
+    <element name="ButtonShadow" type="filloption">
+      <color value="FF500000" />
+    </element>
+    <element name="ButtonHighlight" type="filloption">
+      <color value="FFAF0000" />
+    </element>
+    <element name="ButtonText" type="color" value="FFFFFFFF" />
+    <element name="ViewText" type="color" value="FFFFFFFF" />
+    <element name="CheckBoxText" type="color" value="FFFFFFFF" />
+    <element name="CheckBoxUnchecked" type="filloption">
+      <color value="FFFFFF00" />
+      <color value="FFAF0000" position="pixelrelative" xfromside="left" xoffset="0" yfromside="top" yoffset="0" wtype="absolutesize" width="1" htype="fromheight" height="0" />
+      <color value="FFAF0000" position="pixelrelative" xfromside="left" xoffset="0" yfromside="top" yoffset="0" wtype="fromwidth" width="0" htype="absolutesize" height="1" />
+      <color value="FF500000" position="pixelrelative" xfromside="right" xoffset="1" yfromside="top" yoffset="0" wtype="absolutesize" width="1" htype="fromheight" height="0" />
+      <color value="FF500000" position="pixelrelative" xfromside="left" xoffset="0" yfromside="bottom" yoffset="1" wtype="fromwidth" width="0" htype="absolutesize" height="1" />
+    </element>
+    <element name="CheckBoxChecked" type="filloption">
+      <color value="FFFFFF00" />
+      <color value="FFAF0000" position="pixelrelative" xfromside="left" xoffset="0" yfromside="top" yoffset="0" wtype="absolutesize" width="1" htype="fromheight" height="0" />
+      <color value="FFAF0000" position="pixelrelative" xfromside="left" xoffset="0" yfromside="top" yoffset="0" wtype="fromwidth" width="0" htype="absolutesize" height="1" />
+      <color value="FF500000" position="pixelrelative" xfromside="right" xoffset="1" yfromside="top" yoffset="0" wtype="absolutesize" width="1" htype="fromheight" height="0" />
+      <color value="FF500000" position="pixelrelative" xfromside="left" xoffset="0" yfromside="bottom" yoffset="1" wtype="fromwidth" width="0" htype="absolutesize" height="1" />
+      <resource value="VirindiViewService.HudViews.Themes.Minimalist_Theme_Images.tickmark.png" tint="FF000000" outline="FFFFFF00" />
+    </element>
+    <element name="ListBackground" type="filloption">
+      <color value="FFFFFF00" />
+    </element>
+    <element name="ComboArrowDown" type="filloption">
+      <color value="FFAF0000" relh="0.3" />
+      <color value="FF500000" rely="0.3" relh="0.7" />
+      <color value="FFAF0000" relw="0.0625" />
+      <color value="FFAF0000" relh="0.0625" />
+      <color value="FF500000" relx="0.9375" relw="0.0625" />
+      <color value="FF500000" rely="0.9375" relh="0.0625" />
+      <portalimageraw value="60012B1" />
+    </element>
+    <element name="ComboBackground_Unselected" type="filloption">
+      <color value="FFFFFF00" />
+    </element>
+    <element name="SliderNub" type="filloption">
+      <color value="FFFFFF00" />
+      <color value="FF000000" relh="0.08333334" />
+      <color value="FF000000" relw="0.1428571" />
+      <color value="FF000000" relx="0.8571429" relw="0.1428571" />
+      <color value="FF000000" rely="0.9166667" relh="0.08333334" />
+    </element>
+    <element name="SliderBarOuter" type="color" value="FF1C1C1C" />
+    <element name="SliderBarInner" type="color" value="FFAF0000" />
+    <element name="HScrollBarStretch" type="bool" value="True" />
+    <element name="HScrollBarBarTBWidth" type="int" value="2" />
+    <element name="HScrollBarBarMinWidth" type="int" value="12" />
+    <element name="TabTextFontShadowColor_Selected" type="color" value="FF000000" />
+    <element name="TabTextFontShadowColor_Deselected" type="color" value="FF000000" />
+    <element name="TabTextFontName_Selected" type="string" value="Sans Serif" />
+    <element name="TabTextFontName_Deselected" type="string" value="Sans Serif" />
+    <element name="TabTextFontColor_Deselected" type="color" value="FFFFFFFF" />
+    <element name="TabViewSelected_Left" type="filloption">
+      <color value="FF500000" rely="0.231" relw="0.51" />
+      <color value="FF500000" relx="0.51" rely="0.154" relw="0.51" relh="0.077" />
+      <color value="FFFFFF00" relx="0.51" rely="0.231" relw="0.51" />
+    </element>
+    <element name="TabViewSelected_Center" type="filloption">
+      <color value="FFFFFF00" rely="0.154" />
+      <color value="FF500000" rely="0.077" relh="0.077" />
+    </element>
+    <element name="TabViewSelected_Right" type="filloption">
+      <color value="FF500000" relx="0.34" rely="0.231" relw="0.34" />
+      <color value="FF500000" rely="0.154" relw="0.34" relh="0.077" />
+      <color value="FFFFFF00" rely="0.231" relw="0.34" />
+      <color value="FF500000" relx="0.68" rely="0.924" relw="0.34" relh="0.077" />
+    </element>
+    <element name="TabViewNormal_Left" type="filloption">
+      <color value="FF500000" rely="0.231" relw="0.51" />
+      <color value="FF500000" relx="0.51" rely="0.154" relw="0.51" relh="0.077" />
+      <color value="FFFF0000" relx="0.51" rely="0.231" relw="0.51" />
+      <color value="FF500000" rely="0.924" relh="0.077" />
+    </element>
+    <element name="TabViewNormal_Center" type="filloption">
+      <color value="FFFF0000" rely="0.154" />
+      <color value="FF500000" rely="0.077" relh="0.077" />
+      <color value="FF500000" rely="0.924" relh="0.077" />
+    </element>
+    <element name="TabViewNormal_Right" type="filloption">
+      <color value="FF500000" relx="0.34" rely="0.231" relw="0.34" />
+      <color value="FF500000" rely="0.154" relw="0.34" relh="0.077" />
+      <color value="FFFF0000" rely="0.231" relw="0.34" />
+      <color value="FF500000" rely="0.924" relh="0.077" />
+    </element>
+    <element name="CloseButtonUp" type="filloption">
+      <resource value="VirindiViewService.HudViews.Themes.Icons_Simple.9x9_x.png" tint="FFFFFFFF" />
+      <color value="FFAF0000" relw="0.1" />
+      <color value="FFAF0000" relh="0.1" />
+      <color value="FF500000" relx="0.9" relw="0.1" />
+      <color value="FF500000" rely="0.9" relh="0.1" />
+    </element>
+    <element name="CloseButtonDown" type="filloption">
+      <resource value="VirindiViewService.HudViews.Themes.Icons_Simple.9x9_x.png" tint="FFFFFFFF" />
+      <color value="FFAF0000" relw="0.1" />
+      <color value="FFAF0000" relh="0.1" />
+      <color value="FF500000" relx="0.9" relw="0.1" />
+      <color value="FF500000" rely="0.9" relh="0.1" />
+    </element>
+    <element name="TitleFontName" type="string" value="Sans Serif" />
+    <element name="TitleFontName_Selected" type="string" value="Sans Serif" />
+    <element name="TitleFontShadowSize" type="int" value="1" />
+    <element name="TitleFontShadowColor" type="color" value="FF000000" />
+    <element name="TitleFontShadowSize_Selected" type="int" value="1" />
+    <element name="TitleFontShadowColor_Selected" type="color" value="FF000000" />
+    <element name="ViewTopBackground" type="filloption">
+      <color value="FFAF0000" relh="0.5" />
+      <color value="FF500000" rely="0.5" relh="0.5" />
+    </element>
+    <element name="ViewTopBackground_Selected" type="filloption">
+      <color value="FF000000" />
+    </element>
+    <element name="ViewBorderTop_Size_Resizeable" type="int" value="4" />
+    <element name="ViewBorderBottom_Size_Resizeable" type="int" value="4" />
+    <element name="ViewBorderLeft_Size_Resizeable" type="int" value="4" />
+    <element name="ViewBorderRight_Size_Resizeable" type="int" value="4" />
+    <element name="TooltipTextColor" type="color" value="FFFFFFFF" />
+    <element name="TooltipTextShadowColor" type="color" value="FF000000" />
+    <element name="TooltipTextShadowAlpha" type="int" value="100" />
+    <element name="TooltipTextFontName" type="string" value="Sans Serif" />
+    <element name="ConsoleTextFontShadowColor" type="color" value="FF000000" />
+    <element name="ConsoleTextFontShadowAlpha" type="int" value="100" />
+  </vvstheme>
+  <vvstheme name="Castle" base="Float">
+    <element name="VScrollBarUpArrow" type="filloption">
+      <portalimageraw value="60012B2" />
+    </element>
+    <element name="VScrollBarDownArrow" type="filloption">
+      <portalimageraw value="60012B1" />
+    </element>
+    <element name="VScrollBarBackground" type="filloption">
+      <portalimageraw value="600126E" />
+    </element>
+    <element name="VScrollBarBubble" type="filloption">
+      <portalimageraw value="60013F8" />
+    </element>
+    <element name="ViewBackground" type="filloption">
+      <portalimageraw value="6003B49" />
+    </element>
+    <element name="TextBoxBackground" type="filloption">
+      <color value="FF000000" />
+    </element>
+    <element name="TextBoxCaret" type="color" value="FF808080" />
+    <element name="ButtonBackground" type="filloption">
+      <portalimageraw value="6003CBD" />
+    </element>
+    <element name="ButtonShadow" type="color" value="FF008B8B" />
+    <element name="ButtonHighlight" type="color" value="FFFFF8DC" />
+    <element name="ViewTopBackground" type="filloption">
+      <color value="FFDEB887" />
+    </element>
+    <element name="CheckBoxText" type="color" value="FF000000" />
+    <element name="CheckBoxUnchecked" type="filloption">
+      <portalimageraw value="600191F" />
+    </element>
+    <element name="CheckBoxChecked" type="filloption">
+      <portalimageraw value="600191A" />
+    </element>
+    <element name="ListBackground" type="filloption">
+      <portalimageraw value="600128A" />
+    </element>
+    <element name="VScrollBarStretch" type="bool" value="False" />
+    <element name="ProgressBarFilled" type="filloption">
+      <color value="FF0000FF" />
+    </element>
+    <element name="ProgressBarEmpty" type="filloption">
+      <color value="FF000000" />
+    </element>
+    <element name="TabTextFontSize_Selected" type="int" value="12" />
+    <element name="TabTextFontSize_Deselected" type="int" value="12" />
+    <element name="TabTextFontColor_Deselected" type="color" value="FFFFFFFF" />
+    <element name="TabTextHPadding" type="int" value="8" />
+    <element name="CloseButtonUp" type="filloption">
+      <color value="FF000000" />
+      <portalimageraw value="6005E64" />
+    </element>
+    <element name="CloseButtonDown" type="filloption">
+      <color value="FF000000" />
+      <portalimageraw value="6005E65" />
+    </element>
+    <element name="IconX" type="int" value="4" />
+    <element name="IconY" type="int" value="8" />
+    <element name="TitleY" type="int" value="9" />
+    <element name="ButtonsLeft" type="int" value="0" />
+    <element name="ButtonsDown" type="int" value="0" />
+    <element name="ButtonSpacing" type="int" value="0" />
+    <element name="ButtonSize" type="int" value="16" />
+    <element name="ButtonAlphaShow" type="bool" value="True" />
+    <element name="TitleFontSize" type="int" value="16" />
+    <element name="TitleTextCenter" type="bool" value="False" />
+    <element name="TitleFontWeight" type="int" value="700" />
+    <element name="TitleTextOptions" type="int" value="32" />
+    <element name="TitleFontColor" type="color" value="FF000000" />
+    <element name="ViewBorderTop_Size" type="int" value="4" />
+    <element name="ViewTitleBottomBorder_Size" type="int" value="0" />
+    <element name="ViewBorderBottom_Size" type="int" value="4" />
+    <element name="ViewBorderLeft_Size" type="int" value="0" />
+    <element name="ViewBorderRight_Size" type="int" value="0" />
+    <element name="ViewTitleBar_Size" type="int" value="24" />
+    <element name="ViewBorderTop" type="filloption">
+      <color value="FF322922" />
+    </element>
+    <element name="ViewTitleBottomBorder" type="filloption">
+      <color value="FF322922" />
+    </element>
+    <element name="ViewBorderBottom" type="filloption">
+      <color value="FF322922" />
+    </element>
+    <element name="ViewBorderLeft" type="filloption">
+      <color value="FF322922" />
+    </element>
+    <element name="ViewBorderRight" type="filloption">
+      <color value="FF322922" />
+    </element>
+    <element name="ViewCornerUL" type="filloption">
+      <color value="FFFFFF" />
+    </element>
+    <element name="ViewCornerLL" type="filloption">
+      <color value="FFFFFF" />
+    </element>
+    <element name="ViewCornerUR" type="filloption">
+      <color value="FFFFFF" />
+    </element>
+    <element name="ViewCornerLR" type="filloption">
+      <color value="FFFFFF" />
+    </element>
+  </vvstheme>
+  <vvstheme name="EvilDecal" base="Decal">
+    <element name="VScrollBarBackground" type="filloption">
+      <portalimageraw value="600126E" />
+    </element>
+    <element name="ViewBackground" type="filloption">
+      <portalimageraw value="6003BD1" />
+    </element>
+    <element name="TextBoxBackground" type="filloption">
+      <color value="FFA9A9A9" />
+    </element>
+    <element name="TextBoxCaret" type="color" value="FF808080" />
+    <element name="ButtonBackground" type="filloption">
+      <color value="FFA52A2A" />
+    </element>
+    <element name="ButtonShadow" type="color" value="FF000000" />
+    <element name="ButtonHighlight" type="color" value="FFFF0000" />
+    <element name="ButtonText" type="color" value="FFFFFFFF" />
+    <element name="ViewTopBackground" type="filloption">
+      <color value="FF000000" />
+    </element>
+    <element name="ViewText" type="color" value="FFFFFFFF" />
+    <element name="CheckBoxText" type="color" value="FFFFFFFF" />
+    <element name="ListBackground" type="filloption">
+      <portalimageraw value="600128A" />
+    </element>
+    <element name="SliderBarOuter" type="color" value="FFFF0000" />
+    <element name="SliderBarInner" type="color" value="FFA52A2A" />
+    <element name="ProgressBarFilled" type="filloption">
+      <color value="FFFF0000" />
+    </element>
+    <element name="TabTextFontSize_Selected" type="int" value="12" />
+    <element name="TabTextFontSize_Deselected" type="int" value="12" />
+    <element name="TabTextFontColor_Selected" type="color" value="FFDAA520" />
+    <element name="TabTextFontColor_Deselected" type="color" value="FFFFFFFF" />
+    <element name="TabTextHPadding" type="int" value="8" />
+    <element name="IconY" type="int" value="8" />
+    <element name="TitleY" type="int" value="9" />
+    <element name="TitleFontSize" type="int" value="16" />
+    <element name="TitleFontColor" type="color" value="FFFFFFFF" />
+    <element name="ViewBorderTop_Size" type="int" value="4" />
+    <element name="ViewBorderBottom_Size" type="int" value="4" />
+    <element name="ViewCornerUL" type="filloption">
+      <color value="FFFFFF" />
+    </element>
+    <element name="ViewCornerLL" type="filloption">
+      <color value="FFFFFF" />
+    </element>
+    <element name="ViewCornerUR" type="filloption">
+      <color value="FFFFFF" />
+    </element>
+    <element name="ViewCornerLR" type="filloption">
+      <color value="FFFFFF" />
+    </element>
+  </vvstheme>
+</skins>

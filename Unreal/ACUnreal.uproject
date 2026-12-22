@@ -1,6 +1,6 @@
 {
   "FileVersion": 3,
-  "EngineAssociation": "5.8",
+  "EngineAssociation": "5.9",
   "Category": "Games",
   "Description": "AC:Unreal and AC:VR - Asheron's Call desktop and virtual reality clients.",
   "Modules": [
@@ -45,6 +45,10 @@
     {
       "Name": "ProceduralMeshComponent",
       "Enabled": true
+    },
+    {
+      "Name": "AllToolsets",
+      "Enabled": false
     },
     {
       "Name": "ModelContextProtocol",

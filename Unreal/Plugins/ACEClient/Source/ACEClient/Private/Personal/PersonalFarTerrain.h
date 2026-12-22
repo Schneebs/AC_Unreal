@@ -16,6 +16,7 @@ namespace PersonalFarTerrain
 	 * radius 0 was how the far terrain was turned off; a saved 0 still means off.
 	 */
 	bool IsOn();
+	bool IsConfigured();
 
 	/** The radius in landblocks, a whole number within the slider's range. */
 	int32 Radius();

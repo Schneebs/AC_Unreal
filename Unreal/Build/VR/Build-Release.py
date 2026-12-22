@@ -165,6 +165,24 @@ def build_linux_archive(root, linux, release, version, display_version):
     return archive_path, [rel for _, rel in files]
 
 
+def build_android_setup(root, apk):
+    mobile = root / 'Mobile'
+    sources = [mobile / name for name in ('Install-Android.cmd', 'Install-Android.ps1',
+               'Diagnose-Android.ps1', 'Collect-Android-Logs.cmd', 'START-HERE.txt')]
+    sources.extend([root / 'Quest/Sharing/Quest-DataTransfer.ps1', mobile / 'Packaged/android-manifest.json',
+                    root / 'LICENSE'])
+    require(all(path.is_file() for path in sources), 'Android setup files are missing')
+    target = apk.with_name(apk.stem + '-Windows-Setup.zip')
+    with zipfile.ZipFile(target, 'x', zipfile.ZIP_DEFLATED) as archive:
+        archive.write(apk, apk.name, compress_type=zipfile.ZIP_STORED)
+        for path in sources:
+            if path.suffix.lower() == '.cmd':
+                archive.writestr(path.name, path.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
+            else:
+                archive.write(path, path.name)
+    return target
+
+
 def build_release(root, args):
     api = json.loads((root / 'Unreal/Plugins/ACEClient/ClientMods/api.json').read_text(encoding='utf-8-sig'))
     quest = root / 'Quest'
@@ -172,7 +190,7 @@ def build_release(root, args):
     linux = root / 'Unreal/Saved/LinuxArchive/Linux'
     version = args.quest_version
     android_meta = {}
-    android_apk = root / 'Mobile/Packaged/Android_ASTC/ACUnreal-arm64.apk'
+    android_apk = root / 'Mobile/Packaged/Android_Multi/ACUnreal-arm64.apk'
     if getattr(args, 'android_version', None):
         require(args.android_version == args.windows_version, 'Android must display the shared release version')
         android = json.loads((root / 'Mobile/Packaged/android-manifest.json').read_text(encoding='utf-8-sig'))
@@ -281,6 +299,10 @@ def build_release(root, args):
         shutil.copy2(android_apk, phone_apk)
         downloads.append(phone_apk)
         android_meta = {'androidVersion': args.android_version, 'android': artifact(phone_apk), 'androidPreview': True}
+        if version >= 173:
+            setup = build_android_setup(root, phone_apk)
+            downloads.append(setup)
+            android_meta['androidSetup'] = artifact(setup)
     (release / 'SHA256SUMS.txt').write_text(''.join(f'{sha(p)}  {p.name}\n' for p in downloads), encoding='utf-8')
     (release / 'release-manifest.json').write_text(json.dumps({
         'desktopProduct': 'AC:Unreal', 'vrProduct': 'AC:VR',

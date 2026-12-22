@@ -55,6 +55,25 @@ bool FACECombatChatTest::RunTest(const FString&)
     PublicDeath(100,102);PublicDeath(101,100);PublicDeath(101,102,true);
     TestEqual(TEXT("Victim/killer do not repeat broadcast; truncated packet is ignored"),Messages,3);
 
+    FACEBinaryWriter Evade;Evade.WriteString16L(TEXT("Drudge"));
+    Event(ACEGameEvent::EvasionAttackerNotification,Evade);
+    TestEqual(TEXT("Attack evade matches the original Mag-Tools substring"),Last,FString(TEXT("Drudge evaded your attack.")));
+    Event(ACEGameEvent::EvasionDefenderNotification,Evade);
+    TestEqual(TEXT("Defense evade retains retail exclamation mark"),Last,FString(TEXT("You evaded Drudge!")));
+
+    FACEBinaryWriter Salvage;Salvage.WriteUInt32(40);Salvage.WriteUInt32(0);Salvage.WriteUInt32(2);
+    Salvage.WriteUInt32(60);Salvage.WriteDouble(5.5);Salvage.WriteUInt32(3);
+    Salvage.WriteUInt32(61);Salvage.WriteDouble(6);Salvage.WriteUInt32(2);Salvage.WriteUInt32(25);
+    const int32 BeforeSalvage=Messages;
+    Event(ACEGameEvent::SalvageOperationsResult,Salvage);
+    TestEqual(TEXT("Salvage bonus is part of the same filterable result"),Messages,BeforeSalvage+1);
+    TestEqual(TEXT("Grouped salvage result and bonus match retail wording"),Last,FString(TEXT("You obtain 3 Gold (ws 5.50) and 2 Iron (ws 6.00) using your knowledge of Salvaging. Your augmentation has given you a return bonus of 25%!")));
+    TestEqual(TEXT("Retail salvage display color"),Type,ACEChatMessageType::Broadcast);
+    auto& Bad=S.WorldObjects.Add(543);Bad.Guid=543;Bad.Name=TEXT("Clay Figurine");
+    FACEBinaryWriter Unsuitable;Unsuitable.WriteUInt32(40);Unsuitable.WriteUInt32(1);Unsuitable.WriteUInt32(543);Unsuitable.WriteUInt32(0);Unsuitable.WriteUInt32(0);
+    Event(ACEGameEvent::SalvageOperationsResult,Unsuitable);
+    TestEqual(TEXT("Unsuitable items match the original Salvaging Fails filter"),Last,FString(TEXT(" The following were not suitable for salvaging: Clay Figurine.")));
+
     // Retail's attacker/defender wording deliberately differs. High bits and
     // Overpower are not invented text; physical effects come from server flags.
     for (uint64 Flags=0;Flags<16;++Flags) for (bool Critical:{false,true})

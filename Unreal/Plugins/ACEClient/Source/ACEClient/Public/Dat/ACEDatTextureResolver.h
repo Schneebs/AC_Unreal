@@ -17,6 +17,7 @@ struct FACEDatDecodedSurface
 	/** True for flat ColorValue surfaces (no texture). */
 	bool bIsSolid = false;
 	bool bHasPixels = false;
+	bool bHasClassicAlternative = false;
 	/** ClipMap / Alpha / translucent — needs a masked/translucent material. */
 	bool bUsesAlpha = false;
 	/** SurfaceType.Additive — portal/spell FX (BLEND_Additive). */
@@ -99,7 +100,9 @@ public:
 	/** Per-resolver diagnostic; worker resolvers own their counters. */
 	uint64 GetSurfaceResolveCount() const { return SurfaceResolveCount; }
 	uint32 GetOriginalPaletteId(uint32 SurfaceId) const;
-	bool ResolveSurfaceWithAppearance(uint32 SurfaceId, int32 PartIndex, const FACEObjDesc* Appearance, FACEDatDecodedSurface& Out, uint32 PartPaletteId = 0);
+	bool ResolveSurfaceWithAppearance(uint32 SurfaceId, int32 PartIndex, const FACEObjDesc* Appearance, FACEDatDecodedSurface& Out, uint32 PartPaletteId = 0, bool bClassicSource = false);
+	void BindWorldTextureSource(UTexture2D& Texture, const FACEDatDecodedSurface& Surface, bool UseAlpha,
+		int32 PartIndex = INDEX_NONE, const FACEObjDesc* Appearance = nullptr, uint32 PartPaletteId = 0, bool Particle = false);
 	/** Surface DIDs are 0x08...; bit 30 distinguishes tiled geometry from clamped cards.
 	 * Bit 31 remains reserved for direct UI images in the same texture cache. */
 	static uint32 WorldTextureKey(uint32 SurfaceId, bool bWrapTexture) { return SurfaceId | (bWrapTexture ? 0x40000000u : 0u); }
@@ -134,7 +137,7 @@ public:
 	/** Drop world/UI runtime UTextures (not sky) so DXT transients are rebuilt as RGBA. */
 	void DiscardNonSkyRuntimeTextures();
 	/** Drop cached Surface decode results (e.g. after FullyTransparent rules change). */
-	void InvalidateSurfaceCache() { SurfaceCache.Reset(); OriginalPaletteCache.Reset(); }
+	void InvalidateSurfaceCache() { SurfaceCache.Reset(); OriginalPaletteCache.Reset(); LastPaletteColors.Reset(); }
 	/**
 	 * LRU-evict world/UI UTextures and decoded SurfaceCache entries. Recently used
 	 * entries stay. SkyTextureObjects are never evicted (always on camera).
@@ -146,7 +149,7 @@ public:
 	bool BuildWorkingPalette(const FACEObjDesc& Appearance, uint32 FallbackPaletteId, TArray<uint32>& OutColors, bool bApplyBiologyRanges = true) const;
 
 	/** Decode a SurfaceTexture (0x05…) / embedded Texture for land TexMerge. */
-	bool DecodeSurfaceTexture(uint32 SurfaceTextureId, FACEDatDecodedSurface& Out);
+	bool DecodeSurfaceTexture(uint32 SurfaceTextureId, FACEDatDecodedSurface& Out, bool bClassicSource = false);
 
 	/**
 	 * Runtime UTexture2D with a full mip chain (CreateTransient alone only writes mip 0,
@@ -158,7 +161,7 @@ public:
 		int32 Width, int32 Height, const TArray<FColor>& Pixels, bool bUsesAlpha,
 		TextureAddress AddressX = TA_Wrap, TextureAddress AddressY = TA_Wrap,
 		bool bPremultiplyAlpha = false, bool bDilateRgbIntoTransparent = true,
-        int32 MaxMipLevels = 0, TextureFilter Filter = TF_Default, bool bApplyWorldSizeLimit = true);
+        int32 MaxMipLevels = 0, TextureFilter Filter = TF_Default, bool bApplyWorldSizeLimit = true, UTexture2D* Existing = nullptr);
 	/** Single-mip UI texture (bitmap fonts) — no dilate / mip soften. */
 	static UTexture2D* CreateTransientRgbaUi(int32 Width, int32 Height, const TArray<FColor>& Pixels);
 	/** Final icon upload: preserve coverage and visible artwork, extend edge RGB into alpha-zero texels.
@@ -177,6 +180,11 @@ public:
 	}
 
 private:
+	// Sequential parts of the same outfit use one composed palette.
+	uint32 LastPaletteBase = 0;
+	TArray<FACEObjDescSubPalette> LastPaletteRanges;
+	TArray<uint32> LastPaletteColors;
+	const TArray<uint32>* GetAppearancePalette(const FACEObjDesc& Appearance, uint32 Base);
 	uint64 SurfaceResolveCount = 0;
 	bool ReadBlob(uint32 Id, TArray<uint8>& Out) const;
 	/**

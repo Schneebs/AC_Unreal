@@ -4,6 +4,9 @@ AC:Unreal runs Lua plugins on Windows, Linux, PC VR, Quest and Android. Start wi
 the [public Lua API](PublicAPI.md), [companion guide](Companions.md) or
 [machine-readable catalog](../../ClientMods/api.json) if you're writing a plugin.
 
+For original Virindi Tank and GoArrow DLLs on Windows, chat plugins or profile imports,
+see [optional Decal compatibility](Decal.md). All compatibility options start off.
+
 ## Manage plugins
 
 On the login screen, select **Plugin Manager** on the main bar to install official and community plugins.
@@ -32,6 +35,21 @@ Windows remember their position, size, opacity, visibility and pin state.
 sets global and per-plugin background opacity. **Options → Config → Keep UI
 windows on screen** controls placement. **Options → User Interface Options →
 Lua Plugin Text Scale** changes plugin text independently of chat.
+
+### Running with the world hidden
+
+On desktop, press **Alt+H** to hide the 3D world. Change the binding under
+**Keyboard Options → Camera → Show / hide 3D world**. The reminder in the
+center shows the current shortcut. You can also click it to restore the world.
+
+The game keeps processing movement, combat, loot and plugin messages while
+hidden. The desktop controls stay available while the game has focus. Switching
+to another application pauses desktop drawing and Decal panel updates until
+you switch back. Your separate interface visibility setting is preserved.
+
+Hidden play caps the game at 20 FPS and respects lower limits. After two
+seconds outdoors, the client releases distant landscape meshes while keeping
+nearby collision. Distant terrain loads back in as you resume the 3D view.
 
 Type `/acuehelp` for client commands, including `/acueucm`, `/acueitems`,
 `/acueplugin <id> <command>`, `/acueperf` and `/acueobject`. The parser
@@ -110,6 +128,22 @@ or `/acueucm start` and `/acueucm stop` for quick control. For manual combat
 with automatic looting or recovery, turn **Combat** off and enable the
 activities you want. **Peace mode when idle** is off by default.
 
+### Death and resurrection
+
+In **Overview → Configuration**, clear **Stop on death** to keep the current
+run alive through death. UCM Micro has the same checkbox. The choice is saved
+with the active Character profile. While health is zero, UCM displays
+**Waiting for resurrection** and evaluates enabled meta rules, including the
+death condition. Interrupted casts, loot attempts and movement are discarded.
+After health returns and portal space clears, UCM follows the active meta and
+route. Getting back from the lifestone still requires a suitable route or meta.
+
+Leave **Stop on death** checked to require a manual **Start** after dying.
+Ordinary profiles default to checked. Existing imported metas without an
+explicit setting keep running. Imported VT settings and commands use
+`StopMacroOnDeath`. Manual Stop, logout, switching characters and script
+errors still end the run.
+
 ### Profiles and imports
 
 Edit the selected profile in its tab. The six independent selections are
@@ -149,9 +183,17 @@ waypoint lets you enter coordinates or **Use my position**, then **Save position
 while the route is running. A saved change to the current point updates steering.
 
 **Show route in world** previews recorded points and marks jumps in amber.
-For following, select a player and enable **Follow Character** (**FC** in
-Micro). **Follow around corners** (**C**) follows their observed positions.
+Select a player and click **Follow selected player** (**FC** in Micro).
+**Follow around corners** (**C**) follows their observed positions.
 Turning off follow also turns off navigation.
+
+In **Route behavior**, check **Follow leader through portals** (**Follow
+portals** in Micro) to use the same portal. This option starts off and is
+saved with the route. It works with or without Follow around corners.
+UCM waits for the leader's teleport and looks for a matching portal at
+their departure point. If several portals overlap, the leader's movement
+target must identify one. Losing sight of the leader alone never triggers
+portal use. Your character must meet the portal's normal requirements.
 
 ### Combat, buffs and recovery
 
@@ -226,7 +268,11 @@ to travel there.
 Open **UCM Log** from the bar, Micro, the Log tab or `/acueucm log`. The latest
 1,000 local events include the active route and waypoint when relevant.
 **Problems only** filters warnings and errors, and **Copy log** copies the
-visible history. The bounded log persists in `Saved/ClientPlugins/ucm-log.json`.
+visible history. By default, UCM saves history in `Saved/ClientPlugins/ucm-log.json`.
+Turn on **Reduce logging** to pause automatic log saves and keep only new warnings
+and errors in memory. **Clear history** clears the current UCM history and its saved
+copy when writable. **Clean log files** removes archived client logs. It also removes
+UCM temporary log files older than 24 hours and reports the space recovered.
 
 ## Install a Lua plugin
 

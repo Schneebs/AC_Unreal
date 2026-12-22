@@ -1,4 +1,5 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #pragma once
 
@@ -125,6 +126,10 @@ public:
 	UPROPERTY()
 	bool bSectionVisible;
 
+	/** Authored collision geometry has no render buffers, even while its physics is disabled. */
+	UPROPERTY()
+	bool bCollisionOnly = false;
+
 	/** ACE runtime particles reserve capacity but render only the active index prefix. */
 	int32 RenderIndexCount = INDEX_NONE;
 	int32 GetRenderIndexCount() const { return RenderIndexCount < 0 ? ProcIndexBuffer.Num() : FMath::Min(RenderIndexCount, ProcIndexBuffer.Num()); }
@@ -143,6 +148,7 @@ public:
 		SectionLocalBox.Init();
 		bEnableCollision = false;
 		bSectionVisible = true;
+		bCollisionOnly = false;
 		RenderIndexCount = INDEX_NONE;
 	}
 };
@@ -164,6 +170,10 @@ public:
 	 * Particle buffers and animated geometry retain the dynamic path by default. */
 	UPROPERTY()
 	bool bPreferCachedDraws = false;
+
+	/** Rigid DAT parts keep their pose in the primitive transform. Identical
+	 * render geometry can share buffers across bodies and clothing variants. */
+	bool bShareRigidPartGeometry = false;
 
 	/** Skip temporal hardware occlusion for geometry whose visibility is already
 	 * resolved by portals for the current view. Set before registration; changing
@@ -343,6 +353,23 @@ public:
 	/** Replace a section with new section geometry */
 	UE_API void SetProcMeshSection(int32 SectionIndex, const FProcMeshSection& Section);
 
+	/** Publish section bounds, render state and collision together after a multi-section rebuild. */
+	class FScopedSectionUpdate
+	{
+	public:
+		explicit FScopedSectionUpdate(UProceduralMeshComponent& InMesh) : Mesh(&InMesh) { ++Mesh->SectionUpdateDepth; }
+		FScopedSectionUpdate(const FScopedSectionUpdate&) = delete;
+		FScopedSectionUpdate& operator=(const FScopedSectionUpdate&) = delete;
+		~FScopedSectionUpdate() { Finish(); }
+		UE_API void Finish();
+	private:
+		UProceduralMeshComponent* Mesh;
+	};
+
+	UE_API void SetMeshSectionCollisionEnabled(int32 SectionIndex, bool bEnabled);
+	UE_API void CreateCollisionSection(int32 SectionIndex, const TArray<FVector>& Vertices,
+		const TArray<int32>& Triangles, const TArray<FVector2D>& UV0);
+
 	//~ Begin UPrimitiveComponent Interface.
 	UE_API virtual FPrimitiveSceneProxy* CreateSceneProxy() override;
 	/** Resident terrain/rooms retain their uploaded geometry across PView changes. */
@@ -372,6 +399,12 @@ public:
 
 private:
 	UE_API bool UpdateResidentVisibility();
+
+	void SectionChanged(bool bBoundsChanged, bool bCollisionChanged);
+	void FlushSectionChanges();
+	int32 SectionUpdateDepth = 0;
+	bool bSectionBoundsDirty = false;
+	bool bSectionCollisionDirty = false;
 
 	/** Update LocalBounds member from the local box of each section */
 	UE_API void UpdateLocalBounds();

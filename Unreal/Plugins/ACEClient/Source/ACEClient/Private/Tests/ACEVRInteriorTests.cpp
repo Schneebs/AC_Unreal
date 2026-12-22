@@ -1,4 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/ScopeExit.h"
 #include "Misc/AutomationTest.h"
 #include "../ACEBodySweep.h"
 #include "ACEPlayerController.h"
@@ -32,6 +33,7 @@ bool FACEVRInteriorTest::RunTest(const FString&)
  auto& Context=GEngine->CreateNewWorldContext(EWorldType::Game);
  auto* GI=NewObject<UGameInstance>(GEngine);World->SetGameInstance(GI);
  Context.OwningGameInstance=GI;Context.SetCurrentWorld(World);GI->Init();
+ ON_SCOPE_EXIT { GI->Shutdown(); World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
  auto* Dat=GI->GetSubsystem<UACEDatSubsystem>();auto* Client=GI->GetSubsystem<UACEClientSubsystem>();
  auto Session=Client->GetSession();
  if(!Dat->LoadDatDirectory(TEXT("C:/Turbine/Asheron's Call")))return false;
@@ -245,6 +247,6 @@ bool FACEVRInteriorTest::RunTest(const FString&)
   }
  }
  Session->State=EACESessionState::Disconnected;Session->PlayerGuid=0;
- World->DestroyWorld(false);GEngine->DestroyWorldContext(World);return true;
+ return true;
 }
 #endif

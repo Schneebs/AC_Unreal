@@ -2,9 +2,11 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/PlayerController.h"
+#include "Engine/ViewportSplitScreen.h"
 #include "ACETypes.h"
 #include "ACELandingMotion.h"
 #include "ACECollisionBody.h"
+#include "ACERetailUseRange.h"
 #include "ACEPlayerController.generated.h"
 
 class UACEClientSubsystem;
@@ -32,6 +34,7 @@ class ACECLIENT_API AACEPlayerController : public APlayerController
 {
 	GENERATED_BODY()
 	friend class FACEPerformanceScene;
+	friend class FACEDecalCombatSceneTest;
 	friend class FACEFrontendFrameLimitTest;
 	friend class FACERemoteTurnTargetsTest;
 	friend class FACEWaspNetworkLagTest;
@@ -114,7 +117,7 @@ public:
 	void UpdateFrameRateOverlay();
 	/** Session-only desktop presentation toggle; gameplay and window state remain intact. */
 	void SetDesktopInterfaceHidden(bool bHideInterface);
-	bool IsDesktopInterfaceHidden() const { return bDesktopInterfaceHidden && !IsVRActive(); }
+	bool IsDesktopInterfaceHidden() const { return (bDesktopInterfaceHidden || bBackgroundPresentationPaused) && !IsVRActive(); }
 	TSharedPtr<class FACEKeyboardRouter> KeyboardRouter;
 	TSharedPtr<class FACEDesktopDisplay> DesktopDisplay;
 	void RefreshDesktopDisplayInputMode();
@@ -191,6 +194,7 @@ public:
 	/** Movement-only target, excluding any pending Use/Give/pickup acknowledgment. */
 	int32 GetCombatApproachTarget() const;
 	bool IsUseApproachActive() const { return bServerMoveToActive; }
+	bool IsApproachingObject(int32 Guid) const { return bServerMoveToActive && ServerMoveToTargetGuid==Guid; }
 	bool IsInventoryInteractionActive() const;
 	/** GameEvent UseDone — release local approach so idle StopMovement cannot cancel the chain. */
 	void HandleUseDone(uint32 Error);
@@ -215,7 +219,7 @@ public:
 	 * do not SendUseItem (that interrupts NPC hand-offs).
 	 */
 	void BeginUseApproach(int32 TargetGuid, float DistanceAc, bool bPickupIntoInventory = false,
-		bool bFireActionWhenInRange = true, int32 PickupAmount = 0);
+		bool bFireActionWhenInRange = true, int32 PickupAmount = 0, const FACEObjectMotionState* Motion = nullptr);
 	/** Explicit pickup (F) also collects portable containers instead of opening them. */
 	void PickupSelectedObject();
 	/** Hand icon / double-click: use containers, or pick up loose non-container loot. */
@@ -224,9 +228,11 @@ public:
 
 	/** Retail manual combat entry: clear held commands and send the stop before the action. */
 	void PrepareManualCombat(bool bFinishJump = false);
+	void PlayLocalEmoteMotion(uint32 Motion, bool bHoldPose);
 	bool IsJumpAirborne() const { return bJumpAirborne; }
 
 	/** Exact server Position.CylinderDistance using Setup radius/height (returns edge distance in cm). */
+	void GetTargetSetupSizeAc(const FACEWorldObject& Target, float& RadiusAc, float& HeightAc) const;
 	float GetUseCylinderDistanceCm(const FACEWorldObject& Target, const FVector& SelfOriginCm,
 		const FVector& TargetOriginCm) const;
 
@@ -251,14 +257,19 @@ public:
 
 public:
     void OpenClientHelp();
+	FIntRect GetWorldViewPixels() const;
     bool CloseClientHelp();
     void PollClientUtilityKeys();
     class UACEUIGameplayBinder* GetActionDeckBinder() const { return DatGameplayBinder; }
     friend class FACEActionDeckTest;
+    friend class FACEPanelRangeTest;
     friend class FACERetailCursorTest;
 protected:
 	TSharedPtr<SWidget> ClientHelpPanel;
 	bool bDesktopInterfaceHidden = false;
+	// Separate from the player's interface toggle. Never persist focus changes.
+	bool bBackgroundPresentationPaused = false;
+	void UpdateHiddenPresentation(bool bHiddenWorld, bool bBackground);
 	UPROPERTY()
 	TObjectPtr<UACELoginWidget> LoginWidget = nullptr;
 
@@ -327,6 +338,7 @@ protected:
 	float ForwardAxis = 0.f;
 	TMap<FKey,uint64> MovementKeyPressOrder;
 	uint64 MovementSuppressionSequence = 0;
+	uint64 EmoteForwardSequence = 0;
 	// Held input predating server Reading must not reclaim control every frame.
 	uint64 ReadingMovementSequence = 0;
 	uint64 MovementKeySequence = 0;
@@ -397,6 +409,9 @@ protected:
 	int32 ServerMoveToTargetGuid = 0;
 	float ServerMoveToDistance = 0.6f;
 	float ServerMoveToSpeed = 1.f;
+	int32 ServerStickyTargetGuid = 0;
+	float ServerStickySeconds = 0.f;
+	TOptional<FACEObjectMotionState> ServerApproachMotion;
 	/** MoveTo FailDistance in AC units (melee charge default 15). 0 = no local fail check. */
 	float ServerMoveToFailDistance = 0.f;
 	FACEPosition ApproachStartPose;
@@ -422,9 +437,11 @@ protected:
 	int32 ApproachUseSendCount = 0;
 	/** Seconds held after a vendor Use while waiting for ApproachVendor to arrive. */
 	float VendorOpenWaitSeconds = 0.f;
-	/** Seconds spent nearly stationary while Walking toward a Use target (door mesh block). */
-	float ApproachStallSeconds = 0.f;
-	FVector ApproachStallLastLoc = FVector::ZeroVector;
+	ACERetailUseRange::FApproachProgress ApproachProgress;
+	float ApproachHoldSeconds = 0.f;
+	bool bApproachTargetSeen = false;
+	float GetApproachRemainingAc(const FACEWorldObject& Target, const FVector& SelfLoc,
+		const FVector& TargetLoc, float& DistanceCm) const;
 	float ApproachTurnSeconds = 0.f;
 	double LastLeftClickTime = 0.0;
 	int32 LastLeftClickGuid = 0;
@@ -495,6 +512,10 @@ protected:
 	FVector CameraSlopeLastPosition = FVector::ZeroVector;
 	bool bHaveCameraSlopePosition = false;
 	void ApplyRetailCameraFov();
+	void UpdateDesktopWorldView(bool bDesktop);
+	bool IsInWorldView(float X, float Y) const;
+	bool bWorldViewInset = false;
+	FPerPlayerSplitscreenData PreviousSinglePlayerLayout;
 	void ApplyRetailCameraPivot(USpringArmComponent* Boom, UCapsuleComponent* Capsule) const;
 	void ApplyCameraOffset(USpringArmComponent* Boom, float OffsetYAc, float OffsetZAc, float PitchDegrees, bool bKeepYaw);
 	void SetCameraInHead(USpringArmComponent* Boom, bool bInHead);

@@ -3,6 +3,7 @@
 #include "ACEDatSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "MaterialShared.h"
 #include "ShaderCompiler.h"
@@ -16,6 +17,12 @@ bool FACEPackagingMaterialsTest::RunTest(const FString& Parameters)
 	TStrongObjectPtr<UACEDatSubsystem> Dat(NewObject<UACEDatSubsystem>(Instance.Get()));
 	const auto Parents = Dat->GetRuntimeMaterialParents();
 	TestEqual(TEXT("Complete world/UI/filtered VR widget/pointer/particle/sky/comfort and vegetation shader set"), Parents.Num(), 49);
+	const auto* WorldLighting = LoadObject<UMaterialParameterCollection>(nullptr,
+		TEXT("/Game/ACE/RuntimeMaterials/MPC_ACEWorldFog_v2.MPC_ACEWorldFog_v2"));
+	if (!TestNotNull(TEXT("Cookable world lighting collection"), WorldLighting)) return false;
+	for (const TCHAR* Parameter : {TEXT("ClassicOverworld"), TEXT("ClassicSunVector"), TEXT("ClassicSunColor"),
+		TEXT("ClassicLandAmbient"), TEXT("ClassicObjectAmbient")})
+		TestTrue(Parameter, WorldLighting->GetParameterId(Parameter).IsValid());
 	for (const TCHAR* Name : {TEXT("M_ACELegionsGrass_v1"),TEXT("M_ACELandLit_v45"),TEXT("M_ACELegionsSkyAdd_v2"),TEXT("M_ACELegionsSkyAlpha_v1"),TEXT("M_ACESkyColorFill_v8"),
 		TEXT("M_ACEFarScenery_v1_0"),TEXT("M_ACEFarScenery_v1_1"),TEXT("M_ACEFarScenery_v1_2"),
 		TEXT("M_ACEFarScenery_v1_3"),TEXT("M_ACEFarScenery_v1_4"),TEXT("M_ACEFarScenery_v1_5"),TEXT("M_ACELegionsLeaves_v1")})
@@ -37,6 +44,36 @@ bool FACEPackagingMaterialsTest::RunTest(const FString& Parameters)
 		const auto* Leaf = LoadObject<UMaterialInterface>(nullptr, *Path);
 		TestTrue(FString(Name) + TEXT(" preserves cutout and back-face rendering in the cooked parent"),
 			Leaf && Leaf->GetBlendMode() == BLEND_Masked && Leaf->IsTwoSided());
+	}
+	for (const TCHAR* Name : {TEXT("M_ACEEnvCell_v3"), TEXT("M_ACEEnvCellMasked_v3"),
+		TEXT("M_ACEFarScenery_v1_3"), TEXT("M_ACEFarScenery_v1_4")})
+	{
+		const FString Path = FString::Printf(TEXT("/Game/ACE/RuntimeMaterials/%s.%s"), Name, Name);
+		const auto* Room = LoadObject<UMaterialInterface>(nullptr, *Path);
+#if WITH_EDITORONLY_DATA
+		if (Room) TestTrue(FString(Name) + TEXT(" preserves room depth priority"),
+			Room->GetMaterial()->GetEditorOnlyData()->PixelDepthOffset.Expression != nullptr);
+#endif
+		float Tiling = -1.f;
+		UTexture* Image = nullptr;
+		TestTrue(FString(Name) + TEXT(" has the optional retail room detail stage"), Room &&
+			Room->GetScalarParameterValue(TEXT("RoomDetailTiling"), Tiling) && Tiling == 0.f &&
+			Room->GetTextureParameterValue(TEXT("RoomDetailTexture"), Image) && Image);
+	}
+	for (const TCHAR* Name : {TEXT("M_ACEOutdoorLit_v3"), TEXT("M_ACEOutdoorLitMasked_v3"),
+		TEXT("M_ACEFarScenery_v1_0"), TEXT("M_ACEFarScenery_v1_1")})
+	{
+		const FString Path = FString::Printf(TEXT("/Game/ACE/RuntimeMaterials/%s.%s"), Name, Name);
+		const auto* Object = LoadObject<UMaterialInterface>(nullptr, *Path);
+#if WITH_EDITORONLY_DATA
+		if (Object) TestTrue(FString(Name) + TEXT(" avoids unused room depth work"),
+			Object->GetMaterial()->GetEditorOnlyData()->PixelDepthOffset.Expression == nullptr);
+#endif
+		float Enabled = -1.f;
+		UTexture* Lights = nullptr;
+		TestTrue(FString(Name) + TEXT(" supports optional classic object lights in cooked builds"), Object &&
+			Object->GetScalarParameterValue(TEXT("ClassicObjectLighting"), Enabled) && Enabled == 0.f &&
+			Object->GetTextureParameterValue(TEXT("ClassicObjectLights"), Lights) && Lights);
 	}
 	const auto* Horizon = LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/ACE/RuntimeMaterials/M_ACESkyColorFill_v8.M_ACESkyColorFill_v8"));
 	float Falloff = -1.f;

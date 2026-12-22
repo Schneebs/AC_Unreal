@@ -40,7 +40,10 @@ bool FACEDungeonInterfacesTest::RunTest(const FString&)
  PC->CycleNearbyTarget(true,0);TestEqual(TEXT("Closest monster works behind the camera in a culled room"),Client->GetSelectedObject().Guid,2);
  PC->CycleNearbyTarget(true,1);TestEqual(TEXT("Next monster reaches the indoor radar rim"),Client->GetSelectedObject().Guid,3);
  PC->CycleNearbyTarget(true,1);TestEqual(TEXT("Beyond-radar monster is excluded and cycling wraps"),Client->GetSelectedObject().Guid,2);
- Add(5,ACEItemType::Misc,-3);PC->CycleNearbyTarget(false,0);
+ Add(5,ACEItemType::Misc,-3);
+ TestEqual(TEXT("Radar-tagged scenery is excluded from ordinary item cycling"),PC->FindNearbyTarget(false),0);
+ S->WorldObjects[5].RadarBehavior=ACERadarBehavior::Undefined;
+ PC->CycleNearbyTarget(false,0);
  TestEqual(TEXT("Item hotkeys use awareness rather than rendered visibility"),Client->GetSelectedObject().Guid,5);
  Add(6,ACEItemType::Creature,-12,true);Binder->CycleKeyboardSelection(TEXT("Player"),0);
  TestEqual(TEXT("Player hotkeys work in a culled room"),Client->GetSelectedObject().Guid,6);

@@ -88,7 +88,7 @@ private:TWeakObjectPtr<UACEMobileWidget> Owner;FVector2D LastExtent=FVector2D::Z
 void UACEMobileWidget::InitializeMobile(AACEPlayerController* Controller)
 {
     PC=Controller;Client=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
-    Client->OnChatMessage.AddUniqueDynamic(this,&UACEMobileWidget::ChatReceived);
+    Client->OnRoutedChatMessage.AddUniqueDynamic(this,&UACEMobileWidget::ChatReceived);
     Client->OnBookChanged.AddUniqueDynamic(this,&UACEMobileWidget::BookChanged);
     Settings=GetMutableDefault<UACEMobileSettings>();Settings->Sanitize();FitControls();
     UACEMobileSettings::ApplyTextureBudget();
@@ -105,7 +105,7 @@ void UACEMobileWidget::NativeDestruct()
 {
     CancelTouches();
     ReleaseCharacterPreview();
-    if(Client)Client->OnChatMessage.RemoveDynamic(this,&UACEMobileWidget::ChatReceived);
+    if(Client)Client->OnRoutedChatMessage.RemoveDynamic(this,&UACEMobileWidget::ChatReceived);
     if(Client)Client->OnBookChanged.RemoveDynamic(this,&UACEMobileWidget::BookChanged);
     if(Client && Client->GetSession())Client->GetSession()->OnCharacterCreated.Remove(CharacterCreatedHandle);
     if(Menu){Menu->NativeDestruct();Menu=nullptr;}
@@ -117,13 +117,13 @@ TSharedRef<SWidget> UACEMobileWidget::RebuildWidget()
 {
     return SNew(SSafeZone).IsTitleSafe(true)[SNew(SOverlay)
         +SOverlay::Slot()[SNew(STouchSurface,this)]
-        +SOverlay::Slot()[SAssignNew(HUDHost,SBox).Visibility_Lambda([this](){return Client && Client->GetSessionState()==EACESessionState::InWorld && !bWheel && Panel.IsNone() ? (bEditing?EVisibility::HitTestInvisible:EVisibility::SelfHitTestInvisible):EVisibility::Collapsed;})]
+        +SOverlay::Slot()[SAssignNew(HUDHost,SBox).Visibility_Lambda([this](){return Client && Client->GetSessionState()==EACESessionState::InWorld && !bWheel && !bEditing && Panel.IsNone()?EVisibility::SelfHitTestInvisible:EVisibility::Collapsed;})]
         +SOverlay::Slot()[SAssignNew(PluginRailHost,SBox).Visibility_Lambda([this](){return Client && Client->GetSessionState()==EACESessionState::InWorld && !bEditing && !bWheel && Panel.IsNone()?EVisibility::SelfHitTestInvisible:EVisibility::Collapsed;})]
         +SOverlay::Slot()[SAssignNew(PanelHost,SBox).Visibility(EVisibility::Collapsed)]];
 }
 void UACEMobileWidget::ReleaseSlateResources(bool Children)
-{Super::ReleaseSlateResources(Children);PanelHost.Reset();PluginRailHost.Reset();HUDHost.Reset();HUDSignature.Reset();HUDPluginIds.Reset();PinnedChatLines.Reset();PinnedChatScroll.Reset();PinnedChatEntry.Reset();RailPluginIds.Reset();RailSize=FVector2D::ZeroVector;ChatEntry.Reset();ChatLines.Reset();ChatScroll.Reset();}
-void UACEMobileWidget::ChatReceived(const FString&,const FString&,int32){bChatDirty=true;}
+{Super::ReleaseSlateResources(Children);PanelDock.Reset();RailDock.Reset();PanelItems.Reset();RailItems.Reset();PanelHost.Reset();PluginRailHost.Reset();HUDHost.Reset();HUDSignature.Reset();HUDPluginIds.Reset();PinnedChatLines.Reset();PinnedChatScroll.Reset();PinnedChatEntry.Reset();RailPluginIds.Reset();RailSize=FVector2D::ZeroVector;ChatEntry.Reset();ChatLines.Reset();ChatScroll.Reset();}
+void UACEMobileWidget::ChatReceived(const FString&,const FString&,int32,int32){bChatDirty=true;}
 void UACEMobileWidget::BookChanged(){bBookDirty=true;}
 void UACEMobileWidget::ResolveConfirmation(bool Accept)
 {
@@ -138,13 +138,15 @@ void UACEMobileWidget::ResolveConfirmation(bool Accept)
 void UACEMobileWidget::RefreshChat()
 {
     if(!bChatDirty || !Client)return;
+    const auto& History=Client->GetChatHistory();
+    ChatPreviewText=History.IsEmpty()?FString():ACERetailChat::DisplayText(History.Last().Text).Replace(TEXT("\n"),TEXT(" "));
     auto Refresh=[&](TSharedPtr<SVerticalBox> Lines,TSharedPtr<SScrollBox> Scroll,int32 Font)
     {
         if(!Lines)return;
         const bool AtEnd=!Scroll || Scroll->GetScrollOffsetOfEnd()-Scroll->GetScrollOffset()<32;
-        Lines->ClearChildren();const auto& History=Client->GetChatHistory();
+        Lines->ClearChildren();
         for(int32 I=FMath::Max(0,History.Num()-100);I<History.Num();++I)
-            Lines->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).Text(FText::FromString(History[I].Text)).Font(FCoreStyle::GetDefaultFontStyle("Regular",Font)).AutoWrapText(true).ColorAndOpacity(ACERetailChat::Color(History[I].Type))];
+            Lines->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).Text(FText::FromString(ACERetailChat::DisplayText(History[I].Text))).Font(FCoreStyle::GetDefaultFontStyle("Regular",Font)).AutoWrapText(true).ColorAndOpacity(ACERetailChat::Color(History[I].Type))];
         if(AtEnd && Scroll)Scroll->ScrollToEnd();
     };
     Refresh(ChatLines,ChatScroll,22);Refresh(PinnedChatLines,PinnedChatScroll,15);bChatDirty=false;
@@ -201,59 +203,143 @@ void UACEMobileWidget::SaveLayout()
         auto* Preferred=Settings->Controls.FindByPredicate([&](const auto& C){return C.Id==Control.Id;});
         if(!Preferred){Settings->Controls.Add(Control);Changed=true;continue;}
         const auto* Before=FittedLayout.FindByPredicate([&](const auto& C){return C.Id==Control.Id;});
-        // Persist only the fields the user changed. Fitting controls around a
-        // panel or foldable screen must not rewrite the preferred layout.
+        // Persist only edited fields, preserving preferred positions across screen sizes.
         if(!Before || Control.Action!=Before->Action){Preferred->Action=Control.Action;Changed=true;}
         if(!Before || !Control.Position.Equals(Before->Position,1.e-6)){Preferred->Position=Control.Position;Changed=true;}
         if(!Before || Control.Size!=Before->Size){Preferred->Size=Control.Size;Changed=true;}
         if(!Before || Control.bVisible!=Before->bVisible){Preferred->bVisible=Control.bVisible;Changed=true;}
     }
+    // Put a dropped button above the buttons it covers. Use the same order for
+    // painting, gameplay hit testing, and the next session.
+    if(bEditing && Layout.IsValidIndex(SelectedControl))
+    {
+        const auto C=Layout[SelectedControl];
+        const auto* Before=FittedLayout.FindByPredicate([&](const auto& V){return V.Id==C.Id;});
+        if(Before && !C.Position.Equals(Before->Position,1.e-6))
+        {
+            const auto R=ACEMobile::ControlRect(C,ViewSize);
+            for(int32 I=SelectedControl+1;I<Layout.Num();++I)
+            {
+                if(!Layout[I].bVisible || R.IntersectionWith(ACEMobile::ControlRect(Layout[I],ViewSize)).IsEmpty())continue;
+                Layout.RemoveAt(SelectedControl);
+                SelectedControl=Layout.Add(C);
+                const int32 Index=Settings->Controls.IndexOfByPredicate([&](const auto& V){return V.Id==C.Id;});
+                const auto Preferred=Settings->Controls[Index];
+                Settings->Controls.RemoveAt(Index);
+                Settings->Controls.Add(Preferred);
+                break;
+            }
+        }
+    }
     FittedLayout=Layout;
-    if(Changed)Settings->SaveConfig();
+    if(Changed || bHUDLayoutDirty)Settings->SaveConfig();
+    if(bHUDLayoutDirty){bHUDLayoutDirty=false;InvalidateHUDLayout();}
+}
+FSlateRect UACEMobileWidget::EditorToolRect(int32 Index)const
+{
+    // Leave the default ability / jump meter between the two groups.
+    const double Left[]={4,84,ViewSize.X-236,ViewSize.X-153,ViewSize.X-76};
+    const double Width[]={76,142,79,73,72};
+    return FSlateRect::FromPointAndExtent(FVector2D(Left[Index],ViewSize.Y-56),FVector2D(Width[Index],52));
 }
 FName UACEMobileWidget::HeaderAt(FVector2D P)const
 {
-    if(P.Y<12 || P.Y>76)return NAME_None;
     if(bEditing)
     {
-        if(P.X<150)return "Done";
-        if(P.X<310)return "Rebind";
-        if(P.X<470)return "Resize";
-        if(P.X>ViewSize.X-160)return "Reset";
-        return NAME_None;
+        static const FName Tools[]={"Done","Choose item","Rebind","Resize","Reset"};
+        for(int32 I=0;I<5;++I)if(EditorToolRect(I).ContainsPoint(P))return Tools[I];
     }
-    if(P.X>ViewSize.X-108 && P.X<ViewSize.X-8)return "Menu";
-    if(P.X>ViewSize.X-216 && P.X<ViewSize.X-116)return "Plugins";
-    if(P.X>ViewSize.X-324 && P.X<ViewSize.X-224)return "Inventory";
-    if(P.X>ViewSize.X-432 && P.X<ViewSize.X-332)return "Chat";
+    else
+    {
+        for(FName Id:{FName("Menu"),FName("Plugins"),FName("Inventory"),FName("Chat")})
+            if(ReadoutRect(Id).ContainsPoint(P))return Id;
+    }
     return NAME_None;
 }
 FReply UACEMobileWidget::TouchBegin(int32 Finger,FVector2D Point,FVector2D Absolute)
 {
-    if(!Panel.IsNone() || Fingers.Contains(Finger))return FReply::Handled();
-    FFinger F;F.Start=F.Point=Point;F.Action=HeaderAt(Point);
-    if(F.Action.IsNone())
+    if(!Panel.IsNone() || Fingers.Contains(Finger) || (bEditing && !Fingers.IsEmpty()))return FReply::Handled();
+    FFinger F;F.Start=F.Point=Point;
+    const auto Items=bEditing?EditorHUDItems():TArray<FHUDItem>();
+    auto GrabHUD=[&](bool Docked)
     {
-        if(bWheel)F.Action="Wheel";
-        else for(int32 I=Layout.Num()-1;I>=0;--I)if(Layout[I].bVisible && ACEMobile::HitControl(Layout[I],ViewSize,Point))
+        for(int32 I=Items.Num()-1;I>=0;--I)
         {
-            // A second finger cannot take over a held joystick or button.
-            if(Algo::AnyOf(Fingers,[I](const auto& V){return V.Value.Control==I;}))return FReply::Handled();
-            F.Control=I;F.Action=Layout[I].Action;if(bEditing)SelectedControl=I;break;
+            const auto& Item=Items[I];
+            if(Item.bDockItem!=Docked)continue;
+            if(F.Placing?Item.Id!=SelectedHUD:Item.Visible.IsEmpty() || !Item.Visible.ContainsPoint(Point))continue;
+            F.HUD=SelectedHUD=Item.Id;SelectedControl=INDEX_NONE;
+            F.Extent=Item.Rect.GetSize();
+            if(!F.Placing)F.GrabOffset=FVector2D(Item.Rect.GetCenter())-Point;
+            return;
         }
-        if(F.Action.IsNone())F.Action="Look";
+    };
+    if(bEditing)
+    {
+        F.Placing=bPlaceSelected;
+        F.Action=F.Placing?NAME_None:HeaderAt(Point);
+        if(F.Action.IsNone())GrabHUD(true);
     }
+    else if(bWheel)
+    {
+        F.Action=HeaderAt(Point);
+        if(F.Action.IsNone())F.Action="Wheel";
+    }
+    if(F.Action.IsNone() && F.HUD.IsNone())
+    {
+        int32 Neutral=INDEX_NONE;
+        for(int32 I=Layout.Num()-1;I>=0;--I)
+        {
+            const auto& C=Layout[I];
+            if(!C.bVisible || (F.Placing?I!=SelectedControl:!ACEMobile::HitControl(C,ViewSize,Point)))continue;
+            if(!F.Placing && !ACEMobile::HitControl(C,ViewSize,Point,false))
+            {
+                if(Neutral==INDEX_NONE)Neutral=I;
+                continue;
+            }
+            if(Algo::AnyOf(Fingers,[I](const auto& V){return V.Value.Control==I;}))return FReply::Handled();
+            F.Control=I;F.Action=C.Action;
+            if(bEditing)
+            {
+                SelectedControl=I;SelectedHUD=NAME_None;
+                F.Extent=ACEMobile::ControlRect(C,ViewSize).GetSize();
+                if(!F.Placing)F.GrabOffset=C.Position*ViewSize-Point;
+            }
+            break;
+        }
+        if(F.Action.IsNone())
+        {
+            if(bEditing)GrabHUD(false);
+            else F.Action=HeaderAt(Point);
+            // The blank space between keys may start a neutral movement gesture when
+            // nothing visible is underneath it. It must never mask another button.
+            if(!bEditing && F.Action.IsNone() && Neutral!=INDEX_NONE)
+            {
+                if(Algo::AnyOf(Fingers,[Neutral](const auto& V){return V.Value.Control==Neutral;}))return FReply::Handled();
+                F.Control=Neutral;F.Action=Layout[Neutral].Action;
+            }
+            if(F.Action.IsNone() && F.HUD.IsNone())F.Action="Look";
+        }
+    }
+    bPlaceSelected=false;
     Fingers.Add(Finger,F);return FReply::Handled();
+}
+void UACEMobileWidget::PlaceItem(const FFinger& Finger,FVector2D Point)
+{
+    const auto Position=ACEMobile::ClampCenter(Point+Finger.GrabOffset,Finger.Extent,ViewSize)/ViewSize;
+    if(Layout.IsValidIndex(Finger.Control))Layout[Finger.Control].Position=Position;
+    else if(!Finger.HUD.IsNone())
+    {
+        Settings->HUDPositions.Add(Finger.HUD,Position);
+        bHUDLayoutDirty=true;
+    }
 }
 FReply UACEMobileWidget::TouchMove(int32 Finger,FVector2D Point)
 {
     auto* F=Fingers.Find(Finger);if(!F)return FReply::Handled();
     if(FVector2D::Distance(F->Start,Point)>10)F->Moved=true;
-    if(bEditing && Layout.IsValidIndex(F->Control))
-    {
-        const auto P=Point/ViewSize;
-        if(ACEMobile::CanPlace(Layout,F->Control,P,Layout[F->Control].Size,ViewSize,ControlsTop))Layout[F->Control].Position=P;
-    }
+    if(bEditing && (F->Control!=INDEX_NONE || !F->HUD.IsNone()) && !Point.Equals(F->Point))
+        PlaceItem(*F,Point);
     else if(!IsBlockingMovement() && !bWheel && F->Action=="Look" && F->Moved)
     {
         // Pinching uses two look fingers only; movement/button fingers never
@@ -274,7 +360,12 @@ FReply UACEMobileWidget::TouchEnd(int32 Finger,FVector2D Point,FVector2D Absolut
 {
     const auto* Found=Fingers.Find(Finger);if(!Found)return FReply::Handled();
     const FFinger F=*Found;Fingers.Remove(Finger);
-    if(bEditing && F.Control!=INDEX_NONE){SaveLayout();return FReply::Handled();}
+    if(bEditing && (F.Control!=INDEX_NONE || !F.HUD.IsNone()))
+    {
+        if(F.Placing || !Point.Equals(F.Point))PlaceItem(F,Point);
+        SaveLayout();
+        return FReply::Handled();
+    }
     if(F.Action=="Wheel" && bWheel)
     {
         if(Point.Y>ViewSize.Y-62)
@@ -314,8 +405,9 @@ void UACEMobileWidget::RefreshWheel()
 void UACEMobileWidget::Action(FName Name)
 {
     if(Name=="Menu" || Name=="Inventory" || Name=="Chat" || Name=="Plugins" || Name=="Inspect"){OpenPanel(Name);return;}
-    if(Name=="Done"){bEditing=false;SaveLayout();CancelTouches();return;}
-    if(Name=="Reset"){Settings->ResetLayout();Settings->SaveConfig();FitControls();SelectedControl=INDEX_NONE;return;}
+    if(Name=="Choose item" && bEditing){OpenPanel(Name);return;}
+    if(Name=="Done"){bPlaceSelected=false;bEditing=false;SaveLayout();CancelTouches();return;}
+    if(Name=="Reset"){Settings->ResetLayout();Settings->SaveConfig();FitControls();InvalidateHUDLayout();SelectedControl=INDEX_NONE;SelectedHUD=NAME_None;bPlaceSelected=false;return;}
     if(Name=="Rebind" || Name=="Resize"){if(Layout.IsValidIndex(SelectedControl))OpenPanel(Name);return;}
     if(IsBlockingMovement())return;
     if(Name=="Spell wheel"){bWheel=!bWheel;WheelPage=0;RefreshWheel();CancelTouches();return;}
@@ -346,7 +438,7 @@ void UACEMobileWidget::UpdateMobile()
     const auto State=Client->GetSessionState();
     if(LastSession!=int32(State))
     {
-        LastSession=int32(State);CancelTouches();bWheel=bEditing=false;ClosePanel();
+        LastSession=int32(State);bChatDirty=true;CancelTouches();bWheel=bEditing=bPlaceSelected=false;ClosePanel();
         Creation.Reset();ReleaseCharacterPreview();ConfirmationText.Reset();ConfirmationPopupId=0;bBookDirty=false;
         if(State!=EACESessionState::InWorld && Menu){Menu->NativeDestruct();Menu=nullptr;SelectedSpell=0;}
         if(State==EACESessionState::CharacterSelect)OpenPanel("Characters");
@@ -416,12 +508,15 @@ void UACEMobileWidget::BuildPanel()
         for(FName P:{FName("Inventory"),FName("Inspect"),FName("Equipment"),FName("Spellbook"),FName("Hotbars"),FName("Character"),FName("Fellowship"),FName("Allegiance"),FName("Loot"),FName("Vendor"),FName("Trade"),FName("Salvage"),FName("Plugins"),FName("Options"),FName("Chat"),FName("Touch settings"),FName("Video"),FName("Combat settings")})
             Grid->AddSlot().Padding(4)[SNew(SBox).WidthOverride(210)[MenuTile(P,[this,P](){OpenPanel(P);})]];
         Body->AddSlot().AutoHeight()[Grid];
-        Body->AddSlot().AutoHeight().Padding(4)[Button(TEXT("Edit control layout"),[this](){ClosePanel();bEditing=true;SelectedControl=0;CancelTouches();})];
+        Body->AddSlot().AutoHeight().Padding(4)[Button(Settings->LowDataLabel(),[this](){Settings->CycleLowDataMode();BuildPanel();})];
+        Body->AddSlot().AutoHeight().Padding(4)[Button(TEXT("Edit control layout"),[this](){ClosePanel();bEditing=true;bPlaceSelected=false;SelectedHUD=NAME_None;SelectedControl=INDEX_NONE;CancelTouches();})];
         Body->AddSlot().AutoHeight().Padding(4)[Button(TEXT("Log out"),[this](){OpenPanel("Confirm logout");})];
         Body->AddSlot().AutoHeight().Padding(8)[Text(TEXT("D-pad: run / strafe; hold Walk to walk. Left/right arrows: turn. Swipe empty space to orbit; pinch to zoom. Tap an object, then Inspect, Use or Attack."))];
     }
     else if(Page=="Plugins")
     {
+        Body->AddSlot().AutoHeight().Padding(4)[Button(TEXT("Decal plugins"),[this](){OpenPanel("Decal plugins");})];
+        Body->AddSlot().AutoHeight().Padding(4)[Button(TEXT("Decal catalog"),[this](){OpenPanel("Decal catalog");})];
         Body->AddSlot().AutoHeight().Padding(8)[Text(TEXT("Installed plugins — enable a plugin, then open its controls here."),20)];
         if(auto* Host=GetGameInstance()->GetSubsystem<UACEPluginSubsystem>())for(const auto& Plugin:Host->Plugins)
         {
@@ -435,13 +530,23 @@ void UACEMobileWidget::BuildPanel()
                 +SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(4)[Button(TEXT("Open"),[this,Id](){OpenPanel(FName(*(TEXT("Plugin:")+Id)));},Plugin->Enabled,18)]];
         }
     }
+    else if(Page=="Decal plugins"||Page=="Decal catalog")
+    {
+        Body->AddSlot().AutoHeight().Padding(4)[Button(TEXT("Back to plugins"),[this](){OpenPanel("Plugins");})];
+        if(auto* Host=GetGameInstance()->GetSubsystem<UACEPluginSubsystem>())
+            Body->AddSlot().AutoHeight().Padding(4)[Page=="Decal catalog"?Host->MakeDecalCatalogPanel():Host->MakeDecalPanel()];
+    }
     else if(Page.ToString().StartsWith(TEXT("Plugin:")))
     {
         Body->AddSlot().AutoHeight().Padding(4)[Button(TEXT("Back to plugins"),[this](){OpenPanel("Plugins");})];
         if(auto* Host=GetGameInstance()->GetSubsystem<UACEPluginSubsystem>())
             Body->AddSlot().AutoHeight().Padding(4)[Host->MakePanel(Page.ToString().Mid(7))];
     }
-    else if(Page=="Confirm logout")Body->AddSlot().AutoHeight()[Button(TEXT("Return to character selection"),[this](){ClosePanel();Client->Logout();})];
+    else if(Page=="Confirm logout")Body->AddSlot().AutoHeight()[Button(TEXT("Return to character selection"),[this](){
+        ClosePanel();
+        // A roster or reconnect may have arrived since this confirmation was opened.
+        if(Client->GetSessionState()==EACESessionState::InWorld)Client->Logout();
+    })];
     else if(Page=="Characters")
     {
         for(const auto& C:Client->GetCharacters())Body->AddSlot().AutoHeight().Padding(4)[Button(C.DeleteSeconds>0?TEXT("Restore ")+C.Name:C.Name,[this,Id=C.CharacterId,Deleted=C.DeleteSeconds>0](){if(Deleted)Client->GetSession()->RestoreCharacter(Id);else Client->EnterWorld(Id);})];
@@ -497,9 +602,9 @@ void UACEMobileWidget::BuildPanel()
         Body->AddSlot().AutoHeight().Padding(8)[Text(TEXT("Control opacity"))];
         Body->AddSlot().AutoHeight().Padding(16)[SNew(SBox).HeightOverride(56)[SNew(SSlider).MinValue(.25f).MaxValue(1.f).Value(Settings->ControlOpacity)
             .OnValueChanged_Lambda([this](float V){Settings->ControlOpacity=V;Settings->SaveConfig();})]];
-        Body->AddSlot().AutoHeight().Padding(8)[Button(TEXT("Mirror layout (left / right handed)"),[this](){for(auto& C:Settings->Controls)C.Position.X=1-C.Position.X;Settings->bLeftHanded=!Settings->bLeftHanded;Settings->SaveConfig();FitControls();})];
-        Body->AddSlot().AutoHeight().Padding(8)[Button(TEXT("Add a button"),[this](){if(Layout.Num()<20){FACETouchControl C;C.Id=FName(*FString::Printf(TEXT("Extra%d"),Layout.Num()));C.Action="Attack";C.Position={.5f,.5f};Layout.Add(C);SaveLayout();FitControls();SelectedControl=Layout.Num()-1;ClosePanel();bEditing=true;}},Layout.Num()<20)];
-        Body->AddSlot().AutoHeight().Padding(8)[Text(TEXT("Edit layout to move buttons. Tap a control, then Rebind or Resize. Overlapping placements are rejected. The menu rail always stays reachable."))];
+        Body->AddSlot().AutoHeight().Padding(8)[Button(TEXT("Mirror layout (left / right handed)"),[this](){for(auto& C:Settings->Controls)C.Position.X=1-C.Position.X;for(auto& Pair:Settings->HUDPositions)Pair.Value.X=1-Pair.Value.X;InvalidateHUDLayout();Settings->bLeftHanded=!Settings->bLeftHanded;Settings->SaveConfig();FitControls();})];
+        Body->AddSlot().AutoHeight().Padding(8)[Button(TEXT("Add a button"),[this](){if(Layout.Num()<20){FACETouchControl C;C.Id=FName(*FString::Printf(TEXT("Extra%d"),Layout.Num()));C.Action="Attack";C.Position={.5f,.5f};Layout.Add(C);SaveLayout();FitControls();SelectedControl=Layout.Num()-1;SelectedHUD=NAME_None;ClosePanel();bEditing=true;bPlaceSelected=true;}},Layout.Num()<20)];
+        Body->AddSlot().AutoHeight().Padding(8)[Text(TEXT("In Edit control layout, drag buttons and HUD elements anywhere inside the safe area. To move a covered item, use Choose item and tap its new location."))];
         for(int32 I=0;I<Layout.Num();++I)if(!Layout[I].bVisible)
             Body->AddSlot().AutoHeight().Padding(4)[Button(TEXT("Show ")+Layout[I].Id.ToString(),[this,I](){Layout[I].bVisible=true;SaveLayout();FitControls();BuildPanel();})];
     }
@@ -519,8 +624,22 @@ void UACEMobileWidget::BuildPanel()
             Choices(TEXT("Texture detail"),[Video](int32 V){Video->SetTextureQuality(V);Video->ApplyNonResolutionSettings();Video->SaveSettings();});
             Body->AddSlot().AutoHeight().Padding(8)[Button(TEXT("Limit to 30 FPS (battery saver)"),[this,Video](){Video->SetFrameRateLimit(30);Video->ApplyNonResolutionSettings();Video->SaveSettings();BuildPanel();})];
             Body->AddSlot().AutoHeight().Padding(8)[Button(TEXT("Limit to 60 FPS"),[this,Video](){Video->SetFrameRateLimit(60);Video->ApplyNonResolutionSettings();Video->SaveSettings();BuildPanel();})];
-            Body->AddSlot().AutoHeight().Padding(8)[Button(TEXT("Toggle dynamic lights"),[this](){ACERuntimeOptions::Set(TEXT("DynamicLightingQuality"),ACERuntimeOptions::DynamicLightingQuality()?0:2);ACERuntimeOptions::Apply();BuildPanel();})];
+            Body->AddSlot().AutoHeight().Padding(8)[Button(TEXT("Toggle dynamic lights"),[this](){ACERuntimeOptions::Set(TEXT("DynamicLightingQuality"),ACERuntimeOptions::Get(TEXT("DynamicLightingQuality"))>.5f?0:2);ACERuntimeOptions::Apply();BuildPanel();})];
         }
+    }
+    else if(Page=="Choose item")
+    {
+        Body->AddSlot().AutoHeight().Padding(6)[Text(TEXT("Choose an item, then tap where you want its center."))];
+        auto Grid=SNew(SWrapBox).UseAllottedSize(true);
+        auto Add=[&](const FString& Label,FName HUD,int32 Control)
+        {
+            Grid->AddSlot().Padding(4)[Button(Label,[this,HUD,Control]()
+            {ClosePanel();SelectedHUD=HUD;SelectedControl=Control;bPlaceSelected=true;})];
+        };
+        for(int32 I=0;I<Layout.Num();++I)if(Layout[I].bVisible)
+            Add(Layout[I].Id.ToString()+TEXT(" (")+Layout[I].Action.ToString()+TEXT(")"),NAME_None,I);
+        for(const auto& Item:EditorHUDItems())Add(Item.Label,Item.Id,INDEX_NONE);
+        Body->AddSlot().AutoHeight()[Grid];
     }
     else if(Page=="Rebind" && Layout.IsValidIndex(SelectedControl))
     {
@@ -534,12 +653,12 @@ void UACEMobileWidget::BuildPanel()
     }
     else if(Page=="Resize" && Layout.IsValidIndex(SelectedControl))
     {
-        Body->AddSlot().AutoHeight()[Text(TEXT("Choose a size. Sizes that would overlap another control are disabled."))];
+        Body->AddSlot().AutoHeight()[Text(TEXT("Choose a button size."))];
         for(float Size:{56.f,64.f,80.f,100.f,120.f,144.f,160.f,168.f,192.f,224.f})
         {
             const auto& C=Layout[SelectedControl];
-            const bool Allowed=(C.Id=="Turn"?Size>=160:C.Id=="Move"?Size>=168:Size<=160) && ACEMobile::CanPlace(Layout,SelectedControl,C.Position,Size,ViewSize,ControlsTop);
-            Body->AddSlot().AutoHeight().Padding(4)[Button(FString::Printf(TEXT("%.0f"),Size),[this,Size](){Layout[SelectedControl].Size=Size;SaveLayout();ClosePanel();},Allowed)];
+            const bool Allowed=(C.Id=="Turn"?Size>=160:C.Id=="Move"?Size>=168:Size<=160);
+            Body->AddSlot().AutoHeight().Padding(4)[Button(FString::Printf(TEXT("%.0f"),Size),[this,Size](){Layout[SelectedControl].Size=Size;ACEMobile::FitLayout(Layout,ViewSize);SaveLayout();ClosePanel();},Allowed)];
         }
     }
     else if(Page=="Chat")

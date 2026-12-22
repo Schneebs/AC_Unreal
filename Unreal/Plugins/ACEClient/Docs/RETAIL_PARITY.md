@@ -1,5 +1,245 @@
 # Retail client replacement: acceptance and evidence
 
+## Network events, plugin data and corpse choices (2026-12-18)
+
+- `UIQueueManager`, `CM_Qualities` and `WTimeStamper` pair private and public
+  skill, attribute and vital updates. AC:Unreal orders them per owner, shares
+  stamps between related updates and preserves the original bytes for Decal.
+  Only the player's records update their HUD. Inscription and author changes
+  refresh an existing appraisal without completing an unrelated ID request.
+- `ClientCommunicationSystem` handles both ordinary and soul emotes. Only the
+  soul emote has a locally generated first-person line. `ClientUISystem`
+  and `gmUIElement_PortalStormIndicator` distinguish crowd warnings, forced
+  teleport and all-clear. A positive warning lights the indicator for up to
+  120 seconds. Storm severity and player script strength are separate.
+- `ClientHousingSystem`, `RestrictionDB`, `CObjCell` and `ACCWeenieObject`
+  determine who can cross a restricted cell. Room caches and landblock
+  tables retain the controller GUID. Its current access list comes from
+  object descriptions and ordered 0x0248 updates. A guest with a zero
+  storage bit still has entry. The movement check only applies to local
+  prediction. A viewer crossing does not move the player.
+- UCM follows the corpse ordering in vTank's `fo` class. Eligible rare
+  corpses take precedence, then distance breaks ties. Ownership, fellowship
+  sharing, reservations, visibility and range still apply. A pending ID
+  request on one corpse does not prevent opening another eligible corpse.
+- The Decal bridge exposes the scaled setup height through both hook
+  interfaces. It propagates live property changes and removals, and drops
+  old Virindi HUD input and view references on logout. The SDK comparison
+  covers 182 cases across 47 installed schemas. A separate test covers the
+  31 extra quality packet layouts absent from that dictionary.
+
+Regression coverage includes `ACE.Network.PrivateStatParity`,
+`ACE.RetailParity.NetworkTransport`, `ACE.RetailParity.CustomObjectReplication`,
+`ACE.RetailParity.EntranceTransitions`, `ACE.Plugins.LegacyAdapters` and
+`ACE.Plugins.RouteAndTellRequests`. Decal tests use the SDK and installed DLLs
+with simulated game events. They do not establish live-server equivalence.
+
+### Follow-up checks
+
+- `gmCGAppearancePage::Rotate` and `DoRotation` use a three-second revolution.
+  Click a rotation arrow to start, then click it again to stop. The ranged
+  Olthoi's brow hides the eyes at the default 180-degree heading. At 45
+  degrees to either side the original swatches changed 486 and 485 preview
+  pixels. The controls test uses mouse clicks and compares stationary frames.
+  The retail model, palette ranges and initial camera are unchanged.
+- `ClientAdminSystem`, `APIManager` and `CM_Admin` query a ready `IACPlugin`
+  provider. List and detail requests 0x02AE and 0x02B1 receive ordered
+  WeenieQueue replies 0x02AF and 0x02B2. With no native provider the list
+  reports “3rd party API not in use.” and detail returns failure with three
+  “Unknown” fields. The client ignores 0x02B3. The test uses a fixture for
+  the ready branch and verifies the fallback after the provider expires.
+  Decal and Lua installations are never scanned for these replies.
+- The release-client decompile of `ACCWeenieObject::CanMoveInto` at
+  `0055f0a0` gives the script modifier missing from the other listing.
+  A denied crossing plays the controller's public script on the mover
+  with strength clamped to [0, 1] from speed in m/s divided by ten.
+  Character option 0x16 suppresses only the effect. The movement test
+  crosses a restricted land cell from the mansion area in the local DATs.
+
+### Live ACE verification
+
+An offscreen Win64 client connected over UDP to a private local ACE server
+using disposable characters. The test server assigned a mansion owner and
+sent the administrative events because stock ACE lacks those query handlers.
+Across three world entries the server decoded six ordered replies with matching
+contexts and no trailing data. The first entry used the normal fallback. A
+test provider supplied the plugin metadata on the two subsequent entries.
+No third-party plugin installation was queried.
+
+At the boundary between `A9A10015` and `A9A10016`, a player with a 0.48 m
+collision radius stopped at Y = 119.50 m. The earlier center-only check let
+the player reach Y = 119.92 m, where ACE rejected the next spawn. Movement
+now checks overlapping outdoor cells from the transit list, following
+`CLandCell::check_add_cell_boundary` and `CObjCell::check_entry_restrictions`.
+The player stayed outside with **Disable house restriction effects** unchecked,
+checked and unchecked again. Script `0x98` produced peak counts of 25, 0 and
+25 particles on the visitor. Both checkbox states and the safe position
+survived logout and re-entry. Applying the checkbox preserved the server's
+mouse-turning bit even when the local camera preference differed.
+
+The initial 304-test run had nine failures. The focused offscreen rerun
+covered all 35 cases in the earlier focused run plus the barber and two
+more character-creation screens. After the live fixes, those 38 cases
+plus `CameraAndEdges` and `PlayerModuleOptions` passed with zero test
+warnings. The full 304-test suite was not rerun during this check.
+The packet tests used loopback and the house effect test observed the
+player script event. Live server queries and particle rendering at an
+occupied house were not exercised.
+
+## UCM follow and vTank pickups (2026-12-16)
+
+- UCM tracks player footsteps separately from waypoint detours. A saved
+  route can stay loaded during a follow hunt. A five-second movement stall
+  requests another follow decision without switching navigation off.
+  Ordinary waypoint routes reset the failure count after 0.6 m of net
+  progress toward the same point. Three consecutive stalls on a stuck
+  route still pause navigation.
+- With Follow Corners enabled, losing sight of the leader leaves an ordered
+  trail to the last observed position. UCM waits there and resumes on
+  reacquisition. It cannot see the leader's subsequent movements outside
+  client range. The 512-point buffer keeps upcoming turns first. Changing
+  leaders, teleporting or stopping follow discards the old path.
+- ACE can send a late object description after a corpse item has merged
+  into an existing inventory stack. A confirmed source removal suppresses
+  that ownerless description for the remaining merge reservation. A valid
+  position or new ownership takes precedence. Inventory counts continue
+  to come from the server.
+- `LegacyAdapters` exercises 26 obstructions, 2,100 follow steps with a
+  saved route, loss of sight, recovery and teleport. `BlockedRouteSafety`
+  checks progress and consecutive failures. `ClosedContainerLifetime`
+  replays removal, stack count, late create and reuse of the same ID.
+
+The Windows development build ran two spawn waves in Yaraq's Red Rat
+Cave on Coldeve with the original vTank, `RedRatCave.nav` and
+`Gardener_LootSnobV4.utl`. The trace showed three distinct gates used,
+20 distinct rats targeted by casts, 20 distinct rat corpses created and
+all 20 opened. Four pickups moved from those corpses to the character
+(three Brown Rat Tails and one Red Rat Tail). Subsequent inventory
+reordering is excluded. The repeat use of a merged Encapsulated Spirit
+occurred on the earlier build. The retest had no matching stack merge,
+so that retest covered the packet replay only. A subsequent live UCM
+pickup confirmed one stack increment and suppression of the late create.
+
+### Two-client UCM follow in Red Rat Cave
+
+The first run exposed two issues. Joining behind a wall could keep the
+follower running at the first recorded location after the leader came
+back into view. A follower delayed by combat could also meet the leader
+and then run away to finish an old lap. A stalled footstep can now be
+replaced by the visible leader. A close pass in clear view within both
+2.4 m and the requested follow distance retires stale turns. A player
+across a wall cannot trigger that shortcut.
+
+On Coldeve, Helptestmattekar ran the 12-point route while Thwargle used
+Follow Corners, a 3 m follow distance, magic combat and Gardener LootSnobV4.
+From 23:31:33 to 23:36:28 UTC, the leader operated three gates. The
+follower targeted 11 distinct rats and completed all 11 observed corpses
+with one automatic open retry. Both a Brown Rat Tail and a Red Rat Tail
+reached inventory. Returning the leader to character select tested loss
+of the player object separately from a blocked view. The follower waited
+for about 17 seconds and resumed without a restart. Final separation was
+2.31 m. The follower's blocked serial did not increase during this run.
+
+Temporary sight tracing was replaced with the player's normal
+`line_of_sight` field after the live test. `LegacyAdapters` checks
+occluded and visible reunions, blocked starts and a gate closing between
+the characters. `RouteAndTellRequests` checks the selected player's
+visibility in a crowd exceeding the 256-object snapshot limit.
+
+## Approaching, attacking and looting (2026-12-16)
+
+- `MoveToManager::GetCurrentDistance` and `MovementParameters::get_command`
+  distinguish point distance from cylinder distance. Local Use starts with
+  cylinder distance. A server MoveToObject can change the distance measure,
+  request a retreat to a minimum distance, or specify a final turn. Combined
+  approach and retreat backs up while facing the object. A retreat alone
+  faces away. Collision steps and animation use the same charge speed as
+  position prediction.
+- `MoveToManager::CheckProgressMade` samples progress after more than one
+  second and checks both interval and overall progress against 0.25 m/s.
+  A target position update resets the sample. AC:Unreal retains its 2.5 s
+  blocked-walk timeout. The decompile counts failures but does not establish
+  that timeout. A lost destination releases the approach. An ethereal
+  corpse update does not imply that a door has opened.
+- `MoveToObject_Internal` and `BeginNextNode` order the final turn before
+  sticky contact. The local player honors both flags. A dying opponent
+  stops sticky follow. Server-provided charge limits still apply.
+- `ClientCombatSystem::StartAttackRequest`, `GetAttackTarget` and
+  `ExecuteAttack` validate the current selection. Normal combat needs an
+  opponent before stopping movement. Advanced combat can start a charge
+  before choosing a target. A selected attachment resolves to its parent
+  and still goes through the normal hostility checks.
+- `HandleAttackDoneEvent` calls `AbortAutomaticAttack` on a repeat error.
+  Send one CancelAttack and keep a newer manual request. A cancellation
+  acknowledgement does not send another cancel.
+- `ClientUISystem::SetGroundObject` clears selection of contents when a
+  container closes, including nested items. The corpse itself and items
+  already transferred to the player stay selected. `OnViewContents` and
+  `ACCObjectMaint::ViewObjectContents` distinguish root access from pack
+  metadata. A stale pack list cannot reopen an old corpse or take back a
+  confirmed pickup. An empty ID list is authoritative.
+
+Regression coverage includes `UseRange`, `WorldEntry`, `PvPCombat`,
+`ClosedContainerLifetime`, `ActionDeck`, `UIScreens`, `LootIconProperties`
+and `WeaponSkillLoot`. The tests use local motion and inventory packets,
+loopback combat requests and the installed DATs. They do not measure live
+server timing.
+
+## Radar and target cycling (2026-12-16)
+
+`ACCWeenieObject::InqShowableOnRadar` uses the object's radar behavior.
+ShowMovement, ShowAttacking and ShowAlways qualify. Blip color alone cannot
+enable a marker. Live changes and removals of property 133 use the same
+sequence checks as other integer updates.
+
+- `gmRadarUI` draws markers strictly inside the one-meter rim. Selection
+  includes the full 25 m indoor and 75 m outdoor radius. VR and the fallback
+  HUD now use the same planar distances as the desktop radar.
+- `CPlayerSystem::SelectNext` and `Farther` order candidates by planar
+  distance plus 1.2 times absolute height difference, then by unsigned ID.
+  Switching categories continues from the previously selected world object's
+  position. The physical combat compass filter excludes allies, vendors and
+  objects that report collisions as environment. Fellowship traversal follows
+  member order.
+- Bind `SelectionUseNextUnopenedCorpse` to move through unopened corpses
+  and use the chosen one. `SelectionUseClosestUnopenedCorpse` still searches
+  from the player's position. Both use the existing server-confirmed open history.
+  If the search finds nothing and a corpse is still selected, both commands
+  use that corpse again. Other types of selection are left alone.
+
+The packet and interaction checks are in `ACE.RetailParity.PanelRange`.
+`ACE.RetailParity.KeyboardBindings` exercises import of the additional action.
+
+## Object range checks (2026-12-16)
+
+`CPlayerSystem::CalculateObjectRangeChecks` checks each registration once a
+second. After a late frame, the next interval starts at the actual poll time.
+The client uses its predicted position when the session's teleport and forced
+position sequences still match.
+
+- `gmExternalContainerUI`, `gmVendorUI` and `gmBookUI` use the object's
+  advertised use radius. Carried books and pages with no world object are
+  exempt. `gmSecureTradeUI` uses 5 m and `gmSlumlordUI` uses 9 m. All five
+  compare cylinder distance including elevation. Leaving reach follows each
+  panel's regular close path, including the loot close notification.
+- `CPlayerSystem::RecvNotice_SelectionChanged` uses planar center distance
+  of 25 m indoors or 75 m outdoors. Retail keeps a distant selection while
+  the object remains in view. AC:Unreal approximates the retail mesh draw
+  result with portal visibility and the camera frustum. Alt+H suspends that
+  camera check while gameplay and panel range checks continue.
+- UCM and standalone Item Tools snapshots publish the cell, local position
+  and world coordinates together. Route, loot and buff request distances
+  use the same predicted origin. The separate server position stays available
+  in the main plugin snapshot.
+- A UCM snapshot with only the nearest target still respects the minimum
+  distance, acquisition radius and blacklist. Leaving range cancels an active
+  attack once. The route can then continue until the target is eligible again.
+
+Run `ACE.RetailParity.UseRange`, `ACE.RetailParity.PanelRange` and
+`ACE.RetailParity.Housing` for the distance, timing and panel checks.
+`ACE.Plugins.ActionDeck` covers hidden play and `ACE.Plugins.RouteAndTellRequests`
+checks route coordinates with a nonzero landblock origin.
+
 ## Retail compatibility verification (2026-11-22)
 
 Reviewed the wire and gameplay behavior already supported by AC:Unreal against the
@@ -23,12 +263,9 @@ shared desktop, VR, and mobile paths.
   blend and prefix captures pass in isolation but fail after other rendering
   suites run in the same process. Synchronous pipeline compilation and material
   uniform updates did not resolve those failures in the test process.
-- The character creation fixture for the ranged Olthoi reproduces an eye-color
-  preview issue. The local retail `ACCharGenData` reference applies indices
-  256 through 319. The authored head mesh samples 448 texels in that range,
-  and all 448 changed in the decoded AC:Unreal texture. Neither the full model
-  nor the isolated head changed pixels at the four tested headings. This
-  leaves a preview rendering issue open while preserving the retail palette.
+- The December 18 follow-up resolved the ranged Olthoi eye preview check.
+  All 448 texels in the authored eye range (256 through 319) change.
+  The original four cardinal headings all hide that part of the head.
 
 See the [UCM verification record](Plugins/VirindiCompatibility.md#ucm-compatibility-verification-2026-11-22)
 for the automation and profile import changes. The reports are under
@@ -535,8 +772,8 @@ Compared retail `ClientHousingSystem::Handle_House__Recv_UpdateHAR`,
   bounded by the payload instead of an arbitrary 256-payment cutoff.
 
 Malformed-message rejection is defensive validation around the retail wire
-format. This does not implement world-object restriction replication (`0x0248`)
-or certify every housing operation.
+format. The December 18 review above adds world-object restriction
+replication (`0x0248`) and checks guest entry separately from storage access.
 
 Validation: Win64 Development Editor build passed. All seven selected suites
 passed: `ACE.Network.HousingParity`, `ACE.Network.BookContainerParity`,
@@ -5275,6 +5512,36 @@ The baseline retry fixture also exposed its first-use mesh-format invalidation;
 the final fixture consumes that initialization before measuring timer cadence.
 Individual synchronous uploads/collision/scene installation can still exceed a
 frame budget; this pass does not establish that every loading hitch is eliminated.
+
+## Remote player placement and airborne positions
+
+The retail client separates a received position from the local physics frame.
+The object report shows the last received coordinates. Add the displayed actor
+delta in Z to recover the visible height.
+
+- `SmartBox::HandleCreateObject` calls `CPhysicsObj::enter_world` before
+  replaying queued messages. A missing cell stores the frame through
+  `CObjectMaint::GotoLostCell`. When collision becomes available,
+  `CPhysicsObj::reenter_visibility` runs placement again.
+- `CTransition::find_placement_position` tries a step down using the setup
+  spheres and scaled step height. If that fails it restores the original
+  frame and clears contact. `enter_world` activates a dynamic body even at
+  rest. `calc_acceleration` and `UpdatePhysicsInternal` advance the fall.
+- `CPhysicsObj::SetPositionInternal` takes contact from the resolved transition.
+  The Unreal adapter uses the same `ACEBodySweep::MoveAirborne` solver as
+  the local player. A ceiling against the upper sphere can block movement
+  but cannot establish walkable contact for the feet.
+- `SmartBox::HandleReceivedPosition` consumes the position timestamp before
+  `CPhysicsObj::MoveOrTeleport` checks the teleport timestamp, cell and
+  contact. A new teleport or missing cell accepts placement. A resident
+  player ignores same-epoch airborne coordinates and sampled velocity.
+  `SmartBox::DoVectorUpdate` supplies independent velocity changes.
+
+`RemoteSupport` replays the A9B40003 caster reports against outdoor DAT
+terrain and exercises a raised indoor floor. `SpawnSupport` streams the
+reported landblock, checks delayed scenery and queued positions, and
+exercises a Yaraq ceiling overlap during a fall onto a raised platform.
+`NetworkTransport` checks position sequence ordering and wire diagnostics.
 
 ## Network positions, turn poses, and emotes (2026-10-25)
 

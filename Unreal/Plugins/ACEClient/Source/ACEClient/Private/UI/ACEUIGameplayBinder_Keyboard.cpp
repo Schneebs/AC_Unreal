@@ -9,6 +9,7 @@
 #include "UI/ACEUIResourceResolver.h"
 #include "Engine/Texture2D.h"
 #include "ACEInputBindings.h"
+#include "ACERuntimeOptions.h"
 #include "ACEDatSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "HAL/FileManager.h"
@@ -392,7 +393,7 @@ void UACEUIGameplayBinder::PollKeyboardActions(APlayerController* PC)
  if(ACEInputBindings::Pressed(PC,EKeys::Zero))
  {
   const int32 Guid=Client->GetSelectedObject().Guid;
-  if(Guid)for(int32 I=0;I<18;++I)if(!Client->GetShortcutObject(I)){AssignInventoryShortcut(Guid,I);break;}
+  if(Guid)AssignInventoryShortcut(Guid,INDEX_NONE);
  }
  if(Pressed(TEXT("Examine")))ExamineSelectedObject();
  if(ACEInputBindings::Pressed(PC,EKeys::F))UseInventoryItem(Client->GetSelectedObject().Guid);
@@ -466,8 +467,14 @@ void UACEUIGameplayBinder::PollInterfaceKeyboardActions(APlayerController* PC)
  {
   ToggleGameplayPanel(P.Page,P.Tab ? P.Tab : TEXT(""));
  }
- for(int32 I=1;I<=4;++I)if(Pressed(*FString::Printf(TEXT("ToggleFloatingChatWindow%d"),I)))HandleNamedClick(FString::Printf(TEXT("FloatingChat%d"),I));
+ static const TCHAR* const ChatKeys[]={TEXT("ToggleFloatingChatWindow1"),TEXT("ToggleFloatingChatWindow2"),TEXT("ToggleFloatingChatWindow3"),TEXT("ToggleFloatingChatWindow4")};
+ for(int32 I=0;I<UE_ARRAY_COUNT(ChatKeys);++I)if(Pressed(ChatKeys[I]))HandleNamedClick(FString::Printf(TEXT("FloatingChat%d"),I+1));
  if(Pressed(TEXT("LOGOUT")))Client->Logout();
+ if(Pressed(TEXT("ToggleClassicRendering")))
+ {
+  ACERuntimeOptions::ToggleClassicRendering();
+  AppendLocalChatLine(ACERuntimeOptions::ClassicRendering() ? TEXT("Classic rendering enabled.") : TEXT("Saved graphics settings restored."),ACEChatMessageType::System);
+ }
  if(Pressed(TEXT("CaptureScreenshot")))RequestGameplayScreenshot();
  if(Pressed(TEXT("ToggleKeyboardPanel")))ToggleKeyboardMappingUI();
 }

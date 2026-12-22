@@ -1,15 +1,79 @@
 <?xml version="1.0" encoding="utf-8"?>
 <root xmlns:android="http://schemas.android.com/apk/res/android">
+  <init>
+    <setStringFromProperty result="packageName" ini="Engine" section="/Script/AndroidRuntimeSettings.AndroidRuntimeSettings" property="PackageName" default="" />
+    <setBoolIsEqual result="isPhone" arg1="$S(packageName)" arg2="com.acecommunity.acunreal.mobile" />
+  </init>
   <androidManifestUpdates>
+    <if condition="isPhone"><true>
+      <addElements tag="application">
+        <activity android:name="com.acecommunity.mobile.StartupReportActivity"
+                  android:exported="true" android:process=":diagnostics"
+                  android:theme="@android:style/Theme.Material.Light.Dialog.Alert" />
+      </addElements>
+      <loopElements tag="activity">
+        <setStringFromAttribute result="activityName" tag="$" name="android:name" />
+        <setBoolIsEqual result="isGameActivity" arg1="$S(activityName)" arg2="com.epicgames.unreal.GameActivity" />
+        <if condition="isGameActivity"><true>
+          <addElements tag="$">
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/ace_phone_shortcuts" />
+          </addElements>
+        </true></if>
+      </loopElements>
+      <!-- Vulkan-capable phones can expose GLES 3.0/3.1. The launch check
+           handles the alternative renderer requirement that a manifest cannot express. -->
+      <loopElements tag="uses-feature">
+        <setStringFromAttribute result="glVersion" tag="$" name="android:glEsVersion" />
+        <setBoolIsEqual result="requiresES32" arg1="$S(glVersion)" arg2="0x00030002" />
+        <if condition="requiresES32"><true>
+          <removeAttribute tag="$" name="android:glEsVersion" />
+          <addAttribute tag="$" name="android:glEsVersion" value="0x00030000" />
+        </true></if>
+      </loopElements>
+    </true></if>
     <addPermission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <addElements tag="application">
       <receiver android:name="com.acecommunity.updates.ACEUpdateReceiver" android:exported="false" />
     </addElements>
   </androidManifestUpdates>
   <prebuildCopies>
+    <if condition="isPhone"><true>
+      <copyFile src="$S(PluginDir)/Android/ace_phone_shortcuts.xml" dst="$S(BuildDir)/res/xml/ace_phone_shortcuts.xml" />
+      <copyFile src="$S(PluginDir)/Android/ace_phone_strings.xml" dst="$S(BuildDir)/res/values/ace_phone_strings.xml" />
+      <copyFile src="$S(PluginDir)/Android/StartupReportActivity.java" dst="$S(BuildDir)/src/com/acecommunity/mobile/StartupReportActivity.java" />
+      <copyFile src="$S(PluginDir)/Android/PhoneRendererStartup.java" dst="$S(BuildDir)/src/com/acecommunity/mobile/PhoneRendererStartup.java" />
+    </true></if>
     <copyFile src="$S(PluginDir)/Android/ACEUpdater.java" dst="$S(BuildDir)/src/com/acecommunity/updates/ACEUpdater.java" />
     <copyFile src="$S(PluginDir)/Android/ACEUpdateReceiver.java" dst="$S(BuildDir)/src/com/acecommunity/updates/ACEUpdateReceiver.java" />
   </prebuildCopies>
+  <gameActivityProcessSystemInfoThreadAfterConfigRulesAdditions>
+    <if condition="isPhone"><true><insert><![CDATA[
+    if (ConfigRulesRunResult) {
+        aceGraphics = new com.acecommunity.mobile.PhoneRendererStartup(GameActivity.this,
+            OpenGLVersion, OpenGLDriver, "com.acecommunity.acunreal.mobile.OPENGL".equals(getIntent().getAction()));
+        if (aceGraphics.forceGL) ConfigRulesVars.put("Profile", "Android_Default");
+    }
+    ]]></insert></true></if>
+  </gameActivityProcessSystemInfoThreadAfterConfigRulesAdditions>
+  <gameActivityBeforeConfigRulesAppliedAdditions>
+    <if condition="isPhone"><true><insert><![CDATA[
+    if (ConfigRulesRunResult && aceGraphics != null && aceGraphics.unsupported) {
+        ForceExitCaption = "AC:Unreal Mobile";
+        ForceExitMessage = "This phone reports OpenGL ES " + OpenGLVersion
+            + ". The game needs OpenGL ES 3.2 or a supported Vulkan 1.1 driver.";
+        ForceExitQuitButtonText = "Close";
+        bForceGameEndWithWarning = false;
+        bForceGameEndWithError = true;
+        ConfigRulesRunResult = false;
+    } else if (ConfigRulesRunResult && !bForceGameEndWithWarning && aceGraphics != null && aceGraphics.warnBeforeRetry) {
+        ForceExitCaption = "Graphics startup";
+        ForceExitMessage = "The game previously closed while starting graphics. You can retry or long-press the app icon and choose Startup report to share the details.";
+        ForceExitContinueButtonText = "Retry";
+        ForceExitQuitButtonText = "Close";
+        bForceGameEndWithWarning = true;
+    }
+    ]]></insert></true></if>
+  </gameActivityBeforeConfigRulesAppliedAdditions>
   <gameActivityOnCreateAdditions>
     <insert><![CDATA[
     if (!getPackageName().equals("com.acecommunity.acunreal.mobile")) {
@@ -40,6 +104,12 @@
     ]]></insert>
   </gameActivityOnCreateAdditions>
   <gameActivityClassAdditions>
+    <if condition="isPhone"><true><insert><![CDATA[
+    private volatile com.acecommunity.mobile.PhoneRendererStartup aceGraphics;
+    public void AndroidThunkJava_ACEGraphicsPhase(int phase) {
+        if (aceGraphics != null) aceGraphics.graphicsPhase(phase);
+    }
+    ]]></insert></true></if>
     <insert><![CDATA[
     public String AndroidThunkJava_ACEUpdateDirectory() {
         return com.acecommunity.updates.ACEUpdater.directory(this).getAbsolutePath();

@@ -4,6 +4,7 @@
 #include "SceneView.h"
 #include "ACEOrbitCameraBoom.h"
 #include "ACECameraSettings.h"
+#include "Personal/PersonalCamera.h"
 #include "ACETerrainPresenterComponent.h"
 #include "ACELandblockActor.h"
 #include "ACERuntimeOptions.h"
@@ -22,6 +23,7 @@
 #include "ACESession.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/GameInstance.h"
+#include "Engine/Engine.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "GameFramework/PlayerInput.h"
 #include "InputKeyEventArgs.h"
@@ -73,6 +75,7 @@ bool FACECameraEdgeTest::RunTest(const FString& Parameters)
     const auto Values=UWorld::InitializationValues().AllowAudioPlayback(false).RequiresHitProxies(false)
         .CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
     auto* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Values);
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
     {
         auto* Camera=NewObject<UCameraComponent>();
         ACECameraRetail::ApplyFovToCamera(Camera,1920,1080,120.f);
@@ -143,6 +146,7 @@ bool FACECameraEdgeTest::RunTest(const FString& Parameters)
             auto Add=[&](int32 Guid,double X,double Z=0.)
             {
                 FACEWorldObject Obj; Obj.Guid=Guid; Obj.ItemType=ACEItemType::Creature;
+                Obj.RadarBehavior=ACERadarBehavior::ShowMovement;
                 Obj.ObjectDescriptionFlags=ACEObjectDescFlag::Attackable; Obj.bHasPosition=true;
                 Obj.Position=Session.PlayerPosition; Obj.Position.Location+=FVector(X,0,Z);
                 Session.WorldObjects.Add(Guid,Obj);
@@ -183,6 +187,7 @@ bool FACECameraEdgeTest::RunTest(const FString& Parameters)
         Session.PlayerPosition.CellId=0xDA550001; Session.PlayerPosition.Location=FVector(190,10,0);
         Session.WorldObjects.Reset();
         FACEWorldObject Across; Across.Guid=2; Across.ItemType=ACEItemType::Creature;
+        Across.RadarBehavior=ACERadarBehavior::ShowMovement;
         Across.ObjectDescriptionFlags=ACEObjectDescFlag::Attackable; Across.bHasPosition=true;
         Across.Position.CellId=0xDB550001; Across.Position.Location=FVector(2,10,0);
         Session.WorldObjects.Add(2,Across);
@@ -729,8 +734,23 @@ bool FACECameraEdgeTest::RunTest(const FString& Parameters)
     Controller->UpdateMouseButtons(false,false,false,false);
     TestFalse(TEXT("Second right-button press releases toggle mouse look"),Controller->bMouseLookActive);
     ACECameraSettings::SetToggleMouseLook(false);
+    // Exercise actual zoom input followed immediately by leaving the world.
+    // The save delay must not lose the last wheel/pinch step.
+    Controller->ResetCameraToRetailDefaults(Boom);
+    ACERuntimeOptions::Set(PersonalCamera::SaveKey,0.f);
+    PersonalCamera::Restore(Boom,Controller->UserCameraArmLength,Controller->GetCameraScaleCm());
+    Controller->StepCameraZoom(Boom,true,1.f/60);
+    const float LogoutZoom=Controller->UserCameraArmLength;
+    Controller->HandleSessionStateChanged(EACESessionState::AwaitCharacterList);
+    TestFalse(TEXT("The next login initializes its camera from saved preferences"),Controller->bCameraDefaultsCaptured);
+    FConfigFile ReloadedZoom;
+    ReloadedZoom.Read(GGameUserSettingsIni);
+    float ZoomAc=0.f;
+    TestTrue(TEXT("Saved zoom exists with optional position saving disabled"),ReloadedZoom.GetFloat(TEXT("personal.Camera"),TEXT("Distance"),ZoomAc));
+    TestEqual(TEXT("Logout saves requested zoom without waiting for camera smoothing"),ZoomAc*Controller->GetCameraScaleCm(),LogoutZoom,.01f);
     Controller->Client=nullptr;
     World->DestroyWorld(false);
+    GEngine->DestroyWorldContext(World);
     for (float Yaw : {0.f, 45.f, 180.f, 270.f, 450.f})
     {
         const float Turn=ACECameraRetail::FollowTurnDegrees(Yaw,1.f/60,true,true);

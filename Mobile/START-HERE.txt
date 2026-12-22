@@ -1,0 +1,10 @@
+AC:Unreal Mobile USB setup for Windows
+
+1. Right-click the ZIP on your Windows PC, choose Extract All, and open the extracted folder.
+2. Enable USB debugging in Developer options on your Android phone or tablet. Connect it with a USB data cable, unlock it, and accept the USB debugging prompt.
+3. Double-click Install-Android.cmd. If asked, choose client_portal.dat from your updated Asheron's Call installation. The same folder must contain client_cell_1.dat and client_local_English.dat. Setup also copies client_highres.dat when available.
+4. Keep the device connected while setup verifies the game files and opens the app. Choose Play to enter the game.
+
+Use the same installer to repair missing DATs. It preserves saved logins and settings. Setup downloads Android platform-tools from Google if needed.
+
+If the game closes, double-click Collect-Android-Logs.cmd with the device connected and send the resulting ZIP to support.

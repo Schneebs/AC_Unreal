@@ -1,4 +1,5 @@
 #include "Personal/PersonalFarScenerySubsystem.h"
+#include "ACEGameEngine.h"
 #include "Sky/ACELegionsEnvironment.h"
 #include "Personal/PersonalFarTerrain.h"
 #include "Personal/PersonalFarTerrainSubsystem.h"
@@ -1034,7 +1035,8 @@ void UPersonalFarScenerySubsystem::Update()
 	// Off: the Far Terrain Objects check box (or its console variable), the far terrain off,
 	// or a file the measuring script makes and deletes.
 	static const FString OffFile = FPaths::ProjectSavedDir() / TEXT("Personal/FarSceneryOff");
-	const bool bOff = !PersonalFarScenery::IsOn() || IFileManager::Get().FileExists(*OffFile);
+	const bool bHiddenView = ACEBackgroundActivity::IsWorldViewHidden(GetWorld());
+	const bool bOff = bHiddenView || !PersonalFarScenery::IsOn() || IFileManager::Get().FileExists(*OffFile);
 	if (bOff != bSwitchedOff)
 	{
 		bSwitchedOff = bOff;
@@ -1052,6 +1054,13 @@ void UPersonalFarScenerySubsystem::Update()
 		if (bOff)
 		{
 			ClearAll();
+			if (bHiddenView)
+			{
+				Types.Empty();
+				MeshMade.Empty();
+				Levels.Empty();
+				LevelMeshes.Empty();
+			}
 			bBusy = false;
 		}
 	}
@@ -1148,7 +1157,7 @@ void UPersonalFarScenerySubsystem::Stream(UACEDatSubsystem& Dat, const PersonalF
 	}
 	// Fog rule: nothing is created past the fog end. What exists is kept one ring further,
 	// so objects do not come and go while the fog end moves.
-	const int32 FogRing = PersonalFarScenery::FogRing(FogEnd, BlockLength * WorldScale);
+	const int32 FogRing = PersonalFarScenery::FogRing(FogEnd, BlockLength * WorldScale, Dat.IsWorldDistanceFogEnabled());
 	const int32 VisibleRadius = FMath::Min(PersonalFarScenery::Radius(), PersonalFarTerrain::Radius());
 	// Streaming is centered on the player, including the supported 450m free
 	// camera zoom. Orbiting that camera must not move the object-radius boundary.

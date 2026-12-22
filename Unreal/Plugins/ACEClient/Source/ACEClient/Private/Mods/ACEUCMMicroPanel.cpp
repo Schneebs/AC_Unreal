@@ -48,6 +48,7 @@ bool UACEPluginSubsystem::SetUCMFollowTarget(bool Enabled, int32 Guid, const FSt
     P->Profile->SetBoolField(TEXT("navigation"),Enabled);
     if(!SaveCurrentProfile(P->Id,false))
     {P->Profile=Previous;P->Status=TEXT("Could not save follow settings: ")+Notice;return false;}
+    ResetFollowPortal();
     FollowMovementSamples.Reset();FollowMovementTarget=0;bFollowMovementOverflow=false;
     if(MovementOwner==P->Id){MovementOwner.Empty();MoveExpires=0;FaceHeading.Reset();}
     P->NextDecision=0;
@@ -55,13 +56,131 @@ bool UACEPluginSubsystem::SetUCMFollowTarget(bool Enabled, int32 Guid, const FSt
     ScheduleDecisionWake(FPlatformTime::Seconds());
     return true;
 }
+// ACE sends PlayerTeleport only to the traveler. Observers get SetState at
+// the departure point. A delete, a lost sight line or a move alone is not
+// evidence of a portal crossing.
+namespace
+{
+    bool IsFollowPortal(const FACEWorldObject& Object)
+    {
+        return ((Object.ItemType & ACEItemType::Portal) || (Object.ObjectDescriptionFlags & ACEObjectDescFlag::Portal))
+            && !Object.bIsPlayer && Object.IsSelectableWorldObject()
+            && !(Object.PhysicsState & ACEPhysicsState::Hidden);
+    }
+}
+
+bool UACEPluginSubsystem::FollowsThroughPortals(int32 Guid, const FString& Name) const
+{
+    const auto P=PolicyPlugin();
+    bool Enabled=false;
+    if(!P || !P->Running || !IsUCMFollowEnabled(P->Id)
+        || !P->Profile->TryGetBoolField(TEXT("follow_portals"),Enabled) || !Enabled) return false;
+    FString FollowName;
+    double FollowId=0;
+    P->Profile->TryGetStringField(TEXT("follow_name"),FollowName);
+    P->Profile->TryGetNumberField(TEXT("follow_id"),FollowId);
+    return FollowName.IsEmpty() ? uint32(Guid)==uint32(FollowId) : Name==FollowName;
+}
+
+void UACEPluginSubsystem::ObserveFollowState(int32 Guid,int32 State)
+{
+    constexpr int32 Traveling=ACEPhysicsState::Hidden|ACEPhysicsState::IgnoreCollisions;
+    if((State & (Traveling|ACEPhysicsState::ReportCollisions))!=Traveling)
+    {
+        if(Guid==FollowPortal.Leader && !(State & ACEPhysicsState::Hidden))
+        {
+            // A short portal can rematerialize the leader within awareness.
+            const auto* Player=GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->FindWorldObject(Guid);
+            if(Player && FVector::DistSquared(Player->Position.ToUnrealLocation(),FollowPortal.Origin)<FMath::Square(150.))
+                ResetFollowPortal();
+        }
+        return;
+    }
+    if(const auto* Player=GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->FindWorldObject(Guid);
+        Player && Player->bIsPlayer) ObserveFollowDeparture(Guid,Player->Position);
+}
+
+void UACEPluginSubsystem::ObserveFollowDeparture(int32 Guid,const FACEPosition& Departure)
+{
+    auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
+    if(FollowPortal.Id && (C->GetTeleportSeq()!=FollowPortal.Teleport || FPlatformTime::Seconds()>=FollowPortal.Expires))
+        FollowPortal={};
+    const auto* Leader=C->FindWorldObject(Guid);
+    if(!Leader || Guid==C->GetPlayerGuid() || !Leader->bIsPlayer || !Leader->bHasPosition || Leader->bDying
+        || !FollowsThroughPortals(Guid,Leader->Name) || Guid==FollowPortal.Leader) return;
+
+    const auto Session=C->GetSession();
+    if(!Session) return;
+    // A recent MoveToObject disambiguates adjacent portals. Walk-in portals
+    // have no explicit target, so accept only one contact in three dimensions.
+    const double Now=FPlatformTime::Seconds();
+    const int32 Explicit=FollowPortal.ApproachLeader==Guid && Now<FollowPortal.ApproachExpires ? FollowPortal.Approach : 0;
+    const auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
+    float LeaderRadius=.25f,LeaderHeight=1.8f;
+    if(PC) PC->GetTargetSetupSizeAc(*Leader,LeaderRadius,LeaderHeight);
+    const FVector Origin=Departure.ToUnrealLocation();
+    const FACEWorldObject* Match=nullptr;
+    for(const auto& Entry:Session->GetWorldObjects())
+    {
+        const auto& Candidate=Entry.Value;
+        if((Explicit && Candidate.Guid!=Explicit) || !IsFollowPortal(Candidate)) continue;
+        float Radius=.25f,Height=0.f;
+        if(PC) PC->GetTargetSetupSizeAc(Candidate,Radius,Height);
+        // UseRadius can be negative for overlap-only portals. Allow a small
+        // margin for the final remote position sample before collision.
+        const float Reach=LeaderRadius+Radius+FMath::Clamp(Candidate.UseRadius,0.f,Explicit?5.f:1.f)+.5f;
+        if(FVector::DistSquared(Origin,Candidate.Position.ToUnrealLocation())>FMath::Square(Reach*100.f)) continue;
+        if(Match) return;
+        Match=&Candidate;
+    }
+    if(!Match) return;
+    FollowPortal.Origin=Origin;
+    FollowPortal.Leader=Guid;
+    FollowPortal.LeaderName=Leader->Name;
+    FollowPortal.Id=Match->Guid;
+    FollowPortal.Teleport=C->GetTeleportSeq();
+    FollowPortal.Expires=Now+60.;
+    FollowPortal.Approach=0;
+    FollowPortal.Submitted=false;
+    WakeCombatDecision();
+}
+
+const FACEWorldObject* UACEPluginSubsystem::PendingFollowPortal()
+{
+    if(!FollowPortal.Id) return nullptr;
+    auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
+    const auto* Portal=C->FindWorldObject(FollowPortal.Id);
+    if(FPlatformTime::Seconds()>=FollowPortal.Expires || C->GetTeleportSeq()!=FollowPortal.Teleport
+        || !FollowsThroughPortals(FollowPortal.Leader,FollowPortal.LeaderName)
+        || !Portal || !IsFollowPortal(*Portal))
+    {
+        FollowPortal={};
+        return nullptr;
+    }
+    return FollowPortal.Submitted ? nullptr : Portal;
+}
+
+void UACEPluginSubsystem::ResetFollowPortal()
+{
+    if(FollowPortal.Submitted && UseApproachOwner==TEXT("ucm"))
+        if(auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
+            PC && PC->IsApproachingObject(FollowPortal.Id))
+        {
+            PC->EndUseApproach();
+            UseApproachOwner.Empty();
+        }
+    FollowPortal={};
+}
+
 void UACEPluginSubsystem::ObserveFollowPosition(int32 Guid,const FACEPosition& Position)
 {
     auto P=PolicyPlugin();bool Corners=false;
     if(!P||!P->Running||!IsUCMFollowEnabled(P->Id)||!P->Profile->TryGetBoolField(TEXT("follow_corners"),Corners)||!Corners)return;
     FString Name;double Id=0;P->Profile->TryGetStringField(TEXT("follow_name"),Name);P->Profile->TryGetNumberField(TEXT("follow_id"),Id);
     auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();FACEWorldObject Target;
-    if(!C->GetWorldObject(Guid,Target)||!Target.bIsPlayer||(!Name.IsEmpty()?Target.Name!=Name:uint32(Guid)!=uint32(Id)))return;
+    if(Guid==FollowPortal.Leader && FollowPortal.Teleport==C->GetTeleportSeq()) return;
+    if(!C->GetWorldObject(Guid,Target)||!Target.bIsPlayer||(Target.PhysicsState & ACEPhysicsState::Hidden)
+        ||(!Name.IsEmpty()?Target.Name!=Name:uint32(Guid)!=uint32(Id)))return;
     // A same-name update must not discard the selected leader's buffered corners.
     if (!Name.IsEmpty() && Id >= 1 && Id <= MAX_uint32 && uint32(Guid) != uint32(Id))
     {
@@ -81,7 +200,7 @@ void UACEPluginSubsystem::ObserveFollowPosition(int32 Guid,const FACEPosition& P
 FString UACEPluginSubsystem::UCMCurrentStatus(const FString& Owner) const
 {
     auto P=CompactPolicy(Owner);if(!P)return TEXT("UCM unavailable");
-    if(!P->Running)return P->Status;
+    if(!P->Running||P->bWaitingForResurrection)return P->Status;
     for(const TCHAR* Id:{TEXT("itemtools"),TEXT("autocraft")})if(auto Other=Find(Id);Other&&Other->Running)
         return TEXT("Paused while ")+Other->Name+TEXT(" runs");
     auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();auto S=C->GetSession();
@@ -172,14 +291,17 @@ TSharedRef<SWidget> UACEPluginSubsystem::MakeUCMMicroPanel(const FString& Owner)
     for(const auto& Entry:TArray<TPair<FString,FString>>{
         {TEXT("buffing"),TEXT("Buffing")},{TEXT("combat"),TEXT("Combat")},
         {TEXT("looting"),TEXT("Looting")},{TEXT("navigation"),TEXT("Navigation")},
+        {TEXT("follow_portals"),TEXT("Follow portals")},
         {TEXT("recovery"),TEXT("Vital recovery")},{TEXT("buff_others"),TEXT("Buff others")},
         {TEXT("summon_pets"),TEXT("Summoning")},
-        {TEXT("vendor_restock"),TEXT("Vendor restocking")},{TEXT("meta_enabled"),TEXT("Metas")},{TEXT("idle_peace"),TEXT("Peace when idle")}})
+        {TEXT("vendor_restock"),TEXT("Vendor restocking")},{TEXT("meta_enabled"),TEXT("Metas")},{TEXT("idle_peace"),TEXT("Peace when idle")},
+        {TEXT("stop_on_death"),TEXT("Stop on death")}})
     {
         const FString Key=Entry.Key;
         Row(*Entry.Value,[UCM,Key]()
         {
             auto P=UCM();if(!P)return false;
+            if(Key==TEXT("stop_on_death"))return P->StopsOnDeath();
             if(Key==TEXT("combat")){FString Mode;P->Profile->TryGetStringField(Key,Mode);return !Mode.IsEmpty()&&Mode!=TEXT("off");}
             bool Value=Key==TEXT("recovery")||Key==TEXT("meta_enabled");P->Profile->TryGetBoolField(Key,Value);return Value;
         },[Host,UCM,Key](bool On)

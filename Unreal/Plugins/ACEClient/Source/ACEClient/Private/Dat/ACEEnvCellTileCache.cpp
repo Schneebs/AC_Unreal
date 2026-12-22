@@ -1,8 +1,6 @@
 #include "Dat/ACEEnvCellTileCache.h"
 #include "Dat/ACEDiskTileCache.h"
-#include "HAL/FileManager.h"
 #include "Misc/Compression.h"
-#include "Misc/FileHelper.h"
 #include "Serialization/MemoryReader.h"
 
 namespace ACEEnvCellTileCache
@@ -312,6 +310,9 @@ namespace ACEEnvCellTileCache
 				WritePod(Buf, Node.PosChild);
 				WritePod(Buf, Node.NegChild);
 			}
+			// Only legacy entries for restricted rooms need a rebuild.
+			if (EnumHasAnyFlags(Mesh.Flags, EACEEnvCellFlags::HasRestrictionObj))
+				WritePod(Buf, Mesh.RestrictionObj);
 			return true;
 		}
 
@@ -476,6 +477,8 @@ namespace ACEEnvCellTileCache
 				}
 				Node.bLeaf = Leaf != 0;
 			}
+			if (EnumHasAnyFlags(Out.Flags, EACEEnvCellFlags::HasRestrictionObj)
+				&& !ReadPod(Ar, Out.RestrictionObj)) return false;
 			return !Ar.IsError();
 		}
 	}
@@ -515,28 +518,13 @@ namespace ACEEnvCellTileCache
 		WritePod(FileBytes, static_cast<uint32>(Compressed.Num()));
 		FileBytes.Append(Compressed);
 
-		const FString TempPath = FString::Printf(TEXT("%s.%u.tmp"), *Path, FPlatformProcess::GetCurrentProcessId());
-		if (!FFileHelper::SaveArrayToFile(FileBytes, *TempPath))
-		{
-			return false;
-		}
-		IFileManager& FM = IFileManager::Get();
-		if (!FM.Move(*Path, *TempPath, true, true, false, true))
-		{
-			FM.Delete(*TempPath, false, true);
-			return FM.FileExists(*Path);
-		}
-		return true;
+		return ACEDiskTileCache::WriteTile(Path, FileBytes);
 	}
 
 	bool Load(const FString& Path, FACEBuiltEnvCellMesh& OutMesh, float ExpectedWorldScale, uint64 ExpectedFingerprint)
 	{
-		if (Path.IsEmpty() || !IFileManager::Get().FileExists(*Path))
-		{
-			return false;
-		}
 		TArray<uint8> FileBytes;
-		if (!FFileHelper::LoadFileToArray(FileBytes, *Path) || FileBytes.Num() < 40)
+		if (!ACEDiskTileCache::ReadTile(Path, FileBytes, 65 * 1024 * 1024) || FileBytes.Num() < 40)
 		{
 			return false;
 		}
@@ -553,7 +541,8 @@ namespace ACEEnvCellTileCache
 		}
 		const uint32 ExpectedScaleBits = *reinterpret_cast<const uint32*>(&ExpectedWorldScale);
 		if (ScaleBits != ExpectedScaleBits || Fingerprint != ExpectedFingerprint
-			|| CompressedSize == 0 || UncompressedSize == 0 || UncompressedSize > 64u * 1024u * 1024u)
+			|| CompressedSize == 0 || CompressedSize > Ar.TotalSize() - Ar.Tell()
+			|| UncompressedSize == 0 || UncompressedSize > 64u * 1024u * 1024u)
 		{
 			return false;
 		}

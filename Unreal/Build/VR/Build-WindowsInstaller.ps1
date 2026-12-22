@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$ReleaseDirectory,
     [string]$Compiler = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
-    [string]$EngineRoot = 'C:\Program Files\Epic Games\UE_5.8'
+    [string]$EngineRoot = 'C:\Program Files\Epic Games\UE_5.9'
 )
 $ErrorActionPreference = 'Stop'
 $releaseRoot = (Resolve-Path -LiteralPath $ReleaseDirectory).Path

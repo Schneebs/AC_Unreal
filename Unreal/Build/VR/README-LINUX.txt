@@ -8,9 +8,9 @@ Wine, Proton, Unreal Editor, ThwargLauncher, and Decal are not required.
 
 Use an x86_64 Linux distribution with glibc 2.28 or newer, Linux kernel 4.18.20
 or newer, and a Vulkan-capable GPU. Ubuntu 22.04 or newer is a useful baseline.
-Epic's UE 5.8 Vulkan driver baseline is AMD RADV 24.2.8+ or NVIDIA 570+.
 Install graphics and audio drivers through your distribution's package manager.
-Engine requirements: https://dev.epicgames.com/documentation/en-us/unreal-engine/linux-development-requirements-for-unreal-engine
+Check Epic's Linux development requirements for supported AMD RADV and NVIDIA Vulkan drivers:
+https://dev.epicgames.com/documentation/en-us/unreal-engine/linux-development-requirements-for-unreal-engine
 This initial Linux release targets desktop play. Linux VR is not validated.
 
 DISPLAY RESOLUTION

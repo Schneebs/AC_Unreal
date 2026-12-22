@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Tests/ACETestDatDirectory.h"
 #include "ACEClientSubsystem.h"
 #include "ACEPlayerController.h"
 #include "ACESession.h"
@@ -18,6 +19,7 @@
 #include "GameFramework/PlayerInput.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/BoxComponent.h"
 #include "SocketSubsystem.h"
 #include "Sockets.h"
 #include "Misc/ConfigCacheIni.h"
@@ -25,7 +27,7 @@
 #include "Misc/ScopeExit.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEPvPCombatParityTest, "ACE.RetailParity.PvPCombat",
- EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+ EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
 bool FACEPvPCombatParityTest::RunTest(const FString&)
 {
@@ -43,7 +45,7 @@ bool FACEPvPCombatParityTest::RunTest(const FString&)
  ON_SCOPE_EXIT {GI->Shutdown();GEngine->DestroyWorldContext(World);World->DestroyWorld(false);};
  auto* Client=GI->GetSubsystem<UACEClientSubsystem>();auto Session=Client->GetSession();
  auto* Dat=GI->GetSubsystem<UACEDatSubsystem>();
- if(!Dat->LoadDatDirectory(TEXT("C:/Turbine/Asheron's Call")))return false;
+ if(!Dat->LoadDatDirectory(ACETestDatDirectory()))return false;
  auto* PC=World->SpawnActor<AACEPlayerController>();PC->Client=Client;
  PC->SetPlayer(NewObject<ULocalPlayer>(GEngine));World->AddController(PC);
  auto* Pawn=World->SpawnActor<APawn>();auto* Capsule=NewObject<UCapsuleComponent>(Pawn);
@@ -57,6 +59,7 @@ bool FACEPvPCombatParityTest::RunTest(const FString&)
  Self.ItemType=ACEItemType::Creature;Self.Position=Start;
  Self.ObjectDescriptionFlags=ACEObjectDescFlag::PlayerKiller;
  FACEWorldObject Enemy=Self;Enemy.Guid=0x50000002;Enemy.bIsSelf=false;Enemy.Name=TEXT("PK opponent");
+ Enemy.RadarBehavior=ACERadarBehavior::ShowAlways;
  Enemy.Position.Location+=FVector(10,0,0);
  Session->WorldObjects.Add(Self.Guid,Self);Session->WorldObjects.Add(Enemy.Guid,Enemy);Client->SelectObject(Enemy.Guid);
 
@@ -229,11 +232,59 @@ bool FACEPvPCombatParityTest::RunTest(const FString&)
  Session->WorldObjects.Add(Other.Guid,Other);
  Client->OnSelectionChanged.AddDynamic(Binder,&UACEUIGameplayBinder::HandleSelectionChanged);
  ON_SCOPE_EXIT {Client->OnSelectionChanged.RemoveDynamic(Binder,&UACEUIGameplayBinder::HandleSelectionChanged);};
- auto AttackDone=[&]
+ auto AttackDone=[&](uint32 Error=0)
  {
-  FACEBinaryWriter W;W.WriteUInt32(Self.Guid);W.WriteUInt32(1);W.WriteUInt32(ACEGameEvent::AttackDone);W.WriteUInt32(0);
+  FACEBinaryWriter W;W.WriteUInt32(Self.Guid);W.WriteUInt32(1);W.WriteUInt32(ACEGameEvent::AttackDone);W.WriteUInt32(Error);
   FACEBinaryReader R(W.GetData());Session->HandleGameEvent(R);
  };
+ // ClientCombatSystem validates at press in normal mode, at release in advanced mode.
+ Binder->CancelCombatAttack();AttackDone();Binder->TickCombatAutoAttack(0);
+ Binder->CombatMode=int32(ACECombatMode::Melee);Session->SetCurrentStance(ACEMotion::StanceHandCombat);
+ Client->SelectObject(0);PC->bAutoRun=true;Session->CachedC2SPackets.Reset();
+ Binder->BeginCombatPowerCharge(ACEAttackHeight::Medium,true);
+ TestTrue(TEXT("Invalid normal attack does not stop movement or begin charging"),
+  PC->bAutoRun && !Binder->bCombatAttackRequestPending && Packets().IsEmpty());
+ PC->bAutoRun=false;
+ FACEWorldObject Attachment;Attachment.Guid=0x70008001;Attachment.ParentGuid=Enemy.Guid;
+ Session->WorldObjects.Add(Attachment.Guid,Attachment);
+ Client->SendSetSingleCharacterOption(0x0C,true);
+ Binder->BeginCombatPowerCharge(ACEAttackHeight::Medium,true);
+ TestTrue(TEXT("Advanced combat can start without a target"),Binder->bCombatAttackRequestPending);
+ Client->SelectObject(Attachment.Guid);Session->CachedC2SPackets.Reset();
+ Binder->ReleaseCombatPowerCharge();Binder->TickCombatAutoAttack(0);
+ const auto ParentAttack=Packets();
+ TestEqual(TEXT("Releasing on an attachment sends one attack"),ParentAttack.Num(),1);
+ if(ParentAttack.Num()==1)
+ {
+  FACEBinaryReader R(ParentAttack[0].Value);
+  TestEqual(TEXT("The attack targets the parent, not the attachment"),R.ReadInt32(),Enemy.Guid);
+ }
+ Session->WorldObjects[Attachment.Guid].ParentGuid=Self.Guid;
+ TestEqual(TEXT("Personal equipment cannot become a target"),Session->ResolveCombatTarget(Attachment.Guid),0);
+ Client->SendSetSingleCharacterOption(0x0C,false);
+ Binder->CancelCombatAttack();AttackDone();Binder->TickCombatAutoAttack(0);
+ Client->SelectObject(Enemy.Guid);
+ for(int32 Mode:{int32(ACECombatMode::Melee),int32(ACECombatMode::Missile)})
+ {
+  Binder->CombatMode=Mode;Binder->bCombatAutoRepeat=true;
+  if(Mode==int32(ACECombatMode::Missile))MissilePose(ACEMotion::StanceBowCombat,3);
+  Binder->bCombatRequestSent=Binder->bCombatRepeatActive=true;
+  Session->bServerAttackInProgress=true;
+  Binder->BeginCombatPowerCharge(ACEAttackHeight::Low,true);
+  Session->CachedC2SPackets.Reset();AttackDone(0x20);
+  Binder->TickCombatAutoAttack(0);Binder->TickCombatAutoAttack(0);
+  const auto Aborted=Packets();
+  TestEqual(TEXT("Failed repeating attack sends exactly one cancellation"),Aborted.Num(),1);
+  if(Aborted.Num()==1)TestEqual(TEXT("Repeat error uses CancelAttack"),Aborted[0].Key,ACEGameAction::CancelAttack);
+  TestTrue(TEXT("Stopping repeat preserves a newer held request"),!Binder->bCombatRepeatActive
+   && Binder->bCombatAttackHeld && Binder->bCombatAttackRequestPending);
+  Binder->CancelCombatAttack();Session->CachedC2SPackets.Reset();
+  AttackDone(0x36);Binder->TickCombatAutoAttack(0);
+  TestTrue(TEXT("Cancellation acknowledgement does not echo another cancel"),Packets().IsEmpty());
+  Binder->bCombatAutoRepeat=false;Binder->bCombatRepeatActive=true;
+  AttackDone();Binder->TickCombatAutoAttack(0);
+  TestFalse(TEXT("Turning off repeat ends the cycle at AttackDone"),Binder->bCombatRepeatActive || Binder->bCombatPowerCharging);
+ }
  for(uint32 Style:{ACEMotion::StanceBowCombat,ACEMotion::StanceCrossbow,ACEMotion::StanceAtlatl})
  {
   Binder->CancelCombatAttack();Binder->bCombatAutoRepeat=true;Client->SelectObject(Enemy.Guid);
@@ -483,6 +534,60 @@ bool FACEPvPCombatParityTest::RunTest(const FString&)
   Key(EKeys::RightMouseButton,false);PC->SetMouseLookActive(false);PC->UpdateMouseButtons(false,false,false,false);
  }
  ACECameraSettings::SetToggleMouseLook(false);
+ // Replay Concordia's 5.6m run-in, followed by ACE's sticky swing. Check the
+ // collision-resolved network position as well as the visible pawn.
+ FACEPosition Attacker, Dummy;
+ Attacker.CellId=Dummy.CellId=0x018A02F1;
+ Attacker.Location=FVector(45.63,-73.48,6.01);
+ Dummy.Location=FVector(50,-70,6.005);
+ Attacker.SetAceFacingFromUnrealDir2D((Dummy.ToUnrealLocation()-Attacker.ToUnrealLocation()).GetSafeNormal2D());
+ auto* Floor=World->SpawnActor<AActor>();
+ auto* FloorBox=NewObject<UBoxComponent>(Floor);Floor->SetRootComponent(FloorBox);
+ FloorBox->SetBoxExtent(FVector(2000,2000,10));FloorBox->SetCollisionProfileName(TEXT("BlockAll"));
+ FloorBox->RegisterComponent();Floor->SetActorLocation(Attacker.ToUnrealLocation()-FVector(0,0,10));
+ Session->WorldObjects[Enemy.Guid].Position=Dummy;
+ const auto Listener=Session->OnMotionUpdate.AddLambda([&](int32 Guid,const FACEObjectMotionState& M){PC->HandleMotionUpdate(Guid,M);});
+ uint16 Stamp=Session->WorldObjects[Self.Guid].PhysicsTimestamps[ACEPhysicsTimeStamp::Movement];
+ auto Receive=[&](bool Charge)
+ {
+  FACEBinaryWriter W;W.WriteUInt32(Self.Guid);
+  W.WriteUInt16(Session->WorldObjects[Self.Guid].PhysicsTimestamps[ACEPhysicsTimeStamp::Instance]);
+  W.WriteUInt16(++Stamp);W.WriteUInt16(++Session->ServerControlSeq);W.WriteUInt8(0);W.Align();
+  W.WriteUInt8(Charge?6:0);W.WriteUInt8(Charge?0:1);W.WriteUInt16(0x3d);
+  if (Charge)
+  {
+   W.WriteUInt32(Enemy.Guid);W.WriteUInt32(Dummy.CellId);
+   W.WriteFloat(Dummy.Location.X);W.WriteFloat(Dummy.Location.Y);W.WriteFloat(Dummy.Location.Z);
+   W.WriteUInt32(0x713);W.WriteFloat(.6f);W.WriteFloat(.3f);W.WriteFloat(15.f);
+   W.WriteFloat(1.5f);W.WriteFloat(1.f);W.WriteFloat(0.f);W.WriteFloat(1.f);
+  }
+  else {W.WriteUInt32(0);W.WriteUInt32(Enemy.Guid);}
+  FACEBinaryReader R(W.GetData());Session->HandleUpdateMotion(R);
+ };
+ for (bool Charge : {true,false})
+ {
+  PC->ClearServerMoveTo();PC->bHaveLastServerPose=false;PC->bHavePredictedPose=true;
+  PC->bJumpAirborne=PC->bJumpCharging=PC->bAutoRun=false;
+  PC->PredictedPose=Attacker;Session->SetLocalPosition(Attacker);
+  Pawn->SetActorLocationAndRotation(Attacker.ToUnrealLocation()+FVector(0,0,88),Attacker.ToUnrealQuat());
+  Session->CachedC2SPackets.Reset();
+  if (Charge)
+  {
+   Receive(true);
+   for (int32 I=0;I<90 && PC->UseApproachPhase!=AACEPlayerController::EACEUseApproachPhase::Holding;++I) PC->PlayerTick(1.f/60.f);
+   TestTrue(TEXT("Server MoveToObject closes the gap before the swing"),
+    FVector::Dist2D(PC->PredictedPose.Location,Dummy.Location)<2.f);
+  }
+  Receive(false);
+  for (int32 I=0;I<30;++I) PC->PlayerTick(1.f/60.f);
+  const float DesiredDistance=PC->PlayerSetupRadiusAc+.25f+.3f;
+  TestTrue(TEXT("Sticky swing puts the reported feet at retail melee spacing"),
+   FMath::IsNearlyEqual(FVector::Dist2D(Session->PlayerPosition.Location,Dummy.Location),double(DesiredDistance),.05));
+  TestTrue(TEXT("Visible and reported attacker agree"),
+   FVector::Dist2D(Pawn->GetActorLocation(),Session->PlayerPosition.ToUnrealLocation())<1);
+  TestFalse(TEXT("Server melee approach never sends UseItem"),Packets().ContainsByPredicate([](const auto& Packet){return Packet.Key==ACEGameAction::Use;}));
+ }
+ Session->OnMotionUpdate.Remove(Listener);Floor->Destroy();
  PC->UnPossess();Pawn->Destroy();PC->Destroy();
  return true;
 }

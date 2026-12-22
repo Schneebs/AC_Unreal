@@ -191,10 +191,19 @@ void UACEUpdateSubsystem::SetAutoUpdateEnabled(bool bEnabled)
     NextAutomaticCheck = 0;
 }
 
-EACEAutoUpdateAction UACEUpdateSubsystem::TakeAutomaticAction(double Now, bool bInLobby)
+void UACEUpdateSubsystem::DeferAutomaticDownload()
 {
+    ResetRequest();
+    bAutoDownloadStarted = false;
+    State = EACEUpdateState::Available;
+    Message = TEXT("Low data is on. The automatic update will retry when low data ends. Choose Download update to get it now.");
+}
+
+EACEAutoUpdateAction UACEUpdateSubsystem::TakeAutomaticAction(double Now, bool bInLobby, bool bLowData)
+{
+    if (bLowData && State == EACEUpdateState::Downloading && bAutoDownloadStarted) DeferAutomaticDownload();
     if (!bAutoUpdateEnabled || bAutoUpdatePaused || !bInLobby) return EACEAutoUpdateAction::None;
-    if (State == EACEUpdateState::Available && Release.Number > ACEClientBuild::ReleaseNumber && !bAutoDownloadStarted)
+    if (!bLowData && State == EACEUpdateState::Available && Release.Number > ACEClientBuild::ReleaseNumber && !bAutoDownloadStarted)
     {
         bAutoDownloadStarted = true;
         return EACEAutoUpdateAction::Download;
@@ -214,11 +223,11 @@ EACEAutoUpdateAction UACEUpdateSubsystem::TakeAutomaticAction(double Now, bool b
 EACEAutoUpdateAction UACEUpdateSubsystem::PollAutoUpdate(bool bVR)
 {
     if (GIsEditor || FApp::IsUnattended()) return EACEAutoUpdateAction::None;
-    const auto Action = TakeAutomaticAction(FPlatformTime::Seconds(), CanUseLobby());
+    const auto Action = TakeAutomaticAction(FPlatformTime::Seconds(), CanUseLobby(), UACEMobileSettings::IsLowDataActive());
     switch (Action)
     {
     case EACEAutoUpdateAction::Check: Check(true); break;
-    case EACEAutoUpdateAction::Download: Download(); break;
+    case EACEAutoUpdateAction::Download: Download(true); break;
     case EACEAutoUpdateAction::Install: Install(bVR); break;
     default: break;
     }
@@ -269,9 +278,11 @@ void UACEUpdateSubsystem::Check(bool bAutomatic)
     if (!Request->ProcessRequest()) { Request.Reset(); Fail(TEXT("Could not check for updates. You can still log in.")); }
 }
 
-void UACEUpdateSubsystem::Download()
+void UACEUpdateSubsystem::Download(bool bAutomatic)
 {
     if (IsBusy() || !CanUseLobby() || Release.Number <= ACEClientBuild::ReleaseNumber) return;
+    if (bAutomatic && UACEMobileSettings::IsLowDataActive()) { DeferAutomaticDownload(); return; }
+    bAutoDownloadStarted = bAutomatic;
     ResetRequest(); State = EACEUpdateState::Downloading; Message = TEXT("Downloading update...");
     IFileManager::Get().MakeDirectory(*CacheDirectory(), true);
     uint64 Total = 0, Free = 0;
@@ -309,7 +320,7 @@ void UACEUpdateSubsystem::VerifyDownload(const FString& Path, bool bCached)
             if (!Valid)
             {
                 IFileManager::Get().Delete(*Path, false, true);
-                if (bCached) { Self->State = EACEUpdateState::Available; Self->Download(); }
+                if (bCached) { Self->State = EACEUpdateState::Available; Self->Download(Self->bAutoDownloadStarted); }
                 else Self->Fail(TEXT("The download failed verification. Nothing was installed. Please download again."));
                 return;
             }
@@ -485,7 +496,18 @@ bool FACEAutoUpdateTest::RunTest(const FString&)
     TestEqual(TEXT("Available releases wait for consent by default"),Updater->TakeAutomaticAction(100,true),EACEAutoUpdateAction::None);
     Updater->SetAutoUpdateEnabled(true);
     TestEqual(TEXT("An available update cannot download after login begins"),Updater->TakeAutomaticAction(100,false),EACEAutoUpdateAction::None);
+    TestEqual(TEXT("Cellular low data defers the automatic download"),Updater->TakeAutomaticAction(100,true,true),EACEAutoUpdateAction::None);
     TestEqual(TEXT("Opt-in downloads from the launcher"),Updater->TakeAutomaticAction(100,true),EACEAutoUpdateAction::Download);
+    Updater->State=EACEUpdateState::Downloading;
+    const uint32 DownloadTicket=Updater->Generation;
+    Updater->TakeAutomaticAction(100,true,true);
+    TestTrue(TEXT("Handoff cancels an automatic download and invalidates late callbacks"),
+        Updater->State==EACEUpdateState::Available && Updater->Generation>DownloadTicket && !Updater->bAutoDownloadStarted);
+    Updater->State=EACEUpdateState::Downloading;
+    Updater->TakeAutomaticAction(100,true,true);
+    TestEqual(TEXT("A player-requested download continues on cellular"),Updater->State,EACEUpdateState::Downloading);
+    Updater->State=EACEUpdateState::Available;
+    TestEqual(TEXT("Automatic download can retry on Wi-Fi"),Updater->TakeAutomaticAction(100,true,false),EACEAutoUpdateAction::Download);
     TestEqual(TEXT("A download is only started once"),Updater->TakeAutomaticAction(100,true),EACEAutoUpdateAction::None);
     Updater->State=EACEUpdateState::Verifying;
     TestEqual(TEXT("Unverified payloads never auto-install"),Updater->TakeAutomaticAction(100,true),EACEAutoUpdateAction::None);

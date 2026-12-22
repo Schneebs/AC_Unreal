@@ -16,6 +16,13 @@
 #include "Rendering/DrawElements.h"
 #include "Widgets/SToolTip.h"
 #include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SScaleBox.h"
+
+TSharedRef<SWidget> FACEPluginStyle::BarArtwork(TSharedRef<SWidget> Icon)
+{
+    return SNew(SBox).WidthOverride(BarIconSize).HeightOverride(BarIconSize)
+        [SNew(SScaleBox).Stretch(EStretch::ScaleToFit)[Icon]];
+}
 
 namespace { TWeakPtr<FACEPluginStyle> CurrentStyle; }
 namespace

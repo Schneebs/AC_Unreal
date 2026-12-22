@@ -389,7 +389,15 @@ bool FACEVTSettingsTest::RunTest(const FString&)
         Cold->SetNumberField(TEXT("structure"),20);Cold->SetNumberField(TEXT("max_structure"),50);
         Fire->SetNumberField(TEXT("structure"),20);S->SetArrayField(TEXT("inventory"),{MakeShared<FJsonValueObject>(Fire),MakeShared<FJsonValueObject>(Cold)});
         FACEPluginVM Fallback;Fallback.Load(Script,Error);auto First=Step(Fallback,S,Profile);S->SetNumberField(TEXT("action_serial"),2);S->SetNumberField(TEXT("action_error"),1);
-        auto Second=Step(Fallback,S,Profile);TestTrue(TEXT("Rejected summon falls back to a different eligible essence"),First->GetNumberField(TEXT("item"))!=Second->GetNumberField(TEXT("item")));
+        TestEqual(TEXT("First summon tries the preferred essence"),First->GetNumberField(TEXT("item")),20.);
+        // A global error from a different use cannot reject the current summon.
+        auto Receipt=SettingsJSON(TEXT(R"({"type":"use","source":99,"action_serial":2,"error":1})"));
+        S->SetArrayField(TEXT("action_events"),{MakeShared<FJsonValueObject>(Receipt)});
+        TestFalse(TEXT("Unrelated rejection leaves summon pending"),Step(Fallback,S,Profile)->HasField(TEXT("item")));
+        Receipt->SetNumberField(TEXT("source"),20);
+        auto Second=Step(Fallback,S,Profile);
+        TestEqual(TEXT("Rejected summon actually uses the other eligible essence"),Second->GetNumberField(TEXT("item")),21.);
+        S->RemoveField(TEXT("action_events"));
         // Server acknowledgement can precede the spawn/cooldown messages.
         // Keep fighting while that confirmation is pending.
         Profile->SetNumberField(TEXT("approach_range"),60);Profile->SetNumberField(TEXT("radius"),30);

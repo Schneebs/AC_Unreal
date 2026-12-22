@@ -1,4 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/ScopeExit.h"
 #include "Misc/AutomationTest.h"
 #include "../ACEBodySweep.h"
 #include "ACEDatSubsystem.h"
@@ -35,6 +36,7 @@ bool FACEVRStairCeilingTest::RunTest(const FString&)
  auto& Context=GEngine->CreateNewWorldContext(EWorldType::Game);
  auto* GI=NewObject<UGameInstance>(GEngine);World->SetGameInstance(GI);
  Context.OwningGameInstance=GI;Context.SetCurrentWorld(World);GI->Init();
+ ON_SCOPE_EXIT { GI->Shutdown(); World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
  auto* Dat=GI->GetSubsystem<UACEDatSubsystem>();
  if(!Dat->LoadDatDirectory(TEXT("C:/Turbine/Asheron's Call")))return false;
  const FVector Origin=FACEPosition::AceVectorToUnreal(FVector(201*192,140*192,0),100);
@@ -438,6 +440,6 @@ bool FACEVRStairCeilingTest::RunTest(const FString&)
  Blocker->SetActorLocation(Center+FVector(0,51,0));
  TestTrue(TEXT("Downhill recovery cannot cross a second wall"),ACEBodySweep::Recover(*World,Center,Push,Contact,Shape,Query).Equals(Center,.01));
  Session->Disconnect();Session->PlayerGuid=0;
- World->DestroyWorld(false);GEngine->DestroyWorldContext(World);return true;
+ return true;
 }
 #endif

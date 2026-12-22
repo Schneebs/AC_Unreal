@@ -17,6 +17,38 @@ bool FACEUCMMetaSchedulingTest::RunTest(const FString&)
  auto Action=[](auto I){FString A;I->TryGetStringField(TEXT("action"),A);return A;};
  {
   FACEPluginVM VM;VM.Load(Source,Error);auto S=Snapshot(),P=Profile();
+  P->SetBoolField(TEXT("stop_on_death"),false);
+  P->SetArrayField(TEXT("vt_meta"),{MakeShared<FJsonValueObject>(Json(TEXT(R"({
+   "state":"Default","condition":{"type":8},"action":{"type":3,"children":[
+    {"type":1,"value":"Return"},
+    {"type":2,"command":{"op":"say","text":"recovered"}}]}})")))});
+  TestEqual(TEXT("Begin interaction before death"),Action(Step(VM,S,P)),FString(TEXT("use_world")));
+  P->RemoveField(TEXT("ucm_commands"));
+  S->SetNumberField(TEXT("health"),0);S->SetBoolField(TEXT("busy"),true);S->SetBoolField(TEXT("ready"),false);
+  S->SetNumberField(TEXT("force_buff_request"),5);
+  auto I=Step(VM,S,P);
+  TestEqual(TEXT("Death condition wins over outstanding work"),I->GetStringField(TEXT("meta_state")),FString(TEXT("Return")));
+  TestTrue(TEXT("Zero health waits without action"),Action(I).IsEmpty()&&I->GetStringField(TEXT("status"))==TEXT("Waiting for resurrection"));
+  S->SetNumberField(TEXT("time"),105);
+  TestTrue(TEXT("Subsequent dead ticks do not run the recovery queue"),Action(Step(VM,S,P)).IsEmpty());
+  S->SetNumberField(TEXT("health"),75);S->SetBoolField(TEXT("busy"),false);S->SetBoolField(TEXT("ready"),true);
+  S->SetNumberField(TEXT("teleport_sequence"),2);S->RemoveField(TEXT("force_buff_request"));
+  I=Step(VM,S,P);
+  TestTrue(TEXT("Only the new state's command survives the lifestone transition"),Action(I)==TEXT("say")&&I->GetStringField(TEXT("text"))==TEXT("recovered"));
+  TestTrue(TEXT("Recovery command runs once"),Action(Step(VM,S,P))!=TEXT("say"));
+  P->SetBoolField(TEXT("stop_on_death"),true);S->SetNumberField(TEXT("health"),0);
+  TestEqual(TEXT("Enabled stop is terminal, not an activity backoff"),Action(Step(VM,S,P)),FString(TEXT("stop")));
+ }
+ {
+  FACEPluginVM VM;VM.Load(Source,Error);auto S=Snapshot(),P=Profile();
+  P->RemoveField(TEXT("ucm_commands"));P->SetBoolField(TEXT("stop_on_death"),false);
+  S->SetNumberField(TEXT("health"),0);
+  TestEqual(TEXT("No imported meta is required for resurrection"),Step(VM,S,P)->GetStringField(TEXT("status")),FString(TEXT("Waiting for resurrection")));
+  S->SetNumberField(TEXT("health"),100);S->SetNumberField(TEXT("teleport_sequence"),2);
+  TestEqual(TEXT("Ordinary route is usable again after respawn"),Action(Step(VM,S,P)),FString(TEXT("move")));
+ }
+ {
+  FACEPluginVM VM;VM.Load(Source,Error);auto S=Snapshot(),P=Profile();
   auto Commands=Json(TEXT(R"({"v":[{"op":"fellowship","operation":"create","name":"Hunting party"},{"op":"fellowship","operation":"recruit","name":"Ally"},{"op":"say","text":"ready"}]})"));
   P->SetArrayField(TEXT("ucm_commands"),Commands->GetArrayField(TEXT("v")));
   S->SetArrayField(TEXT("route_objects"),{MakeShared<FJsonValueObject>(Json(TEXT(R"({"id":2,"name":"Ally","object_class":24})")))});

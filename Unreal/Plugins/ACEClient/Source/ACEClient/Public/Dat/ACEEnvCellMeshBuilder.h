@@ -29,6 +29,7 @@ struct FACEBuiltEnvCellMesh
 	FVector3f Origin = FVector3f::ZeroVector;
 	FQuat4f Orientation = FQuat4f::Identity;
 	EACEEnvCellFlags Flags = static_cast<EACEEnvCellFlags>(0);
+	uint32 RestrictionObj = 0;
 	TArray<FACEBuiltMeshSection> Sections;
 	/** Physics-polygon collision mesh (cell-local). Prefer this over drawing sections for blocking. */
 	TArray<FACEBuiltMeshSection> CollisionSections;

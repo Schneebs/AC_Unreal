@@ -10,6 +10,8 @@
 #include "ACEDatSubsystem.h"
 #include "ACECharacterAppearanceComponent.h"
 #include "ACEInputBindings.h"
+#include "UI/ACEUIGameplayBinder.h"
+#include "Components/EditableTextBox.h"
 #include "ACEHoverTooltipWidget.h"
 #include "ACEOrbitCameraBoom.h"
 #include "ACERuntimeOptions.h"
@@ -204,6 +206,61 @@ bool FACEWalkingStepTest::RunTest(const FString&)
   }
  }
  ACERuntimeOptions::Set(TEXT("ClassicMovement"),1); ACERuntimeOptions::Apply();
+ // G and *sit* resolve to different cycles in the same human motion table.
+ // Exercise local displacement, facing, and the input handed to MoveToState.
+ auto* Binder=NewObject<UACEUIGameplayBinder>(PC);
+ Binder->Client=Client;Binder->PlayerController=PC;Binder->ChatEntry=NewObject<UEditableTextBox>();
+ PC->DatGameplayBinder=Binder;
+ Reset();Key(EKeys::W,true);Tick(1.f/90);PC->bAutoRun=true;
+ // PlayerTick processes the input stack. Deliver the down edge once so the
+ // hotkey poll sees WasInputKeyJustPressed on that same frame.
+ PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::G,IE_Pressed,1.f));
+ Tick(1.f/90);Key(EKeys::G,false);
+ const FVector AtSit=Pawn->GetActorLocation();
+ const FQuat FacingAtSit=Pawn->GetActorQuat();
+ Key(EKeys::C,true);Key(EKeys::D,true);
+ for(int I=0;I<180;++I)Tick(1.f/90);
+ TestEqual(TEXT("G enters the retail Sitting substate"),App->ActionCommand,ACEMotion::Sitting);
+ TestTrue(TEXT("Sitting replaces held forward and autorun and rejects strafe and turn"),
+  !PC->bAutoRun && PC->ForwardSent==0 && PC->RightSent==0 && PC->TurnSent==0 &&
+  FVector::Dist2D(AtSit,Pawn->GetActorLocation())<.01 && Pawn->GetActorQuat().Equals(FacingAtSit));
+ Key(EKeys::W,false);Key(EKeys::C,false);Key(EKeys::D,false);Key(EKeys::X,true);Tick(1.f/90);
+ TestTrue(TEXT("Backward requests a stand-up before any displacement"),
+  PC->ForwardSent<0 && App->HasPendingEmoteForwardMotion() && FVector::Dist2D(AtSit,Pawn->GetActorLocation())<.01);
+ for(int I=0;I<360 && App->HasPendingEmoteForwardMotion();++I)
+ {
+  Tick(1.f/90);
+  if(FVector::Dist2D(AtSit,Pawn->GetActorLocation())>.01){AddError(TEXT("Translated during get-up"));break;}
+ }
+ for(int I=0;I<30;++I)Tick(1.f/90);
+ TestTrue(TEXT("Held backward walks after the get-up"),Pawn->GetActorLocation().X<AtSit.X-1);
+
+ Reset();const FString ChatSit=TEXT("*sit*");
+ TestTrue(TEXT("Chat processes the DAT sit alias"),Binder->TrySendChatFromEntry(&ChatSit));
+ Key(EKeys::C,true);Key(EKeys::D,true);Tick(1.f/30);
+ TestEqual(TEXT("*sit* uses the mobile SitState cycle"),App->ActionCommand,0x4300013du);
+ TestTrue(TEXT("Chat sitting retains sidestep and turn in Classic Movement"),
+  PC->RightSent>0 && PC->TurnSent>0 && FVector::Dist2D(Pawn->GetActorLocation(),StartFeet)>1);
+ for(uint32 Pose:{ACEMotion::Crouch,ACEMotion::Sleeping,0x430000f0u,0x430000f5u,0x4300011bu,0x43000147u})
+ {
+  Reset();Binder->PlayEmoteHotkey(Pose,true);Key(EKeys::C,true);Tick(1.f/30);
+  const bool CanSlide=Pose==0x43000147u; // ThinkerState permits modifiers in the retail human DAT.
+  TestEqual(TEXT("Every bound posture observes its own modifier flag"),PC->RightSent>0,CanSlide);
+ }
+ Reset();Binder->PlayEmoteHotkey(0x430000f0u,true);PC->BeginJumpCharge();PC->ReleaseJump(0,1);
+ TestTrue(TEXT("Point permits jumping but rejects lateral velocity from a blocked sidestep"),
+  PC->bJumpAirborne && PC->JumpWorldAceVelocity.SizeSquared2D()<.001);
+ Reset();Binder->PlayEmoteHotkey(0x13000087u,false);Key(EKeys::W,true);Tick(1.f/30);
+ TestTrue(TEXT("A one-shot wave plays before forward travel"),PC->ForwardSent>0 && FVector::Dist2D(StartFeet,Pawn->GetActorLocation())<.01);
+ for(int I=0;I<180;++I)Tick(1.f/30);
+ TestTrue(TEXT("Walking resumes after waving"),Pawn->GetActorLocation().X>StartFeet.X+1);
+ Reset();Session->ClearHeldForwardCommand();Binder->PlayEmoteHotkey(0x13000087u,false);Key(EKeys::C,true);Tick(1.f/30);
+ TestTrue(TEXT("A standing wave cannot slide on a pending sidestep cycle"),PC->RightSent>0 && FVector::Dist2D(StartFeet,Pawn->GetActorLocation())<.01);
+ Reset();Binder->PlayEmoteHotkey(ACEMotion::Sitting,true);Key(EKeys::C,true);Tick(1.f/30);
+ ACERuntimeOptions::Set(TEXT("ClassicMovement"),0);ACERuntimeOptions::Apply();Tick(1.f/30);
+ TestTrue(TEXT("Turning Classic Movement off permits sliding immediately"),PC->RightSent>0 && App->ActionCommand==ACEMotion::Sitting);
+ PC->DatGameplayBinder=nullptr;
+ ACERuntimeOptions::Set(TEXT("ClassicMovement"),1);ACERuntimeOptions::Apply();
  auto CastMotion=[&](uint32 Command,float Speed=1.f)
  {
   FACEObjectMotionState Motion;

@@ -4,21 +4,22 @@
 void ACEPolygonMeshBuilder::Append(const TMap<uint16, FACEDatPolygon>& Polygons,
     const TMap<uint16, FACEDatSWVertex>& Vertices, const TArray<uint32>& Surfaces,
     FACEDatTextureResolver* Textures, int32 PartIndex, const FACEObjDesc* Appearance,
-    float WorldScale, TArray<FACEBuiltMeshSection>& OutSections)
+    float WorldScale, TArray<FACEBuiltMeshSection>& OutSections, FPartSurfaces* Shared, const TSet<uint16>* Apertures)
 {
     TMap<uint32, int32> SurfaceSections;
     // ConstructMesh shares CSurface instances across polygon subsets in retail.
     // ObjDesc surfaces are appearance-dependent and intentionally bypass the global
     // resolver cache. Keep their pixels here for this part, rather than decoding
     // the same texture/palette for every polygon and every side.
-    TMap<uint32, FACEDatDecodedSurface> PartSurfaces;
-    TSet<uint32> FailedSurfaces;
+    FPartSurfaces Local;
+    FPartSurfaces& Pixels = Shared ? *Shared : Local;
     const bool bDefaultSurface = !Appearance || !Appearance->HasSurfaceOverrides(PartIndex);
     uint32 PartPaletteId = 0;
     if (!bDefaultSurface && Textures) for (uint32 Surface : Surfaces)
         if ((PartPaletteId = Textures->GetOriginalPaletteId(Surface)) != 0) break;
     for (const auto& Pair : Polygons)
     {
+        if (Apertures && Apertures->Contains(Pair.Key)) continue;
         const FACEDatPolygon& Poly = Pair.Value;
         const int32 Count = Poly.VertexIds.Num();
         if (Count < 3) continue;
@@ -44,13 +45,13 @@ void ACEPolygonMeshBuilder::Append(const TMap<uint16, FACEDatPolygon>& Polygons,
             // the resolver's map storage. No resolver mutation occurs while sampling.
             const FACEDatDecodedSurface* Decoded = Textures && bDefaultSurface
                 ? Textures->FindCachedSurface(SurfaceId) : nullptr;
-            if (!Decoded) Decoded = PartSurfaces.Find(SurfaceId);
-            if (!Decoded && Textures && !FailedSurfaces.Contains(SurfaceId))
+            if (!Decoded) Decoded = Pixels.Resolved.Find(SurfaceId);
+            if (!Decoded && Textures && !Pixels.Failed.Contains(SurfaceId))
             {
                 FACEDatDecodedSurface Surface;
                 if (Textures->ResolveSurfaceWithAppearance(SurfaceId, PartIndex, Appearance, Surface, PartPaletteId))
-                    Decoded = &PartSurfaces.Add(SurfaceId, MoveTemp(Surface));
-                else FailedSurfaces.Add(SurfaceId);
+                    Decoded = &Pixels.Resolved.Add(SurfaceId, MoveTemp(Surface));
+                else Pixels.Failed.Add(SurfaceId);
             }
             if (Decoded && Decoded->bFullyTransparent) continue;
 

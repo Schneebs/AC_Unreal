@@ -1,4 +1,5 @@
 #include "ACEScriptComponent.h"
+#include "ACEGameEngine.h"
 #include "VR/ACEVRComponent.h"
 #include "ACEProfiling.h"
 #include "ACERuntimeOptions.h"
@@ -40,6 +41,8 @@
 #include "ACEParticleBatchComponent.h"
 #include "HAL/IConsoleManager.h"
 
+static TAutoConsoleVariable<int32> CVarFixtureHalos(TEXT("ace.Particles.LegacyFixtureHalos"), 0,
+	TEXT("Show the legacy torch and lamp glow cards alongside Enhanced scene lights for comparison."));
 static TAutoConsoleVariable<int32> CVarParticleBatches(TEXT("ace.Particles.Batched"), 1,
 	TEXT("Batch spell particles by emitter; 0 enables the reference per-particle renderer for comparisons."));
 static TAutoConsoleVariable<int32> CVarParticleDistanceCulling(TEXT("ace.Particles.DistanceCulling"), 1,
@@ -56,6 +59,25 @@ namespace
 	constexpr int32 MaxParticlesPerEmitter = 512;
 	constexpr int32 MaxEmitters = 128;
 	constexpr int32 MaxPooledParticleMeshes = 96;
+
+	bool IsFixtureHalo(const FACEDatParticleEmitterInfo& Info)
+	{
+		// These sprites also appear in animated effects. Only a stationary,
+		// constant-size, perpetual single billboard is a fixture light card.
+		if (Info.ParticleType != 1 || Info.MaxParticles != 1 || Info.TotalParticles || Info.TotalSeconds > 0.
+			|| Info.StartScale < 1.f || Info.StartScale != Info.FinalScale || Info.StartTrans != Info.FinalTrans)
+			return false;
+		switch (Info.HwGfxObjId)
+		{
+		case 0x0100160D: // wall torch (including Red Rat Cave)
+		case 0x010016FD: // lamps
+		case 0x01001748: // coloured sconces
+		case 0x01001749:
+			return true;
+		default:
+			return false;
+		}
+	}
 
 	void ClassifyParticleExtent(const FVector& Ext, bool& bGroundDisc, bool& bVerticalSprite, bool& bHwCube)
 	{
@@ -255,9 +277,21 @@ void UACEScriptComponent::SetEnvironmentLighting(const FLinearColor& Ambient, co
     }
 }
 
-void UACEScriptComponent::SetEnvironmentScriptDrawOrder(uint32 ScriptId, int32 SortPriority)
+void UACEScriptComponent::StartSkyScript(int32 ObjectIndex, uint32 ScriptId, int32 SortPriority)
 {
-	EnvironmentScriptDrawOrder.Add(ScriptId, SortPriority);
+	if (!bEnvironmentWeather || !IsPhysicsScriptDid(ScriptId) || ObjectIndex < 0) return;
+	// Each GameSky object owns its own scripts and numbered particle slots.
+	// Multiple weather windows can run the same script, including its delayed calls.
+	const uint32 Source = uint32(ObjectIndex) + 1;
+	EnvironmentScriptDrawOrder.Add(Source, SortPriority);
+	PlayScriptInternal(ScriptId, 1.f, 0, 0.f, Source);
+}
+
+void UACEScriptComponent::StopSkyScript(int32 ObjectIndex)
+{
+	const uint32 Source = uint32(ObjectIndex) + 1;
+	StopPlayScriptEffects(Source);
+	EnvironmentScriptDrawOrder.Remove(Source);
 }
 
 void UACEScriptComponent::StartDefaultScripts(bool bIsDoor)
@@ -642,6 +676,12 @@ UACEScriptComponent* UACEScriptComponent::PlayImpactEffect(int32 ScriptType, flo
 
 void UACEScriptComponent::PlayEffect(int32 ScriptType, float Intensity)
 {
+	// Equipment and projectiles without an effect table intentionally have
+	// no mapping. Only creatures can use ResolveEffect's body fallback.
+	if (!ObjectPeTableId && !SetupScriptTableId && !bSuppressRootOmega)
+	{
+		return;
+	}
 	const float SafeIntensity = FMath::IsFinite(Intensity) ? Intensity : 0.f;
 	const uint32 PlayScript = static_cast<uint32>(ScriptType);
 	// Server replays ambient aura (0x58) on ObjMaint — one instance per object is enough.
@@ -764,11 +804,22 @@ void UACEScriptComponent::PlayScriptInternal(
 	}
 	else
 	{
-		Active.StartTime = ActiveScripts.IsEmpty() ? ScriptClock : ActiveScripts.Last().StartTime
-			+ (ActiveScripts.Last().Entries.IsEmpty() ? 0.0 : ActiveScripts.Last().Entries.Last().StartTime);
-		ActiveScripts.Add(MoveTemp(Active));
+		EnqueueScript(MoveTemp(Active));
 	}
 	if (!bFlushingScripts) TickScripts(0.f);
+}
+
+void UACEScriptComponent::EnqueueScript(FActiveScript&& Script)
+{
+	Script.StartTime=ScriptClock;
+	for (int32 I=ActiveScripts.Num()-1; I>=0; --I)
+	{
+		const auto& Tail=ActiveScripts[I];
+		if (bEnvironmentWeather && Tail.SourcePlayScript!=Script.SourcePlayScript) continue;
+		Script.StartTime=FMath::Max(ScriptClock,Tail.StartTime+(Tail.Entries.IsEmpty() ? 0. : Tail.Entries.Last().StartTime));
+		break;
+	}
+	ActiveScripts.Add(MoveTemp(Script));
 }
 
 void UACEScriptComponent::PlaySound(int32 SoundType, float Volume)
@@ -1318,7 +1369,7 @@ void UACEScriptComponent::UpdateEffectTickInterval()
 		&& ActiveScripts.IsEmpty() && ScheduledScripts.IsEmpty() && ActiveSounds.IsEmpty()
 		&& Tweens.IsEmpty() && UvScrolls.IsEmpty() && !ActiveEmitters.IsEmpty();
 	for (const auto& Emitter : ActiveEmitters)
-		Idle &= Emitter.bDegraded && !Emitter.bStopped && !Emitter.bVRHandFeedback
+		Idle &= Emitter.bDegraded && !Emitter.bUsingFixtureLight && !Emitter.bStopped && !Emitter.bVRHandFeedback
 			&& Emitter.Info.TotalSeconds <= 0.0 && Emitter.Info.TotalParticles <= 0;
 	const float Interval = Idle ? FMath::Clamp(CVarParticleIdleInterval.GetValueOnGameThread(), 0.f, .1f) : 0.f;
 	if (GetComponentTickInterval() != Interval) SetComponentTickIntervalAndCooldown(Interval);
@@ -1331,13 +1382,27 @@ void UACEScriptComponent::TickScripts(float DeltaTime)
 	const double TargetTime = ScriptClock + FMath::Max(0.f, DeltaTime);
 	for (int32 Dispatch = 0; Dispatch < 1024; ++Dispatch)
 	{
-		if (!ActiveScripts.IsEmpty() && ActiveScripts[0].NextEntry >= ActiveScripts[0].Entries.Num())
+		int32 Next=0;
+		if (bEnvironmentWeather)
 		{
-			ActiveScripts.RemoveAt(0, 1, EAllowShrinking::No);
+			// The dome represents many retail physics objects. Dispatch the earliest
+			// hook across their FIFOs so long rain sounds cannot delay a flash.
+			double Earliest=TNumericLimits<double>::Max();
+			for (int32 I=0; I<ActiveScripts.Num(); ++I)
+			{
+				const auto& Script=ActiveScripts[I];
+				if (Script.NextEntry>=Script.Entries.Num()) { Next=I; break; }
+				const double At=Script.StartTime+Script.Entries[Script.NextEntry].StartTime;
+				if (At<Earliest) { Earliest=At; Next=I; }
+			}
+		}
+		if (!ActiveScripts.IsEmpty() && ActiveScripts[Next].NextEntry >= ActiveScripts[Next].Entries.Num())
+		{
+			ActiveScripts.RemoveAt(Next, 1, EAllowShrinking::No);
 			continue;
 		}
 		const double NextHook = ActiveScripts.IsEmpty() ? TNumericLimits<double>::Max()
-			: ActiveScripts[0].StartTime + ActiveScripts[0].Entries[ActiveScripts[0].NextEntry].StartTime;
+			: ActiveScripts[Next].StartTime + ActiveScripts[Next].Entries[ActiveScripts[Next].NextEntry].StartTime;
 		const double NextCall = ScheduledScripts.IsEmpty() ? TNumericLimits<double>::Max() : ScheduledScripts[0].StartTime;
 		if (FMath::Min(NextHook, NextCall) > TargetTime) break;
 		ScriptClock = FMath::Max(ScriptClock, FMath::Min(NextHook, NextCall));
@@ -1345,14 +1410,12 @@ void UACEScriptComponent::TickScripts(float DeltaTime)
 		{
 			FActiveScript Due = MoveTemp(ScheduledScripts[0]);
 			ScheduledScripts.RemoveAt(0, 1, EAllowShrinking::No);
-			Due.StartTime = ActiveScripts.IsEmpty() ? ScriptClock : ActiveScripts.Last().StartTime
-				+ (ActiveScripts.Last().Entries.IsEmpty() ? 0.0 : ActiveScripts.Last().Entries.Last().StartTime);
-			ActiveScripts.Add(MoveTemp(Due));
+			EnqueueScript(MoveTemp(Due));
 			continue;
 		}
 		// Keep the current script in the FIFO during Execute: a CallPES hook must
 		// append after the tail's last hook, even when it is the current last hook.
-		FActiveScript& Current = ActiveScripts[0];
+		FActiveScript& Current = ActiveScripts[Next];
 		const auto Entry = Current.Entries[Current.NextEntry++];
 		const float Intensity = Current.Intensity;
 		const int32 Depth = Entry.StartTime > 0.0 ? 0 : Current.Depth;
@@ -1826,6 +1889,15 @@ void UACEScriptComponent::EnsureDissolveTranslucentMaterials(int32 PartIndex)
 	}
 }
 
+void UACEScriptComponent::RemapDissolveMaterials(const TMap<UMaterialInterface*, UMaterialInterface*>& Replacements)
+{
+	for (auto& Backup : DissolveMaterialBackup)
+		for (auto*& Material : Backup.Materials)
+			if (auto* Replacement = Replacements.Find(Material)) Material = *Replacement;
+	for (auto& Material : DissolveMaterialsRetained)
+		if (auto* Replacement = Replacements.Find(Material.Get())) Material = *Replacement;
+}
+
 void UACEScriptComponent::RestoreDissolveMaterials(int32 PartIndex)
 {
 	USceneComponent* SelectedPart = nullptr;
@@ -2234,7 +2306,7 @@ void UACEScriptComponent::CreateEmitter(
 		FACEPosition::AceQuatToUnreal(HookR.W, FVector(HookR.X, HookR.Y, HookR.Z)),
 		NewHookLocal, FVector::OneVector);
 	const int32 NewPartIndex = (Hook.PartIndex == 0xFFFFFFFFu) ? -1 : static_cast<int32>(Hook.PartIndex);
-	const uint32 NewInstanceId = SlotId != 0 && AetheriaSlotScope(SourcePlayScript) == 0 ? SlotId : NextEmitterId++;
+	const uint32 NewInstanceId = SlotId != 0 && !bEnvironmentWeather && AetheriaSlotScope(SourcePlayScript) == 0 ? SlotId : NextEmitterId++;
 
 	FActiveEmitter Emitter;
 	Emitter.InstanceId = NewInstanceId;
@@ -2266,7 +2338,21 @@ void UACEScriptComponent::CreateEmitter(
 	// Do not rewrite Birthrate/particle A,B,C: those are authored for the intensity-selected script.
 	Emitter.Intensity = FMath::Clamp(SafeFloat(Intensity, 1.f), 0.01f, 100.f);
 	Emitter.EmissiveBoost = 1.f;
-	if (Dat && bAllowInferredParticleLights && !bEnvironmentWeather && !IsBloodSplatter(SourcePlayScript))
+	if (bSetupScript && !bBlocking && !bEnvironmentWeather && Emitter.DrawMode == 2 && IsFixtureHalo(*Source))
+	{
+		const auto* Prop = Cast<AACERegionSceneryActor>(GetOwner());
+		FACEDatLightInfo Point;
+		if (Prop && !Prop->IsRegionTerrainScenery() && Dat->TryGetSetupFixtureLight(SetupId, Point))
+		{
+			// Match the cell builder's DAT colour and static_light_factor. Outdoors
+			// the pooled light follows the emitter mount even without a sprite.
+			Emitter.FixtureRadius = Point.Falloff * 1.3f * WorldScale;
+			Emitter.LightColor = FLinearColor(((Point.Color >> 16) & 255) / 255.f,
+				((Point.Color >> 8) & 255) / 255.f, (Point.Color & 255) / 255.f);
+			Emitter.LightLum = Point.Intensity;
+		}
+	}
+	if (Emitter.FixtureRadius == 0.f && Dat && bAllowInferredParticleLights && !bEnvironmentWeather && !IsBloodSplatter(SourcePlayScript))
 	{
 		if (!Dat->TryEstimateGfxLight(DrawId, Emitter.LightColor, Emitter.LightLum))
 			Emitter.LightLum = 0.f;
@@ -2283,7 +2369,10 @@ void UACEScriptComponent::CreateEmitter(
 	WakeEffectTick();
 	FActiveEmitter& Added = ActiveEmitters.Last();
 	FVector ViewLocation;
-	if (GetParticleViewLocation(ViewLocation) && ShouldDegradeEmitter(Added, ViewLocation))
+	const bool bCull = (!Added.bBlocking && ACEBackgroundActivity::IsWorldViewHidden(GetWorld()))
+		|| (GetParticleViewLocation(ViewLocation) && ShouldDegradeEmitter(Added, ViewLocation));
+	Added.bUsingFixtureLight = !bCull && UseFixtureLight(Added);
+	if (bCull || Added.bUsingFixtureLight)
 	{
 		// InitEnd still creates the initial particles, with their original birth
 		// frame and lifetime. Defer only GPU resources until they become visible.
@@ -2310,8 +2399,9 @@ void UACEScriptComponent::CreateEmitter(
 UProceduralMeshComponent* UACEScriptComponent::AcquireParticleMesh(uint32 GfxObjId, bool bBlocking, int32 SortPriority)
 {
 	UProceduralMeshComponent* Mesh = nullptr;
-	const bool bBackgroundSky = bEnvironmentWeather && SortPriority < 0;
-	const FName BuiltTag(*FString::Printf(TEXT("ACEParticleGfxN12_%08X_%d"), GfxObjId, bBackgroundSky));
+	const bool bAfterSky = bEnvironmentWeather && SortPriority >= 0;
+	const int32 SkyPass = bEnvironmentWeather ? (bAfterSky ? 2 : 1) : 0;
+	const FName BuiltTag(*FString::Printf(TEXT("ACEParticleGfxN13_%08X_%d"), GfxObjId, SkyPass));
 	// Interleaved emitters (weapon glow and drips, for example) retire different
 	// meshes into the same pool. Reuse matching geometry before rebuilding one.
 	for (int32 Index = ParticlePool.Num() - 1; Index >= 0; --Index)
@@ -2375,7 +2465,7 @@ UProceduralMeshComponent* UACEScriptComponent::AcquireParticleMesh(uint32 GfxObj
 		UACEDatSubsystem* Dat = GetDat();
 		// Particle GfxObjs (0x01) must get real DAT textures — never VertexColor slabs
 		// (those flash white when OpacityMul / additive paths fight).
-		if (!Dat || !Dat->ApplyParticleGfxToProceduralMesh(Mesh, static_cast<int32>(GfxObjId), WorldScale, false))
+		if (!Dat || !Dat->ApplyParticleGfxToProceduralMesh(Mesh, static_cast<int32>(GfxObjId), WorldScale, false, bAfterSky))
 		{
 			ReleaseParticleMesh(Mesh);
 			return nullptr;
@@ -2390,10 +2480,10 @@ UProceduralMeshComponent* UACEScriptComponent::AcquireParticleMesh(uint32 GfxObj
 		// Private MIDs so per-particle OpacityMul (1 - AC translucency) does not mutate caches.
 		for (int32 MaterialIndex = 0; MaterialIndex < Mesh->GetNumMaterials(); ++MaterialIndex)
 		{
-			if (bBackgroundSky)
+			if (bEnvironmentWeather)
 			{
 				UMaterialInterface* SourceMaterial = Mesh->GetMaterial(MaterialIndex);
-				auto* SkyMid=Dat->CreateSkyParticleMaterial(SourceMaterial,Mesh);
+				auto* SkyMid=Dat->CreateSkyParticleMaterial(SourceMaterial,Mesh,bAfterSky);
 				if (!SkyMid) { ReleaseParticleMesh(Mesh); return nullptr; }
                 float AuthoredLuminosity=0.f;
                 if (SourceMaterial) SourceMaterial->GetScalarParameterValue(TEXT("AuthoredLuminosity"),AuthoredLuminosity);
@@ -2781,6 +2871,14 @@ bool UACEScriptComponent::GetParticleViewLocation(FVector& OutLocation) const
 	return true;
 }
 
+bool UACEScriptComponent::UseFixtureLight(const FActiveEmitter& Emitter) const
+{
+	return Emitter.FixtureRadius > 0.f && !ACERuntimeOptions::ClassicRendering()
+		&& ACERuntimeOptions::DynamicLightingQuality() > 0
+		&& (bAllowInferredParticleLights || !ACERuntimeOptions::UniformDungeonLighting())
+		&& !CVarFixtureHalos.GetValueOnGameThread();
+}
+
 bool UACEScriptComponent::ShouldDegradeEmitter(const FActiveEmitter& Emitter, const FVector& ViewLocation) const
 {
 	// Sky particles have camera-relative astronomical frames. Hand feedback must
@@ -2937,6 +3035,7 @@ void UACEScriptComponent::TickParticlePresentation(float RenderAhead)
 
 void UACEScriptComponent::TickEmitters(float DeltaTime)
 {
+	const bool bHiddenView = ACEBackgroundActivity::IsWorldViewHidden(GetWorld());
 	double SkyDelta = DeltaTime;
 	if (bEnvironmentWeather && EnvironmentSkyTime.IsSet())
 	{
@@ -2959,8 +3058,25 @@ void UACEScriptComponent::TickEmitters(float DeltaTime)
 		FActiveEmitter& Emitter = ActiveEmitters[EmitterIndex];
 		const double Dt = bEnvironmentWeather && Emitter.RenderSortPriority < 0 ? SkyDelta : DeltaTime;
 		Emitter.Age += Dt;
+		// A perpetual visual has no lifetime or completion to service while
+		// hidden. Keep the emitter, but don't resolve every bone every frame.
+		// Finite tails, stops and blocking effects still take the normal path.
+		if (bHiddenView && !Emitter.bBlocking && !Emitter.bStopped
+			&& Emitter.Info.TotalSeconds <= 0.0 && Emitter.Info.TotalParticles <= 0)
+		{
+			Emitter.TimeSinceEmit += Dt;
+			Emitter.bUsingFixtureLight = false;
+			SetEmitterDegraded(Emitter, true);
+			Emitter.bResetHiddenOrigin = true;
+			continue;
+		}
 		const FTransform Anchor = GetEmitterTransform(Emitter);
 		const FVector EmitterOrigin = Anchor.GetLocation();
+		if (Emitter.bResetHiddenOrigin)
+		{
+			Emitter.LastOrigin = Emitter.LastEmissionOrigin = EmitterOrigin;
+			Emitter.bResetHiddenOrigin = false;
+		}
 		const FVector ParentDelta = EmitterOrigin - Emitter.LastOrigin;
 		const double DisplacementSquared = FVector::DistSquared(EmitterOrigin, Emitter.LastEmissionOrigin)
 			/ FMath::Square(FMath::Max(1.f, WorldScale));
@@ -2970,10 +3086,11 @@ void UACEScriptComponent::TickEmitters(float DeltaTime)
 		const bool bPerMeter = !bTimed && (Emitter.Info.EmitterType & 2) != 0;
 		const bool bEmissionDue = bTimed ? Emitter.TimeSinceEmit > Emitter.Info.Birthrate
 			: bPerMeter && DisplacementSquared > FMath::Square(Emitter.Info.Birthrate);
-		const bool bDegrade = bHasView && ShouldDegradeEmitter(Emitter, ViewLocation);
+		const bool bDegrade = (bHiddenView && !Emitter.bBlocking) || (bHasView && ShouldDegradeEmitter(Emitter, ViewLocation));
 		const bool bFinite = Emitter.Info.TotalSeconds > 0.0 || Emitter.Info.TotalParticles > 0;
-		SetEmitterDegraded(Emitter, bDegrade);
-		if (bDegrade)
+		Emitter.bUsingFixtureLight = !bDegrade && UseFixtureLight(Emitter);
+		SetEmitterDegraded(Emitter, bDegrade || Emitter.bUsingFixtureLight);
+		if (Emitter.bDegraded)
 		{
 			if (bFinite || Emitter.bStopped)
 			{
@@ -3082,7 +3199,7 @@ void UACEScriptComponent::TickParticleLights(bool bPresentationOnly)
 {
 	auto* Lights = GetWorld() ? GetWorld()->GetSubsystem<UACEEffectLightSubsystem>() : nullptr;
 	if (!Lights) return;
-	if (!bAllowInferredParticleLights || bEnvironmentWeather || bCosmeticParticlesHidden)
+	if (ACERuntimeOptions::ClassicRendering() || !bAllowInferredParticleLights || bEnvironmentWeather || bCosmeticParticlesHidden)
 	{
 		Lights->RemoveParticles(this);
 		return;
@@ -3095,6 +3212,20 @@ void UACEScriptComponent::TickParticleLights(bool bPresentationOnly)
 	const bool bMissile = Entity && (Entity->PhysicsState & ACEPhysicsState::Missile) != 0;
 	for (const FActiveEmitter& Emitter : ActiveEmitters)
 	{
+		// Enclosed rooms supplied all mounts via SetCellLights and returned
+		// above. An outdoor fixture takes the same single budget slot as its flame.
+		if (Emitter.bUsingFixtureLight && !Emitter.bStopped)
+		{
+			if (bPresentationOnly) return;
+			Requests.Reset();
+			auto& Fixture = Requests.AddDefaulted_GetRef();
+			Fixture.EmitterId = Emitter.InstanceId;
+			Fixture.Position = Emitter.LastOrigin;
+			Fixture.Color = Emitter.LightColor;
+			Fixture.Radius = Emitter.FixtureRadius;
+			Fixture.Intensity = FMath::Min(12.f, Emitter.LightLum);
+			break;
+		}
 		if (Emitter.bDegraded || IsBloodSplatter(Emitter.SourcePlayScript)
 			|| Emitter.LightLum < .05f || Emitter.Particles.IsEmpty()) continue;
 		const bool bSelected = Lights->IsParticleSelected(this, Emitter.InstanceId);
@@ -3164,6 +3295,12 @@ void UACEScriptComponent::TickParticleLights(bool bPresentationOnly)
 
 uint32 UACEScriptComponent::ResolveEmitterSlot(uint32 SlotId, uint32 SourcePlayScript) const
 {
+	if (bEnvironmentWeather && SlotId != 0)
+	{
+		const auto* Emitter=ActiveEmitters.FindByPredicate([=](const FActiveEmitter& E)
+		{ return E.SlotId == SlotId && E.SourcePlayScript == SourcePlayScript; });
+		return Emitter ? Emitter->InstanceId : 0;
+	}
 	const uint32 Scope = AetheriaSlotScope(SourcePlayScript);
 	if (Scope == 0 || SlotId == 0) return SlotId;
 	const FActiveEmitter* Emitter = ActiveEmitters.FindByPredicate([SlotId, Scope](const FActiveEmitter& E)

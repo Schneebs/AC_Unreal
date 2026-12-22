@@ -301,12 +301,19 @@ bool FACEUCMProfilePanelTest::RunTest(const FString&)
     TestFalse(TEXT("Import removes setups and JSON editor"),ImportText.Contains(TEXT("New setup"))||ImportText.Contains(TEXT("Save current setup"))||ImportText.Contains(TEXT("Edit advanced JSON")));
     TestTrue(TEXT("Distinct loot and route import actions"),ImportText.Contains(TEXT("Import vTank Loot Profile (*.utl)"))&&ImportText.Contains(TEXT("Import vTank Route (*.nav)")));
     TestTrue(TEXT("Import all and clear notices available"),ImportText.Contains(TEXT("Import all files"))&&ImportText.Contains(TEXT("Clear")));
-    auto UCM=Host->Find(TEXT("ucm"));auto Micro=Host->MakeUCMMicroPanel();
+    auto UCM=Host->Find(TEXT("ucm"));
+    auto Standalone=Host->Find(TEXT("ucmmicro"));
+    if(!TestTrue(TEXT("Both compact and full policies installed"),UCM.IsValid()&&Standalone.IsValid()))return false;
+    UCM->Enabled=true;
+    auto Micro=Host->MakeUCMMicroPanel();
     TestTrue(TEXT("Micro starts with full width Start UCM action"),CollectText(Micro).Contains(TEXT("Start UCM")));
-    // The micro panel drives full UCM only when it is enabled, otherwise the standalone ucmmicro plugin.
-    if(auto Policy=Host->CompactPolicy(TEXT("ucmmicro")))
-    {Policy->Running=true;TestTrue(TEXT("Micro action updates to Stop UCM"),CollectText(Micro).Contains(TEXT("Stop UCM")));Policy->Running=false;}
-    else AddError(TEXT("Micro panel has no UCM plugin to drive"));
+    UCM->Running=true;TestTrue(TEXT("Micro action updates to Stop UCM"),CollectText(Micro).Contains(TEXT("Stop UCM")));UCM->Running=false;
+    UCM->Enabled=false;
+    Standalone->Running=true;
+    TestTrue(TEXT("With full UCM disabled the same panel follows its own policy"),CollectText(Micro).Contains(TEXT("Stop UCM")));
+    Standalone->Running=false;
+    UCM->Enabled=true;
+    TestTrue(TEXT("Re-enabling full UCM restores its stopped state"),CollectText(Micro).Contains(TEXT("Start UCM")));
     TestFalse(TEXT("Micro removes running checkbox"),CollectText(Micro).Contains(TEXT("UCM running")));
     auto Rat=MakeShared<FJsonObject>();Rat->SetStringField(TEXT("name"),TEXT("Brown Rat"));UCM->Profile->SetArrayField(TEXT("monsters"),{MakeShared<FJsonValueObject>(Rat)});
     auto MonstersPanel=Host->MakeUCMPanel(TEXT("Monsters"));

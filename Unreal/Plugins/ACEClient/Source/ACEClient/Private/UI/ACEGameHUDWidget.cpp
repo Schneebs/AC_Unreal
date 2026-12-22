@@ -3,6 +3,7 @@
 #include "ACERuntimeOptions.h"
 #include "ACERetailChat.h"
 #include "UI/ACERadarColors.h"
+#include "UI/ACERadarVisuals.h"
 #include "ACEHoverTooltipWidget.h"
 #include "UI/ACERetailTextBlock.h"
 #include "UI/ACERetailObjectNames.h"
@@ -186,7 +187,6 @@ namespace
 	constexpr int32 RadarLocalCenterX = 60;
 	constexpr int32 RadarLocalCenterY = 60;
 	constexpr int32 RadarRadiusPx = 52;
-	constexpr float RadarRangeAc = 60.f;
 	constexpr int32 MaxRadarBlips = 32;
 	constexpr int32 MaxChatLines = 120;
 
@@ -1536,7 +1536,9 @@ void UACEGameHUDWidget::RefreshRadar()
 		return;
 	}
 
-	const FACEPosition PlayerPos = Session->GetPlayerPosition();
+	FACEPosition PlayerPos = Session->GetPlayerPosition();
+	if (const auto* PC = Cast<AACEPlayerController>(GetOwningPlayer())) PC->TryGetLocallyPredictedPosition(PlayerPos);
+	const float RadarRangeAc = ACERadarVisuals::RangeAc(PlayerPos.CellId);
 	const int32 SelfGuid = Session->GetPlayerGuid();
 
 	if (RadarCoordsText && PlayerPos.IsValid())
@@ -1596,20 +1598,13 @@ void UACEGameHUDWidget::RefreshRadar()
 			break;
 		}
 		const FACEWorldObject& Obj = Pair.Value;
-		if (Obj.Guid == SelfGuid || !Obj.bHasPosition || Obj.ParentGuid != 0
-			|| Obj.bDying)
-		{
-			continue;
-		}
-		const bool bCreature = (Obj.ItemType & ACEItemType::Creature) != 0;
-		const bool bPortal = (Obj.ItemType & ACEItemType::Portal) != 0;
-		if (!Obj.bIsPlayer && !bCreature && !bPortal)
+		if (!PlayerPos.IsValid() || !ACERadarVisuals::CanShowBlip(Obj, SelfGuid))
 		{
 			continue;
 		}
 
 		const FVector2D Delta = GlobalXY(Obj.Position) - SelfXY;
-		if (Delta.SizeSquared() > RadarRangeAc * RadarRangeAc)
+		if (!ACERadarVisuals::InsideBlipRange(Delta.SizeSquared(), RadarRangeAc))
 		{
 			continue;
 		}
@@ -1621,7 +1616,7 @@ void UACEGameHUDWidget::RefreshRadar()
 		const float ScreenY = RadarCenterY - RelY / RadarRangeAc * (RadarRadiusPx - 4);
 
 		UBorder* Blip = RadarBlips[BlipIndex];
-        const auto& Fellowship = Client->GetFellowship();
+        const auto& Fellowship = Session->GetFellowship();
         const FLinearColor Color = ACERadarColors::Tint(ACERadarColors::Resolve(Obj, &Fellowship));
 		Blip->SetBrush(MakeRoundedBrush(Color, 3.f));
 		Blip->SetVisibility(ESlateVisibility::Visible);
@@ -1851,7 +1846,7 @@ void UACEGameHUDWidget::ShowIndicatorPanel(int32 IndicatorIndex)
 	switch (IndicatorIndex)
 	{
 	case 0: // Portal storm
-		Body = TEXT("Portal Storm\n\nWhen a portal storm is active, portals may shift or become unstable. Watch for storm warnings in chat.");
+		Body = TEXT("Portal Storm\n\nIf an area becomes too crowded, a portal storm can teleport you away. Leave the area when a warning appears.");
 		SetPanelPage(EACEHudPanelPage::Options);
 		if (PanelPageTitle) { PanelPageTitle->SetText(FText::FromString(TEXT("Portal Storm"))); }
 		if (PanelPageBody) { PanelPageBody->SetText(FText::FromString(Body)); PanelPageBody->SetVisibility(ESlateVisibility::HitTestInvisible); }
@@ -2165,32 +2160,15 @@ void UACEGameHUDWidget::RefreshAttributePanel()
 	if (AttrSelectedName) { AttrSelectedName->SetText(FText::FromString(Sel.Name)); }
 	if (AttrSelectedHint) { AttrSelectedHint->SetText(FText::FromString(Sel.Hover)); }
 
-	int32 XpSpent = 0;
-	int64 XpToNext = 0;
-	int64 MaxSpend = 0;
-	if (Sel.AttributeId != 0)
-	{
-		XpSpent = LastVitals.GetAttributeXpSpent(Sel.AttributeId);
-		if (Dat) { Dat->TryGetAttributeXpToNextRank(XpSpent, XpToNext, &MaxSpend); }
-	}
-	else
-	{
-		switch (Sel.VitalId)
-		{
-		case 1: XpSpent = LastVitals.HealthXpSpent; break;
-		case 3: XpSpent = LastVitals.StaminaXpSpent; break;
-		case 5: XpSpent = LastVitals.ManaXpSpent; break;
-		default: break;
-		}
-		if (Dat) { Dat->TryGetVitalXpToNextRank(XpSpent, XpToNext, &MaxSpend); }
-	}
+	int64 XpToNext = 0, MaxSpend = 0;
+	const bool bKnown = Dat && Dat->TryGetStatRaiseCost(LastVitals, Sel.AttributeId, Sel.VitalId, XpToNext, &MaxSpend);
 	const int64 CanSpend = FMath::Min<int64>(LastVitals.AvailableExperience, MaxSpend);
 	if (AttrRaiseXpText)
 	{
 		AttrRaiseXpText->SetText(FText::FromString(
 			XpToNext > 0
-				? FString::Printf(TEXT("XP to raise: %d"), XpToNext)
-				: TEXT("Fully raised")));
+				? FString::Printf(TEXT("XP to raise: %lld"), XpToNext)
+				: bKnown ? TEXT("Infinite") : TEXT("—")));
 	}
 	if (AttrUnassignedXpText)
 	{
@@ -2213,7 +2191,11 @@ void UACEGameHUDWidget::RefreshAttributePanel()
 			Pieces[PieceIdx].VirtualRect.Z = FMath::Max(1.f, MeterW);
 		}
 	}
-	(void)CanSpend;
+	int64 TenCost = 0;
+	if (Dat) Dat->TryGetStatRaiseCost(LastVitals, Sel.AttributeId, Sel.VitalId, TenCost, nullptr, 10);
+	if (AttrRaise1Button) AttrRaise1Button->SetIsEnabled(XpToNext > 0 && CanSpend >= XpToNext);
+	if (AttrRaise10Button) AttrRaise10Button->SetIsEnabled(XpToNext > 0 && TenCost > 0 && CanSpend >= TenCost);
+	if (AttrRaiseAllButton) AttrRaiseAllButton->SetIsEnabled(XpToNext > 0 && CanSpend > 0);
 }
 
 void UACEGameHUDWidget::SelectAttributeRow(int32 RowIndex)
@@ -2230,25 +2212,8 @@ void UACEGameHUDWidget::RaiseSelectedAttribute(int32 Multiplier)
 	}
 	SelectedAttributeRow = FMath::Clamp(SelectedAttributeRow, 0, 8);
 	const FAttrRowDef& Sel = AttrRows[SelectedAttributeRow];
-	int32 XpSpent = 0;
-	int64 XpToNext = 0;
-	int64 MaxSpend = 0;
-	if (Sel.AttributeId != 0)
-	{
-		XpSpent = LastVitals.GetAttributeXpSpent(Sel.AttributeId);
-		Dat->TryGetAttributeXpToNextRank(XpSpent, XpToNext, &MaxSpend, FMath::Max(1, Multiplier));
-	}
-	else
-	{
-		switch (Sel.VitalId)
-		{
-		case 1: XpSpent = LastVitals.HealthXpSpent; break;
-		case 3: XpSpent = LastVitals.StaminaXpSpent; break;
-		case 5: XpSpent = LastVitals.ManaXpSpent; break;
-		default: break;
-		}
-		Dat->TryGetVitalXpToNextRank(XpSpent, XpToNext, &MaxSpend, FMath::Max(1, Multiplier));
-	}
+	int64 XpToNext = 0, MaxSpend = 0;
+	Dat->TryGetStatRaiseCost(LastVitals, Sel.AttributeId, Sel.VitalId, XpToNext, &MaxSpend, Multiplier);
 	if (XpToNext <= 0 || MaxSpend <= 0 || LastVitals.AvailableExperience <= 0)
 	{
 		return;
@@ -2269,11 +2234,11 @@ void UACEGameHUDWidget::RaiseSelectedAttribute(int32 Multiplier)
 	Wanted = FMath::Max<int64>(1, Wanted);
 	if (Sel.AttributeId != 0)
 	{
-		Client->SendRaiseAttribute(Sel.AttributeId, static_cast<int32>(FMath::Min<int64>(Wanted, MAX_int32)));
+		Client->SendRaiseAttribute(Sel.AttributeId, Wanted);
 	}
 	else
 	{
-		Client->SendRaiseVital(Sel.VitalId, static_cast<int32>(FMath::Min<int64>(Wanted, MAX_int32)));
+		Client->SendRaiseVital(Sel.VitalId, Wanted);
 	}
 }
 
@@ -3148,6 +3113,10 @@ void UACEGameHUDWidget::RefreshRaiseFooter()
 
 	if (CharSheetTab == EACECharSheetTab::Skills)
 	{
+		// The skill and attribute pages reuse these controls.
+		if (AttrRaise1Button) AttrRaise1Button->SetIsEnabled(true);
+		if (AttrRaise10Button) AttrRaise10Button->SetIsEnabled(true);
+		if (AttrRaiseAllButton) AttrRaiseAllButton->SetIsEnabled(true);
 		const FACESkillInfo* Sel = nullptr;
 		for (const FACESkillInfo& Sk : LastVitals.Skills)
 		{
@@ -3542,7 +3511,7 @@ void UACEGameHUDWidget::ActivateHotbarSlot(int32 SlotIndex)
 		return;
 	}
 
-	const int32 ObjectGuid = Client->GetShortcutObject(SlotIndex);
+	const int32 ObjectGuid = Client->GetCarriedShortcutObject(SlotIndex);
 	if (ObjectGuid == 0)
 	{
 		return;
@@ -3551,7 +3520,6 @@ void UACEGameHUDWidget::ActivateHotbarSlot(int32 SlotIndex)
 	FACEWorldObject Obj;
 	if (!Client->GetWorldObject(ObjectGuid, Obj))
 	{
-		Client->SendUseItem(ObjectGuid);
 		return;
 	}
 	Client->SelectObject(ObjectGuid);
@@ -4225,7 +4193,7 @@ void UACEGameHUDWidget::AppendChatLine(const FString& Line, const FLinearColor& 
 		return;
 	}
 	UTextBlock* Text = WidgetTree->ConstructWidget<UTextBlock>(UACERetailTextBlock::StaticClass());
-	Text->SetText(FText::FromString(Line));
+	Text->SetText(FText::FromString(ACERetailChat::DisplayText(Line)));
 	Text->SetColorAndOpacity(FSlateColor(Color));
 	Text->SetAutoWrapText(true);
 	FSlateFontInfo Font = Text->GetFont();
@@ -4286,7 +4254,7 @@ void UACEGameHUDWidget::HandleChatMessage(const FString& Text, const FString& Se
 		}
 	}
 
-	if (ChatType == ACEChatMessageType::Tell || ChatType == ACEChatMessageType::OutgoingTell)
+	if (ChatType == ACEChatMessageType::Tell || ChatType == ACEChatMessageType::AdminTell || ChatType == ACEChatMessageType::OutgoingTell)
 	{
 		AppendChatLine(FString::Printf(TEXT("%s tells you, \"%s\""), *Sender, *Text), Color);
 		return;

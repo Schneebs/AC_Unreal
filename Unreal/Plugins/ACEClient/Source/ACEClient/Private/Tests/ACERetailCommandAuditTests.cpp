@@ -41,6 +41,10 @@ bool FACERetailCommandAuditTest::RunTest(const FString&)
     B->Canvas=NewObject<UACEUICanvasWidget>();B->Canvas->WidgetTree=NewObject<UWidgetTree>(B->Canvas);
     B->ChatLog=NewObject<UScrollBox>(B->Canvas);
     B->ChatEntry=NewObject<UACEChatEntry>();
+    // This fixture builds the binder without Initialize(). Local help and
+    // /corpse now travel through the same post-filter event as server text.
+    Client->OnRoutedChatMessage.AddDynamic(B,&UACEUIGameplayBinder::HandleChatMessage);
+    ON_SCOPE_EXIT {Client->OnRoutedChatMessage.RemoveDynamic(B,&UACEUIGameplayBinder::HandleChatMessage);};
     // Independent registry fixture from retail ClientCommunicationSystem's two
     // registries. Help-only groups are tested as help, never claimed as commands.
     const FString Registry=TEXT("? help commands allegiances allegiance all ab alh ah motd speaker channels a co-vassals covassals covassal c fellowship fellows fellow f group g party monarch m patron p vassals vassal v join leave chatting chat notell reply r rp mr pr retell rt say s tell t send whisper w afk death consent corpse cor die lifestone lif ls marketplace mar mp permit pkarena pka pklarena pla e em emote me emotes fillcomps loadfile friends friends_add friends_remove house hou hslist hor hr hom hoa squelch unsquelch messagetypes message_types msgtypes msg_types status age birth day endurance framerate loc pklite pkl render version saveui loadui saveautoui loadautoui lockui text clear filter unfilter log title index clist on off guild gu general cg trade ct lfg clfg roleplay crp society soc olthoi o");

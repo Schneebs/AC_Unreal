@@ -355,6 +355,13 @@ void UACELoginWidget::EnsureDefaultLayout()
 	AutoUpdateCheckBox->SetIsChecked(false);
 	AutoUpdateCheckBox->OnCheckStateChanged.AddDynamic(this,&UACELoginWidget::OnAutoUpdateChanged);
 	AddLine(Updates,AutoUpdateCheckBox,8);
+	if (UACEMobileSettings::IsEnabled())
+	{
+		auto* LowDataButton = ActionButton(GetDefault<UACEMobileSettings>()->LowDataLabel(), TEXT("lowdata"));
+		LowDataModeText = CastChecked<UTextBlock>(CastChecked<USizeBox>(LowDataButton->GetContent())->GetContent());
+		AddLine(Updates,LowDataButton,8);
+		AddLine(Updates,Label(TEXT("Low data reduces routine game traffic and defers automatic downloads. Choose Always for a metered Wi-Fi hotspot."),16,true));
+	}
 	AddLine(Updates,Label(TEXT("Off by default. When enabled, checks every 15 minutes in the launcher and updates before you log in. Never interrupts gameplay. Cancel pauses automatic updates until the next app launch or Check now."),16,true));
 	UpdateText=Label(TEXT("Checking for updates..."),20); AddLine(Updates,UpdateText,20);
 	UpdateProgress=WidgetTree->ConstructWidget<UProgressBar>(); UpdateProgress->SetFillColorAndOpacity(Gold);
@@ -559,6 +566,11 @@ void UACELoginWidget::OnAutoUpdateChanged(bool bChecked)
 
 void UACELoginWidget::RefreshUpdateControls()
 {
+	if (LowDataModeText)
+	{
+		const FString Title = GetDefault<UACEMobileSettings>()->LowDataLabel();
+		if (LowDataModeText->GetText().ToString() != Title) LowDataModeText->SetText(FText::FromString(Title));
+	}
 	if (AutoUpdateMark) AutoUpdateMark->SetRenderOpacity(Profile.bAutoUpdate?1.f:0.f);
 	if (!Updater || !UpdateText) return;
 	const auto State=Updater->State;
@@ -793,7 +805,7 @@ bool UACELoginWidget::ValidateGameFiles()
 	FString Message=FString::Printf(TEXT("Game files are missing or empty: %s.\nSearched folder: %s\n"),
 		*FString::Join(Missing,TEXT(", ")),Dir.IsEmpty()?TEXT("No folder selected"):*Dir);
 #if PLATFORM_ANDROID
-	Message+=UACEMobileSettings::IsEnabled()?TEXT("Install the game data with Mobile/Install-Android.ps1 from your computer, then reopen the app. Your phone and Quest installations are separate."):TEXT("Close the game, connect your Quest to your computer, and run Repair-Quest.cmd from the extracted Quest installer to install the DAT files. Then reopen the game.");
+	Message+=UACEMobileSettings::IsEnabled()?TEXT("On a Windows PC, extract the Android USB setup ZIP and run Install-Android.cmd to copy your Asheron's Call game files to this device."):TEXT("Close the game, connect your Quest to your computer, and run Repair-Quest.cmd from the extracted Quest installer to install the DAT files. Then reopen the game.");
 #else
 	Message+=TEXT("Select the folder containing your Asheron's Call DAT files below, then click Save location and return to Play. If you have not installed the game data yet, install it first.");
 #endif
@@ -820,6 +832,12 @@ void UACELoginWidget::SetPasswordVisible(bool bVisible)
 
 void UACELoginWidget::RunAction(const FString& Action, const FString& Value)
 {
+	if (Action == TEXT("lowdata") && UACEMobileSettings::IsEnabled())
+	{
+		GetMutableDefault<UACEMobileSettings>()->CycleLowDataMode();
+		RefreshUpdateControls();
+		return;
+	}
 	if(Action==TEXT("resetgraphics"))
 	{
 		FACEDesktopDisplay::ResetGraphics(Cast<AACEPlayerController>(GetOwningPlayer()));

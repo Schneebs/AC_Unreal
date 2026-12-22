@@ -1,4 +1,5 @@
 #include "Personal/PersonalFarWindowsSubsystem.h"
+#include "ACEGameEngine.h"
 #include "Personal/PersonalFarWindows.h"
 #include "Personal/PersonalFarWindowsOverrides.h"
 #include "Personal/PersonalFarRooms.h"
@@ -153,8 +154,9 @@ UPersonalFarWindowsSubsystem::FStats UPersonalFarWindowsSubsystem::GetStats() co
 
 void UPersonalFarWindowsSubsystem::Update()
 {
-	const bool bPanels = PersonalFarWindows::IsOn();
-	const bool bRooms = PersonalFarRooms::IsOn();
+	const bool bHidden = ACEBackgroundActivity::IsWorldViewHidden(GetWorld());
+	const bool bPanels = !bHidden && PersonalFarWindows::IsOn();
+	const bool bRooms = !bHidden && PersonalFarRooms::IsOn();
 	ApplyLook();
 	// Test mode on or off: the panels of the other openings are made only while it is on.
 	const bool bKinds = bPanels && PersonalFarWindows::ShowKinds();
@@ -223,7 +225,7 @@ void UPersonalFarWindowsSubsystem::Update()
 	}
 	bAllHidden = false;
 	const FIntPoint Here(int32(Cell >> 24), int32((Cell >> 16) & 0xFFu));
-	const int32 OuterRing = PersonalFarWindows::OuterRing(Dat->GetWorldFogEndCm(), Terrain->WorldScale);
+	const int32 OuterRing = PersonalFarWindows::OuterRing(Dat->GetWorldFogEndCm(), Terrain->WorldScale, Dat->IsWorldDistanceFogEnabled());
 	if (bPanels)
 	{
 		Stream(*Dat, Here, Terrain->WorldScale, OuterRing);
@@ -979,7 +981,7 @@ void UPersonalFarWindowsSubsystem::Mark(const FString& What)
 	const FVector Forward = Controller->PlayerCameraManager->GetCameraRotation().Vector();
 	const uint32 Cell = uint32(Client->GetPlayerPosition().CellId);
 	const FIntPoint Here(int32(Cell >> 24), int32((Cell >> 16) & 0xFFu));
-	const int32 Rings = PersonalFarWindows::OuterRing(Dat->GetWorldFogEndCm(), WorldScale);
+	const int32 Rings = PersonalFarWindows::OuterRing(Dat->GetWorldFogEndCm(), WorldScale, Dat->IsWorldDistanceFogEnabled());
 
 	// Every opening of every building around, in world space.
 	struct FPolygon

@@ -1,5 +1,6 @@
 #include "ACEWorldEntityActor.h"
 #include "ACERetailTurn.h"
+#include "ACERetailUseRange.h"
 #include "VR/ACEVRComponent.h"
 #include "VR/ACEVRRemoteAvatarComponent.h"
 #include "ACEProfiling.h"
@@ -51,6 +52,30 @@ namespace
 		default:
 			return false;
 		}
+	}
+
+	// ACE uses creature descriptors for some environmental objects. Their
+	// movement spheres still participate in gravity, even when created at rest.
+	bool IsEnvironmentalCreature(const AACEWorldEntityActor& Actor)
+	{
+		return !Actor.bIsPlayer && !Actor.bIsSelf && (Actor.ItemType & ACEItemType::Creature)
+			&& (Actor.PhysicsState & ACEPhysicsState::ReportCollisionsAsEnvironment)
+			&& !(Actor.ObjectDescriptionFlags & ACEObjectDescFlag::Attackable);
+	}
+
+	// GeneratorProfile.Spawn allocates dynamic IDs (ACE ObjectGuid.DynamicMin/Max).
+	// Generated drops such as cave-in rocks ignore other objects, but retail
+	// CEnvCell still tests their movement spheres against the room. Preserve
+	// authored landblock placements, including ethereal items on display.
+	bool IsGeneratedDrop(const AACEWorldEntityActor& Actor)
+	{
+		const uint32 Guid = static_cast<uint32>(Actor.GetACEGuid());
+		return Guid >= 0x80000000u && Guid != MAX_uint32 && !Actor.IsWieldedWorldItem()
+			&& !Actor.bIsPlayer && !Actor.bIsSelf && !Actor.IsCorpse()
+			&& Actor.ItemType && !(Actor.ItemType & (ACEItemType::Creature | ACEItemType::Portal))
+			&& !IsRetailPortalEffectSetup(Actor.SetupId)
+			&& (Actor.PhysicsState & ACEPhysicsState::Gravity)
+			&& (Actor.PhysicsState & ACEPhysicsState::IgnoreCollisions);
 	}
 
 	void HideCollisionVisuals(UCapsuleComponent* Proxy, UTextRenderComponent* Label)
@@ -300,6 +325,8 @@ void AACEWorldEntityActor::InitializeFromObject(const FACEWorldObject& Object, f
 		// initializes prediction at the old actor position and suppresses spawn snap.
 		AcePhysicsOmega = Object.Omega;
 		FACEPosition SpawnPosition = Object.Position;
+		if (Object.bIsPlayer && SpawnPosition.bHasContactState)
+			SpawnPosition.bHasVelocity = false; // cached F748 on streamed re-entry
 		if (Object.bHasPhysicsTimestamps)
 		{
 			SpawnPosition.bHasTeleportSequence = true;
@@ -426,7 +453,7 @@ void AACEWorldEntityActor::ConfigureWorldCollision(bool bEnable)
 		return;
 	}
 
-	SetActorEnableCollision(!bReceivedDeathMotion);
+	SetActorEnableCollision(!bReceivedDeathMotion && !(bIsPlayer && bPendingGroundClamp));
 	if (Mesh)
 	{
 		Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -1028,15 +1055,8 @@ void AACEWorldEntityActor::UpdateHeldAttachmentPose()
 	ConfigureAttachedPickCollision();
 }
 
-FVector AACEWorldEntityActor::ResolvePredictedMovement(const FVector& From, const FVector& Destination, TOptional<bool> Grounded) const
+FACECollisionBody AACEWorldEntityActor::GetMovementBody() const
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(ACE_RemoteCollision);
-	// CPhysicsObj::UpdateObjectInternal (005156B0) retains XYZ when
-	// CPartArray::GetNumSphere is zero, regardless of the object's item type.
-	// A fallback pick capsule is not a retail movement body.
-	if (bSetupHasNoMovementSpheres) return From;
-	if (!GetWorld() || IsCorpse() || (PhysicsState & ACEPhysicsState::Missile)
-		|| (!bIsPlayer && !(ItemType & ACEItemType::Creature))) return Destination;
 	const float Scale = GetActorScale3D().GetAbsMax();
 	const float Half = MovementHalfHeight * Scale;
 	FACECollisionBody Shape(FCollisionShape::MakeCapsule(MovementSweepRadius * Scale, Half));
@@ -1051,6 +1071,20 @@ FVector AACEWorldEntityActor::ResolvePredictedMovement(const FVector& From, cons
 			Shape.Radii[I]=S.W*WorldScale*Scale;
 		}
 	}
+	return Shape;
+}
+
+FVector AACEWorldEntityActor::ResolvePredictedMovement(const FVector& From, const FVector& Destination, TOptional<bool> Grounded) const
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(ACE_RemoteCollision);
+	// CPhysicsObj::UpdateObjectInternal (005156B0) retains XYZ when
+	// CPartArray::GetNumSphere is zero, regardless of the object's item type.
+	// A fallback pick capsule is not a retail movement body.
+	if (bSetupHasNoMovementSpheres) return From;
+	if (!GetWorld() || IsCorpse() || (PhysicsState & ACEPhysicsState::Missile)
+		|| (!bIsPlayer && !(ItemType & ACEItemType::Creature))) return Destination;
+	const float Scale = GetActorScale3D().GetAbsMax();
+	const FACECollisionBody Shape = GetMovementBody();
 	FCollisionQueryParams Query(SCENE_QUERY_STAT(ACERemoteBody), true, this);
 	const FVector Offset(0, 0, MovementBodyOffsetZ * Scale);
 	FVector Position = From + Offset;
@@ -1178,9 +1212,9 @@ bool AACEWorldEntityActor::ResolveFacingTarget(int32 TargetGuid, FVector& Locati
 	// TurnToObject falls back to the packet's absolute heading when GetObjectA
 	// has no physics body. Merely receiving an ObjectCreate is not sufficient.
 	if (!bAllowCachedPosition) return false;
-	FACEWorldObject Target;
-	if (!Client->GetWorldObject(TargetGuid, Target) || !Target.bHasPosition || !Target.Position.IsValid()) return false;
-	Location = Target.Position.ToUnrealLocation(WorldScale);
+	const FACEWorldObject* Target = Client->FindWorldObject(TargetGuid);
+	if (!Target || !Target->bHasPosition || !Target->Position.IsValid()) return false;
+	Location = Target->Position.ToUnrealLocation(WorldScale);
 	return true;
 }
 
@@ -1188,21 +1222,22 @@ bool AACEWorldEntityActor::ResolveMovementTarget(int32 TargetGuid, FVector& Loca
 {
 	if (!ResolveFacingTarget(TargetGuid, Location, false)) return false;
 	auto* GI = GetGameInstance();
-	FACEWorldObject Target;
-	if (GI && GI->GetSubsystem<UACEClientSubsystem>()->GetWorldObject(TargetGuid, Target))
+	const auto* Client = GI ? GI->GetSubsystem<UACEClientSubsystem>() : nullptr;
+	if (const FACEWorldObject* Target = Client ? Client->FindWorldObject(TargetGuid) : nullptr)
 	{
-		if (ApproachTargetSetup != uint32(Target.SetupId))
+		const uint32 TargetSetupId = uint32(Target->SetupId);
+		const float Scale = (Target->Scale > 0.f ? Target->Scale : 1.f) * WorldScale;
+		if (ApproachTargetSetup != TargetSetupId)
 		{
 			float Step, H, R; uint32 Anim;
-			if (auto* Dat = GI->GetSubsystem<UACEDatSubsystem>(); Dat && Dat->TryGetSetupPhysics(Target.SetupId, Step, H, R, Anim))
+			if (auto* Dat = GI->GetSubsystem<UACEDatSubsystem>(); Dat && Dat->TryGetSetupPhysics(TargetSetupId, Step, H, R, Anim))
 			{
-				ApproachTargetSetup = Target.SetupId;
+				ApproachTargetSetup = TargetSetupId;
 				ApproachTargetRadiusAc = R; ApproachTargetHeightAc = H;
 			}
 		}
-		if (ApproachTargetSetup == uint32(Target.SetupId))
+		if (ApproachTargetSetup == TargetSetupId)
 		{
-			const float Scale = (Target.Scale > 0.f ? Target.Scale : 1.f) * WorldScale;
 			Radius = ApproachTargetRadiusAc * Scale; Height = ApproachTargetHeightAc * Scale;
 		}
 	}
@@ -1394,7 +1429,15 @@ void AACEWorldEntityActor::Tick(float DeltaTime)
 		ApplyACEPosition(Landing);
 	}
 
-	if (!HasVRRoot && bPendingGroundClamp && bRetryGroundClamp && !bAttachedToParent && ParentGuid == 0
+	if (!HasVRRoot && bIsPlayer && bPendingGroundClamp)
+	{
+		CheckRemotePlayerSupport();
+		if (bPendingGroundClamp) return;
+		SetActorLocation(RemotePredictLocation);
+		SetActorHiddenInGame(!bCellVisible);
+		SetActorEnableCollision(!bReceivedDeathMotion);
+	}
+	else if (!HasVRRoot && bPendingGroundClamp && bRetryGroundClamp && !bAttachedToParent && ParentGuid == 0
 		&& !bHavePhysicsVelocity)
 	{
 		GroundClampRetrySeconds -= DeltaTime;
@@ -1450,14 +1493,39 @@ void AACEWorldEntityActor::Tick(float DeltaTime)
 			// ACE PhysicsGlobals.Gravity = 9.8 in AC units/sec² (same magnitude as Earth m/s²).
 			const bool bMissile = (PhysicsState & ACEPhysicsState::Missile) != 0;
 			const bool bProp = !bMissile && !bIsPlayer && !(ItemType & ACEItemType::Creature) && !IsCorpse();
-			const bool bNeedsFloor = bProp && !bSetupHasNoMovementSpheres && (PhysicsState & ACEPhysicsState::Gravity);
+			const bool bNeedsFloor = (bProp || (!bMissile && IsEnvironmentalCreature(*this)))
+				&& !bSetupHasNoMovementSpheres && (PhysicsState & ACEPhysicsState::Gravity);
 			// Retail enters physics only after SetPosition resolves the resident
 			// cell. A terrain-height fallback is insufficient while an outdoor
 			// pedestal/table or indoor furniture is still being installed.
 			if (bNeedsFloor && PlacementTerrain.IsValid()
 				&& !PlacementTerrain->IsObjectCellCollisionReady(LastAceCellId)) return;
+			// A fast drop can travel farther in one frame than the normal step
+			// probe reaches. Check the full descent before advancing past a floor.
+			const FVector Acceleration = (PhysicsState & ACEPhysicsState::Gravity) != 0
+				? FVector(0.f, 0.f, -9.8f) : FVector::ZeroVector;
+			// CPhysicsObj::UpdatePositionInternal skips physics while hidden.
+			// UpdatePhysicsInternal always advances velocity, but only offsets
+			// the frame if there was velocity at the start of the quantum.
+			if (bIsPlayer && ((PhysicsState & ACEPhysicsState::Hidden) || Step > 2.f)) return;
+			FVector Velocity = AcePhysicsVelocity;
+			FVector Displacement = FVector::ZeroVector;
+			float Remaining = Step;
+			do
+			{
+				// update_object splits long frames at MAX_QUANTUM_97, and
+				// drops a post-split remainder of at most MIN_QUANTUM_97.
+				const float Quantum = bIsPlayer ? FMath::Min(Remaining, 1.f / 5.f) : Remaining;
+				if (bIsPlayer) Velocity = Velocity.GetClampedToMaxSize(50.);
+				if (!bIsPlayer || !Velocity.IsZero())
+					Displacement += Velocity * Quantum + Acceleration * (0.5f * Quantum * Quantum);
+				Velocity += Acceleration * Quantum;
+				Remaining -= Quantum;
+			}
+			while (Remaining > 1.f / 30.f);
+			const FVector Travel = FACEPosition::AceVectorToUnreal(Displacement, WorldScale);
 			float PropGroundZ = 0.f;
-			const bool bPropSupport = bNeedsFloor && TraceGroundZ(RemotePredictLocation, PropGroundZ, true);
+			const bool bPropSupport = bNeedsFloor && TraceGroundZ(RemotePredictLocation, PropGroundZ, true, nullptr, -Travel.Z + 1.f);
 			// Wait for an unloaded room, not for a floor hit. A loaded room may
 			// contain a deep pit, and a VR drop outdoors must still follow its arc.
 			uint32 PropCell = 0;
@@ -1466,14 +1534,11 @@ void AACEWorldEntityActor::Tick(float DeltaTime)
 				&& !AACEEnvCellActor::HasActiveCollision(GetWorld(), static_cast<int32>(PropCell));
 			// Sphere-less objects may still rotate, animate and emit particles.
 			// They cannot translate, even if a create/vector packet carries gravity velocity.
-			const float PhysicsStep = bWaitForRoom || bSetupHasNoMovementSpheres ? 0.f : Step;
-			const FVector Acceleration = (PhysicsState & ACEPhysicsState::Gravity) != 0
-				? FVector(0.f, 0.f, -9.8f) : FVector::ZeroVector;
-			// Velocity in ObjectCreate / VectorUpdate is world-space ACE units/sec.
-			const FVector UnrealVel = FACEPosition::AceVectorToUnreal(AcePhysicsVelocity, WorldScale);
-			RemotePredictLocation += UnrealVel * PhysicsStep
-				+ FACEPosition::AceVectorToUnreal(Acceleration, WorldScale) * (0.5f * PhysicsStep * PhysicsStep);
-			AcePhysicsVelocity += Acceleration * PhysicsStep;
+			if (!bWaitForRoom && !bSetupHasNoMovementSpheres)
+			{
+				RemotePredictLocation += Travel;
+				AcePhysicsVelocity = Velocity;
+			}
 			if (!bRemoteCorrectionPending) RemoteAnchorLocation = RemotePredictLocation;
 
 			if (!AcePhysicsOmega.IsNearlyZero())
@@ -1500,12 +1565,41 @@ void AACEWorldEntityActor::Tick(float DeltaTime)
 				}
 			}
 
-			// Creatures/pets are not Unreal pawns — ballistic integrate has no capsule contact.
-			// Seat on traced ground so summons don't fall through floors after a jump F748.
-			if (!bSetupHasNoMovementSpheres && !bMissile && (PhysicsState & ACEPhysicsState::Gravity) && AcePhysicsVelocity.Z <= 0.f)
+			// CPhysicsObj::SetPositionInternal takes contact from the transition
+			// that actually moved the body. A ceiling touching the upper sphere
+			// is not a landing. Use the local player's swept fall for both spheres.
+			const bool bPlayerFlight = bIsPlayer && !bMissile && !MovementSpheresAc.IsEmpty()
+				&& (PhysicsState & ACEPhysicsState::Gravity) && GetWorld();
+			if (bPlayerFlight)
+			{
+				const FVector Offset(0,0,MovementBodyOffsetZ*GetActorScale3D().GetAbsMax());
+				const FCollisionQueryParams Params(SCENE_QUERY_STAT(ACERemoteAir),true,this);
+				const auto Move = ACEBodySweep::MoveAirborne(*GetWorld(),PredictionStart+Offset,
+					RemotePredictLocation+Offset,GetMovementBody(),Params,AcePhysicsVelocity.Z<=0.f,.6641741f);
+				RemotePredictLocation = Move.Position-Offset;
+				bool bLanded = Move.bLanded;
+				// Standalone DAT previews have a heightfield but no landscape
+				// collision body. Live players wait for resident collision above.
+				if (!bLanded && !PlacementTerrain.IsValid() && AcePhysicsVelocity.Z<=0.f)
+				{
+					float GroundZ = 0.f;
+					if (TraceGroundZ(RemotePredictLocation,GroundZ,true) && RemotePredictLocation.Z<=GroundZ+1.f)
+					{
+						RemotePredictLocation.Z = GroundZ+1.f;
+						bLanded = true;
+					}
+				}
+				if (bLanded)
+				{
+					AcePhysicsVelocity = FVector::ZeroVector;
+					bHavePhysicsVelocity = false;
+				}
+				if (!bRemoteCorrectionPending) RemoteAnchorLocation = RemotePredictLocation;
+			}
+			else if (!bSetupHasNoMovementSpheres && !bMissile && (PhysicsState & ACEPhysicsState::Gravity) && AcePhysicsVelocity.Z <= 0.f)
 			{
 				float GroundZ = 0.f;
-				if (bProp ? (GroundZ = PropGroundZ, bPropSupport) : TraceGroundZ(RemotePredictLocation, GroundZ, true))
+				if (bNeedsFloor ? (GroundZ = PropGroundZ, bPropSupport) : TraceGroundZ(RemotePredictLocation, GroundZ, true))
 				{
 					if (bProp && !MovementSpheresAc.IsEmpty())
 					{
@@ -1535,21 +1629,23 @@ void AACEWorldEntityActor::Tick(float DeltaTime)
 				}
 			}
 
-			RemotePredictLocation = ResolvePredictedMovement(PredictionStart, RemotePredictLocation);
+			if (!bPlayerFlight) RemotePredictLocation = ResolvePredictedMovement(PredictionStart, RemotePredictLocation);
 			if (bIsPlayer || (ItemType & ACEItemType::Creature))
 			{
-				// F748 also corrects airborne actors. Do not bypass presentation
-				// smoothing just because a jump/velocity packet is active.
+				// When the actor and predictor share a frame, reuse the swept
+				// result. A second sweep would reject the same overlap again.
 				const float Alpha = 1.f-FMath::Exp(-RemotePositionSmoothing*Step);
-				FVector Display = InterpolateRemoteLocation(RemotePredictLocation, Step, RemotePredictLocation-PredictionStart);
-				Display = ResolvePredictedMovement(GetActorLocation(), Display);
-				SetActorLocation(Display);
-				SetActorRotation(FQuat::Slerp(GetActorQuat(),RemotePredictRotation,Alpha).GetNormalized());
+				FVector Display = RemotePredictLocation;
+				if (!bPlayerFlight || !GetActorLocation().Equals(PredictionStart,.001))
+				{
+					Display = InterpolateRemoteLocation(RemotePredictLocation, Step, RemotePredictLocation-PredictionStart);
+					Display = ResolvePredictedMovement(GetActorLocation(), Display);
+				}
+				SetActorLocationAndRotation(Display,FQuat::Slerp(GetActorQuat(),RemotePredictRotation,Alpha).GetNormalized());
 			}
 			else
 			{
-				SetActorLocation(RemotePredictLocation);
-				SetActorRotation(RemotePredictRotation);
+				SetActorLocationAndRotation(RemotePredictLocation,RemotePredictRotation);
 			}
 		}
 		else
@@ -1632,10 +1728,8 @@ void AACEWorldEntityActor::Tick(float DeltaTime)
 					// Retail StickyManager::adjust_offset maintains 0.3m between
 					// body edges, including backing away when the target moves in.
 					// The ordinary body sweep below validates this displacement.
-					const float Gap=FVector::Dist2D(Target,RemotePredictLocation)-GetMeleeBodyRadius()-Radius-.3f*WorldScale;
-					const float MaxSpeed=20.f*RemoteMotion.MoveToRunRate;
-					const float Limit=(MaxSpeed>.0002f?MaxSpeed:15.f)*WorldScale*Step;
-					StickyDestination=PredictionStart+Direction*FMath::Clamp(Gap,-Limit,Limit);
+					StickyDestination = PredictionStart + ACERetailUseRange::StickyOffset(Target - RemotePredictLocation,
+						GetMeleeBodyRadius() + Radius, RemoteMotion.MoveToRunRate, Step, WorldScale);
 					RemoteStickySeconds=FMath::Max(0.f,RemoteStickySeconds-Step);
 				}
 				else RemoteMotion.StickyTargetGuid = 0;
@@ -1805,8 +1899,6 @@ void AACEWorldEntityActor::Tick(float DeltaTime)
 				}
 			}
 			if (SharedPhysicsFrame) RemotePredictLocation = NextLoc;
-			SetActorLocation(NextLoc);
-
 			FQuat TargetRot = RemotePredictRotation;
 			if ((TargetRot | GetActorQuat()) < 0.f)
 			{
@@ -1814,7 +1906,7 @@ void AACEWorldEntityActor::Tick(float DeltaTime)
 			}
 			// Locomotion/turning already advances the physics frame. A second
 			// orientation filter delays starts, reversals and stops behind retail.
-			SetActorRotation((Creature || bTurnTo) ? TargetRot
+			SetActorLocationAndRotation(NextLoc,(Creature || bTurnTo) ? TargetRot
 				: FQuat::Slerp(GetActorQuat(), TargetRot, Alpha).GetNormalized());
 		}
 	}
@@ -1912,7 +2004,8 @@ void AACEWorldEntityActor::EndRemoteVRRoot()
 	RefreshActorTickEnabled();
 }
 
-bool AACEWorldEntityActor::TraceGroundZ(const FVector& AtLocation, float& OutGroundZ, bool bCreatureSupport, const FQuat* Rotation) const
+bool AACEWorldEntityActor::TraceGroundZ(const FVector& AtLocation, float& OutGroundZ, bool bCreatureSupport,
+	const FQuat* Rotation, float MinDownCm) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(ACE_RemoteGround);
 	UWorld* World = GetWorld();
@@ -1924,7 +2017,7 @@ bool AACEWorldEntityActor::TraceGroundZ(const FVector& AtLocation, float& OutGro
 	// Moving feet use a short support probe. A tall ray can choose a shop
 	// ceiling/roof instead of the floor under the actor.
 	const float UpProbe = bCreatureSupport ? MovementStepHeight*GetActorScale3D().GetAbsMax()+2.f : 4.f*WorldScale;
-	const float DownProbe = bCreatureSupport ? GroundClampBandAc*WorldScale : 16.f*WorldScale;
+	const float DownProbe = bCreatureSupport ? FMath::Max(GroundClampBandAc*WorldScale, MinDownCm) : 16.f*WorldScale;
 	const FVector Start(AtLocation.X, AtLocation.Y, AtLocation.Z + UpProbe);
 	const FVector End(AtLocation.X, AtLocation.Y, AtLocation.Z - DownProbe);
 
@@ -2006,7 +2099,7 @@ bool AACEWorldEntityActor::TraceGroundZ(const FVector& AtLocation, float& OutGro
 				}
 			}
 			// Walls / underside of ceilings are not standable.
-			if (Hit.ImpactNormal.Z < 0.45f)
+			if (Hit.ImpactNormal.Z < (bIsPlayer && bCreatureSupport ? .6641741f : .45f))
 			{
 				continue;
 			}
@@ -2370,6 +2463,41 @@ bool AACEWorldEntityActor::ClampLocationToGround(FVector& InOutLocation, const F
 	return true;
 }
 
+void AACEWorldEntityActor::CheckRemotePlayerSupport()
+{
+	// CPhysicsObj::enter_world -> SetPositionInternal. A missing cell defers
+	// placement. Once resident, a failed step down means no contact, even
+	// when the next floor is completely outside the probe.
+	bPendingGroundClamp = false;
+	if (!bClampToGround || bIsSelf || ParentGuid || bAttachedToParent || bHaveVRPresentation
+		|| !bHaveRemotePredict
+		|| MovementSpheresAc.IsEmpty() || !(PhysicsState & ACEPhysicsState::Gravity)
+		|| (PhysicsState & (ACEPhysicsState::Static | ACEPhysicsState::Missile))) return;
+	if (PlacementTerrain.IsValid() && !PlacementTerrain->IsObjectCellCollisionReady(LastAceCellId))
+	{
+		bPendingGroundClamp = true;
+		return;
+	}
+	if (bHavePhysicsVelocity) return;
+
+	// CTransition::find_placement_position uses the scaled setup step height
+	// and limits the step for a single small sphere.
+	const float Scale = GetActorScale3D().Z;
+	const float Radius = MovementSpheresAc[0].W * WorldScale * Scale;
+	const float StepDown = ACEBodySweep::StepDownProbeDistance(Radius, MovementSpheresAc.Num(), MovementStepDownHeight * Scale);
+	float Ground = 0.f;
+	if (TraceGroundZ(RemotePredictLocation, Ground, true, &RemotePredictRotation, StepDown)
+		&& RemotePredictLocation.Z - Ground <= StepDown)
+	{
+		RemotePredictLocation.Z = Ground + 1.f;
+		RemoteAnchorLocation = RemotePredictLocation;
+		return;
+	}
+	// enter_world activates dynamic bodies even at rest. Without walkable
+	// contact calc_acceleration leaves gravity active until local landing.
+	bHavePhysicsVelocity = true;
+}
+
 void AACEWorldEntityActor::RefreshActorTickEnabled()
 {
 	const bool bMissile = (PhysicsState & ACEPhysicsState::Missile) != 0;
@@ -2433,17 +2561,12 @@ void AACEWorldEntityActor::ApplyACEPosition(const FACEPosition& Position, bool b
 	const bool FarPosition = Creature && bPositionEvent && Position.bHasContactState && Position.bIsGrounded
 		&& Client && ResolveFacingTarget(Client->GetPlayerGuid(), PlayerLocation)
 		&& FVector::DistSquared(GetActorLocation(), PlayerLocation) >= FMath::Square(96.f * WorldScale);
-	const bool bSnap = !bHaveRemotePredict || NewTeleport || FarPosition
+	const bool bSnap = !bHaveRemotePredict || NewTeleport || FarPosition || (bIsPlayer && bPendingGroundClamp)
 		// A full descriptor supplies placement, not extrapolated movement. A
 		// sphere-less model cannot walk from its old placement to that frame.
 		|| (bSetupHasNoMovementSpheres && !bPositionEvent)
 		|| (!Creature && FVector::DistSquared(GetActorLocation(),NewLocation)>FMath::Square(RemoteSnapDistance*WorldScale));
 	if (bSnap) PendingRemoteLanding.Reset();
-	// Cell notifications still update the collision context during a jump across
-	// a building entrance; delaying the transform must not retain an old floor.
-	const int32 PreviousCell = LastAceCellId;
-	LastAceCellId = Position.CellId;
-	if (Appearance) Appearance->UpdateCellLighting(Position.CellId);
 	if (Creature && !bSnap && Position.bHasContactState)
 	{
 		// CPhysicsObj::MoveOrTeleport ignores non-contact F748s. Jump velocity
@@ -2458,6 +2581,19 @@ void AACEWorldEntityActor::ApplyACEPosition(const FACEPosition& Position, bool b
 			return;
 		}
 		PendingRemoteLanding.Reset();
+	}
+	const int32 PreviousCell = LastAceCellId;
+	LastAceCellId = Position.CellId;
+	if (Appearance) Appearance->UpdateCellLighting(Position.CellId);
+	// A grounded position received after Ready already accounts for the
+	// follower's travel. Finish the remaining stride visually while ordinary
+	// interpolation brings the body to that position.
+	if (bIsPlayer && bPositionEvent && Position.bHasContactState && Position.bIsGrounded
+		&& RemoteMotion.MovementType == 0 && !RemoteMotion.bMoving && !RemoteMotion.ActionCommand
+		&& ACEMotion::NormalizeCommand(RemoteMotion.ForwardCommand) == ACEMotion::Ready
+		&& RemoteWalkingMotion.HasPending())
+	{
+		RemoteWalkingMotion.bStopPositionConfirmed = true;
 	}
 	// SmartBox::HandleReceivedPosition constrains remote bodies from their
 	// current frame after an accepted MoveOrTeleport, with zero accumulated
@@ -2481,7 +2617,7 @@ void AACEWorldEntityActor::ApplyACEPosition(const FACEPosition& Position, bool b
 	const bool KeepHeading = RemoteMotion.MovementType >= 6 && RemoteMotion.MovementType <= 9;
 	// Network feet use retail sphere support; do not let a vertical seating
 	// difference defeat the horizontal 5 cm tolerance and reintroduce weaving.
-	if (Creature && Position.bIsGrounded && !bHavePhysicsVelocity && bClampToGround)
+	if (Creature && !bSnap && Position.bIsGrounded && !bHavePhysicsVelocity && bClampToGround)
 		ClampLocationToGround(NewLocation);
 	const float ToleranceSq = FMath::Square(.05f * WorldScale);
 	if (!bSnap && Creature && !bHaveVRPresentation && Position.bIsGrounded
@@ -2546,7 +2682,9 @@ void AACEWorldEntityActor::ApplyACEPosition(const FACEPosition& Position, bool b
 	bHaveRemotePredict = true;
 
 	const bool bMissile = (PhysicsState & ACEPhysicsState::Missile) != 0;
-	if (Position.bHasVelocity)
+	// MoveOrTeleport uses a creature position packet as a destination. Its
+	// sampled velocity is not a VectorUpdate impulse, even on a slope.
+	if (Position.bHasVelocity && !(bPositionEvent && Creature && !bMissile))
 	{
 		ApplyPhysicsVelocity(Position.Velocity, AcePhysicsOmega);
 	}
@@ -2568,11 +2706,20 @@ void AACEWorldEntityActor::ApplyACEPosition(const FACEPosition& Position, bool b
 
 	if (bSnap)
 	{
+		if (bIsPlayer)
+		{
+			// GotoLostCell removes a body from visibility until
+			// reenter_visibility can place it in the resident cell.
+			CheckRemotePlayerSupport();
+			NewLocation = RemotePredictLocation;
+			SetActorHiddenInGame(!bCellVisible || bPendingGroundClamp);
+			SetActorEnableCollision(!bPendingGroundClamp && !bReceivedDeathMotion);
+		}
 		// Projectiles integrate their own arc (with gravity) — don't pin them to the floor.
 		// A creature CreateObject has no contact flag. Retail uses its supplied
 		// frame, not a guessed floor beneath it. Object-looking NPCs can have an
 		// elevated origin; grounding those here buried custom floating crystals.
-		if (!bHavePhysicsVelocity && !bMissile && (!Creature || Position.bIsGrounded))
+		else if (!bHavePhysicsVelocity && !bMissile && (!Creature || Position.bIsGrounded))
 		{
 			// Indoor: TraceGroundZ hits EnvCell physics mesh when streamed; never outdoor heightfield.
 			if (ClampLocationToGround(NewLocation, &NewRotation))
@@ -2588,20 +2735,21 @@ void AACEWorldEntityActor::ApplyACEPosition(const FACEPosition& Position, bool b
 			RemoteAnchorLocation = NewLocation;
 			RemotePredictLocation = NewLocation;
 		}
-		SetActorLocation(NewLocation);
 		// MoveTo facing is owned by travel Dir each tick — don't snap to sparse F748 yaw.
 		if (bSnap || !KeepHeading)
 		{
-			SetActorRotation(NewRotation);
+			SetActorLocationAndRotation(NewLocation,NewRotation);
 		}
+		else SetActorLocation(NewLocation);
 	}
 	// CPhysicsObj::enter_world activates a non-static body even when its initial
 	// velocity is zero. Stuck is an inventory permission, not a physics flag.
 	// Retail UpdateObjectInternal preserves translation for setups without
-	// movement spheres (e.g. hanging signs); ethereal art has no floor contact.
-	if ((!Creature || IsCorpse()) && !bMissile && !Position.bIsGrounded && !MovementSpheresAc.IsEmpty()
+	// movement spheres (e.g. hanging signs).
+	const bool bEnvironmentSpawn = bSnap && !bPositionEvent && !Position.bHasContactState && IsEnvironmentalCreature(*this);
+	if ((!Creature || IsCorpse() || bEnvironmentSpawn) && !bMissile && !Position.bIsGrounded && !MovementSpheresAc.IsEmpty()
 		&& (PhysicsState & ACEPhysicsState::Gravity)
-		&& !(PhysicsState & (ACEPhysicsState::Static | ACEPhysicsState::Ethereal)))
+		&& !(PhysicsState & ACEPhysicsState::Static) && (!IsEthereal() || IsGeneratedDrop(*this)))
 		bHavePhysicsVelocity = true;
 	RefreshActorTickEnabled();
 }
@@ -2628,7 +2776,7 @@ void AACEWorldEntityActor::ApplyMotionState(const FACEObjectMotionState& Motion)
 	if (bReceivedDeathMotion && bIsPlayer && !bDeath && Appearance)
 		Appearance->ClearDeathMotion();
 	bReceivedDeathMotion = bDeath && !IsCorpse() && !bRemoteUseNoncombatant;
-	SetActorEnableCollision(!bReceivedDeathMotion);
+	SetActorEnableCollision(!bReceivedDeathMotion && !(bIsPlayer && bPendingGroundClamp));
 	// A corpse is a separate object at the final death frame. Late Ready/locomotion
 	// updates must not turn it back into an idle creature.
 	if (IsCorpse())
@@ -2865,22 +3013,25 @@ void AACEWorldEntityActor::ApplyPhysicsVelocity(const FVector& AceVelocity, cons
 	// CPhysicsObj::UpdateObjectInternal translates through the setup's movement
 	// spheres. Creature is also used for stationary quest objects and does not
 	// exempt them from the zero-sphere rule. Stuck containers with spheres settle.
-	const bool bAnchoredProp = (MovementSpheresAc.IsEmpty()
-		|| (PhysicsState & (ACEPhysicsState::Static | ACEPhysicsState::Ethereal)))
+	const bool bAnchoredProp = (MovementSpheresAc.IsEmpty() || (PhysicsState & ACEPhysicsState::Static)
+		|| (IsEthereal() && !IsGeneratedDrop(*this)))
 		&& !bIsPlayer && !bIsSelf && (ItemType & ACEItemType::Creature) == 0
 		&& (PhysicsState & ACEPhysicsState::Missile) == 0;
 	AcePhysicsVelocity = bAnchoredProp || bSetupHasNoMovementSpheres ? FVector::ZeroVector : AceVelocity;
 	AcePhysicsOmega = AceOmega;
 	// Keep angular motion without waking an idle sphere-less object for a
 	// translational velocity it cannot apply (e.g. the Apostate quest crystals).
-	bHavePhysicsVelocity = !AcePhysicsVelocity.IsNearlyZero()
+	// set_velocity changes the vector, not the contact plane. A zero vector
+	// while airborne must still receive gravity on the next physics update.
+	const bool Falling = bIsPlayer && bHavePhysicsVelocity && (PhysicsState & ACEPhysicsState::Gravity);
+	bHavePhysicsVelocity = Falling || !AcePhysicsVelocity.IsNearlyZero()
 		|| (bSetupHasNoMovementSpheres && !AcePhysicsOmega.IsNearlyZero());
 	if (AcePhysicsVelocity.Z > .01f) PendingRemoteLanding.Reset();
 	// VectorUpdate describes velocity, not loss of contact. Retail retains its
 	// contact plane while running down a slope; treating every horizontal vector
 	// as a jump leaves the body on a shelf until gravity/the next F748 catches up.
 	// Upward impulses and bodies genuinely above their support remain ballistic.
-	if (!bSetupHasNoMovementSpheres && bHavePhysicsVelocity && bClampToGround && !(PhysicsState & ACEPhysicsState::Missile)
+	if (!Falling && !bSetupHasNoMovementSpheres && bHavePhysicsVelocity && bClampToGround && !(PhysicsState & ACEPhysicsState::Missile)
 		&& (bIsPlayer || (ItemType & ACEItemType::Creature)) && AceVelocity.Z <= .01f)
 	{
 		float GroundZ;
@@ -2905,7 +3056,7 @@ void AACEWorldEntityActor::SetCellVisible(bool bVisible)
 {
 	if (bCellVisible == bVisible) return;
 	bCellVisible = bVisible;
-	SetActorHiddenInGame(!bVisible);
+	SetActorHiddenInGame(!bVisible || (bIsPlayer && bPendingGroundClamp));
 	// PView is a drawing decision, not a physics transition. A solid bridge
 	// still supports feet when its origin cell leaves the camera's portal view.
 	ApplyPhysicsState(PhysicsState);
@@ -2926,7 +3077,7 @@ void AACEWorldEntityActor::ApplyPhysicsState(int32 InPhysicsState)
 	// PhysicsDesc's Hidden flag suppresses the object regardless of item type.
 	// It is independent of animation NoDraw and must survive deferred mesh creation.
 	const bool bNoDraw = IsMeshSuppressed();
-	SetActorEnableCollision(!bReceivedDeathMotion);
+	SetActorEnableCollision(!bReceivedDeathMotion && !(bIsPlayer && bPendingGroundClamp));
 
 	if (Appearance)
 	{

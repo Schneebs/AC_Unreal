@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Dat/ACELandblockMeshBuilder.h"
+#include "Sky/ACELegionsEnvironment.h"
 #include "ImageUtils.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -18,7 +19,10 @@ bool FACETerrainSeamTest::RunTest(const FString& Parameters)
         !TestTrue(TEXT("Open cell DAT"), Cell.Open(DatDir / TEXT("client_cell_1.dat"))) ||
         !TestTrue(TEXT("Open high-resolution DAT"), HighRes.Open(DatDir / TEXT("client_highres.dat")))) return false;
     FACEDatTextureResolver Textures(&Portal, &HighRes);
-    FACELandblockMeshBuilder Builder(&Portal, &Cell, &Textures);
+    // This fixture samples AC1's 1024px TexMerge tiles. A running Legions import
+    // can otherwise substitute multi-cell layer masks from the global environment.
+    FACELandblockMeshBuilder Builder(&Portal, &Cell, &Textures, nullptr,
+        MakeShared<ACELegionsSky::FEnvironment, ESPMode::ThreadSafe>());
     constexpr int32 TilePixels = 64, MapSize = 24 * TilePixels;
     TArray<FColor> Map; Map.Init(FColor::Magenta, MapSize * MapSize);
     constexpr int32 DetailSize = 2048;

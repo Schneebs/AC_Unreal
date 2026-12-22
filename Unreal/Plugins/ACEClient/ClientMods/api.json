@@ -1,6 +1,15 @@
 {
   "lua_api": 2,
   "host": {
+    "automation_death": {
+      "manifest_option": "stop_on_death",
+      "profile_override": "stop_on_death",
+      "type": "boolean",
+      "default": true,
+      "legacy_default": "Continue when vt_meta is an array and no explicit option is set",
+      "when_false": "Keep the same Lua VM. Dead callbacks receive dead=true and ready=false. Gameplay resumes after health returns and portal space clears.",
+      "dead_output": ["status", "meta_state", "meta_status", "state", "ui", "presentation", "action=stop"]
+    },
     "plugin_limit": {
       "setting": "Plugin Manager > Enabled plugin limit",
       "settings_key": "plugins.enabled_limit",

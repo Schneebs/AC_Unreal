@@ -495,7 +495,7 @@ void UACEUIGameplayBinder::RefreshAllegianceOverlays()
 		const FString Title = ACERetailAllegiance::Title(Member.Rank, Member.HeritageGroup, Member.Gender);
 		return Title.IsEmpty() ? Name : Title + TEXT(" ") + Name;
 	};
-	auto XPText = [&](int32 Value)
+	auto XPText = [&](int64 Value)
 	{
 		return SocialStrings.FormatText(TEXT("ID_Allegiance_VassalExperiencePassedUp"),
 			{{TEXT("VALUE"), FText::AsNumber(Value).ToString()}});
@@ -504,8 +504,27 @@ void UACEUIGameplayBinder::RefreshAllegianceOverlays()
 		SocialStrings.FormatText(TEXT("ID_Allegiance_CharacterName"), {{TEXT("NAME"), Info.AllegianceName}}));
 	Place(MonarchNameLabel, Manager->FindElementUnder(TEXT("AllegiancePage"), TEXT("MonarchName")), FullName(Info.Monarch, Info.MonarchName));
 	Place(PatronNameLabel, Manager->FindElementUnder(TEXT("AllegiancePage"), TEXT("PatronName")), FullName(Info.Patron, Info.PatronName));
-	Place(AllegianceXPLabel, Manager->FindElementUnder(TEXT("MonarchField"), TEXT("XPProduced")), XPText(Info.SelfCPTithed));
-	Place(AllegiancePatronXPLabel, Manager->FindElementUnder(TEXT("PatronField"), TEXT("XPProduced")), XPText(Info.SelfCPTithed));
+	const FString SelfXP = XPText(Info.SelfCPTithed);
+	auto PlaceUpstreamXP = [&](TObjectPtr<UTextBlock>& Label, const TCHAR* Field)
+	{
+		const auto El = Manager->FindElementUnder(Field, TEXT("XPProduced"));
+		Place(Label, El, SelfXP);
+		auto* Bitmap = Cast<UACERetailTextBlock>(Label);
+		if (!El || !Bitmap || !Bitmap->IsVisible() || !Bitmap->GetBitmapFont()) return;
+		// Ten-digit totals with grouping can exceed this fixed DAT column.
+		// Fit the glyphs within it while keeping the authored edge and margins.
+		int32 Width = 0;
+		for (TCHAR Ch : SelfXP) Width += ACEDatText::Advance(*Bitmap->GetBitmapFont(), Ch);
+		const FVector2D Scale = Canvas->GetLastScale2D();
+		const double Available = Bitmap->GetNativeWidth() - El->TextMargins.Left - El->TextMargins.Right;
+		if (Available > 1 && Width > Available)
+		{
+			const double Fit = (Available - 1) / Width;
+			Bitmap->SetRetailElement(Canvas->GetResourceResolver(), El, Scale * Fit, Bitmap->GetNativeWidth() / Fit);
+		}
+	};
+	PlaceUpstreamXP(AllegianceXPLabel, TEXT("MonarchField"));
+	PlaceUpstreamXP(AllegiancePatronXPLabel, TEXT("PatronField"));
 
 	const auto& Vitals = Client->GetPlayerVitals();
 	const int32* QualityRank = Vitals.StatQualityInts.Find(30);

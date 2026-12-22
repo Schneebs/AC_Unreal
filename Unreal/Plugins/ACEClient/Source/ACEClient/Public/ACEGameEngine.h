@@ -14,6 +14,7 @@ namespace ACEFrontendFrameRate
 namespace ACEBackgroundActivity
 {
     ACECLIENT_API bool HasClientWorld(const UEngine& Engine);
+    ACECLIENT_API bool IsWorldViewHidden(const UWorld* World);
 }
 
 UCLASS()

@@ -2,6 +2,8 @@
 #include "Misc/AutomationTest.h"
 #include "Dat/ACEDatMotionPlayer.h"
 #include "HAL/PlatformTime.h"
+#include "HAL/IConsoleManager.h"
+#include "Misc/ScopeExit.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAnimationLifetimeTest, "ACE.RetailParity.AnimationLifetime",
  EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
@@ -21,6 +23,30 @@ bool FACEAnimationLifetimeTest::RunTest(const FString&)
  Player.AnimCache.Add(Animation.Id,MoveTemp(Animation));
  FACEDatAnimData Clip; Clip.AnimId=0x0300ffff; Clip.LowFrame=2; Clip.HighFrame=5;
  TArray<FTransform> Initial,Later; TArray<FACEDatAnimationHook> InitialHooks,LaterHooks; int32 Count=0;
+ {
+  auto* Reuse=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.Animation.ConvertedKeyframes"));
+  if(!TestNotNull(TEXT("Keyframe reuse switch"),Reuse))return false;
+  const int32 Saved=Reuse->GetInt();
+  ON_SCOPE_EXIT { Reuse->SetWithCurrentPriority(Saved); };
+  Clip.Framerate=4.f;
+  for(float Scale : {100.f,50.f,100.f})
+  {
+   const float Prior=0.f;
+   Reuse->SetWithCurrentPriority(0);
+   if(!TestTrue(TEXT("Reference pose"),Player.EvaluateAnimData(Clip,.375f,1,Initial,Scale,Count,true,nullptr,&Prior,&InitialHooks)))return false;
+   Reuse->SetWithCurrentPriority(1);
+   for(int32 Actor=0;Actor<2;++Actor)
+   {
+    Later.Init(FTransform(FVector(1,2,3)),3);
+    const float From=Actor?.374f:0.f;
+    if(!TestTrue(TEXT("Shared frames evaluate"),Player.EvaluateAnimData(Clip,.375f,3,Later,Scale,Count,true,nullptr,&From,&LaterHooks)))return false;
+    TestEqual(TEXT("Single authored part"),Count,1);
+    TestTrue(TEXT("Scale and interpolation match uncached pose"),Later[0].Equals(Initial[0],1.e-7));
+    TestTrue(TEXT("Unused slots return to identity"),Later[1].Equals(FTransform::Identity) && Later[2].Equals(FTransform::Identity));
+    TestEqual(TEXT("Shared poses keep separate hook histories"),LaterHooks.Num(),Actor?0:InitialHooks.Num());
+   }
+  }
+ }
  for(float Rate : {4.f,-4.f})
  {
   Clip.Framerate=Rate;

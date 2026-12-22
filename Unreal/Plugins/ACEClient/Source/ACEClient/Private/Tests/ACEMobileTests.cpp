@@ -3,6 +3,7 @@
 #include "Misc/ScopeExit.h"
 #include "Misc/Paths.h"
 #include "Misc/FileHelper.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Mobile/ACEMobileSettings.h"
 #include "Mobile/ACEMobileWidget.h"
 #include "ACEPlayerController.h"
@@ -50,26 +51,20 @@ bool FACEMobileLayoutTest::RunTest(const FString&)
         for(int32 I=0;I<Controls.Num();++I)
         {
             TestTrue(TEXT("All default controls fit phone/tablet layouts"),Controls[I].bVisible);
-            TestTrue(TEXT("Controls clear safe edges, menu rail, and each other"),ACEMobile::CanPlace(Controls,I,Controls[I].Position,Controls[I].Size,Logical));
+            const auto R=ACEMobile::ControlRect(Controls[I],Logical);
+            TestTrue(TEXT("Controls fit the safe area"),R.Left>=0 && R.Top>=0 && R.Right<=Logical.X && R.Bottom<=Logical.Y);
         }
         const auto First=Controls;ACEMobile::FitLayout(Controls,Logical);
         for(int32 I=0;I<Controls.Num();++I)TestTrue(TEXT("Repeated layout is stable"),Controls[I].Position.Equals(First[I].Position));
-        TestFalse(TEXT("Cannot place over another control"),ACEMobile::CanPlace(Controls,1,Controls[0].Position,Controls[1].Size,Logical));
-        TestFalse(TEXT("Cannot cover permanent menu rail"),ACEMobile::CanPlace(Controls,1,{.5,.02},Controls[1].Size,Logical));
-        TestFalse(TEXT("Cannot cover selected ability footer"),ACEMobile::CanPlace(Controls,1,{.5,.99},Controls[1].Size,Logical));
-        TestFalse(TEXT("Cannot cover enabled-plugin rail"),ACEMobile::CanPlace(Controls,2,{.04,.5},Controls[2].Size,Logical));
+        Controls[2].Position=Controls[1].Position;
+        ACEMobile::FitLayout(Controls,Logical);
+        TestTrue(TEXT("Overlapping action and turn controls keep their positions"),Controls[2].Position.Equals(Controls[1].Position));
         const auto& Stick=Controls[0];const auto Center=Stick.Position*Logical;
         TestTrue(TEXT("D-pad accepts its center"),ACEMobile::HitControl(Stick,Logical,Center));
         TestFalse(TEXT("Transparent D-pad corners remain available for camera gestures"),ACEMobile::HitControl(Stick,Logical,Center+FVector2D(Stick.Size*.45,Stick.Size*.45)));
-        Controls=Settings->Controls;ACEMobile::FitLayout(Controls,Logical,312);
-        for(int32 I=0;I<Controls.Num();++I)
-        {
-            TestTrue(TEXT("All default controls remain available with pinned panels"),Controls[I].bVisible);
-            TestTrue(TEXT("Pinned panels cannot cover a movement/action button"),ACEMobile::CanPlace(Controls,I,Controls[I].Position,Controls[I].Size,Logical,312));
-        }
     }
     Settings->Controls[2].Action="Shortcut 14";Settings->Controls[2].Position={.5,.7};Settings->Controls[2].Size=80;
-    const FString Config=FPaths::ProjectSavedDir()/TEXT("Automation/MobileLayout.ini");
+    const FString Config=FConfigCacheIni::NormalizeConfigIniPath(FPaths::ProjectSavedDir()/TEXT("Automation/MobileLayout.ini"));
     Settings->SaveConfig(CPF_Config,*Config);
     auto* Restored=NewObject<UACEMobileSettings>();Restored->LoadConfig(nullptr,*Config);
     TestEqual(TEXT("Rebound action survives restart"),Restored->Controls[2].Action,FName("Shortcut 14"));
@@ -134,8 +129,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEMobileTouchTest,"ACE.Mobile.TouchAndMenus",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
 bool FACEMobileTouchTest::RunTest(const FString&)
 {
-    auto* FixtureDefaults=GetMutableDefault<UACEMobileSettings>();const bool FixtureWasEnabled=FixtureDefaults->bEnabled;FixtureDefaults->bEnabled=true;
-    ON_SCOPE_EXIT {FixtureDefaults->bEnabled=FixtureWasEnabled;};
+    TGuardValue<bool> MobileMode(GetMutableDefault<UACEMobilePlatformSettings>()->bEnabled, true);
     const auto Values=UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
     auto* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Values);
     auto* GI=NewObject<UGameInstance>(GEngine);GI->InitializeStandalone();auto* Dummy=GI->GetWorld();
@@ -164,6 +158,15 @@ bool FACEMobileTouchTest::RunTest(const FString&)
     Touch->TouchBegin(1,Turn+FVector2D(12,0),Turn);
     TestEqual(TEXT("Wide gap between turn keys does not accidentally turn"),Touch->Turning(),0.f);
     Touch->TouchEnd(1,Turn,Turn);
+    // A control underneath the neutral gap must also be reachable in gameplay.
+    {
+        FACETouchControl Under;Under.Id="UnderTurn";Under.Action="Inspect";
+        Under.Position=Turn/Touch->ViewSize;
+        Touch->Layout.Insert(Under,0);
+        Touch->TouchBegin(1,Turn,Turn);
+        TestEqual(TEXT("Visible control under the turn gap receives the touch"),Touch->Fingers.FindRef(1).Action,FName("Inspect"));
+        Touch->CancelTouches();Touch->Layout.RemoveAt(0);
+    }
     Touch->TouchBegin(0,Move,Move);Touch->TouchMove(0,Move+FVector2D(0,-60));
     TestTrue(TEXT("First finger walks forward"),Touch->Movement().Y<-.9);
     Touch->TouchBegin(1,Turn,Turn);Touch->TouchMove(1,Turn+FVector2D(45,0));
@@ -188,7 +191,8 @@ bool FACEMobileTouchTest::RunTest(const FString&)
     Touch->SurfaceResized({960,540});
     Touch->bEditing=true;Touch->TouchBegin(0,Move,Move);Touch->TouchMove(0,{50,20});
     TestTrue(TEXT("Editing never moves the player"),Touch->Movement().IsNearlyZero());
-    TestTrue(TEXT("Dragging into the menu rail is rejected"),Touch->Layout[0].Position.Equals(Move/Touch->ViewSize));
+    TestTrue(TEXT("D-pad can reach the safe-area corner"),(Touch->Layout[0].Position*Touch->ViewSize).Equals({84,84}));
+    Touch->TouchMove(0,Move);
     Touch->CancelTouches();Touch->bEditing=false;
 
     auto* Dat=GI->GetSubsystem<UACEDatSubsystem>();FString Dats=TEXT("C:/Turbine/Asheron's Call");FParse::Value(FCommandLine::Get(),TEXT("RetailDatDir="),Dats);
@@ -285,7 +289,7 @@ bool FACEMobileTouchTest::RunTest(const FString&)
     for(const auto& Plugin:RailHost->Plugins){SavedEnabled.Add(Plugin->Enabled);Plugin->Enabled=SavedEnabled.Num()<=3 || Plugin->Id==TEXT("ucm");}
     ON_SCOPE_EXIT {for(int32 I=0;I<FMath::Min(SavedEnabled.Num(),RailHost->Plugins.Num());++I)RailHost->Plugins[I]->Enabled=SavedEnabled[I];};
     Touch->RefreshPluginRail();
-    // Persistent plugin readouts and chat reserve their own area but never make
+    // Persistent plugin readouts and chat share the surface without making
     // gameplay modal. Each plugin still owns its live data and widgets.
     for(const FString Id:{TEXT("waypoint"),TEXT("huntledger"),TEXT("supplyledger")})
     {
@@ -309,6 +313,8 @@ bool FACEMobileTouchTest::RunTest(const FString&)
     Touch->ClosePanel();
     const auto StoredControls=Touch->Settings->Controls;
     Touch->SetPinnedChat(true);
+    TestTrue(TEXT("The default panel dock leaves Jump and Target available"),
+        Touch->PanelBounds.Bottom<=Location("Jump").Y-32 && Touch->PanelBounds.Bottom<=Location("Target").Y-32);
     Client->ReceiveChatMessage(TEXT("Pinned chat fixture"),TEXT(""),2);Touch->RefreshChat();
     TestTrue(TEXT("Pinned chat receives live history without blocking movement"),Touch->PinnedChatLines.IsValid() && Touch->PinnedChatLines->NumSlots()>0 && !Touch->IsBlockingMovement());
     Touch->OpenPanel("Chat");Touch->ClosePanel();
@@ -344,11 +350,36 @@ bool FACEMobileTouchTest::RunTest(const FString&)
         if(auto RailButton=Find(Slate,"MobilePlugin:ucm"))
         {
             const auto P=RailButton->GetCachedGeometry().LocalToAbsolute(RailButton->GetCachedGeometry().GetLocalSize()*.5);
-            Down(0,P);Up(0,P);
+            Touch->bEditing=true;Paint();
+            const FVector2D Drop(680,258);
+            Down(0,P);MoveFinger(0,Drop,P);Up(0,Drop);Touch->Action("Done");
+            Paint();Paint();
+            auto Moved=Find(Slate,"MobilePlugin:ucm");
+            if(!TestTrue(TEXT("Detached plugin shortcut stays mounted"),Moved.IsValid()))return false;
+            const FVector2D Center=Moved->GetCachedGeometry().LocalToAbsolute(Moved->GetCachedGeometry().GetLocalSize()*.5);
+            TestTrue(TEXT("Detached plugin is drawn at the drop point"),Center.Equals(Drop,2));
+            Down(0,Drop);Up(0,Drop);
             TestEqual(TEXT("Plugin rail tap opens the plugin through Slate hit testing"),Touch->Panel,FName("Plugin:ucm"));
             TestTrue(TEXT("Opening plugin from rail releases movement"),Touch->Fingers.IsEmpty() && Touch->IsBlockingMovement());
         }
         else AddError(TEXT("Enabled UCM rail button is missing"));
+        Touch->ClosePanel();Touch->bEditing=true;
+        Paint();Paint();
+        const FVector2D Picker=Touch->EditorToolRect(1).GetCenter();
+        Down(0,Picker);Up(0,Picker);Paint();Paint();
+        TestEqual(TEXT("Editor toolbar opens item chooser"),Touch->Panel,FName("Choose item"));
+        // Choose the first button in the list, even when it sits behind another item.
+        if(auto Choice=Find(Slate,"Move (Move)"))
+        {
+            const auto P=Choice->GetCachedGeometry().LocalToAbsolute(Choice->GetCachedGeometry().GetLocalSize()*.5);
+            Down(0,P);Up(0,P);Paint();Paint();
+            TestTrue(TEXT("Choosing a button arms tap-to-place"),Touch->Panel.IsNone() && Touch->bPlaceSelected);
+            const FVector2D Drop(126,245);
+            Down(0,Drop);Up(0,Drop);
+            TestTrue(TEXT("Next tap places the chosen button"),Location("Move").Equals(Drop,1));
+        }
+        else AddError(TEXT("Movement control missing from layout chooser"));
+        Touch->Action("Done");
         Touch->OpenPanel("Inventory");Paint();Paint();
         const auto ItemWidget=Find(Slate,"PackSlot_100_0");
         if(TestTrue(TEXT("Paged inventory exposes its first slot"),ItemWidget.IsValid()))
@@ -361,6 +392,11 @@ bool FACEMobileTouchTest::RunTest(const FString&)
         Touch->ClosePanel();Touch->SetPinnedChat(true);Paint();Paint();
         if(auto Entry=Find(Slate,"MobilePinnedChatEntry"))
         {
+            const FVector2D Grip(110,130),Drop(520,305);
+            Touch->bEditing=true;Paint();Down(0,Grip);MoveFinger(0,Drop,Grip);Up(0,Drop);Touch->Action("Done");Paint();Paint();
+            TestTrue(TEXT("Pinned chat can be detached from the dock"),Touch->Settings->HUDPositions.Contains("Pinned chat"));
+            Entry=Find(Slate,"MobilePinnedChatEntry");
+            if(!TestTrue(TEXT("Moved chat still has its input field"),Entry.IsValid()))return false;
             const auto P=Entry->GetCachedGeometry().LocalToAbsolute(Entry->GetCachedGeometry().GetLocalSize()*.5);
             Down(0,P);Up(0,P);Paint();
             TestTrue(TEXT("Touching pinned chat focuses typing and blocks movement"),Touch->PinnedChatEntry->HasKeyboardFocus() && Touch->IsBlockingMovement());
@@ -376,8 +412,9 @@ bool FACEMobileTouchTest::RunTest(const FString&)
         {
             Touch->SurfaceResized(ACEMobile::LogicalSize(FVector2D(Size)));
             Touch->RefreshPluginRail();
-            for(const FName Page:{FName(),FName("Wheel"),FName("Menu"),FName("Inspect"),FName("Plugins"),FName("Plugin:ucm"),FName("Inventory"),FName("Spellbook"),FName("Rebind"),FName("Combat settings"),FName("Scaled controls"),FName("Pinned panels"),FName("Pinned chat"),FName("Jump charge")})
+            for(const FName Page:{FName(),FName("Wheel"),FName("Menu"),FName("Inspect"),FName("Plugins"),FName("Plugin:ucm"),FName("Inventory"),FName("Spellbook"),FName("Rebind"),FName("Combat settings"),FName("Scaled controls"),FName("Layout editor"),FName("Pinned panels"),FName("Pinned chat"),FName("Jump charge")})
             {
+                Touch->bEditing=false;
                 const auto SavedLayout=Touch->Layout;
                 if(Page=="Pinned panels" || Page=="Pinned chat")
                 {
@@ -397,6 +434,7 @@ bool FACEMobileTouchTest::RunTest(const FString&)
                     Add("Self","Self",.64f,.72f,120);Add("Ability","Attack",.85f,.72f,160);
                     ACEMobile::FitLayout(Touch->Layout,Touch->ViewSize);Touch->RefreshPresentation();
                 }
+                else if(Page=="Layout editor"){Touch->ClosePanel();Touch->bEditing=true;}
                 else if(Page.IsNone())Touch->ClosePanel();else if(Page=="Wheel"){Touch->ClosePanel();Touch->Action("Spell wheel");}else {Touch->SelectedControl=2;Touch->OpenPanel(Page);}
                 auto* Target=FWidgetRenderer::CreateTargetFor(FVector2D(Size),TF_Bilinear,false);
                 for(int32 Pass=0;Pass<3;++Pass){Renderer.DrawWidget(Target,Slate,FVector2D(Size),.016f);FlushRenderingCommands();}
@@ -438,8 +476,6 @@ bool FACEMobileTouchTest::RunTest(const FString&)
         TArray<FColor> PreviewPixels;Touch->CreationTarget->GameThread_GetRenderTargetResource()->ReadPixels(PreviewPixels);
         int32 LitPixels=0;for(const auto P:PreviewPixels)if(FMath::Max3(P.R,P.G,P.B)>40)++LitPixels;
         TestTrue(TEXT("Character preview contains colored geometry, not a black silhouette"),LitPixels>500);
-        auto* Defaults=GetMutableDefault<UACEMobileSettings>();const bool OldEnabled=Defaults->bEnabled;Defaults->bEnabled=true;
-        ON_SCOPE_EXIT {Defaults->bEnabled=OldEnabled;};
         auto* Login=CreateWidget<UACELoginWidget>(PC);Login->ProfilePath=FPaths::ProjectSavedDir()/TEXT("Automation/MobileLogin.dat");
         auto LoginSlate=Login->TakeWidget();Login->RunAction(TEXT("play"));
         for(int32 Pass=0;Pass<6;++Pass){Renderer.DrawWidget(Target,LoginSlate,Size,.016f);FlushRenderingCommands();Login->NativeTick(Login->GetCachedGeometry(),.016f);}

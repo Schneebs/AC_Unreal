@@ -1,6 +1,6 @@
 #include "Mods/ACEUCMLog.h"
+#include "Mods/ACEPluginFiles.h"
 #include "Misc/FileHelper.h"
-#include "Misc/Paths.h"
 #include "HAL/FileManager.h"
 #include "Serialization/JsonSerializer.h"
 
@@ -54,15 +54,15 @@ void FACEUCMLog::Add(const FString& Message,const FString& Context,EACEUCMLogLev
 void FACEUCMLog::Clear() { Entries.Reset();LastProblem.Reset();++Revision;Dirty=true; }
 bool FACEUCMLog::Save(const FString& Path)
 {
+    if (IFileManager::Get().IsReadOnly(*Path)) return false;
     auto Root=MakeShared<FJsonObject>();TArray<TSharedPtr<FJsonValue>> Rows;
     for(const auto& E:Entries)Rows.Add(MakeShared<FJsonValueObject>(Encode(*E)));
     Root->SetArrayField(TEXT("events"),Rows);if(LastProblem)Root->SetObjectField(TEXT("last_problem"),Encode(*LastProblem));
-    FString Json;FJsonSerializer::Serialize(Root,TJsonWriterFactory<TCHAR,TCondensedJsonPrintPolicy<TCHAR>>::Create(&Json));
-    IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path),true);
-    const FString Temp=Path+TEXT(".tmp");
-    const bool Ok=FFileHelper::SaveStringToFile(Json,*Temp,FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM)
-        &&IFileManager::Get().Move(*Path,*Temp,true,true);
-    if(Ok)Dirty=false;return Ok;
+    FString Json;
+    if (!FJsonSerializer::Serialize(Root,TJsonWriterFactory<TCHAR,TCondensedJsonPrintPolicy<TCHAR>>::Create(&Json))) return false;
+    if (!ACEPluginFiles::SaveUtf8(Path, Json)) return false;
+    Dirty = false;
+    return true;
 }
 bool FACEUCMLog::Load(const FString& Path)
 {

@@ -17,6 +17,7 @@
 #include "Components/Border.h"
 #include "Components/TextBlock.h"
 #include "Components/CanvasPanel.h"
+#include "Components/CanvasPanelSlot.h"
 #include "ACEDatSubsystem.h"
 #include "ACEClientSubsystem.h"
 #include "ACESession.h"
@@ -49,6 +50,36 @@
 #include "SocketSubsystem.h"
 #include "IPAddress.h"
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEPanelRevealTest, "ACE.RetailParity.UIPanelReveal",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FACEPanelRevealTest::RunTest(const FString&)
+{
+    auto* Manager = NewObject<UACEUIElementManager>();
+    Manager->Initialize();
+    auto Panel = MakeShared<FACEUIElement>();
+    Panel->ElementName = TEXT("ExternalContainer");
+    Panel->bVisible = false;
+    auto Border = MakeShared<FACEUIElement>();
+    Border->ElementName = TEXT("TopBorder");
+    auto Locked = MakeShared<FACEUIElement>();
+    Locked->ElementName = TEXT("TopBorder_Locked");
+    Panel->AddChild(Border);
+    Panel->AddChild(Locked);
+    Manager->AddRoot(Panel);
+    Manager->BeginNameLookupPass();
+    Border->bVisible = Locked->bVisible = true;
+    TestTrue(TEXT("Reveal a hidden loot panel"), Manager->SetElementVisibleByName(Panel->ElementName, true));
+    TestTrue(TEXT("Reapply only the selected frame variant on reveal"),
+        Panel->bVisible && Border->bVisible != Locked->bVisible && Locked->bVisible == Manager->IsUiLocked());
+    Manager->SetElementVisibleByName(Panel->ElementName, false);
+    Manager->SetQuickShowUi(true);
+    TestTrue(TEXT("Temporary unlock also updates hidden panels"), Border->bVisible && !Locked->bVisible);
+    Manager->SetElementVisibleByName(Panel->ElementName, true);
+    TestTrue(TEXT("Opened panel respects temporary unlock"), Panel->bVisible && Border->bVisible && !Locked->bVisible);
+    Manager->EndNameLookupPass();
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEUIInteractionParityTest, "ACE.RetailParity.UIInteractions",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FACEUIInteractionParityTest::RunTest(const FString&)
@@ -60,6 +91,7 @@ bool FACEUIInteractionParityTest::RunTest(const FString&)
     FConfigFile Preferences; Preferences.NoSave=true; GConfig->SetFile(GGameUserSettingsIni,&Preferences);
     auto* GI=NewObject<UGameInstance>();
     GI->Init();
+    ON_SCOPE_EXIT { GI->Shutdown(); };
     auto* Dat=GI->GetSubsystem<UACEDatSubsystem>();
     if (!Dat->LoadDatDirectory(ACETestDatDirectory())) return false;
     const FString ArtDirectory=FPaths::ProjectSavedDir()/TEXT("Automation/UIInteractions");
@@ -71,6 +103,31 @@ bool FACEUIInteractionParityTest::RunTest(const FString&)
     auto* Canvas=NewObject<UACEUICanvasWidget>(); Canvas->Initialize();
     Canvas->InitializeCanvas(Manager); Canvas->SetResourceResolver(Resources);
     const auto Slate=Canvas->TakeWidget();
+    {
+        auto* Art=Canvas->WidgetTree->ConstructWidget<UBorder>();
+        auto* Layer=Canvas->GetElementLayer();
+        Layer->AddChild(Art);
+        auto Paint=[&](int32 X,int32 Width)
+        {
+            Canvas->ApplyPaintState(Art,MAX_uint32,nullptr,FLinearColor::White,X,8,Width,16,21,
+                ESlateVisibility::HitTestInvisible,ESlateBrushTileType::NoTile,FVector2D::ZeroVector,
+                FIntRect(5,8,37,24));
+        };
+        Paint(5,32);
+        TestTrue(TEXT("Uncut art uses one canvas slot"),Art->GetParent()==Layer);
+        Paint(11,20);
+        auto* Clip=Art->GetParent();
+        TestTrue(TEXT("Partial art clips in its own viewport"),
+            Clip && Clip!=Layer && Clip->GetParent()==Layer && Clip->GetClipping()==EWidgetClipping::ClipToBoundsAlways);
+        auto* Slot=Cast<UCanvasPanelSlot>(Art->Slot);
+        TestTrue(TEXT("Left crop keeps full texture width and phase"),
+            Slot && Slot->GetPosition()==FVector2D(-6,0) && Slot->GetSize()==FVector2D(32,16));
+        Paint(5,32);
+        TestTrue(TEXT("Meter refill reuses viewport"),Clip==Art->GetParent() && Slot && Slot->GetPosition().IsZero());
+        if (Clip && Clip!=Layer) Clip->RemoveFromParent();
+        else Art->RemoveFromParent();
+        Canvas->PaintStates.Remove(MAX_uint32);
+    }
     auto* Client=NewObject<UACEClientSubsystem>(GI); Client->Session=MakeShared<FACESession>();
     auto& Session=*Client->Session; Session.State=EACESessionState::InWorld; Session.PlayerGuid=1234;
     FACEWorldObject Self; Self.Guid=1234; Self.Name=TEXT("UI regression"); Self.bIsPlayer=true; Self.ItemType=ACEItemType::Creature; Session.WorldObjects.Add(Self.Guid,Self);
@@ -80,13 +137,27 @@ bool FACEUIInteractionParityTest::RunTest(const FString&)
     FACEBinaryReader WelcomeReader(Welcome.GetData());Session.HandleServerMessage(WelcomeReader);
     FACEBinaryWriter Joined;Joined.WriteUInt32(0x051B);Joined.WriteString16L(TEXT("General"));
     FACEBinaryReader JoinedReader(Joined.GetData());Session.HandleWeenieErrorWithString(JoinedReader);
+    const FString MagItem = TEXT("<Tell:IIDString:221112:1342177294>-<\\\\Tell> Thwargle, [V 4]");
+    Client->ReceiveChatMessage(MagItem, {}, ACEChatMessageType::Channel, ACEChatMessageType::Plugin);
+    const FString Tell=ACERetailChat::Speech(TEXT("hello"),TEXT("Alice"),0x50000031,false,true);
+    Client->ReceiveChatMessage(TEXT("hello"),TEXT("Alice"),ACEChatMessageType::Tell,ACEChatMessageType::Tell,0,{},&Tell);
     auto* Binder=NewObject<UACEUIGameplayBinder>(); Binder->Initialize(Client,Manager,Canvas,nullptr);
     Canvas->SetGameplayBinder(Binder);
     TestTrue(TEXT("Login messages received before HUD creation are replayed"),Binder->ChatDisplayLines[0].ContainsByPredicate([](const auto& Line){return Line.Text.Contains(TEXT("Welcome to Asheron's Call"));}));
     TestTrue(TEXT("Early channel notices survive HUD creation"),Binder->ChatDisplayLines[0].ContainsByPredicate([](const auto& Line){return Line.Text.Contains(TEXT("entered the General"));}));
     const int32 LoginLines=Binder->ChatDisplayLines[0].Num();
+    auto* LoginLog=Binder->GetChatLogWidget(0);
+    auto* TellRow=LoginLog && LoginLog->GetChildrenCount()?Cast<UACERetailTextBlock>(LoginLog->GetChildAt(LoginLog->GetChildrenCount()-1)):nullptr;
+    const int32 NameStart=TellRow?TellRow->GetText().ToString().Find(TEXT("Alice")):INDEX_NONE;
+    TestTrue(TEXT("Replayed player tell keeps the original clickable name and excludes the surrounding text"),
+        NameStart!=INDEX_NONE && TellRow->IsLinkAt(NameStart) && !TellRow->IsLinkAt(NameStart+5));
+    const auto IsMagItem = [](const auto& Line) { return Line.Text.EndsWith(TEXT("- Thwargle, [V 4]")) && !Line.Text.Contains(TEXT("<Tell:")); };
+    TestTrue(TEXT("HUD replay renders the Mag-Tools label"), Binder->ChatDisplayLines[0].ContainsByPredicate(IsMagItem));
+    Client->ReceiveChatMessage(MagItem, {}, ACEChatMessageType::Channel, ACEChatMessageType::Plugin);
+    TestTrue(TEXT("Live plugin output renders the same label"), IsMagItem(Binder->ChatDisplayLines[0].Last()));
+    TestEqual(TEXT("Raw plugin text survives for replayed filters"), Client->GetChatHistory().Last().Text, MagItem);
     Client->ReceiveChatMessage(TEXT("Live message"),FString(),ACEChatMessageType::System);
-    TestEqual(TEXT("Live messages are delivered once"),Binder->ChatDisplayLines[0].Num(),LoginLines+1);
+    TestEqual(TEXT("Live messages are delivered once"),Binder->ChatDisplayLines[0].Num(),LoginLines+2);
     for (auto Preferred:{EWindowMode::Fullscreen,EWindowMode::WindowedFullscreen})
     {
         auto Mode=Preferred;
@@ -108,7 +179,7 @@ bool FACEUIInteractionParityTest::RunTest(const FString&)
             FACEDesktopDisplay::ResolveResolution(EWindowMode::Windowed,EWindowMode::Fullscreen,FIntPoint(0,0),Desktop,true),Desktop);
     }
 
-    ON_SCOPE_EXIT { Binder->Shutdown(); Canvas->SetGameplayBinder(nullptr); Manager->Shutdown(); Dat->Deinitialize(); TGuardValue<FString> Restore(GGameUserSettingsIni,OriginalSettings); ACEInputBindings::Reload(); };
+    ON_SCOPE_EXIT { Binder->Shutdown(); Canvas->SetGameplayBinder(nullptr); Manager->Shutdown(); TGuardValue<FString> Restore(GGameUserSettingsIni,OriginalSettings); ACEInputBindings::Reload(); };
     FWidgetRenderer Renderer(true,true);
     auto* Target=FWidgetRenderer::CreateTargetFor(FVector2D(1600,900),TF_Bilinear,true);
     auto Draw=[&](const TCHAR* Name)
@@ -508,6 +579,16 @@ bool FACEUIInteractionParityTest::RunTest(const FString&)
     FACEBinaryReader BannerReader(Banner.GetData()); Session.HandleTransientString(BannerReader);
     TestTrue(TEXT("Explicit transient strings still display after prior notices expire"), Binder->TransientInfoText->IsVisible());
     TestEqual(TEXT("Transient string wording is intact"), Binder->TransientInfoText->GetText().ToString(), FString(TEXT("Still a banner")));
+    {
+        TGuardValue<uint64> Main(Binder->MainChatTypeFilter, MAX_uint64);
+        const int32 Count=Binder->ChatDisplayLines[0].Num();
+        Client->PresentChatMessage(TEXT("Visible in chat"),{},ACEChatMessageType::ChatError,ACEChatMessageType::ChatError,0,{},nullptr,false,true);
+        TestEqual(TEXT("Status-only veto keeps an enabled chat window"),Binder->ChatDisplayLines[0].Num(),Count+1);
+        TestEqual(TEXT("Status veto preserves previous banner"),Binder->TransientInfoText->GetText().ToString(),FString(TEXT("Still a banner")));
+        Client->PresentChatMessage(TEXT("Visible as a notice"),{},ACEChatMessageType::ChatError,ACEChatMessageType::ChatError,0,{},nullptr,true,false);
+        TestEqual(TEXT("Chat-only veto suppresses the chat copy"),Binder->ChatDisplayLines[0].Num(),Count+1);
+        TestEqual(TEXT("Chat-only veto keeps the banner"),Binder->TransientInfoText->GetText().ToString(),FString(TEXT("Visible as a notice")));
+    }
 
     // Real tab input, hotkey navigation, and the VR selection entry point share state.
     Session.SpellBars.SetNum(8);
@@ -687,6 +768,9 @@ bool FACEUIInteractionParityTest::RunTest(const FString&)
     TestTrue(TEXT("Rejected cast sends no action"),Session.CachedC2SPackets.IsEmpty()); Draw(TEXT("HealOtherSelfDisabled"));
     Client->SelectObject(Other.Guid); Binder->RefreshSpellHotbarOverlays();
     TestTrue(TEXT("Heal Other Cast button enables for another player"),CastButton->bActivatable); Draw(TEXT("HealOtherPlayerEnabled"));
+    FString SpellName; uint32 SpellIcon=0; Dat->TryGetSpellInfo(5,SpellName,SpellIcon);
+    TestTrue(TEXT("Selected-target spell request succeeds"), Client->SendCastSpell(5));
+    TestEqual(TEXT("Accepted targeted cast publishes retail status"), Binder->TransientInfoText->GetText().ToString(), TEXT("Casting ")+SpellName);
     Session.SpellBars[1].Reset();
 
     // Learn a spell beyond the first page using the actual sorted DAT book.
@@ -863,6 +947,7 @@ bool FACEUIInteractionParityTest::RunTest(const FString&)
     TestEqual(TEXT("Retail display option belongs to Character"),ACECharacterOptions::Find(0x13)->Page,uint8(ACECharacterOptions::PageCharacter));
     TestEqual(TEXT("Channel subscription belongs to Character, not Chat routing"),ACECharacterOptions::Find(0x23)->Page,uint8(ACECharacterOptions::PageCharacter));
     const uint32 Original=Session.CharacterOptions1;
+    const uint32 ServerOptions2=Session.CharacterOptions2;
     const auto CharacterList=Manager->FindElementUnder(TEXT("CharacterSettingsPage"),TEXT("CharacterOptionsListBox"));
     Binder->TryHandleOptionsListClick(FVector2D(CharacterList->GetScreenOrigin())+FVector2D(12,24));
     TestEqual(TEXT("Editing a Character checkbox does not prematurely send it"),Session.CharacterOptions1,Original);
@@ -870,6 +955,57 @@ bool FACEUIInteractionParityTest::RunTest(const FString&)
     Binder->HandleOptionsNamedClick(TEXT("ResetButton"));TestEqual(TEXT("Reset restores saved checkbox state"),Binder->OptionsDraft1,Original);
     Binder->TryHandleOptionsListClick(FVector2D(CharacterList->GetScreenOrigin())+FVector2D(12,24));
     Binder->HandleOptionsNamedClick(TEXT("ApplyButton"));TestEqual(TEXT("Apply saves the chosen checkbox"),Session.CharacterOptions1,Original^0x80u);
+    TestEqual(TEXT("Applying a Character checkbox preserves the server mouse-turning preference"),Session.CharacterOptions2,ServerOptions2);
+    auto ClickCharacterOption = [&](int32 Option)
+    {
+        Binder->OptionsScrollOffset = 0;
+        Binder->RefreshOptionsOverlays();
+        for (int32 I = 0; !Binder->OptionRowOptions.Contains(Option) && I < Binder->GetOptionsRowCount(); ++I)
+        {
+            ++Binder->OptionsScrollOffset;
+            Binder->RefreshOptionsOverlays();
+        }
+        const int32 Row = Binder->OptionRowOptions.Find(Option);
+        if (!TestTrue(TEXT("Character display checkbox is reachable"), Row != INDEX_NONE)) return false;
+        const FVector2D Point = FVector2D(CharacterList->GetScreenOrigin()) + FVector2D(12, 16 * Row + 8);
+        return TestTrue(TEXT("Character display checkbox accepts the click"), Binder->TryHandleOptionsListClick(Point));
+    };
+    const uint32 SavedWeatherOptions = Session.CharacterOptions1, SavedFogOptions = Session.CharacterOptions2;
+    for (int32 Pass = 0; Pass < 2; ++Pass)
+    {
+        for (int32 Option : {0x04, 0x30, 0x05})
+            if (!ClickCharacterOption(Option)) return false;
+        Binder->HandleOptionsNamedClick(TEXT("ApplyButton"));
+        TestEqual(TEXT("Apply changes only the retail weather bit in options 1"), Session.CharacterOptions1,
+            Pass == 0 ? SavedWeatherOptions ^ 0x10000u : SavedWeatherOptions);
+        TestEqual(TEXT("Apply changes only fog and daylight in options 2"), Session.CharacterOptions2,
+            Pass == 0 ? SavedFogOptions ^ 0x200001u : SavedFogOptions);
+    }
+    {
+        constexpr int32 Mansion = 0x7A9A1044;
+        FACEWorldObject& House = Session.WorldObjects.Add(Mansion);
+        House.Guid = Mansion;
+        House.HouseOwnerId = 0x50000001;
+        House.HouseRestrictions = MakeShared<FACEHouseRestrictions>();
+        House.PublicPhysicsScript = 0x98;
+        int32 Rejections = 0;
+        const auto Effect = Session.OnPlayEffect.AddLambda([&](int32 Guid, int32 Script, float)
+        {
+            if (Guid == Session.GetPlayerGuid() && Script == 0x98) ++Rejections;
+        });
+        ON_SCOPE_EXIT { Session.OnPlayEffect.Remove(Effect); Session.WorldObjects.Remove(Mansion); };
+        for (bool Disable : {true, false})
+        {
+            const auto Before = Session.CharacterOptions1;
+            if (!ClickCharacterOption(0x16)) return false;
+            TestEqual(TEXT("House effects remain unchanged until Apply"), Session.CharacterOptions1, Before);
+            Binder->HandleOptionsNamedClick(TEXT("ApplyButton"));
+            TestEqual(TEXT("Only the house effects bit changes"), Session.CharacterOptions1, Before ^ 0x02000000u);
+            TestEqual(TEXT("House effects leave the second options word unchanged"), Session.CharacterOptions2, SavedFogOptions);
+            TestFalse(TEXT("The checkbox never grants entry"), Session.TryEnterRestrictedCell(Mansion, 5.f));
+            TestEqual(TEXT("Re-enabling restores the visitor effect"), Rejections, Disable ? 0 : 1);
+        }
+    }
     Binder->SyncOptionsPanelTab(TEXT("ChatPage"));Binder->HandleOptionsNamedClick(TEXT("DefaultButton"));
     TestEqual(TEXT("Chat defaults leave character options alone"),Session.CharacterOptions1,Original^0x80u);
 

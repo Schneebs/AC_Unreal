@@ -160,18 +160,14 @@ int32 UACEMobileWidget::Paint(const FGeometry& G,FSlateWindowElementList& Out,in
         {ImageInBox(P,Size,V->Background);ImageInBox(P,Size,V->Icon,V->Available?1.f:.4f);return V->Icon!=nullptr;}
         return false;
     };
-    if(bEditing)
-    {
-        Key({8,12},{132,64},TEXT("Done"));Key({154,12},{146,64},TEXT("Rebind"));Key({314,12},{146,64},TEXT("Resize"));Key({ViewSize.X-152,12},{144,64},TEXT("Reset"));
-        Text({480,12},{ViewSize.X-648,64},Layout.IsValidIndex(SelectedControl)?Layout[SelectedControl].Action.ToString():TEXT("Tap a control"));
-    }
-    else
+    if(!bEditing)
     {
         const auto& V=Client->GetPlayerVitalsView();
         const int32 Current[]={V.Health,V.Stamina,V.Mana},Max[]={V.MaxHealth,V.MaxStamina,V.MaxMana};
         for(int32 I=0;I<3;++I)
         {
-            const FVector2D P(10+I*146,12);
+            const FName Ids[]={"Health","Stamina","Mana"};
+            const FVector2D P=ReadoutRect(Ids[I]).GetTopLeft();
             auto Pieces=[&](int32 Start)
             {
                 const auto* L=VitalTextures.FindRef(VitalArt[I][Start]).Get();const auto* R=VitalTextures.FindRef(VitalArt[I][Start+2]).Get();
@@ -198,13 +194,14 @@ int32 UACEMobileWidget::Paint(const FGeometry& G,FSlateWindowElementList& Out,in
             }
             Text(P,{138,32},FString::Printf(TEXT("%d / %d"),Current[I],Max[I]),16);
         }
-        Text({12,48},{ViewSize.X-464,26},Client->GetSelectedObject().Name,18,White,false);
-        const auto& History=Client->GetChatHistory();
-        if(!History.IsEmpty())Text({12,76},{ViewSize.X-32,20},History.Last().Text.Replace(TEXT("\n"),TEXT(" ")),14,Muted,false);
+        const auto Target=ReadoutRect("Target name"),Chat=ReadoutRect("Chat preview");
+        Text(Target.GetTopLeft(),Settings->HUDPositions.Contains("Target name")?FVector2D(Target.GetSize()):FVector2D(ViewSize.X-464,26),Client->GetSelectedObject().Name,18,White,false);
+        if(!ChatPreviewText.IsEmpty())Text(Chat.GetTopLeft(),Settings->HUDPositions.Contains("Chat preview")?FVector2D(Chat.GetSize()):FVector2D(ViewSize.X-32,20),ChatPreviewText,14,Muted,false);
         const FName Header[]={"Chat","Inventory","Plugins","Menu"};
         for(int32 I=0;I<4;++I)
         {
-            const FVector2D P(ViewSize.X-432+108*I,12);const auto Content=ACEMobile::ButtonContent({100,64});
+            Layer+=4;
+            const FVector2D P=ReadoutRect(Header[I]).GetTopLeft();const auto Content=ACEMobile::ButtonContent({100,64});
             Round(P,{100,64},FLinearColor(.018f,.029f,.043f,.85f),Content.Radius,MobileControlEdge,Content.Border);
             if(Header[I]=="Plugins")for(int32 X=0;X<2;++X)for(int32 Y=0;Y<2;++Y)Round(P+FVector2D(37+15*X,7+15*Y),{11,11},FLinearColor(.15f,.42f,.42f),3,Accent);
             else if(Header[I]=="Menu")for(int32 Y=0;Y<3;++Y)Lines({P+FVector2D(36,9+10*Y),P+FVector2D(64,9+10*Y)},White,2);
@@ -230,9 +227,58 @@ int32 UACEMobileWidget::Paint(const FGeometry& G,FSlateWindowElementList& Out,in
         Key({ViewSize.X/2-320,ViewSize.Y-62},{200,54},TEXT("Previous"));Key({ViewSize.X/2-100,ViewSize.Y-62},{200,54},TEXT("Cancel"));Key({ViewSize.X/2+120,ViewSize.Y-62},{200,54},TEXT("Next"));
         return Layer+4;
     }
-    for(int32 I=0;I<Layout.Num();++I)
+    if(!bEditing)
     {
-        const auto& C=Layout[I];if(!C.bVisible)continue;
+        if(PC && PC->IsChargingJump() && !IsBlockingMovement())
+        {
+            const float Width=FMath::Min(480.,ViewSize.X-32),Charge=PC->GetJumpChargeFraction();
+            const FVector2D P=ReadoutRect("Ability / jump charge").GetTopLeft();
+            Round(P,{Width,34},FLinearColor(.018f,.029f,.043f,.98f),12);
+            if(Charge>0)Round(P+FVector2D(3,3),{(Width-6)*Charge,28},FLinearColor(.04f,.38f,.30f),9,FLinearColor::Transparent,0);
+            Text(P,{Width,34},FString::Printf(TEXT("Jump charge: %d%%"),FMath::RoundToInt(Charge*100)),16);
+        }
+        else if(const auto* Ability=ActionVisuals.Find("Attack"))
+        {
+            const float Width=FMath::Min(480.,ViewSize.X-32);const FVector2D P=ReadoutRect("Ability / jump charge").GetTopLeft();
+            Round(P,{Width,34},FLinearColor(.018f,.029f,.043f,.9f),12);
+            Image(P+FVector2D(8,4),26,Ability->Icon);
+            Text(P+FVector2D(44,0),{Width-56,34},Ability->Detail,16,White,false);
+        }
+    }
+    const auto Items=bEditing?EditorHUDItems():TArray<FHUDItem>();
+    const FFinger* Drag=nullptr;
+    if(bEditing && !Fingers.IsEmpty())
+    {
+        const auto& Held=Fingers.CreateConstIterator().Value();
+        if(Held.Moved || Held.Placing)Drag=&Held;
+    }
+    auto DrawHUDItem=[&](const FHUDItem& Item)
+    {
+        if(Item.Visible.IsEmpty())return;
+        Layer+=4;
+        const FVector2D P=Item.Visible.GetTopLeft(),Size=Item.Visible.GetSize();
+        const bool Active=SelectedHUD==Item.Id;
+        Round(P,Size,MobileControlInk,8,Active?Accent:MobileControlEdge);
+        FString Label=Item.Label;
+        if(Label.RemoveFromEnd(TEXT(" shortcut")))
+        {
+            // Shortcuts have room for two short lines. The picker shows their full titles.
+            FString First,Rest;
+            if(Label.Split(TEXT(" "),&First,&Rest))
+            {
+                Text(P,{Size.X,Size.Y*.5},First,12,White,true,true);
+                Text(P+FVector2D(0,Size.Y*.5),{Size.X,Size.Y*.5},Rest,12,White,true,true);
+            }
+            else Text(P,Size,Label,12,White,true,true);
+        }
+        else Text(P,Size,Item.Id=="Inventory"?TEXT("Bag"):Label,14,White,true,true);
+    };
+    for(const auto& Item:Items)
+        if(!Item.bDockItem && (!Drag || Drag->HUD!=Item.Id))DrawHUDItem(Item);
+    auto DrawControl=[&](int32 I)
+    {
+        const auto& C=Layout[I];if(!C.bVisible)return;
+        Layer+=4;
         const FVector2D Center=C.Position*ViewSize,P=Center-FVector2D(C.Size/2,C.Size/2);
         const bool Held=Algo::AnyOf(Fingers,[I](const auto& F){return F.Value.Control==I;});
         const FLinearColor Border=bEditing && I==SelectedControl?White:Held?Accent:MobileControlEdge;
@@ -249,7 +295,7 @@ int32 UACEMobileWidget::Paint(const FGeometry& G,FSlateWindowElementList& Out,in
                 Lines({Aim+FVector2D(-Side*6,-10)*S,Aim+FVector2D(Side*6,0)*S,Aim+FVector2D(-Side*6,10)*S},White,2.5f*S);
                 Text(KeyP+FVector2D(Content.Label.Left,Content.Label.Top),Content.Label.GetSize(),TEXT("Turn"),Content.Font,Muted,true,true);
             }
-            continue;
+            return;
         }
         if(C.Id=="Move")
         {
@@ -264,7 +310,7 @@ int32 UACEMobileWidget::Paint(const FGeometry& G,FSlateWindowElementList& Out,in
                 if(D.IsNearlyZero())Text(KeyP,Rect.GetSize(),TEXT("Move"),11*S,Muted,true,true);
                 else Lines({K+(-D*5+Across*10)*S,K+D*6*S,K+(-D*5-Across*10)*S},White,2.5f*S);
             }
-            continue;
+            return;
         }
         const auto Content=ACEMobile::ButtonContent({C.Size,C.Size});const float S=C.Size/64.f;
         Round(P,{C.Size,C.Size},Fill,Content.Radius,Border,Content.Border*(Held?1.6f:1.f));
@@ -283,22 +329,36 @@ int32 UACEMobileWidget::Paint(const FGeometry& G,FSlateWindowElementList& Out,in
         }
         Text(P+FVector2D(Content.Label.Left,Content.Label.Top),Content.Label.GetSize(),V?V->Label:C.Action.ToString(),Content.Font,V && !V->Available?Muted:White,true,true);
         if(V && !V->Badge.IsEmpty())Text(IconP,{Content.Icon.GetSize().X,13*S},V->Badge,FMath::RoundToInt(10*S),White,false);
-    }
-    if(bEditing)Text({12,ViewSize.Y-40},{ViewSize.X-24,32},TEXT("Drag to move. Tap a control to rebind or resize. Controls cannot overlap."),16);
-    else if(PC && PC->IsChargingJump() && !IsBlockingMovement())
+    };
+    for(int32 I=0;I<Layout.Num();++I)
+        if(!Drag || Drag->Control!=I)DrawControl(I);
+    if(bEditing)
     {
-        const float Width=FMath::Min(480.,ViewSize.X-32),Charge=PC->GetJumpChargeFraction();
-        const FVector2D P((ViewSize.X-Width)/2,ViewSize.Y-40);
-        Round(P,{Width,34},FLinearColor(.018f,.029f,.043f,.98f),12);
-        if(Charge>0)Round(P+FVector2D(3,3),{(Width-6)*Charge,28},FLinearColor(.04f,.38f,.30f),9,FLinearColor::Transparent,0);
-        Text(P,{Width,34},FString::Printf(TEXT("Jump charge: %d%%"),FMath::RoundToInt(Charge*100)),16);
-    }
-    else if(const auto* Ability=ActionVisuals.Find("Attack"))
-    {
-        const float Width=FMath::Min(480.,ViewSize.X-32);const FVector2D P((ViewSize.X-Width)/2,ViewSize.Y-40);
-        Round(P,{Width,34},FLinearColor(.018f,.029f,.043f,.9f),12);
-        Image(P+FVector2D(8,4),26,Ability->Icon);
-        Text(P+FVector2D(44,0),{Width-56,34},Ability->Detail,16,White,false);
+        for(const auto& Item:Items)
+            if(Item.bDockItem && (!Drag || Drag->HUD!=Item.Id))DrawHUDItem(Item);
+        if(Drag)
+        {
+            if(Layout.IsValidIndex(Drag->Control))DrawControl(Drag->Control);
+            else if(const auto* Item=Items.FindByPredicate([&](const FHUDItem& It){return It.Id==Drag->HUD;}))DrawHUDItem(*Item);
+        }
+        Layer+=4;
+        if(bPlaceSelected)
+            Text({8,ViewSize.Y-56},{ViewSize.X-16,52},TEXT("Tap to place the selected item"),18);
+        else
+        {
+            const TCHAR* Tools[]={TEXT("Done"),TEXT("Choose item"),TEXT("Rebind"),TEXT("Resize"),TEXT("Reset")};
+            for(int32 I=0;I<5;++I)
+            {
+                const auto R=EditorToolRect(I);
+                if((I==2 || I==3) && !Layout.IsValidIndex(SelectedControl))
+                    Text(R.GetTopLeft(),R.GetSize(),Tools[I],16,Muted);
+                else
+                {
+                    Round(R.GetTopLeft(),R.GetSize(),MobileControlInk,10);
+                    Text(R.GetTopLeft(),R.GetSize(),Tools[I],14,White,true,true);
+                }
+            }
+        }
     }
     return Layer+4;
 }

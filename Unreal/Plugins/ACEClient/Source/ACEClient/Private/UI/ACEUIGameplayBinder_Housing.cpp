@@ -40,6 +40,7 @@ void UACEUIGameplayBinder::RefreshHouseOffer()
 		if(bTradeOpen) HideTradePanel(true);
 		if(OpenSalvageToolGuid) HideSalvagePanel();
 		OpenHouseLord=P.LordGuid; bHouseRentTab=P.OwnerGuid!=0; HouseItemOffset=0;
+		EnvRange.Register(OpenHouseLord, 9.f); // gmSlumlordUI
 		HousePaymentSplit={}; bHousePaymentConfirm=false; SelectedHouseItem=0;
 		if(PlayerController) PlayerController->EndUseApproach();
 		SyncEnvPanelMode();
@@ -48,8 +49,8 @@ void UACEUIGameplayBinder::RefreshHouseOffer()
 				VR->OpenRetailPanel(NAME_None);
 	}
 	if(!OpenHouseLord) return;
-	if(S->GetState()!=EACESessionState::InWorld || OpenVendorGuid || OpenLootContainerGuid || bTradeOpen || OpenSalvageToolGuid
-		|| IsBeyondContainerUseRadius(OpenHouseLord)) { CloseHouseOffer(); return; }
+	if(S->GetState()!=EACESessionState::InWorld || OpenVendorGuid || OpenLootContainerGuid || bTradeOpen || OpenSalvageToolGuid)
+	{ CloseHouseOffer(); return; }
 	S->PruneHousePaymentItems();
 	if(HousePaymentSplit.SourceGuid)
 	{

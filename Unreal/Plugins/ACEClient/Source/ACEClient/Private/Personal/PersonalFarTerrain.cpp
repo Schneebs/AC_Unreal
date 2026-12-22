@@ -4,6 +4,11 @@
 
 bool PersonalFarTerrain::IsOn()
 {
+	return !ACERuntimeOptions::ClassicRendering() && IsConfigured();
+}
+
+bool PersonalFarTerrain::IsConfigured()
+{
 	if (ACERuntimeOptions::Get(OptionKey) <= 0.5f)
 	{
 		return false;

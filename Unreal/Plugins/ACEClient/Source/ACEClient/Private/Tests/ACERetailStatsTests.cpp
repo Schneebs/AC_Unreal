@@ -226,17 +226,32 @@ bool FACERetailStatsTest::RunTest(const FString& Parameters)
 
     for (int32 Kind=0; Kind<4; ++Kind)
     {
-        auto Cost=[&](int32 Spent, int32 Ranks) {
+        auto Cost=[&](int32 Spent, int32 Ranks, int32 CurrentRank=0) {
             int64 Needed=0;
-            if (Kind==0) Dat->TryGetAttributeXpToNextRank(Spent,Needed,nullptr,Ranks);
-            else if (Kind==1) Dat->TryGetVitalXpToNextRank(Spent,Needed,nullptr,Ranks);
+            if (Kind < 2)
+            {
+                FACEPlayerVitals Stats;
+                Stats.CoordinationRanks = Stats.HealthRanks = CurrentRank;
+                Stats.CoordinationXpSpent = Stats.HealthXpSpent = Spent;
+                Dat->TryGetStatRaiseCost(Stats,Kind==0?4:0,Kind==1?1:0,Needed,nullptr,Ranks);
+            }
             else Dat->TryGetSkillXpToNextRank(Kind,Spent,Needed,nullptr,Ranks);
             return Needed;
         };
         int64 Ten=Cost(0,10), Sequential=0;
-        for (int32 I=0; I<10; ++I) Sequential+=Cost(static_cast<int32>(Sequential),1);
+        for (int32 I=0; I<10; ++I) Sequential+=Cost(static_cast<int32>(Sequential),1,I);
         TestTrue(TEXT("DAT ten-rank cost exceeds ten times first rank"), Ten>Cost(0,1)*10);
         TestEqual(TEXT("Raise ten equals ten successive purchases"),Ten,Sequential);
+        if (Kind < 2)
+        {
+            TestEqual(TEXT("Granted ranks index the DAT even with zero XP spent"),Cost(0,1,9),Ten);
+            int32 Cap=0;
+            while (Cap<1000 && Cost(0,1,Cap)>0) ++Cap;
+            TestTrue(TEXT("DAT supplies the rank cap"),Cap>10 && Cap<1000);
+            TestEqual(TEXT("A single remaining rank limits +10"),Cost(0,10,Cap-1),Cost(0,1,Cap-1));
+            TestEqual(TEXT("At cap with missing XP, +10 is disabled"),Cost(0,10,Cap),int64(0));
+            TestEqual(TEXT("Above cap with missing XP, +1 is disabled"),Cost(0,1,Cap+1),int64(0));
+        }
     }
     for (int32 Class : {2, 3})
     {

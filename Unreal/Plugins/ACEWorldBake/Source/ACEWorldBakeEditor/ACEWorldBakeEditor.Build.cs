@@ -44,7 +44,6 @@ public class ACEWorldBakeEditor : ModuleRules
 				"EditorScriptingUtilities",
 				"InterchangeCore",
 				"InterchangeEngine",
-				"ModelContextProtocolEngine",
 				"PropertyEditor",
 				"RenderCore",
 				"RHI",

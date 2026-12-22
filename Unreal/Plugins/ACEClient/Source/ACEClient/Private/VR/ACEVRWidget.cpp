@@ -51,7 +51,7 @@ namespace
 					Importing = false;
 					Refresh();
 					Message = Success ? (HasEnvironment ? TEXT("Imported. Choose the artwork to use.") :
-						TEXT("Sky imported. Transfer a fresh Legions DAT to add outdoor artwork.")) : Error;
+						TEXT("Sky imported. This archive has no supported outdoor artwork.")) : Error;
 					if (Success)
 					{
 						ACERuntimeOptions::Apply();
@@ -234,15 +234,16 @@ TSharedRef<SWidget> UACEVRWidget::RebuildWidget()
 		QuestSky.Refresh();
 		auto SkyToggle = Button(TAttribute<FText>::CreateLambda([]()
 		{
-			return FText::FromString(ACERuntimeOptions::LegionsSky() ? TEXT("AC2 sky: On") : TEXT("AC2 sky: Off"));
+			return FText::FromString((ACERuntimeOptions::Get(TEXT("LegionsSky")) > .5f) ? TEXT("AC2 sky: On") : TEXT("AC2 sky: Off"));
 		}), []()
 		{
-			ACERuntimeOptions::Set(TEXT("LegionsSky"), ACERuntimeOptions::LegionsSky() ? 0.f : 1.f);
+			ACERuntimeOptions::Set(TEXT("LegionsSky"), (ACERuntimeOptions::Get(TEXT("LegionsSky")) > .5f) ? 0.f : 1.f);
 			ACERuntimeOptions::Apply();
 		});
 		SkyToggle->SetEnabled(TAttribute<bool>::CreateLambda([](){ return QuestSky.HasCache && !QuestSky.Importing; }));
 		Scroll->AddSlot().Padding(0,6)[SkyToggle];
 		const struct { const TCHAR* Key; const TCHAR* Caption; } ArtworkChoices[] = {
+			{TEXT("LegionsAC1DayColors"), TEXT("Use AC1 daytime sky colors")},
 			{TEXT("LegionsGround"), TEXT("AC2 ground textures")},
 			{TEXT("LegionsGrass"), TEXT("AC2 grass textures")},
 			{TEXT("LegionsGroundCover"), TEXT("AC2 interactive grass")},
@@ -265,6 +266,7 @@ TSharedRef<SWidget> UACEVRWidget::RebuildWidget()
 			Toggle->SetEnabled(TAttribute<bool>::CreateLambda([Key]()
 			{
 				if (QuestSky.Importing) return false;
+				if (FCString::Strcmp(Key,TEXT("LegionsAC1DayColors"))==0) return QuestSky.HasCache && ACERuntimeOptions::Get(TEXT("LegionsSky"))>.5f;
 				if (FCString::Strcmp(Key,TEXT("LegionsGroundCover"))==0) return QuestSky.HasGrassCards;
 				if (FCString::Strcmp(Key,TEXT("LegionsBoulders"))==0) return QuestSky.HasBoulders;
 				return QuestSky.HasEnvironment;
@@ -280,16 +282,16 @@ TSharedRef<SWidget> UACEVRWidget::RebuildWidget()
 		Scroll->AddSlot()[Text(TAttribute<FText>::CreateLambda([]()
 		{
 			if (!QuestSky.Message.IsEmpty()) return FText::FromString(QuestSky.Message);
-			if (QuestSky.HasEnvironment && !QuestSky.HasGrassCards) return FText::FromString(TEXT("Import a fresh Legions DAT to add interactive grass."));
-			if (QuestSky.HasEnvironment && !QuestSky.HasBoulders) return FText::FromString(TEXT("Import a fresh Legions DAT to add boulder textures."));
+			if (QuestSky.HasEnvironment && !QuestSky.HasGrassCards) return FText::FromString(TEXT("This import has no interactive grass."));
+			if (QuestSky.HasEnvironment && !QuestSky.HasBoulders) return FText::FromString(TEXT("This import has no matching boulder textures."));
 #if PLATFORM_ANDROID
 			if (QuestSky.HasCache && !QuestSky.HasEnvironment && !QuestSky.HasSource)
-				return FText::FromString(TEXT("Transfer your Legions DAT again to add outdoor textures and trees."));
+				return FText::FromString(TEXT("This import contains sky artwork only."));
 			if (!QuestSky.HasCache && !QuestSky.HasSource)
 				return FText::FromString(TEXT("On your PC, run Install-AC2-Sky.cmd to transfer your sky."));
 #else
 			if (!QuestSky.HasEnvironment)
-				return FText::FromString(TEXT("Import your Legions DAT in Graphics Options."));
+				return FText::FromString(TEXT("Import your AC2 portal.dat in Graphics Options."));
 #endif
 			return FText::GetEmpty();
 		}), 18)];

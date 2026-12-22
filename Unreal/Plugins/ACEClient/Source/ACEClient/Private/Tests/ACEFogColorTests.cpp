@@ -25,8 +25,7 @@
 // AC1's fixed-function device disables sRGB texture sampling and framebuffer
 // conversion, so its fog lerp operates on display RGB. HDR readback lets us
 // distinguish that from a linear-light lerp without lighting/exposure ambiguity.
-// Add -RequireRetailFogColor to make the display-RGB comparison a strict check;
-// the ordinary probe reports the discrepancy without blessing either baseline.
+// Check both the vertex lighting and the range fog against their retail display-RGB equations.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEFogColorProbe, "ACE.RetailParity.FogColorProbe",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FACEFogColorProbe::RunTest(const FString& Parameters)
@@ -61,6 +60,8 @@ bool FACEFogColorProbe::RunTest(const FString& Parameters)
     ON_SCOPE_EXIT { SceneColorFormat->SetWithCurrentPriority(PreviousSceneColorFormat); };
     TestEqual(TEXT("Fog probe uses equal 16-bit scene color channels"), SceneColorFormat->GetInt(), 4);
     auto* Dat = GI->GetSubsystem<UACEDatSubsystem>();
+    const FLinearColor LandAmbient(.18f,.22f,.3f), ObjectAmbient(.28f,.34f,.42f), SunColor(.9f,.65f,.35f);
+    Dat->SetClassicSunlight(FVector(0,0,.6),SunColor,LandAmbient,ObjectAmbient);
     auto* Owner = World->SpawnActor<AActor>();
     auto* Parent = Dat->EnsureAceUnlitTexturedMaterialBase();
     if (!TestNotNull(TEXT("World fog material parent exists"), Parent)) return false;
@@ -77,8 +78,8 @@ bool FACEFogColorProbe::RunTest(const FString& Parameters)
     auto* Plane = NewObject<UProceduralMeshComponent>(Owner);
     Plane->RegisterComponent();
     Plane->CreateMeshSection_LinearColor(0,
-        {FVector(0,-10000,-10000), FVector(0,10000,-10000), FVector(0,10000,10000), FVector(0,-10000,10000)},
-        {0,2,1,0,3,2,0,1,2,0,2,3}, {}, {}, {}, {}, false);
+        {FVector(0,-25,-25), FVector(0,25,-25), FVector(0,25,25), FVector(0,-25,25)},
+        {0,2,1,0,3,2,0,1,2,0,2,3}, {FVector::UpVector,FVector::UpVector,FVector::UpVector,FVector::UpVector}, {}, {}, {}, false);
     Plane->SetMaterial(0, Material);
     auto* Target = NewObject<UTextureRenderTarget2D>(Owner);
     // Odd dimensions put the sampled pixel exactly on the central camera ray.
@@ -115,7 +116,6 @@ bool FACEFogColorProbe::RunTest(const FString& Parameters)
     {
         return Linear <= .0031308f ? 12.92f * Linear : 1.055f * FMath::Pow(Linear, 1.f / 2.4f) - .055f;
     };
-    const bool RequireRetail = FParse::Param(FCommandLine::Get(), TEXT("RequireRetailFogColor"));
     FString CSV = TEXT("surface_display,fog_display,fog_fraction,captured_linear,captured_display,retail_display,display_error,captured_green,captured_blue\n");
     float MaxDisplayError = 0.f;
     for (float Surface : {0.f, 1.f})
@@ -137,8 +137,7 @@ bool FACEFogColorProbe::RunTest(const FString& Parameters)
                 Pixel.R >= -.002f && Pixel.R <= 1.002f && FMath::Abs(Pixel.G - Pixel.R) < .002f && FMath::Abs(Pixel.B - Pixel.R) < .002f);
             TestTrue(*FString::Printf(TEXT("Monotonic fog transition: %s"), *Label),
                 Surface == 0.f ? Pixel.R >= Previous - .002f : Pixel.R <= Previous + .002f);
-            if (Fraction == 0.f || Fraction == 1.f || RequireRetail)
-                TestTrue(*FString::Printf(TEXT("Display RGB reference: %s"), *Label), Error < .008f);
+            TestTrue(*FString::Printf(TEXT("Display RGB reference: %s"), *Label), Error < .008f);
             Previous = Pixel.R;
             AddInfo(FString::Printf(TEXT("FogColorProbe %s: captured linear %.6f, encoded display %.6f, retail display %.6f, error %.6f, RGB=(%.6f,%.6f,%.6f)"),
                 *Label, Pixel.R, Display, Retail, Error, Pixel.R, Pixel.G, Pixel.B));
@@ -149,7 +148,32 @@ bool FACEFogColorProbe::RunTest(const FString& Parameters)
     const FString Directory = FPaths::ProjectSavedDir() / TEXT("Automation/RetailParity");
     IFileManager::Get().MakeDirectory(*Directory, true);
     TestTrue(TEXT("Save measured fog color samples"), FFileHelper::SaveStringToFile(CSV, *(Directory / TEXT("FogColorProbe.csv"))));
-    AddInfo(FString::Printf(TEXT("FogColorProbe maximum display RGB deviation from retail: %.6f. This isolates the material blend; it does not measure the final game tone mapper or AC1 vertex interpolation."), MaxDisplayError));
+    AddInfo(FString::Printf(TEXT("Maximum display RGB fog deviation from retail: %.6f"), MaxDisplayError));
+    Dat->SetWorldDistanceFog(1000.f,2000.f,FLinearColor::Black,0.f);
+    Plane->SetWorldLocation(FVector(1000,0,0));
+    const FColor Dye(181,127,89);
+    auto* Texel = static_cast<FColor*>(White->GetPlatformData()->Mips[0].BulkData.Lock(LOCK_READ_WRITE));
+    *Texel = Dye;
+    White->GetPlatformData()->Mips[0].BulkData.Unlock();
+    White->UpdateResource();
+    for (auto* Base : {Dat->EnsureAceLandMaterialBase(), Dat->EnsureAceBuildingShellMaterialBase(),
+        Dat->EnsureAceOutdoorLitMaterialBase(), Dat->EnsureAceOutdoorLitMaskedMaterialBase()})
+    {
+        if (!TestNotNull(TEXT("Overworld material parent"), Base)) return false;
+        auto* Mid = UMaterialInstanceDynamic::Create(Base,Owner);
+        Mid->SetTextureParameterValue(TEXT("ACETexture"), White);
+        Mid->SetScalarParameterValue(TEXT("AuthoredDiffuse"), .75f);
+        Mid->SetScalarParameterValue(TEXT("AuthoredLuminosity"), .08f);
+        Plane->SetMaterial(0,Mid);
+        if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+        const FLinearColor Captured = ReadCenter();
+        const bool Land = Base == Dat->EnsureAceLandMaterialBase();
+        const FLinearColor Light = Land ? LandAmbient + SunColor*.6f : ObjectAmbient + SunColor*.45f + FLinearColor(.08f,.08f,.08f);
+        const FLinearColor Expected = Dye.ReinterpretAsLinear()*Light;
+        const FLinearColor Display(ToDisplay(Captured.R),ToDisplay(Captured.G),ToDisplay(Captured.B));
+        TestTrue(Base->GetName()+TEXT(" uses the retail outdoor color equation"), Display.Equals(FLinearColor(Expected.R,Expected.G,Expected.B),.009f));
+        AddInfo(FString::Printf(TEXT("%s sample %s, reference %s"),*Base->GetName(),*Display.ToString(),*Expected.ToString()));
+    }
     return true;
 }
 #endif

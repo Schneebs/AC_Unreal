@@ -8,6 +8,7 @@
 #include "ACEEquipmentRules.h"
 #include "ACEVendorPricing.h"
 #include "ACEProfiling.h"
+#include "Tests/ACEHuntProfile.h"
 #include "ACERetailChat.h"
 #include "ACECharacterOptions.h"
 #include "ACECombatStance.h"
@@ -23,6 +24,9 @@
 #include "AddressInfoTypes.h"
 #include "Common/UdpSocketBuilder.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/Event.h"
+#include "HAL/Thread.h"
+#include "Mobile/ACEMobileSettings.h"
 #include "Misc/ScopeExit.h"
 
 static TAutoConsoleVariable<float> CVarNetworkPumpMs(TEXT("ace.Network.PumpBudgetMs"),.5f,
@@ -31,6 +35,110 @@ static TAutoConsoleVariable<int32> CVarNetworkPumpPackets(TEXT("ace.Network.Pump
 	TEXT("Maximum packets per socket receive pass and per ordered gameplay pass."));
 static TAutoConsoleVariable<float> CVarNetworkCatchUpMs(TEXT("ace.Network.CatchUpBudgetMs"),8.f,
 	TEXT("Total network catch-up allowance when dispatch is at least 100 ms behind. Socket catch-up is limited to 2 ms per socket. 0 disables catch-up; packet caps still apply."));
+
+namespace
+{
+	constexpr double RetailReceiveTimeout = 140.0;
+	constexpr double MobileResumeReplyWindow = 8.0;
+	constexpr double LogOffRetryInterval = 2.0;
+	constexpr float LowDataEchoInterval = 12.f;
+
+	uint16 PacketIntervalSince(double Origin, double Now)
+	{
+		if (Origin <= 0.0) return 0;
+		return static_cast<uint16>(static_cast<uint64>(FMath::Max(0.0, Now - Origin) * 2.0) & 0xFFFFu);
+	}
+
+	void WritePacketHeader(uint8* Bytes, uint32 Sequence, EACEPacketHeaderFlags Flags,
+		uint32 Checksum, uint16 Id, uint16 Time, uint16 Size, uint16 Iteration)
+	{
+		auto Write16 = [Bytes](int32 Offset, uint16 Value)
+		{
+			Bytes[Offset] = uint8(Value);
+			Bytes[Offset + 1] = uint8(Value >> 8);
+		};
+		auto Write32 = [&Write16](int32 Offset, uint32 Value)
+		{
+			Write16(Offset, uint16(Value));
+			Write16(Offset + 2, uint16(Value >> 16));
+		};
+		Write32(0, Sequence);
+		Write32(4, static_cast<uint32>(Flags));
+		Write32(8, Checksum);
+		Write16(12, Id);
+		Write16(14, Time);
+		Write16(16, Size);
+		Write16(18, Iteration);
+	}
+}
+
+// Android pauses the game thread while another activity is in front. Keep the
+// two existing UDP mappings alive, using only immutable transport state. The
+// game thread retains ownership of incoming packets, ISAAC and world objects.
+struct FACESession::FBackgroundHeartbeat
+{
+	FEventRef Stop{EEventMode::ManualReset};
+	FThread Thread;
+
+	explicit FBackgroundHeartbeat(const FACESession& Session)
+		: Thread(TEXT("ACE mobile session heartbeat"),
+			[this, Primary = Session.SocketC2S, Receive = Session.SocketS2C,
+			 PrimaryAddr = Session.ServerC2SAddr, ReceiveAddr = Session.ServerS2CAddr,
+			 Sequence = Session.NextPacketSequence - 1, Receipt = Session.LastReceivedPacketSequence,
+			 Id = Session.ClientId, Origin = Session.PacketTimeOrigin]()
+			{
+				FACEBinaryWriter AckBody, NopBody;
+				AckBody.WriteUInt32(Receipt);
+				NopBody.WriteUInt32(1);
+				NopBody.WriteUInt32(0);
+				auto Send = [](FSocket* Socket, const FInternetAddr& Address, EACEPacketHeaderFlags Flags,
+					uint32 Seq, uint16 HeaderId, uint16 Time, uint16 Iteration, const TArray<uint8>& Body)
+				{
+					uint8 Packet[PacketHeaderSize + 8];
+					check(Body.Num() <= 8);
+					const uint16 Size = static_cast<uint16>(Body.Num());
+					const uint32 CRC = HeaderHash32(Seq, Flags, HeaderId, Time, Size, Iteration) + FACEHash32::Calculate(Body);
+					WritePacketHeader(Packet, Seq, Flags, CRC, HeaderId, Time, Size, Iteration);
+					FMemory::Memcpy(Packet + PacketHeaderSize, Body.GetData(), Size);
+					int32 Sent = 0;
+					Socket->SendTo(Packet, PacketHeaderSize + Size, Sent, Address);
+				};
+				do
+				{
+					Send(Primary, *PrimaryAddr, EACEPacketHeaderFlags::AckSequence, Sequence, Id,
+						PacketIntervalSince(Origin, FPlatformTime::Seconds()), 1, AckBody.GetData());
+					Send(Receive, *ReceiveAddr, EACEPacketHeaderFlags::CICMDCommand, 0, 0, 0, 0, NopBody.GetData());
+				} while (!Stop->Wait(15000));
+			}, 0, TPri_BelowNormal)
+	{}
+
+	~FBackgroundHeartbeat()
+	{
+		Stop->Trigger();
+		Thread.Join();
+	}
+};
+
+void FACESession::EnterMobileBackground()
+{
+	if (BackgroundHeartbeat || State < EACESessionState::CharacterSelect || State > EACESessionState::InWorld
+		|| bRecoverLostConnection || !IssacClient || !SocketC2S || !SocketS2C
+		|| !ServerC2SAddr.IsValid() || !ServerS2CAddr.IsValid()) return;
+	BackgroundHeartbeat = MakeUnique<FBackgroundHeartbeat>(*this);
+}
+
+void FACESession::ResumeMobileSession()
+{
+	if (!BackgroundHeartbeat) return;
+	BackgroundHeartbeat.Reset();
+	const double Now = FPlatformTime::Seconds();
+	MobileResumeGraceUntil = Now + MobileResumeReplyWindow;
+	if (bLogOffPending)
+		LogOffDeadline = FMath::Max(LogOffDeadline, MobileResumeGraceUntil);
+	UE_LOG(LogTemp, Log, TEXT("[ACE] Mobile session resumed (network tick gap=%.1fs, logout pending=%d)"),
+		LastTransportTickAt > 0. ? Now - LastTransportTickAt : 0., bLogOffPending);
+	EchoTimer = LowDataEchoInterval; // Probe on the first foreground tick in either mode.
+}
 
 FACESession::FACESession() = default;
 
@@ -54,11 +162,15 @@ void FACESession::SetState(EACESessionState NewState)
 	}
 	if (NewState == EACESessionState::Disconnected || NewState == EACESessionState::Failed)
 	{
+		bEnvironmentFogOverride = false;
 		bCharacterCreationPending = false;
 		bHasServerTime = false;
 		PortalYearTicksAtConnect = PortalYearTicksRealtime = 0.0;
 	}
 	State = NewState;
+	if (State == EACESessionState::InWorld) CheckRestoredShortcuts();
+	++CharacterSelectionRevision;
+	if (State != EACESessionState::CharacterSelect) RetryableEnterCharacter = 0;
 	if (State == EACESessionState::InWorld && bFellowshipUpdatesRequested)
 		SendFellowshipUpdateRequest(true);
 	OnStateChanged.Broadcast(State);
@@ -75,6 +187,7 @@ bool FACESession::Connect(const FACELoginCredentials& Credentials)
 	Disconnect();
 
 	Creds = Credentials;
+	++ConnectionGeneration;
 	AccountName = Credentials.Account;
 	SetState(EACESessionState::Connecting);
 
@@ -94,8 +207,18 @@ bool FACESession::Connect(const FACELoginCredentials& Credentials)
 	return true;
 }
 
+void FACESession::ReconnectToCharacterSelect()
+{
+	const bool bLeavingCharacter = bLogOffPending;
+	const FACELoginCredentials RetryCredentials = Creds;
+	if (Connect(RetryCredentials))
+		bCanRetryLogoutLogin = bLeavingCharacter;
+}
+
 void FACESession::Disconnect()
 {
+	BackgroundHeartbeat.Reset(); // Join before closing either socket.
+	MobileResumeGraceUntil = 0.0;
 	ResetBookEditing();
 	Book = FACEBookInfo();
 	PendingBookPage = INDEX_NONE;
@@ -104,14 +227,17 @@ void FACESession::Disconnect()
 	bBackgroundAppraisalContext = false;
 	PendingInventoryTransfers.Reset();
 	PendingStackMerges.Reset();
+	RemovedMergeSources.Reset();
 	RecentGiveRequests.Reset();
 	GiveRecipientGuid = 0;
 	Confirmations.Reset();
 	CancelPreparedConfirmation();
 	ServerPopups.Reset();
 	LastServerPacketAt = 0.0;
-	LastServerDatagramAt = LastReceivePortKeepaliveAt = 0.0;
+	LastServerDatagramAt = LastReceivePortKeepaliveAt = LastValidControlAt = LastTransportTickAt = 0.0;
 	LoginRequestAt = 0.0;
+	bCanRetryLogoutLogin = false;
+	LogoutLoginRetryAt = 0.;
 	bRecoverLostConnection = false;
 	PreHandshakeDatagrams.Reset();
 	ConnectionError.Reset();
@@ -132,8 +258,7 @@ void FACESession::Disconnect()
 	PortalYearTicksAtConnect = PortalYearTicksRealtime = 0.0;
 	bLogOffPending = false;
 	LogOffPortalStartTime = 0.;
-	LogOffTimeout = 0.f;
-	LogOffRetransmitTimer = 0.f;
+	LogOffDeadline = NextLogOffRetryAt = 0.;
 	CloseSockets();
 	PacketTimeOrigin = 0.0;
 	IssacClient.Reset();
@@ -183,6 +308,7 @@ void FACESession::Disconnect()
 	CharacterTitleIds.Reset();
 	Fellowship = FACEFellowshipInfo();
 	Allegiance = FACEAllegianceInfo();
+	LastAllegianceMessage.Reset();
 	Friends.Reset();
 	Squelches.Reset(); GlobalSquelchMask=0;
 	Contracts.Reset();
@@ -202,6 +328,7 @@ void FACESession::Disconnect()
 	bHasPlayerEncumbrance = false;
 	PlayerEncumbranceVal = 0;
 	ActiveEnchantments.Reset();
+	bHasPlayerDescription = false;
 	VitaeCpPool = 0;
 	DeathLevel = 0;
 	LinkStatus = FACELinkStatus();
@@ -210,6 +337,7 @@ void FACESession::Disconnect()
 	PendingEchoTimes.Reset();
 	for (auto& Bucket : LinkTraffic) Bucket = FLinkTrafficBucket();
 	PlayerGuid = 0;
+	PortalStormExpiresAt = 0.0;
 	bLocalPlayerIsAdmin = false;
 	CurrentStance = ACEMotion::StanceNonCombat;
 	CurrentForwardCommand = ACEMotion::Ready;
@@ -236,9 +364,14 @@ void FACESession::Disconnect()
 	LastTimeSyncPacketSequence = 0;
 	RequestedS2CPackets.Reset();
 	RejectedS2CPackets.Reset();
-	LastRequestForRetransmitTime = 0.0;
+	HighestServerSequence = LastPeerAck = 1;
+	LastPacketFeedbackAt = LastGapLogAt = 0.0;
+	LastAcknowledgedServerSequence = 0;
+	GapRequests = RetransmitsSent = RetransmitsUnavailable = 0;
+	EchoTimer = 0.f;
 	ConnectResponseRetryTimer = 0.f;
 	CharacterListWaitTimer = 0.f;
+	ServerPopulation = 0;
 	PendingCharacterMutation = 0;
 	CharacterManagementError.Reset();
 	ConnectResponseRetriesSent = 0;
@@ -272,6 +405,8 @@ void FACESession::RequestLogOff()
 		{
 			return;
 		}
+		// Input can reach the game thread before the foreground callback.
+		ResumeMobileSession();
 		// Leave combat before logout so the server action queue is not blocked on stance.
 		if (State == EACESessionState::InWorld && PlayerVitals.CombatMode != static_cast<int32>(ACECombatMode::NonCombat))
 		{
@@ -285,9 +420,10 @@ void FACESession::RequestLogOff()
 		// drives the character motion; the client drives the portal viewport.
 		const auto* Self = WorldObjects.Find(PlayerGuid);
 		const bool bPK = Self ? Self->IsPkOrPkLite() : ACEPlayerKillerStatus::BlocksPlayers(PlayerVitals.PlayerKillerStatus);
-		LogOffPortalStartTime = FPlatformTime::Seconds() + 3. + (bPK ? 20. : 0.);
-		LogOffTimeout = 45.f; // logout anim + landblock remove + 6s SendFinalLogOffMessages
-		LogOffRetransmitTimer = 0.f;
+		const double Now = FPlatformTime::Seconds();
+		LogOffPortalStartTime = Now + 3. + (bPK ? 20. : 0.);
+		LogOffDeadline = Now + 45.; // logout anim + landblock remove + 6s SendFinalLogOffMessages
+		NextLogOffRetryAt = Now + LogOffRetryInterval;
 		SendCharacterLogOff();
 		return;
 	}
@@ -298,7 +434,9 @@ void FACESession::RequestLogOff()
 
 void FACESession::ClearWorldState()
 {
+	bEnvironmentFogOverride = false;
 	PendingStackMerges.Reset();
+	RemovedMergeSources.Reset();
 	RecentGiveRequests.Reset();
 	ResetBookEditing();
 	Confirmations.Reset();
@@ -362,6 +500,7 @@ void FACESession::ClearWorldState()
 	CharacterTitleIds.Reset();
 	Fellowship = FACEFellowshipInfo();
 	Allegiance = FACEAllegianceInfo();
+	LastAllegianceMessage.Reset();
 	Friends.Reset();
 	Squelches.Reset(); GlobalSquelchMask=0;
 	Contracts.Reset();
@@ -381,6 +520,7 @@ void FACESession::ClearWorldState()
 	bHasPlayerEncumbrance = false;
 	PlayerEncumbranceVal = 0;
 	ActiveEnchantments.Reset();
+	bHasPlayerDescription = false;
 	VitaeCpPool = 0;
 	DeathLevel = 0;
 	LinkStatus = FACELinkStatus();
@@ -389,6 +529,7 @@ void FACESession::ClearWorldState()
 	PendingEchoTimes.Reset();
 	for (auto& Bucket : LinkTraffic) Bucket = FLinkTrafficBucket();
 	PlayerGuid = 0;
+	PortalStormExpiresAt = 0.0;
 	bLocalPlayerIsAdmin = false;
 	PlayerPosition = FACEPosition();
 	PlayerVitals = FACEPlayerVitals();
@@ -457,14 +598,12 @@ bool FACESession::CreateSockets()
 	SocketC2S = FUdpSocketBuilder(TEXT("ACE_C2S"))
 		.AsNonBlocking()
 		.WithReceiveBufferSize(1024 * 1024)
-		.AsReusable()
 		.BoundToPort(0)
 		.Build();
 
 	SocketS2C = FUdpSocketBuilder(TEXT("ACE_S2C"))
 		.AsNonBlocking()
 		.WithReceiveBufferSize(1024 * 1024)
-		.AsReusable()
 		.BoundToPort(0)
 		.Build();
 
@@ -489,8 +628,9 @@ void FACESession::CloseSockets()
 
 bool FACESession::HasConnectionTimedOut(double Now) const
 {
+	const double LastValidPacket = FMath::Max(LastServerPacketAt, LastValidControlAt);
 	return State >= EACESessionState::CharacterSelect && State <= EACESessionState::InWorld
-		&& LastServerPacketAt > 0.0 && Now - LastServerPacketAt > 20.0;
+		&& LastValidPacket > 0.0 && Now - LastValidPacket > RetailReceiveTimeout;
 }
 
 void FACESession::Tick(float DeltaSeconds)
@@ -501,13 +641,16 @@ void FACESession::Tick(float DeltaSeconds)
         CancelPreparedConfirmation();
         EmitChatMessage(TEXT("PrepClick: time expired"),FString(),ACEChatMessageType::Plugin);
     }
+	if (BackgroundHeartbeat) return;
 	CheckBookWriteTimeout();
 	for(auto It=PendingInventoryTransfers.CreateIterator();It;++It)
-		if(State!=EACESessionState::InWorld||FPlatformTime::Seconds()>=It.Value())It.RemoveCurrent();
-	if (!PendingStackMerges.IsEmpty())
+		if(State!=EACESessionState::InWorld||FPlatformTime::Seconds()>=It.Value().ExpiresAt)It.RemoveCurrent();
+	if (!PendingStackMerges.IsEmpty() || !RemovedMergeSources.IsEmpty())
 	{
 		const double Now = FPlatformTime::Seconds();
 		PendingStackMerges.RemoveAll([Now](const auto& Merge) { return Now >= Merge.ExpiresAt; });
+		for (auto It=RemovedMergeSources.CreateIterator(); It; ++It)
+			if (It.Value().ExpiresAt <= Now) It.RemoveCurrent();
 	}
 	if (PendingEquipmentGuid && FPlatformTime::Seconds() >= PendingEquipmentUntil)
 	{
@@ -515,32 +658,46 @@ void FACESession::Tick(float DeltaSeconds)
 		EmitChatMessage(TEXT("Equipment change timed out. Please try again."), TEXT(""), ACEChatMessageType::TransientInfo);
 	}
 
-	if (PendingCharacterMutation && FPlatformTime::Seconds() - CharacterMutationSentAt > 20.0)
+	// Retail SharedNet::UseTime polls before ClientNet::ProcessConnection tests silence.
+	// Quest retains its fast reconnect after headset sleep. Switching phone
+	// apps leaves the session intact and gives queued server traffic priority.
+	const double TickStarted = FPlatformTime::Seconds();
+	const bool Established = State >= EACESessionState::CharacterSelect && State <= EACESessionState::InWorld;
+	const bool Suspended = PLATFORM_ANDROID && Established && LastTransportTickAt > 0.0
+		&& TickStarted - LastTransportTickAt > 20.0 && !UACEMobileSettings::IsEnabled();
+	const bool PumpWasPaused = LastTransportTickAt > 0.0 && TickStarted - LastTransportTickAt >= RetailReceiveTimeout;
+	LastTransportTickAt = TickStarted;
+	if (!Suspended && !bRecoverLostConnection && LogoutLoginRetryAt == 0. && State != EACESessionState::Disconnected && State != EACESessionState::Failed)
+		PollSockets();
+	const double Now = FPlatformTime::Seconds();
+	if (LogoutLoginRetryAt > 0.)
 	{
-		// Refresh the authoritative roster after a lost reply. Never retry a
-		// destructive slot-based action against a potentially changed list.
-		const FACELoginCredentials RetryCredentials = Creds;
-		Connect(RetryCredentials);
+		if (Now >= LogoutLoginRetryAt) ReconnectToCharacterSelect();
 		return;
 	}
-	// Check wall time before draining queued packets: after headset suspension,
-	// old packets must not make a dead session appear alive again. Reauthenticate
-	// once and stop at character selection; never automatically enter a character.
-	if (bRecoverLostConnection || HasConnectionTimedOut(FPlatformTime::Seconds()))
+	if (Suspended || bRecoverLostConnection || (!PumpWasPaused && Now >= MobileResumeGraceUntil && HasConnectionTimedOut(Now)))
 	{
-		const FACELoginCredentials RetryCredentials = Creds;
-		const double Now = FPlatformTime::Seconds();
-		Log(FString::Printf(TEXT("Connection lost (%s): authenticated silence=%.1fs, datagram silence=%.1fs, receive-port keepalive age=%.1fs, server sequence=%u, next client sequence=%u, reordered=%d, cached=%d. Reconnecting to character selection."),
-			bRecoverLostConnection ? *ConnectionError : TEXT("receive timeout"),
+		Log(FString::Printf(TEXT("Connection lost (%s): authenticated silence=%.1fs, valid control silence=%.1fs, datagram silence=%.1fs, receive-port keepalive age=%.1fs, server contiguous=%u highest=%u, incoming receipts=%d requested=%d, next client sequence=%u, peer ACK=%u, outgoing resend cache=%d, gap requests=%u, retransmits sent=%u unavailable=%u. Reconnecting to character selection."),
+			bRecoverLostConnection ? *ConnectionError : Suspended ? TEXT("application suspended") : TEXT("receive timeout"),
 			LastServerPacketAt > 0 ? Now-LastServerPacketAt : -1.0,
+			LastValidControlAt > 0 ? Now-LastValidControlAt : -1.0,
 			LastServerDatagramAt > 0 ? Now-LastServerDatagramAt : -1.0,
 			LastReceivePortKeepaliveAt > 0 ? Now-LastReceivePortKeepaliveAt : -1.0,
-			LastReceivedPacketSequence, NextPacketSequence, OutOfOrderS2CPackets.Num(), CachedC2SPackets.Num()));
-		Connect(RetryCredentials);
+			LastReceivedPacketSequence, HighestServerSequence, OutOfOrderS2CPackets.Num(), RequestedS2CPackets.Num(),
+			NextPacketSequence, LastPeerAck, CachedC2SPackets.Num(), GapRequests, RetransmitsSent, RetransmitsUnavailable));
+		ReconnectToCharacterSelect();
 		return;
 	}
 	if (State == EACESessionState::Disconnected || State == EACESessionState::Failed)
 	{
+		return;
+	}
+
+	if (PendingCharacterMutation && Now >= MobileResumeGraceUntil && Now - CharacterMutationSentAt > 20.0)
+	{
+		// Poll first so a roster reply queued during an app switch wins. On
+		// timeout refresh the roster without replaying a slot-based action.
+		ReconnectToCharacterSelect();
 		return;
 	}
 
@@ -555,23 +712,21 @@ void FACESession::Tick(float DeltaSeconds)
 
 	if (bLogOffPending)
 	{
-		LogOffTimeout -= DeltaSeconds;
-		LogOffRetransmitTimer += DeltaSeconds;
-		// UDP: retransmit CharacterLogOff every 2s while waiting for CharacterList.
-		if (LogOffRetransmitTimer >= 2.f)
+		// Measure from the request. A foreground frame can include time spent in another app.
+		if (Now >= LogOffDeadline)
+		{
+			Log(FString::Printf(TEXT("Character list timed out after logout (server logoff acknowledged=%d). Reconnecting to character selection."),
+				NextLogOffRetryAt == 0.));
+			ReconnectToCharacterSelect();
+			return;
+		}
+		if (NextLogOffRetryAt > 0. && Now >= NextLogOffRetryAt)
 		{
 			SendCharacterLogOff();
-			LogOffRetransmitTimer = 0.f;
-		}
-		if (LogOffTimeout <= 0.f)
-		{
-			Log(TEXT("CharacterLogOff timed out waiting for CharacterList — sending Disconnect"));
-			Disconnect();
-			return;
+			NextLogOffRetryAt = Now + LogOffRetryInterval;
 		}
 	}
 
-	PollSockets();
 	// Process ownership/reopen receipts before retiring closed-container records.
 	// This runs even when UCM or world rendering is stopped.
 	ExpireClosedContainerItems(FPlatformTime::Seconds());
@@ -585,7 +740,8 @@ void FACESession::Tick(float DeltaSeconds)
 		SetState(EACESessionState::Failed);
 		return;
 	}
-	RequestMissingS2CPackets(FPlatformTime::Seconds());
+	const bool bLowData = UACEMobileSettings::IsLowDataActive();
+	if (IssacClient) SendPacketFeedback(Now, bLowData);
 
 	if (State == EACESessionState::AwaitCharacterList)
 	{
@@ -612,26 +768,24 @@ void FACESession::Tick(float DeltaSeconds)
 		}
 	}
 
-	AckTimer += DeltaSeconds;
-	// Retail-ish ACK cadence (~0.5s). Only contiguous LastReceived — never ACK past holes.
-	if (bNeedAck && AckTimer >= 0.5f)
-	{
-		SendAckIfNeeded();
-		AckTimer = 0.f;
-	}
+	TickEcho(DeltaSeconds, Now, bLowData);
+	TickPositionReporting(DeltaSeconds);
+}
 
+void FACESession::TickEcho(float DeltaSeconds, double Now, bool bLowData)
+{
 	EchoTimer += DeltaSeconds;
-	if (State >= EACESessionState::CharacterSelect && EchoTimer >= 2.f)
+	if (State >= EACESessionState::CharacterSelect && EchoTimer >= (bLowData ? LowDataEchoInterval : 3.f))
 	{
-		// Periodic EchoRequest helps keep session alive / RTT
+		// ClientFlowQueue sends TimeSync and EchoRequest every six half-second intervals.
 		FACEBinaryWriter Body;
-		Body.WriteFloat(RecordEchoRequest(FPlatformTime::Seconds()));
-		SendRawPacket(EACEPacketHeaderFlags::EchoRequest | EACEPacketHeaderFlags::EncryptedChecksum,
+		const float Token = RecordEchoRequest(Now);
+		Body.WriteDouble(Now - EchoTimeOrigin);
+		Body.WriteFloat(Token);
+		SendRawPacket(EACEPacketHeaderFlags::TimeSync | EACEPacketHeaderFlags::EchoRequest,
 			Body.GetData(), {}, false, true, ClientId);
 		EchoTimer = 0.f;
 	}
-
-	TickPositionReporting(DeltaSeconds);
 }
 
 bool FACESession::HasPositionReportChanged() const
@@ -755,7 +909,7 @@ FString FACESession::DescribeNetworkPump() const
 	double Oldest = Now;
 	for (const auto& Pair : OutOfOrderS2CPackets) Oldest = FMath::Min(Oldest, Pair.Value.ReceivedAt);
 	const uint32 Next = LastReceivedPacketSequence + 1;
-	const bool WaitingForGap = !OutOfOrderS2CPackets.IsEmpty()
+	const bool WaitingForGap = HighestServerSequence > LastReceivedPacketSequence
 		&& !OutOfOrderS2CPackets.Contains(Next) && !RejectedS2CPackets.Contains(Next);
 	double EventOldest = Now;
 	for (const auto& Stream : OrderedGameEvents)
@@ -787,7 +941,9 @@ void FACESession::HandleDatagram(const uint8* Data, int32 Size, bool /*bFromS2CS
 		return;
 	}
 
+	if (Sequence > HighestServerSequence && Sequence - HighestServerSequence > FACECryptoSystem::MaxSequenceLead) return;
 	const bool bEncrypted = EnumHasAnyFlags(Flags, EACEPacketHeaderFlags::EncryptedChecksum);
+	if (bEncrypted && !Sequence) return;
 	// Retail SharedNet::ProcessNewSeqNum rejects already received encrypted
 	// sequences before decrypting them. Their ISAAC key was consumed on first
 	// receipt; searching again advances the key window and emits false CRC errors.
@@ -960,11 +1116,7 @@ void FACESession::HandleDatagram(const uint8* Data, int32 Size, bool /*bFromS2CS
 				if (IssacServer)
 				{
 					const uint32 Key = (Checksum - HHash) ^ PayloadHash;
-					if (IssacServer->Search(Key))
-					{
-						IssacServer->ConsumeKey(Key);
-						bCrcOk = true;
-					}
+					bCrcOk = IssacServer->TryConsume(Key, 0);
 				}
 			}
 			else
@@ -974,12 +1126,11 @@ void FACESession::HandleDatagram(const uint8* Data, int32 Size, bool /*bFromS2CS
 
 			if (bCrcOk)
 			{
-				LastServerPacketAt = ReceivedAt;
+				LastServerPacketAt = LastPacketFeedbackAt = ReceivedAt;
 				HandleConnectRequest(BodyReader);
 				if (Sequence != 0)
 				{
-					LastReceivedPacketSequence = Sequence;
-					bNeedAck = true;
+					LastReceivedPacketSequence = HighestServerSequence = Sequence;
 				}
 				TArray<TArray<uint8>> Pending = MoveTemp(PreHandshakeDatagrams);
 				PreHandshakeDatagrams.Reset();
@@ -999,11 +1150,8 @@ void FACESession::HandleDatagram(const uint8* Data, int32 Size, bool /*bFromS2CS
 		if (IssacServer)
 		{
 			const uint32 Key = (Checksum - HHash) ^ PayloadHash;
-			if (IssacServer->Search(Key))
-			{
-				IssacServer->ConsumeKey(Key);
-				bCrcOk = true;
-			}
+			const uint32 Lead = Sequence > LastReceivedPacketSequence ? Sequence - LastReceivedPacketSequence : 0;
+			bCrcOk = IssacServer->TryConsume(Key, Lead);
 		}
 	}
 	else
@@ -1016,7 +1164,16 @@ void FACESession::HandleDatagram(const uint8* Data, int32 Size, bool /*bFromS2CS
 		Log(TEXT("Packet CRC failed — dropped"));
 		return;
 	}
+	// A standalone clear ACK or NAK advertises the most recent sequenced datagram.
+	// It can reveal a lost tail packet even when the incoming receipt queue is empty.
+	const bool PeerFeedback = Flags == EACEPacketHeaderFlags::AckSequence || Flags == EACEPacketHeaderFlags::RequestRetransmit;
 	if (bEncrypted) LastServerPacketAt = ReceivedAt;
+	if (PeerFeedback && IssacServer && (bHasServerAck ? (ServerAckSequence > 0 && ServerAckSequence < NextPacketSequence)
+		: !RetransmitSequences.IsEmpty()) && OptionalBytes.Num() == PayloadSize)
+	{
+		LastValidControlAt = ReceivedAt;
+		HighestServerSequence = FMath::Max(HighestServerSequence, Sequence);
+	}
 	if (!RetransmitSequences.IsEmpty()) RecordLinkTraffic(ReceivedAt, 0, RetransmitSequences.Num());
 	if (bHasNetError && (NetErrorStringId || NetErrorTableId))
 	{
@@ -1066,20 +1223,11 @@ void FACESession::HandleDatagram(const uint8* Data, int32 Size, bool /*bFromS2CS
 	}
 
 	// Server AckSequence optional: prune C2S send cache (order-insensitive, like ACE).
-	if (bHasServerAck)
+	if (bHasServerAck && ServerAckSequence > LastPeerAck && ServerAckSequence < NextPacketSequence)
 	{
-		TArray<uint32> ToRemove;
-		for (const auto& Pair : CachedC2SPackets)
-		{
-			if (Pair.Key < ServerAckSequence)
-			{
-				ToRemove.Add(Pair.Key);
-			}
-		}
-		for (uint32 Seq : ToRemove)
-		{
-			CachedC2SPackets.Remove(Seq);
-		}
+		LastPeerAck = ServerAckSequence;
+		for (auto It = CachedC2SPackets.CreateIterator(); It; ++It)
+			if (It.Key() < ServerAckSequence) It.RemoveCurrent();
 	}
 
 	const bool bAckOnly = Flags == EACEPacketHeaderFlags::AckSequence;
@@ -1096,6 +1244,7 @@ void FACESession::HandleDatagram(const uint8* Data, int32 Size, bool /*bFromS2CS
 		return; // duplicate / already handled
 	}
 
+	HighestServerSequence = FMath::Max(HighestServerSequence, Sequence);
 	// Queue even the missing packet itself so it shares the same dispatch limit
 	// as the backlog it releases. Do not overwrite a packet already retained.
 	if (!OutOfOrderS2CPackets.Contains(Sequence))
@@ -1105,6 +1254,7 @@ void FACESession::HandleDatagram(const uint8* Data, int32 Size, bool /*bFromS2CS
 			ConnectionError = TEXT("Too many unacknowledged network packets. Please reconnect to the server.");
 			Log(ConnectionError); SetState(EACESessionState::Failed); return;
 		}
+		RejectedS2CPackets.Remove(Sequence);
 		FPendingS2CPacket& Pending = OutOfOrderS2CPackets.Add(Sequence);
 		Pending.Flags = Flags;
 		Pending.Fragments = MoveTemp(Fragments);
@@ -1125,7 +1275,6 @@ void FACESession::ProcessOrderedS2CPacket(uint32 Sequence, EACEPacketHeaderFlags
 	{
 		RequestedS2CPackets.Remove(Sequence);
 		RejectedS2CPackets.Remove(Sequence);
-		bNeedAck = true;
 	}
 
 	// Late retransmissions must not move the synchronized world clock backwards.
@@ -1138,26 +1287,45 @@ void FACESession::ProcessOrderedS2CPacket(uint32 Sequence, EACEPacketHeaderFlags
 	for (const FReceivedFragment& Fragment : Fragments) ProcessReceivedFragment(Fragment, ReceivedAt);
 }
 
-void FACESession::RequestMissingS2CPackets(double Now)
+void FACESession::SendPacketFeedback(double Now, bool bLowData)
 {
-	if (OutOfOrderS2CPackets.IsEmpty() || Now - LastRequestForRetransmitTime < 1.0) return;
-	uint32 Highest = LastReceivedPacketSequence;
-	double Oldest = Now;
-	for (const auto& Pair : OutOfOrderS2CPackets)
+	// SharedNet::EnqueuePak and EnqueueNaks use one timestamp. A lost ACK
+	// must be sent again even if the gameplay stream is idle.
+	const double Elapsed = Now - LastPacketFeedbackAt;
+	const uint32 Receipts = uint32(OutOfOrderS2CPackets.Num() + RejectedS2CPackets.Num());
+	if (HighestServerSequence - LastReceivedPacketSequence == Receipts)
 	{
-		Highest = FMath::Max(Highest, Pair.Key);
-		Oldest = FMath::Min(Oldest, Pair.Value.ReceivedAt);
+		// Only space out repeats of an identical ACK on a quiet connection.
+		// Fresh receipts and gap recovery retain their normal deadlines.
+		const bool bRepeatAck = LastAcknowledgedServerSequence == HighestServerSequence;
+		if (Elapsed < (bLowData && bRepeatAck ? 8.0 : 2.0)) return;
+		FACEBinaryWriter Body;
+		Body.WriteUInt32(HighestServerSequence);
+		SendRawPacket(EACEPacketHeaderFlags::AckSequence, Body.GetData(), {}, false, false, ClientId);
+		LastAcknowledgedServerSequence = HighestServerSequence;
 	}
-	// Allow normal UDP reordering, then retry even a single hole when no more
-	// packets arrive. Waiting for three later packets could stall the world forever.
-	if (Now - Oldest < .15) return;
-	TArray<uint32> Missing;
-	for (uint32 Seq = LastReceivedPacketSequence + 1; Seq < Highest && Missing.Num() < 115; ++Seq)
-		if (!OutOfOrderS2CPackets.Contains(Seq) && !RejectedS2CPackets.Contains(Seq)) Missing.Add(Seq);
-	if (Missing.IsEmpty()) return;
-	for (uint32 Sequence : Missing) RequestedS2CPackets.Add(Sequence);
-	SendRequestRetransmit(Missing);
-	LastRequestForRetransmitTime = Now;
+	else
+	{
+		if (Elapsed <= 0.6) return;
+		TArray<uint32> Missing;
+		// ReceiverData::GetNaks serializes at most 114 IDs per request.
+		for (uint32 Seq = LastReceivedPacketSequence; Seq < HighestServerSequence && Missing.Num() < 114;)
+		{
+			++Seq;
+			if (!OutOfOrderS2CPackets.Contains(Seq) && !RejectedS2CPackets.Contains(Seq)) Missing.Add(Seq);
+		}
+		if (Missing.IsEmpty()) return;
+		for (uint32 Seq : Missing) RequestedS2CPackets.Add(Seq);
+		SendRequestRetransmit(Missing);
+		++GapRequests;
+		if (!LastGapLogAt || Now - LastGapLogAt >= 30.0)
+		{
+			UE_LOG(LogTemp, Log, TEXT("ACE: requesting missing server packets: first=%u count=%d highest=%u (request %u)"),
+				Missing[0], Missing.Num(), HighestServerSequence, GapRequests);
+			LastGapLogAt = Now;
+		}
+	}
+	LastPacketFeedbackAt = Now;
 }
 
 void FACESession::DrainOutOfOrderS2C(double FrameStartedAt)
@@ -1176,7 +1344,7 @@ void FACESession::DrainOutOfOrderS2C(double FrameStartedAt)
 	{
 		// Always permit one atomic packet, then yield the rest to later frames.
 		if (Packets > 0 && Budget > 0 && FPlatformTime::Seconds() >= Deadline) break;
-		if (State == EACESessionState::Failed) break;
+		if (State == EACESessionState::Failed || LogoutLoginRetryAt > 0.) break;
 		// Alternate packet and ordered-event work so neither starves the other.
 		if (!ReadyGameEventOwners.IsEmpty() && ((Packets & 1) || PendingS2CDispatch.IsEmpty()))
 		{
@@ -1208,7 +1376,7 @@ void FACESession::DrainOutOfOrderS2C(double FrameStartedAt)
 		if (Receipt ? !Receipt->bDispatched : !RejectedS2CPackets.Contains(Seq)) break;
 		OutOfOrderS2CPackets.Remove(Seq);
 		RequestedS2CPackets.Remove(Seq); RejectedS2CPackets.Remove(Seq);
-		LastReceivedPacketSequence = Seq; bNeedAck = true;
+		LastReceivedPacketSequence = Seq;
 	}
 }
 
@@ -1371,12 +1539,14 @@ void FACESession::HandleServerRequestRetransmit(const TArray<uint32>& Sequences)
 			if (SocketC2S && ServerC2SAddr.IsValid())
 			{
 				int32 Sent = 0;
-				SocketC2S->SendTo(Packet.GetData(), Packet.Num(), Sent, *ServerC2SAddr);
+				if (SocketC2S->SendTo(Packet.GetData(), Packet.Num(), Sent, *ServerC2SAddr) && Sent == Packet.Num())
+					++RetransmitsSent;
 			}
 		}
 		else
 		{
 			Missing.Add(Seq);
+			++RetransmitsUnavailable;
 		}
 	}
 	if (Missing.Num() > 0)
@@ -1402,42 +1572,17 @@ void FACESession::CacheOutboundPacket(uint32 Sequence, EACEPacketHeaderFlags Fla
 	Entry.IsaacXor = IsaacXor;
 	Entry.PayloadHash = PayloadHash;
 	Entry.Payload = PayloadAfterHeader;
-	// Bound cache — prune oldest if huge (server ACK normally clears).
-	constexpr int32 MaxCached = 512;
-	if (CachedC2SPackets.Num() > MaxCached)
-	{
-		uint32 MinSeq = MAX_uint32;
-		for (const auto& Pair : CachedC2SPackets)
-		{
-			MinSeq = FMath::Min(MinSeq, Pair.Key);
-		}
-		CachedC2SPackets.Remove(MinSeq);
-	}
+	// SentPacketStore retains sequenced payloads until the peer's cumulative ACK.
+	// Bound fallback storage for peers that never ACK, without scanning the map per send.
+	if (Sequence > FACECryptoSystem::MaxSequenceLead)
+		CachedC2SPackets.Remove(Sequence - FACECryptoSystem::MaxSequenceLead);
 }
 
 uint32 FACESession::HeaderHash32(uint32 Sequence, EACEPacketHeaderFlags Flags, uint16 Id, uint16 Time, uint16 Size, uint16 Iteration)
 {
-	uint8 Buf[20];
-	auto Write32 = [&](int32 Off, uint32 V)
-	{
-		Buf[Off] = V & 0xFF;
-		Buf[Off + 1] = (V >> 8) & 0xFF;
-		Buf[Off + 2] = (V >> 16) & 0xFF;
-		Buf[Off + 3] = (V >> 24) & 0xFF;
-	};
-	auto Write16 = [&](int32 Off, uint16 V)
-	{
-		Buf[Off] = V & 0xFF;
-		Buf[Off + 1] = (V >> 8) & 0xFF;
-	};
-	Write32(0, Sequence);
-	Write32(4, static_cast<uint32>(Flags));
-	Write32(8, HeaderChecksumMagic);
-	Write16(12, Id);
-	Write16(14, Time);
-	Write16(16, Size);
-	Write16(18, Iteration);
-	return FACEHash32::Calculate(Buf, 20);
+	uint8 Buf[PacketHeaderSize];
+	WritePacketHeader(Buf, Sequence, Flags, HeaderChecksumMagic, Id, Time, Size, Iteration);
+	return FACEHash32::Calculate(Buf, sizeof(Buf));
 }
 
 void FACESession::HandleConnectRequest(FACEBinaryReader& Body)
@@ -1535,9 +1680,7 @@ uint16 FACESession::PacketIntervalAt(double Now) const
 	// Retail FlowQueue advances interval_ once every 0.5 seconds. GDLE's
 	// speed-hack check compares this counter with elapsed wall time. CPU cycles
 	// are unrelated and can make ordinary bursts of item actions look accelerated.
-	if (PacketTimeOrigin <= 0.0) return 0;
-	const uint64 Intervals = static_cast<uint64>(FMath::Max(0.0, Now - PacketTimeOrigin) * 2.0);
-	return static_cast<uint16>(Intervals & 0xFFFFu);
+	return PacketIntervalSince(PacketTimeOrigin, Now);
 }
 
 void FACESession::SendRawPacket(
@@ -1576,16 +1719,18 @@ void FACESession::SendRawPacket(
 
 	uint32 Sequence = 0;
 	const bool bIsNak = EnumHasAnyFlags(Flags, EACEPacketHeaderFlags::RequestRetransmit);
-	// Mirror ACE.Server FlushPackets: only exact AckSequence (no other flags) or NAK
-	// reuse CurrentValue without consuming a sequence slot.
+	// Standalone retail feedback repeats the most recently sent sequence.
+	// An empty ACK (RejectRetransmit) is also disposable in retail FlowQueue.
+	const bool bStandaloneFeedback = Flags == EACEPacketHeaderFlags::AckSequence || bIsNak
+		|| Flags == EACEPacketHeaderFlags::RejectRetransmit;
 	if (EnumHasAnyFlags(Flags, EACEPacketHeaderFlags::LoginRequest) ||
 		EnumHasAnyFlags(Flags, EACEPacketHeaderFlags::ConnectResponse | EACEPacketHeaderFlags::CICMDCommand))
 	{
 		Sequence = 0;
 	}
-	else if (Flags == EACEPacketHeaderFlags::AckSequence || bIsNak)
+	else if (bStandaloneFeedback)
 	{
-		Sequence = NextPacketSequence;
+		Sequence = NextPacketSequence - 1;
 	}
 	else
 	{
@@ -1615,28 +1760,10 @@ void FACESession::SendRawPacket(
 	const uint32 HHash = HeaderHash32(Sequence, Flags, HeaderId, Time, PayloadSize, Iteration);
 	const uint32 FinalChecksum = HHash + (PayloadHash ^ IsaacXor);
 
-	auto W32 = [&](int32 Off, uint32 V)
-	{
-		Packet[Off] = static_cast<uint8>(V & 0xFF);
-		Packet[Off + 1] = static_cast<uint8>((V >> 8) & 0xFF);
-		Packet[Off + 2] = static_cast<uint8>((V >> 16) & 0xFF);
-		Packet[Off + 3] = static_cast<uint8>((V >> 24) & 0xFF);
-	};
-	auto W16 = [&](int32 Off, uint16 V)
-	{
-		Packet[Off] = static_cast<uint8>(V & 0xFF);
-		Packet[Off + 1] = static_cast<uint8>((V >> 8) & 0xFF);
-	};
-	W32(0, Sequence);
-	W32(4, static_cast<uint32>(Flags));
-	W32(8, FinalChecksum);
-	W16(12, HeaderId);
-	W16(14, Time);
-	W16(16, PayloadSize);
-	W16(18, Iteration);
+	WritePacketHeader(Packet.GetData(), Sequence, Flags, FinalChecksum, HeaderId, Time, PayloadSize, Iteration);
 
-	// Cache for server NAK retransmit (seq >= 2, not NAK itself).
-	if (Sequence >= 2 && !bIsNak)
+	// A disposable control must never overwrite the sequenced packet it refers to.
+	if (Sequence >= 2 && !bStandaloneFeedback)
 	{
 		TArray<uint8> PayloadAfterHeader;
 		PayloadAfterHeader.Append(Packet.GetData() + PacketHeaderSize, PayloadSize);
@@ -1655,6 +1782,7 @@ void FACESession::SendGameMessage(uint32 Opcode, const TArray<uint8>& PayloadAft
 	Msg.WriteBytes(PayloadAfterOpcode);
 
 	const TArray<uint8>& Bytes = Msg.GetData();
+	if (State == EACESessionState::InWorld) OnWorldMessage.Broadcast(false,Bytes);
 	const int32 TotalLen = Bytes.Num();
 	const uint16 Count = static_cast<uint16>(FMath::Max(1, (TotalLen + MaxFragmentDataSize - 1) / MaxFragmentDataSize));
 	const uint32 FragSeq = NextFragmentSequence++;
@@ -1681,6 +1809,18 @@ void FACESession::SendGameMessage(uint32 Opcode, const TArray<uint8>& PayloadAft
 
 void FACESession::SendGameAction(uint32 ActionType, const TArray<uint8>& ActionPayload, uint16 Queue)
 {
+#if !UE_BUILD_SHIPPING
+	static const bool bTraceLoot = FParse::Param(FCommandLine::Get(), TEXT("DecalHuntTrace"));
+	if (bTraceLoot && (ActionType == ACEGameAction::PutItemInContainer || ActionType == ACEGameAction::StackableMerge ||
+		ActionType == ACEGameAction::NoLongerViewingContents))
+	{
+		FACEBinaryReader Args(ActionPayload);
+		const uint32 Item = Args.CanRead(4) ? Args.ReadUInt32() : 0;
+		const uint32 Destination = Args.CanRead(4) ? Args.ReadUInt32() : 0;
+		UE_LOG(LogTemp, Display, TEXT("Decal hunt inventory request op=%04X item=%08X destination=%08X open=%08X"),
+			ActionType, Item, Destination, OpenExternalContainerGuid);
+	}
+#endif
 	FACEBinaryWriter Inner;
 	Inner.WriteUInt32(NextGameActionSequence++);
 	Inner.WriteUInt32(ActionType);
@@ -1696,19 +1836,6 @@ void FACESession::SendGameAction(uint32 ActionType, const TArray<uint8>& ActionP
 		CursorUseWaits.RemoveAll([Now](const auto& Wait){return Wait.Value<=Now;});
 		CursorUseWaits.Emplace(ActionType,Now+30.);
 	}
-}
-
-void FACESession::SendAckIfNeeded()
-{
-	if (!bNeedAck || !IssacClient)
-	{
-		return;
-	}
-	FACEBinaryWriter Body;
-	Body.WriteUInt32(LastReceivedPacketSequence);
-	SendRawPacket(EACEPacketHeaderFlags::AckSequence | EACEPacketHeaderFlags::EncryptedChecksum,
-		Body.GetData(), {}, false, true, ClientId);
-	bNeedAck = false;
 }
 
 void FACESession::SendEchoResponse(float ClientTime)
@@ -1739,13 +1866,26 @@ void FACESession::HandleGameMessage(const TArray<uint8>& MessageBytes, double Re
 	FACEBinaryReader Reader(MessageBytes);
 	const uint32 Opcode = Reader.ReadUInt32();
 
-	switch (Opcode)
+	ACE_HUNT_DISPATCH(Message, Opcode);
+	if (State == EACESessionState::InWorld) OnWorldMessage.Broadcast(true,MessageBytes);
+	// Keep the original opcode and GUID on the Decal wire. Only the local
+	// stat handlers share their payload readers with the private variants.
+	const bool bPublicStat = ACEOpcode::IsPublicStat(Opcode);
+	switch (bPublicStat ? Opcode - 1 : Opcode)
 	{
-	case 0xF643:
+	case ACEOpcode::AdminEnvirons:
+		if (Reader.Remaining() >= 4)
+		{
+			const uint32 Option = Reader.ReadUInt32();
+			// CPlayerSystem::Handle_Admin__Environs. Sound-only events leave fog alone.
+			if (Option <= 6 || Option == 9999) bEnvironmentFogOverride = Option != 0;
+		}
+		break;
+	case ACEOpcode::CharacterVerificationResponse:
 		if (PendingCharacterMutation && bRestoringCharacter) HandleCharacterRestored(Reader);
 		else HandleCharacterCreated(Reader);
 		break;
-	case 0xF655:
+	case ACEOpcode::CharacterDeleteResponse:
 		// Delete acknowledgement has no roster. Wait for CharacterList.
 		break;
 	case ACEOpcode::CharacterList:
@@ -1753,12 +1893,23 @@ void FACESession::HandleGameMessage(const TArray<uint8>& MessageBytes, double Re
 		break;
 	case ACEOpcode::CharacterLogOff:
 		// Server ack after FinalizeLogout — CharacterList follows shortly.
+		if (bLogOffPending) NextLogOffRetryAt = 0.;
 		Log(TEXT("CharacterLogOff (server)"));
 		break;
 	case ACEOpcode::CharacterError:
 	{
 		if (Reader.Remaining() < 4) break;
 		const uint32 ErrorCode = Reader.ReadUInt32();
+		if (ErrorCode == 1 && State == EACESessionState::AwaitCharacterList && bCanRetryLogoutLogin)
+		{
+			// ACE rejects the new login while retiring the previous account session
+			// (SessionTerminationDetails allows two seconds). Retry this race once.
+			bCanRetryLogoutLogin = false;
+			LogoutLoginRetryAt = FPlatformTime::Seconds() + 3.;
+			SetState(EACESessionState::Connecting);
+			Log(TEXT("Previous logout session is still closing. Retrying character selection in three seconds."));
+			break;
+		}
 		if (State == EACESessionState::CharacterSelect && PendingCharacterMutation)
 		{
 			CharacterManagementError = FString::Printf(TEXT("The server could not %s this character (error %u)."),
@@ -1770,6 +1921,7 @@ void FACESession::HandleGameMessage(const TArray<uint8>& MessageBytes, double Re
 		Log(FString::Printf(TEXT("CharacterError code=%u - login rejected by server"), ErrorCode));
 		if (State == EACESessionState::EnteringWorld && PlayerGuid == 0)
 		{
+			RetryableEnterCharacter = (ErrorCode == 0x0D || ErrorCode == 0x10) ? PendingEnterCharacterId : 0;
 			PendingEnterCharacterId = 0;
 			bEnteredWorldSent = false;
 			SetState(EACESessionState::CharacterSelect);
@@ -1795,7 +1947,7 @@ void FACESession::HandleGameMessage(const TArray<uint8>& MessageBytes, double Re
 	}
 	case ACEOpcode::ServerName:
 	{
-		Reader.ReadUInt32(); // current connections
+		ServerPopulation = Reader.ReadInt32(); // current connections
 		Reader.ReadUInt32(); // max connections
 		ServerName = Reader.ReadString16L();
 		Log(FString::Printf(TEXT("ServerName: %s"), *ServerName));
@@ -1882,8 +2034,9 @@ void FACESession::HandleGameMessage(const TArray<uint8>& MessageBytes, double Re
 	case ACEOpcode::HearRangedSpeech:
 		HandleHearRangedSpeech(Reader);
 		break;
+	case ACEOpcode::EmoteText:
 	case ACEOpcode::SoulEmote:
-		HandleSoulEmote(Reader);
+		HandleEmote(Reader, Opcode == ACEOpcode::SoulEmote);
 		break;
 	case ACEOpcode::TurbineChat:
 		HandleTurbineChat(Reader);
@@ -1892,25 +2045,25 @@ void FACESession::HandleGameMessage(const TArray<uint8>& MessageBytes, double Re
 		HandleGameEvent(Reader, ReceivedAt);
 		break;
 	case ACEOpcode::PrivateUpdateAttribute:
-		HandlePrivateUpdateAttribute(Reader);
+		HandlePrivateUpdateAttribute(Reader, bPublicStat);
 		break;
 	case ACEOpcode::PrivateUpdateAttributeLevel:
-		HandlePrivateUpdateAttributeLevel(Reader);
+		HandlePrivateUpdateAttributeLevel(Reader, bPublicStat);
 		break;
 	case ACEOpcode::PrivateUpdateVital:
-		HandlePrivateUpdateVital(Reader);
+		HandlePrivateUpdateVital(Reader, bPublicStat);
 		break;
 	case ACEOpcode::PrivateUpdateAttribute2ndLevel:
-		HandlePrivateUpdateAttribute2ndLevel(Reader);
+		HandlePrivateUpdateAttribute2ndLevel(Reader, bPublicStat);
 		break;
 	case ACEOpcode::PrivateUpdateSkill:
-		HandlePrivateUpdateSkill(Reader);
+		HandlePrivateUpdateSkill(Reader, bPublicStat);
 		break;
 	case ACEOpcode::PrivateUpdateSkillLevel:
-		HandlePrivateUpdateSkillValue(Reader, false);
+		HandlePrivateUpdateSkillValue(Reader, false, bPublicStat);
 		break;
 	case ACEOpcode::PrivateUpdateSkillAC:
-		HandlePrivateUpdateSkillValue(Reader, true);
+		HandlePrivateUpdateSkillValue(Reader, true, bPublicStat);
 		break;
 	case ACEOpcode::PrivateUpdatePropertyInt:
 		HandlePrivateUpdatePropertyInt(Reader);
@@ -1943,6 +2096,15 @@ void FACESession::HandleGameMessage(const TArray<uint8>& MessageBytes, double Re
 		HandleRemoveProperty(Reader, ACEOpcode::PrivateUpdatePropertyString, false); break;
 	case ACEOpcode::PublicRemovePropertyString:
 		HandleRemoveProperty(Reader, ACEOpcode::PrivateUpdatePropertyString, true); break;
+	case ACEOpcode::PrivateRemovePropertyDataID:
+	case ACEOpcode::PublicRemovePropertyDataID:
+		HandleRemoveProperty(Reader, ACEOpcode::PrivateUpdatePropertyDataID, Opcode == ACEOpcode::PublicRemovePropertyDataID); break;
+	case ACEOpcode::PrivateRemoveInstanceId:
+	case ACEOpcode::PublicRemoveInstanceId:
+		HandleRemoveProperty(Reader, ACEOpcode::PrivateUpdateInstanceId, Opcode == ACEOpcode::PublicRemoveInstanceId); break;
+	case ACEOpcode::PrivateRemovePosition:
+	case ACEOpcode::PublicRemovePosition:
+		HandleRemoveProperty(Reader, ACEOpcode::PrivateUpdatePosition, Opcode == ACEOpcode::PublicRemovePosition); break;
 	case ACEOpcode::PrivateUpdatePropertyInt64:
 		HandlePrivateUpdatePropertyInt64(Reader);
 		break;
@@ -2045,6 +2207,10 @@ bool FACESession::PrepareNextLogin(const FString& Selector,bool Relative,bool Lo
 
 void FACESession::HandleCharacterList(FACEBinaryReader& Reader)
 {
+	++CharacterSelectionRevision;
+	RetryableEnterCharacter = 0;
+	bCanRetryLogoutLogin = false;
+	LogoutLoginRetryAt = 0.;
 	const bool bReturningFromWorld =
 		bLogOffPending
 		|| State == EACESessionState::InWorld
@@ -2073,8 +2239,7 @@ void FACESession::HandleCharacterList(FACEBinaryReader& Reader)
 		ClearWorldState();
 		bLogOffPending = false;
 		LogOffPortalStartTime = 0.;
-		LogOffTimeout = 0.f;
-		LogOffRetransmitTimer = 0.f;
+		LogOffDeadline = NextLogOffRetryAt = 0.;
 		Log(TEXT("Logged off — returned to character select"));
 	}
 
@@ -2091,6 +2256,7 @@ void FACESession::HandleCharacterList(FACEBinaryReader& Reader)
 
 void FACESession::HandlePlayerCreate(FACEBinaryReader& Reader)
 {
+	PortalStormExpiresAt = 0.0;
 	PlayerGuid = static_cast<int32>(Reader.ReadUInt32());
 	Log(FString::Printf(TEXT("PlayerCreate guid=0x%08X"), PlayerGuid));
 	ApplyPlayerInventoryProfile();
@@ -2110,6 +2276,23 @@ void FACESession::HandlePlayerCreate(FACEBinaryReader& Reader)
 
 void FACESession::UpsertWorldObject(const FACEWorldObject& Object, bool bForceRecreate)
 {
+	// Player_Inventory.HandleActionStackableMerge can resend CreateObject
+	// for the destroyed source. Do not re-advertise it as loose loot or a
+	// usable inventory item. A real drop or new owner supersedes the removal.
+	if (const auto* Removed = RemovedMergeSources.Find(Object.Guid))
+	{
+		if (Removed->WeenieClassId == Object.WeenieClassId && !Object.bHasPosition
+			&& !Object.ContainerId && !Object.WielderId && !Object.ParentGuid
+			&& !Object.CurrentWieldedLocation && ResolveContainerRoot(Object.Guid) == Object.Guid)
+		{
+#if !UE_BUILD_SHIPPING
+			if (FParse::Param(FCommandLine::Get(), TEXT("DecalHuntTrace")))
+				UE_LOG(LogTemp, Display, TEXT("Decal hunt ignored removed merge source %08X"), Object.Guid);
+#endif
+			return;
+		}
+		RemovedMergeSources.Remove(Object.Guid);
+	}
 	// A fresh server description re-establishes interest in this incarnation.
 	ObjectVisibilityDeadlines.Remove(Object.Guid);
 	FACEWorldObject Merged = Object;
@@ -2199,7 +2382,7 @@ void FACESession::UpsertWorldObject(const FACEWorldObject& Object, bool bForceRe
 		{
 			Merged.IconOverlayId = Existing->IconOverlayId;
 		}
-		if (Merged.UiEffects == 0 && Existing->UiEffects != 0)
+		if (!(Merged.CreateFlags1 & 0x80) && Merged.UiEffects == 0 && Existing->UiEffects != 0)
 		{
 			Merged.UiEffects = Existing->UiEffects;
 		}
@@ -2253,6 +2436,7 @@ void FACESession::UpsertWorldObject(const FACEWorldObject& Object, bool bForceRe
 	ApplyPlayerInventoryCapacity(Merged);
 	ConfirmStackCount(Merged.Guid, Existing && !bSameInstance ? MAX_int32 : Merged.StackSize);
 	WorldObjects.Add(Merged.Guid, Merged);
+	if (ShortcutObjects.Contains(Merged.Guid)) CheckRestoredShortcuts();
 	// CreateObject can complete after ContainId, or arrive without another
 	// inventory receipt. Refresh cached rows on arrival/replacement as well as
 	// movement; an appraisal-only refresh cannot insert a previously absent row.
@@ -2370,6 +2554,13 @@ void FACESession::HandleObjectCreate(FACEBinaryReader& Reader, bool bForceRecrea
 	Obj.HookItemTypes = Decoded.HookItemTypes;
 	Obj.HookType = Decoded.HookType;
 	Obj.HouseOwnerId = Decoded.HouseOwnerId;
+	Obj.HouseRestrictions = Decoded.HouseRestrictions;
+	if (bSameInstance)
+	{
+		Obj.HouseRestrictionStamp = Existing->HouseRestrictionStamp;
+		if (!bForceRecreate && Existing->HouseRestrictionStamp.IsSet())
+			Obj.HouseRestrictions = Existing->HouseRestrictions;
+	}
 	Obj.Scale = Decoded.Scale > 0.f ? Decoded.Scale : 1.f;
 	Obj.Friction = FMath::IsFinite(Decoded.Friction) ? FMath::Clamp(Decoded.Friction,0.f,1.f) : .95f;
 	Obj.Elasticity = Decoded.Elasticity;
@@ -2517,6 +2708,7 @@ void FACESession::HandleObjectCreate(FACEBinaryReader& Reader, bool bForceRecrea
 	}
 
 	UpsertWorldObject(Obj, bForceRecreate);
+	if (RemovedMergeSources.Contains(Obj.Guid)) return;
 	if (ApplyPosition) OnPositionUpdate.Broadcast(Obj.Guid, Obj.Position);
 	if (ApplyMotion)
 	{
@@ -2849,7 +3041,7 @@ void FACESession::HandlePlayEffect(FACEBinaryReader& Reader)
 	OnPlayEffect.Broadcast(Guid, ScriptType, Intensity);
 }
 
-void FACESession::EmitChatMessage(const FString& Text, const FString& Sender, int32 Type, int32 FilterType)
+void FACESession::EmitChatMessage(const FString& Text, const FString& Sender, int32 Type, int32 FilterType, const FString& RetailLine)
 {
 	if (State==EACESessionState::InWorld && Sender.IsEmpty() &&
 		(Type==ACEChatMessageType::Magic || Type==ACEChatMessageType::Spellcasting || Type==ACEChatMessageType::System || Type==ACEChatMessageType::Combat))
@@ -2866,6 +3058,7 @@ void FACESession::EmitChatMessage(const FString& Text, const FString& Sender, in
 	}
 	// Keep protocol categories intact for UCM/metas and third-party chat observers.
 	OnChatMessage.Broadcast(Text, Sender, Type);
+	TGuardValue<const FString*> LineScope(CurrentRetailChatLine, RetailLine.IsEmpty() ? nullptr : &RetailLine);
 	OnRoutedChatMessage.Broadcast(Text, Sender, Type, FilterType == INDEX_NONE ? Type : FilterType);
 }
 
@@ -2891,7 +3084,7 @@ void FACESession::HandleHearSpeech(FACEBinaryReader& Reader)
 		EmitChatMessage(Sender+TEXT(" ")+ACEOlthoi::ForeignSpeech(SpeakerOlthoi),FString(),Type);
 		return;
 	}
-	EmitChatMessage(Text, Sender, Type);
+	EmitChatMessage(Text, Sender, Type, INDEX_NONE, ACERetailChat::Speech(Text, Sender, SenderGuid, SenderGuid == PlayerGuid, false));
 }
 
 void FACESession::HandleChannelBroadcast(FACEBinaryReader& Reader)
@@ -2914,7 +3107,8 @@ void FACESession::HandleChannelBroadcast(FACEBinaryReader& Reader)
 		if (ChannelId == ACEChatChannel::Patron) LastPatronTellSenderName = Sender;
 		if (ChannelId == ACEChatChannel::Monarch) LastMonarchTellSenderName = Sender;
 	}
-	EmitChatMessage(Line, Sender, Type);
+	const FString RetailLine = Sender.IsEmpty() ? Line : ACERetailChat::Format(ChannelId, ACERetailChat::TellLink(0, Sender), Text, Type);
+	EmitChatMessage(Line, Sender, Type, INDEX_NONE, RetailLine);
 }
 
 void FACESession::HandleSetTurbineChatChannels(FACEBinaryReader& Reader)
@@ -2992,7 +3186,8 @@ void FACESession::HandleTurbineChat(FACEBinaryReader& Reader)
 	}
 	const FString Line = FString::Printf(TEXT("[%s] %s says, \"%s\""), Tag, *Sender, *Text);
 	if (IsSenderSquelched(Speaker,Sender,ChannelLogType)) return;
-	EmitChatMessage(Line, Sender, ChannelLogType);
+	const FString RetailLine = FString::Printf(TEXT("[%s] %s says, \"%s\""), Tag, *ACERetailChat::TellLink(0, Sender), *Text);
+	EmitChatMessage(Line, Sender, ChannelLogType, INDEX_NONE, RetailLine);
 }
 
 void FACESession::HandleHearRangedSpeech(FACEBinaryReader& Reader)
@@ -3013,21 +3208,19 @@ void FACESession::HandleHearRangedSpeech(FACEBinaryReader& Reader)
 		EmitChatMessage(Sender+TEXT(" ")+ACEOlthoi::ForeignSpeech(SpeakerOlthoi),FString(),Type);
 		return;
 	}
-	EmitChatMessage(Text, Sender, Type);
+	EmitChatMessage(Text, Sender, Type, INDEX_NONE, ACERetailChat::Speech(Text, Sender, SenderGuid, false, false));
 }
 
-void FACESession::HandleSoulEmote(FACEBinaryReader& Reader)
+void FACESession::HandleEmote(FACEBinaryReader& Reader, bool bSoulEmote)
 {
-	// GameMessageSoulEmote: senderId, senderName, emoteText (OtherEmote fragment).
-	uint32 SenderGuid = 0;
-	if (Reader.CanRead(4))
-	{
-		SenderGuid = Reader.ReadUInt32();
-	}
+	// CM_Communication::DispatchUI_HearEmote and HearSoulEmote share this layout.
+	if (!Reader.CanRead(8)) return;
+	const uint32 SenderGuid = Reader.ReadUInt32();
 	FString Sender = Reader.ReadString16L();
 	const FString Text = Reader.ReadString16L();
-	// Local player already appended "You …" — skip self echo.
-	if (SenderGuid != 0 && SenderGuid == static_cast<uint32>(PlayerGuid))
+	if (Text.IsEmpty()) return;
+	// Only soul emotes already appended their local "You …" line.
+	if (bSoulEmote && SenderGuid != 0 && SenderGuid == static_cast<uint32>(PlayerGuid))
 	{
 		return;
 	}
@@ -3049,6 +3242,34 @@ bool FACESession::RespondToConfirmation(uint32 Type, uint32 Context, bool Accept
 	return true;
 }
 
+bool FACESession::CanEnterRestrictedCell(int32 RestrictionGuid) const
+{
+	if (!RestrictionGuid) return true;
+	const auto* Self = WorldObjects.Find(PlayerGuid);
+	constexpr int32 BypassFlags = ACEObjectDescFlag::Admin | ACEObjectDescFlag::ImmuneCellRestrictions;
+	if (Self && (Self->ObjectDescriptionFlags & BypassFlags) == BypassFlags) return true;
+	// CObjCell::check_entry_restrictions waits for the referenced object to arrive.
+	const auto* Owner = WorldObjects.Find(RestrictionGuid);
+	if (!Owner) return false;
+	return !Owner->HouseOwnerId || Owner->HouseOwnerId == PlayerGuid || !Owner->HouseRestrictions
+		|| Owner->HouseRestrictions->Allows(PlayerGuid, Self ? Self->MonarchGuid : 0);
+}
+
+bool FACESession::TryEnterRestrictedCell(int32 RestrictionGuid, float SpeedMetresPerSecond)
+{
+	if (CanEnterRestrictedCell(RestrictionGuid)) return true;
+	// ACCWeenieObject::CanMoveInto (0055f0a0): the house selects the script,
+	// the mover plays it, and the option suppresses only the visual effect.
+	const auto* Controller = WorldObjects.Find(RestrictionGuid);
+	if (PlayerGuid && Controller && Controller->PublicPhysicsScript && !IsCharacterOptionSet(0x16))
+	{
+		const float Strength = FMath::IsFinite(SpeedMetresPerSecond)
+			? FMath::Clamp(SpeedMetresPerSecond * .1f, 0.f, 1.f) : 0.f;
+		OnPlayEffect.Broadcast(PlayerGuid, Controller->PublicPhysicsScript, Strength);
+	}
+	return false;
+}
+
 void FACESession::HandleGameEvent(FACEBinaryReader& Reader, double ReceivedAt)
 {
 	if (!Reader.CanRead(12))
@@ -3058,11 +3279,88 @@ void FACESession::HandleGameEvent(FACEBinaryReader& Reader, double ReceivedAt)
 	Reader.ReadUInt32(); // player guid
 	Reader.ReadUInt32(); // event sequence
 	const uint32 EventType = Reader.ReadUInt32();
+	ACE_HUNT_DISPATCH(GameEvent, EventType);
 
 	switch (EventType)
 	{
-	case 0x021D: HandleHouseProfile(Reader); break;
-	case 0x0271: HandleAvailableHouses(Reader); break;
+	case ACEGameEvent::AdminQueryPluginList:
+	case ACEGameEvent::AdminQueryPlugin:
+	{
+		// ClientAdminSystem::Handle_Admin__Recv_QueryPlugin[List] and CM_Admin.
+		// Context is opaque, including zero. Never scan local files or the registry.
+		if (State != EACESessionState::InWorld || !Reader.CanRead(4)) break;
+		const uint32 Context = Reader.ReadUInt32();
+		const auto Provider = PluginQueryProvider.Pin();
+		FACEBinaryWriter Response;
+		Response.WriteUInt32(Context);
+		if (EventType == ACEGameEvent::AdminQueryPluginList)
+		{
+			if (Reader.Remaining()) break;
+			Response.WriteString16L(Provider ? Provider->QueryPluginList() : FString(TEXT("3rd party API not in use.")));
+			SendGameAction(ACEGameAction::QueryPluginListResponse, Response.GetData(), ACEQueue::WeenieQueue);
+			break;
+		}
+		if (!Reader.CanRead(2)) break;
+		const int32 Start = Reader.Tell();
+		const int32 Length = Reader.ReadUInt16();
+		Reader.Seek(Start);
+		if (Reader.Remaining() != Align(Length + 2, 4)) break;
+		const FString Name = Reader.ReadString16L();
+		FString Author = TEXT("Unknown"), Email = TEXT("Unknown"), Webpage = TEXT("Unknown");
+		if (Provider) Provider->QueryPluginInformation(Name, Author, Email, Webpage);
+		Response.WriteUInt32(Provider ? 1u : 0u);
+		Response.WriteString16L(Name);
+		Response.WriteString16L(Author);
+		Response.WriteString16L(Email);
+		Response.WriteString16L(Webpage);
+		SendGameAction(ACEGameAction::QueryPluginResponse, Response.GetData(), ACEQueue::WeenieQueue);
+		break;
+	}
+	case ACEGameEvent::AdminQueryPluginResponse:
+		// Retail consumes the five-string response without printing it or replying.
+		break;
+	case ACEGameEvent::PortalStormBrewing:
+	case ACEGameEvent::PortalStormImminent:
+	{
+		// ClientUISystem uses the extent for the indicator, not for PS_PortalStorm.
+		if (!Reader.CanRead(4)) break;
+		const float Extent = Reader.ReadFloat();
+		if (!FMath::IsFinite(Extent)) break;
+		const bool bImminent = EventType == ACEGameEvent::PortalStormImminent;
+		PortalStormExpiresAt = Extent > 0.f ? ReceivedAt + 120.0 : 0.0;
+		EmitChatMessage(bImminent ? TEXT("A Portal Storm is imminent - leave this crowded area!")
+			: TEXT("This area is getting too crowded - a Portal Storm is brewing."), TEXT(""), ACEChatMessageType::ChatError);
+		if (PlayerGuid) OnPlayEffect.Broadcast(PlayerGuid, 0x73, bImminent ? 1.f : 0.f);
+		break;
+	}
+	case ACEGameEvent::PortalStorm:
+		PortalStormExpiresAt = 0.0;
+		EmitChatMessage(TEXT("The Portal Storm has teleported you away from the crowded area!"), TEXT(""), ACEChatMessageType::Broadcast);
+		break;
+	case ACEGameEvent::PortalStormSubsided:
+		PortalStormExpiresAt = 0.0;
+		EmitChatMessage(TEXT("The Portal Storm has subsided"), TEXT(""), ACEChatMessageType::ChatError);
+		break;
+	case ACEGameEvent::HouseUpdateRestrictions:
+	{
+		if (!Reader.CanRead(5)) break;
+		const uint8 Stamp = Reader.ReadUInt8();
+		const int32 Guid = Reader.ReadInt32();
+		if (!Guid || Guid == PlayerGuid) break;
+		auto* Owner = WorldObjects.Find(Guid);
+		if (!Owner) break;
+		if (Owner->HouseRestrictionStamp.IsSet())
+		{
+			// WTimeStamper::UpdateHouseRestrictionTS accepts equal stamps.
+			const uint8 Previous = Owner->HouseRestrictionStamp.GetValue();
+			if (FMath::Abs(int32(Stamp) - int32(Previous)) > 127 ? Previous < Stamp : Stamp < Previous) break;
+		}
+		if (FACEObjectCreateParser::ReadRestrictions(Reader, Owner->HouseRestrictions))
+			Owner->HouseRestrictionStamp = Stamp;
+		break;
+	}
+	case ACEGameEvent::HouseProfile: HandleHouseProfile(Reader); break;
+	case ACEGameEvent::AvailableHouses: HandleAvailableHouses(Reader); break;
 	case 0x0075: // StartBarber: publish only a complete retail appearance.
 		if(Reader.CanRead(FACEBarberProfile::Count*4))
 		{
@@ -3070,7 +3368,7 @@ void FACESession::HandleGameEvent(FACEBinaryReader& Reader, double ReceivedAt)
 			bBarberOpen=true; ++BarberRevision;
 		}
 		break;
-	case 0x0259: // FailedHouseTransaction: retail refreshes the active slumlord offer.
+	case ACEGameEvent::HouseTransaction: // FailedHouseTransaction: retail refreshes the active slumlord offer.
 		if (Reader.CanRead(4))
 		{
 			Reader.ReadUInt32();
@@ -3079,7 +3377,7 @@ void FACESession::HandleGameEvent(FACEBinaryReader& Reader, double ReceivedAt)
 		}
 		break;
 	case ACEGameEvent::PopupString:
-	case 0x0274: // CharacterConfirmationRequest
+	case ACEGameEvent::ConfirmationRequest:
 	case 0x0276: // CharacterConfirmationDone
 		HandleServerDialog(EventType, Reader);
 		break;
@@ -3227,7 +3525,12 @@ void FACESession::HandleGameEvent(FACEBinaryReader& Reader, double ReceivedAt)
 	case ACEGameEvent::FellowshipFellowStatsDone:
 		break;
 	case ACEGameEvent::AllegianceUpdate:
-		HandleAllegianceUpdate(Reader);
+		if (HandleAllegianceUpdate(Reader))
+		{
+			// Late-starting EchoFilter subscribers need the original header and hierarchy.
+			LastAllegianceMessage.Reset(Reader.GetLength());
+			LastAllegianceMessage.Append(Reader.GetData(), Reader.GetLength());
+		}
 		break;
 	case ACEGameEvent::AllegianceLoginNotification:
 		HandleAllegianceLoginNotification(Reader);
@@ -3393,6 +3696,7 @@ void FACESession::HandleCombatVictimNotification(FACEBinaryReader& Reader)
 	if (!Msg.IsEmpty())
 	{
 		ACEPluginCharacterEvents::Emit(*this,ACEPluginCharacterEvents::EPhase::Victim,Msg);
+		OnPlayerDeath.Broadcast(Msg);
 		EmitChatMessage(Msg, TEXT(""), ACEChatMessageType::Broadcast);
 	}
 }
@@ -3574,18 +3878,21 @@ void FACESession::HandleTell(FACEBinaryReader& Reader)
 	// GameEvent Tell: message, senderName, senderId, targetId, chatType, pad.
 	const FString Text = Reader.ReadString16L();
 	FString Sender = Reader.ReadString16L();
-	int32 SenderId = 0;
-	if (Reader.CanRead(4))
-	{
-		SenderId = static_cast<int32>(Reader.ReadUInt32());
-	}
-	const uint32 TargetId=Reader.CanRead(4)?Reader.ReadUInt32():0;
+	if (!Reader.CanRead(8) || !PlayerGuid) return;
+	const int32 SenderId = Reader.ReadInt32();
+	const int32 TargetId = Reader.ReadInt32();
 	const int32 Type = Reader.CanRead(4)
 		? static_cast<int32>(Reader.ReadUInt32())
 		: ACEChatMessageType::Tell;
 	if (Reader.CanRead(4))
 	{
 		Reader.ReadUInt32();
+	}
+	if (SenderId == TargetId)
+	{
+		// HearDirectSpeech presents self-tells as thoughts, without a reply target.
+		EmitChatMessage(ACERetailChat::Speech(Text, Sender, SenderId, true, true), FString(), Type);
+		return;
 	}
 	// NPC dialogue must not replace the last player teller (retail IID range).
 	const bool SpeakerOlthoi = Sender.EndsWith(TEXT("&"));
@@ -3598,6 +3905,7 @@ void FACESession::HandleTell(FACEBinaryReader& Reader)
 		EmitChatMessage(Sender+TEXT(" ")+ACEOlthoi::ForeignSpeech(SpeakerOlthoi),FString(),Type);
 		return;
 	}
+	if (TargetId != PlayerGuid) return;
 	if ((Type == ACEChatMessageType::Tell || Type == ACEChatMessageType::AdminTell)
 		&& static_cast<uint32>(SenderId) >= 0x50000001u
 		&& static_cast<uint32>(SenderId) <= 0x6FFFFFFFu && SenderId != PlayerGuid)
@@ -3606,10 +3914,7 @@ void FACESession::HandleTell(FACEBinaryReader& Reader)
 		LastTellSenderName = Sender;
 		OnPlayerTell.Broadcast(Text,Sender,SenderId);
 	}
-    // A tell to oneself has no outgoing echo. ACE sends one ordinary Tell
-    // containing the local player in both GUID fields. Ignore display names.
-    TGuardValue<bool> SelfEcho(bDispatchingSelfTell,Type==ACEChatMessageType::Tell&&PlayerGuid!=0&&SenderId==PlayerGuid&&TargetId==uint32(PlayerGuid));
-	EmitChatMessage(Text, Sender, Type);
+	EmitChatMessage(Text, Sender, Type, INDEX_NONE, ACERetailChat::Speech(Text, Sender, SenderId, false, true));
 	if (const auto* NPC = WorldObjects.Find(SenderId); NPC && !NPC->bIsPlayer && (NPC->ItemType & ACEItemType::Creature))
 		OnNPCSpeech.Broadcast(SenderId, Text);
 }
@@ -3658,9 +3963,8 @@ void FACESession::HandlePlayerDescription(FACEBinaryReader& Reader)
 		return;
 	}
 	const uint32 PropertyFlags = Reader.ReadUInt32();
-	Reader.ReadUInt32(); // weenie type
-
 	FACEPlayerVitals Vitals;
+	Vitals.DescriptionType=Reader.ReadUInt32();
 	int32 DescriptionAttackerGuid = 0;
 
 	auto ReadTableHeader = [&Reader]() -> int32
@@ -3821,7 +4125,9 @@ void FACESession::HandlePlayerDescription(FACEBinaryReader& Reader)
 		for (int32 i = 0; i < Count && Reader.CanRead(8); ++i)
 		{
 			const uint32 Key = Reader.ReadUInt32();
-			DataIds.Add(Key, Reader.ReadUInt32());
+			const uint32 DataId = Reader.ReadUInt32();
+			DataIds.Add(Key, DataId);
+			Vitals.QualityDataIds.Add(Key, DataId);
 		}
 	}
 	if (PropertyFlags & FlagPropertyIid)
@@ -3833,6 +4139,7 @@ void FACESession::HandlePlayerDescription(FACEBinaryReader& Reader)
 			const uint32 Key = Reader.ReadUInt32();
 			const int32 Value = Reader.ReadInt32();
 			InstanceIds.Add(Key, uint32(Value));
+			Vitals.QualityInstanceIds.Add(Key, Value);
 			if (Key == 11) DescriptionAttackerGuid = Value;
 		}
 	}
@@ -3858,7 +4165,8 @@ void FACESession::HandlePlayerDescription(FACEBinaryReader& Reader)
 		return;
 	}
 	const uint32 VectorFlags = Reader.ReadUInt32();
-	Reader.ReadUInt32(); // has health
+	Vitals.DescriptionVectorHeader=Reader.ReadUInt32(); // has health
+	Vitals.DescriptionAttributeMask=0;
 
 	if (VectorFlags & VectorAttribute)
 	{
@@ -3867,6 +4175,7 @@ void FACESession::HandlePlayerDescription(FACEBinaryReader& Reader)
 			return;
 		}
 		const uint32 AttribFlags = Reader.ReadUInt32();
+		Vitals.DescriptionAttributeMask=AttribFlags;
 
 		auto ReadAttribute = [&Reader](int32& OutCurrent, int32& OutRanks, int32& OutStart, int32& OutXp) -> bool
 		{
@@ -4020,7 +4329,7 @@ void FACESession::HandlePlayerDescription(FACEBinaryReader& Reader)
 					const int32 Index = Reader.ReadInt32();
 					const int32 ObjectGuid = Reader.ReadInt32();
 					Reader.Skip(4); // layered spell u16+u16 (unused)
-					if (Index >= 0 && Index < 100)
+					if (Index >= 0 && Index < NumItemShortcuts)
 					{
 						if (ShortcutObjects.Num() <= Index)
 						{
@@ -4219,6 +4528,8 @@ void FACESession::HandlePlayerDescription(FACEBinaryReader& Reader)
 	Vitals.bValid = true;
 	Vitals.bHasLuminanceBalance = true;
 	PlayerVitals = Vitals;
+	bHasPlayerDescription = true;
+	CheckRestoredShortcuts();
 	bAfkMode=Vitals.QualityBools.FindRef(110);
 	PlayerPositionQualities=MoveTemp(PositionQualities);
 	PlayerDataIds=MoveTemp(DataIds);
@@ -4233,14 +4544,17 @@ void FACESession::HandlePlayerDescription(FACEBinaryReader& Reader)
 	OnEnchantmentsChanged.Broadcast();
 }
 
-void FACESession::HandlePrivateUpdateAttribute(FACEBinaryReader& Reader)
+bool FACESession::ReadPlayerStatHeader(FACEBinaryReader& Reader, bool bPublic, int32 PayloadBytes) const
+{
+	if (!Reader.CanRead(1 + (bPublic ? 4 : 0) + PayloadBytes)) return false;
+	Reader.ReadUInt8(); // stamp already checked against the owner and stat
+	return !bPublic || (PlayerGuid && Reader.ReadInt32() == PlayerGuid);
+}
+
+void FACESession::HandlePrivateUpdateAttribute(FACEBinaryReader& Reader, bool bPublic)
 {
 	// byte sequence, attribute enum u32, ranks u32, startingValue u32, xp u32
-	if (!Reader.CanRead(17))
-	{
-		return;
-	}
-	Reader.ReadUInt8();
+	if (!ReadPlayerStatHeader(Reader, bPublic, 16)) return;
 	const uint32 Attribute = Reader.ReadUInt32();
 	const int32 Ranks = static_cast<int32>(Reader.ReadUInt32());
 	const int32 Start = static_cast<int32>(Reader.ReadUInt32());
@@ -4291,11 +4605,10 @@ void FACESession::HandlePrivateUpdateAttribute(FACEBinaryReader& Reader)
 	NotifyVitalsChanged();
 }
 
-void FACESession::HandlePrivateUpdateAttributeLevel(FACEBinaryReader& Reader)
+void FACESession::HandlePrivateUpdateAttributeLevel(FACEBinaryReader& Reader, bool bPublic)
 {
 	// AttributeCache::SetAttribute(stype, value) changes _init_level only.
-	if (!Reader.CanRead(9)) return;
-	Reader.ReadUInt8();
+	if (!ReadPlayerStatHeader(Reader, bPublic, 8)) return;
 	const uint32 Attribute = Reader.ReadUInt32();
 	const uint32 Value = Reader.ReadUInt32();
 	if (Value > MAX_int32) return;
@@ -4314,15 +4627,11 @@ void FACESession::HandlePrivateUpdateAttributeLevel(FACEBinaryReader& Reader)
 	NotifyVitalsChanged();
 }
 
-void FACESession::HandlePrivateUpdateSkill(FACEBinaryReader& Reader)
+void FACESession::HandlePrivateUpdateSkill(FACEBinaryReader& Reader, bool bPublic)
 {
 	// byte sequence, skillId u32, ranks u16, adjustPP u16, sac u32, xp u32, init u32,
 	// resistance u32, lastUsed f64 — matches GameMessagePrivateUpdateSkill / PlayerDescription.
-	if (!Reader.CanRead(33))
-	{
-		return;
-	}
-	Reader.ReadUInt8();
+	if (!ReadPlayerStatHeader(Reader, bPublic, 32)) return;
 	const int32 SkillId = static_cast<int32>(Reader.ReadUInt32());
 	const int32 Ranks = static_cast<int32>(Reader.ReadUInt16());
 	Reader.ReadUInt16(); // adjustPP
@@ -4343,10 +4652,9 @@ void FACESession::HandlePrivateUpdateSkill(FACEBinaryReader& Reader)
 	NotifyVitalsChanged();
 }
 
-void FACESession::HandlePrivateUpdateSkillValue(FACEBinaryReader& Reader, bool bAdvancementClass)
+void FACESession::HandlePrivateUpdateSkillValue(FACEBinaryReader& Reader, bool bAdvancementClass, bool bPublic)
 {
-	if (!Reader.CanRead(9)) return;
-	Reader.ReadUInt8();
+	if (!ReadPlayerStatHeader(Reader, bPublic, 8)) return;
 	const uint32 SkillId = Reader.ReadUInt32();
 	const uint32 Value = Reader.ReadUInt32();
 	if (!SkillId || SkillId > MAX_int32 || Value > (bAdvancementClass ? 3u : uint32(MAX_int32))) return;
@@ -4423,14 +4731,10 @@ void FACESession::UpdatePlayerSkillFallback(FACESkillInfo& Skill)
 	if (Skill.SkillId == 22) PlayerVitals.JumpSkillCurrent = Skill.Current;
 }
 
-void FACESession::HandlePrivateUpdateVital(FACEBinaryReader& Reader)
+void FACESession::HandlePrivateUpdateVital(FACEBinaryReader& Reader, bool bPublic)
 {
 	// byte sequence, vital (PropertyAttribute2nd Max*) u32, ranks u32, start u32, xp u32, current u32
-	if (!Reader.CanRead(21))
-	{
-		return;
-	}
-	Reader.ReadUInt8();
+	if (!ReadPlayerStatHeader(Reader, bPublic, 20)) return;
 	const uint32 Vital = Reader.ReadUInt32();
 	const int32 Ranks = static_cast<int32>(Reader.ReadUInt32());
 	const int32 Start = static_cast<int32>(Reader.ReadUInt32());
@@ -4477,14 +4781,10 @@ void FACESession::HandlePrivateUpdateVital(FACEBinaryReader& Reader)
 	NotifyVitalsChanged();
 }
 
-void FACESession::HandlePrivateUpdateAttribute2ndLevel(FACEBinaryReader& Reader)
+void FACESession::HandlePrivateUpdateAttribute2ndLevel(FACEBinaryReader& Reader, bool bPublic)
 {
 	// Odd IDs change _init_level; even IDs change _current_level (AttributeCache).
-	if (!Reader.CanRead(9))
-	{
-		return;
-	}
-	Reader.ReadUInt8();
+	if (!ReadPlayerStatHeader(Reader, bPublic, 8)) return;
 	const uint32 Vital = Reader.ReadUInt32();
 	const uint32 Value = Reader.ReadUInt32();
 	if (Value > MAX_int32) return;
@@ -4521,6 +4821,15 @@ void FACESession::HandlePositionQuality(FACEBinaryReader& Reader, bool bPublic)
 	if (Guid==PlayerGuid) PlayerPositionQualities.Add(Key,P);
 }
 
+// ACCWeenieObject::OnStatUpdated updates the public descriptor as well as
+// the quality store. The color and behavior are independent properties.
+static void ApplyRadarProperty(FACEWorldObject& Object, uint32 Key, int32 Value)
+{
+	const uint8 Byte = Value >= 0 && Value <= MAX_uint8 ? uint8(Value) : 0;
+	if (Key == 95) Object.RadarBlipColor = Byte;
+	else if (Key == 133) Object.RadarBehavior = Byte;
+}
+
 void FACESession::HandlePrivateUpdatePropertyInt(FACEBinaryReader& Reader)
 {
 	// byte sequence, property key u32, value i32
@@ -4532,6 +4841,8 @@ void FACESession::HandlePrivateUpdatePropertyInt(FACEBinaryReader& Reader)
 	const uint32 Key = Reader.ReadUInt32();
 	const int32 Value = Reader.ReadInt32();
 	ApplyPlayerIntQuality(Key, Value);
+	if (Key == 95 || Key == 133)
+		if (auto* Self = WorldObjects.Find(PlayerGuid)) ApplyRadarProperty(*Self, Key, Value);
 }
 
 void FACESession::ApplyPlayerIntQuality(uint32 Key, int32 Value)
@@ -4717,7 +5028,11 @@ void FACESession::HandleUpdatePropertyString(FACEBinaryReader& Reader, bool bPub
 	uint32 Key;
 	if (!ReadStringPropertyHeader(Reader, bPublic, Guid, Key)) return;
 	const FString Value = Reader.ReadString16L();
-	if (Guid != PlayerGuid) return;
+	if (Guid != PlayerGuid)
+	{
+		if (WorldObjects.Contains(Guid)) OnObjectStringQuality.Broadcast(Guid, Key, &Value);
+		return;
+	}
 	PlayerVitals.QualityStrings.Add(Key, Value);
 	if (Key == 5) PlayerVitals.TemplateName = Value;
 	NotifyVitalsChanged();
@@ -4780,6 +5095,15 @@ bool FACESession::CanQueryObjectHealth(int32 Guid) const
 	const auto* Player = WorldObjects.Find(PlayerGuid);
 	return Object->IsAttackable() || (Object->ObjectDescriptionFlags & ACEObjectDescFlag::FreePkStatus)
 		|| (Player && (Player->ObjectDescriptionFlags & ACEObjectDescFlag::FreePkStatus));
+}
+
+int32 FACESession::ResolveCombatTarget(int32 SelectionGuid) const
+{
+	const FACEWorldObject* Object = WorldObjects.Find(SelectionGuid);
+	if (!Object || !SelectionGuid || SelectionGuid == PlayerGuid || Object->ContainerId
+		|| (PlayerGuid && Object->WielderId == PlayerGuid)) return 0;
+	const int32 Target = Object->ParentGuid ? Object->ParentGuid : SelectionGuid;
+	return IsCombatTarget(Target) ? Target : 0;
 }
 
 bool FACESession::IsCombatTarget(int32 Guid) const
@@ -5222,8 +5546,29 @@ int32 FACESession::AvailableMergeAmount(const FACEWorldObject& Source, const FAC
 	return FMath::Min(Amount, FMath::Max(0, Target.MaxStackSize - StackCountWithPendingMerges(Target)));
 }
 
+bool FACESession::IsFullStackMergePending(int32 SourceGuid) const
+{
+	return PendingStackMerges.ContainsByPredicate([SourceGuid](const auto& Merge)
+	{
+		return Merge.bConsumesSource && Merge.Source == SourceGuid;
+	});
+}
+
 void FACESession::ConfirmStackCount(int32 Target, int32 Count)
 {
+	// MAX_int32 discards reservations on deletion or object ID reuse.
+	if (Count != MAX_int32)
+		for (const auto& Merge : PendingStackMerges)
+			if (Merge.bConsumesSource && Merge.Target == Target && Merge.TargetAfter <= Count)
+			{
+#if !UE_BUILD_SHIPPING
+				static const bool bTraceMerge = FParse::Param(FCommandLine::Get(), TEXT("DecalHuntTrace"));
+				if (bTraceMerge)
+					UE_LOG(LogTemp, Display, TEXT("Decal hunt stack receipt source=%08X target=%08X amount=%d count=%d"),
+						Merge.Source, Target, Merge.Amount, Count);
+#endif
+				TransferMergedShortcut(Merge.Source, Target);
+			}
 	PendingStackMerges.RemoveAll([=](const auto& Merge) { return Merge.Target == Target && Merge.TargetAfter <= Count; });
 }
 
@@ -5235,6 +5580,8 @@ void FACESession::RejectStackMerge(int32 ItemGuid)
 		Index = PendingStackMerges.IndexOfByPredicate([ItemGuid](const auto& Merge) { return Merge.Target == ItemGuid; });
 	if (Index == INDEX_NONE) return;
 	const auto Rejected = PendingStackMerges[Index];
+	if (ShortcutObjects.Contains(Rejected.Source) && GetShortcutAccess(Rejected.Source) != EShortcutAccess::Carried)
+		RemoveObjectShortcuts(Rejected.Source);
 	for (int32 I = Index + 1; I < PendingStackMerges.Num(); ++I)
 		if (PendingStackMerges[I].Target == Rejected.Target) PendingStackMerges[I].TargetAfter -= Rejected.Amount;
 	PendingStackMerges.RemoveAt(Index);
@@ -5284,6 +5631,15 @@ int32 FACESession::FindContainerMergeTarget(int32 ItemGuid, int32 ContainerGuid,
 	return 0;
 }
 
+TPair<int32,int32> FACESession::GetInventoryBusyState() const
+{
+	if (bPendingEquipmentWieldSent && PendingEquipmentGuid) return {7,PendingEquipmentGuid};
+	if (!PendingStackMerges.IsEmpty()) return {1,PendingStackMerges.Last().Source};
+	const auto Transfer = PendingInventoryTransfers.CreateConstIterator();
+	if (Transfer) return {Transfer.Value().BusyState,Transfer.Key()};
+	return {0,0};
+}
+
 void FACESession::SendPutItemInContainer(int32 ItemGuid, int32 ContainerGuid, int32 Placement, bool bAutoMerge)
 {
 	if (State != EACESessionState::InWorld || ItemGuid == 0 || ContainerGuid == 0)
@@ -5294,7 +5650,8 @@ void FACESession::SendPutItemInContainer(int32 ItemGuid, int32 ContainerGuid, in
 	// optimistically re-applied shifts when acknowledgements arrived after another
 	// move, so the displayed order differed from the order saved on the server.
 	// Placement is an insertion index, never a sparse grid address (IDList::AddAtNum).
-	if (const FACEWorldObject* Item = WorldObjects.Find(ItemGuid))
+	const FACEWorldObject* Item = WorldObjects.Find(ItemGuid);
+	if (Item)
 	{
 		// Manual unequip/hotbar use reaches this path without the swap planner.
 		// ACE can dequip before rejecting a full bag, then silently restore the
@@ -5326,7 +5683,8 @@ void FACESession::SendPutItemInContainer(int32 ItemGuid, int32 ContainerGuid, in
 	const auto* Moving=WorldObjects.Find(ItemGuid);
 	const bool FromGround=Moving && Moving->bHasPosition && !Moving->ContainerId && !Moving->WielderId && !Moving->ParentGuid;
 	RetailInventoryActivity.Begin(FromGround?EACERetailInventoryMove::Pickup:EACERetailInventoryMove::Move,ItemGuid,ContainerGuid,FPlatformTime::Seconds());
-	PendingInventoryTransfers.Add(ItemGuid,FPlatformTime::Seconds()+5.);
+	const bool bGroundPickup = Item && !Item->ContainerId && !Item->WielderId && !Item->ParentGuid;
+	PendingInventoryTransfers.Add(ItemGuid,{FPlatformTime::Seconds()+5., bGroundPickup ? 4 : 5});
 }
 
 void FACESession::SendStackableMerge(int32 MergeFromGuid, int32 MergeToGuid, int32 Amount)
@@ -5340,7 +5698,7 @@ void FACESession::SendStackableMerge(int32 MergeFromGuid, int32 MergeToGuid, int
 	if (!Source || !Target || Amount > AvailableMergeAmount(*Source, *Target)) return;
 	// Reserve space only for planning. Displayed counts and ownership still come from the server.
 	PendingStackMerges.Add({MergeFromGuid, MergeToGuid, Amount, StackCountWithPendingMerges(*Target) + Amount,
-		FPlatformTime::Seconds() + 20.});
+		FPlatformTime::Seconds() + 20., Amount == FMath::Max(1, Source->StackSize)});
 	FACEBinaryWriter W;
 	W.WriteUInt32(static_cast<uint32>(MergeFromGuid));
 	W.WriteUInt32(static_cast<uint32>(MergeToGuid));
@@ -5666,7 +6024,7 @@ void FACESession::SendDropItem(int32 ItemGuid)
 	W.WriteUInt32(static_cast<uint32>(ItemGuid));
 	SendGameAction(ACEGameAction::DropItem, W.GetData(), ACEQueue::WeenieQueue);
 	RetailInventoryActivity.Begin(EACERetailInventoryMove::Drop,ItemGuid,0,FPlatformTime::Seconds());
-	PendingInventoryTransfers.Add(ItemGuid,FPlatformTime::Seconds()+5.);
+	PendingInventoryTransfers.Add(ItemGuid,{FPlatformTime::Seconds()+5.,6});
 }
 
 void FACESession::SendGiveObjectRequest(int32 TargetGuid, int32 ItemGuid, int32 Amount)
@@ -5723,6 +6081,7 @@ void FACESession::SendNoLongerViewingContents(int32 ContainerGuid)
 	if (OpenExternalContainerGuid == ContainerGuid)
 	{
 		OpenExternalContainerGuid = 0;
+		OnCloseGroundContainer.Broadcast(ContainerGuid);
 	}
 	if (OpenVendorGuid == ContainerGuid)
 	{
@@ -6028,13 +6387,111 @@ void FACESession::SendSetDesiredComponentLevel(int32 ComponentWcid, int32 Amount
 	SendGameAction(ACEGameAction::SetDesiredComponentLevel, W.GetData(), ACEQueue::WeenieQueue);
 }
 
-void FACESession::SendAddShortcut(int32 SlotIndex, int32 ObjectGuid)
+static bool IsForbiddenShortcut(const FACEWorldObject& Item, int32 Self, int32 Vendor)
 {
-	if (State != EACESessionState::InWorld || ObjectGuid == 0)
+	// gmToolbarUI::IsShortcutEligible exempts the player (the main backpack)
+	// from the Stuck and Creature flags. Another player's pack cannot be acquired.
+	if (Item.ContainerId && Item.ContainerId == Vendor) return true;
+	if (Item.Guid == Self) return false;
+	return Item.bIsPlayer || (Item.ObjectDescriptionFlags & ACEObjectDescFlag::Stuck)
+		|| (Item.ItemType & ACEItemType::Creature);
+}
+
+FACESession::EShortcutAccess FACESession::GetShortcutAccess(int32 ObjectGuid) const
+{
+	const auto* Item = WorldObjects.Find(ObjectGuid);
+	if (!PlayerGuid || !Item || IsForbiddenShortcut(*Item, PlayerGuid, OpenVendorGuid))
+		return EShortcutAccess::Unavailable;
+	if (ObjectGuid == PlayerGuid || Item->WielderId == PlayerGuid || Item->ContainerId == PlayerGuid)
+		return EShortcutAccess::Carried;
+	if (Item->WielderId) return EShortcutAccess::Unavailable;
+	const int32 Root = ResolveContainerRoot(ObjectGuid);
+	if (Root == PlayerGuid) return EShortcutAccess::Carried;
+	// ItemHolder::AttemptToPlaceInContainer_IsItemLegal rejects foreign wielded
+	// items and containers with pack slots. Portable items use their public
+	// description, even when a custom server gives them unusual art or types.
+	if (Item->CurrentWieldedLocation || Item->ParentGuid || Item->ContainersCapacity) return EShortcutAccess::Unavailable;
+	const bool bOnGround = !Item->ContainerId && Item->bHasPosition && Root == ObjectGuid;
+	if (bOnGround || (Item->ContainerId && OpenExternalContainerGuid && Root == OpenExternalContainerGuid))
+		return EShortcutAccess::Pickup;
+	return EShortcutAccess::Unavailable;
+}
+
+void FACESession::TransferMergedShortcut(int32 Source, int32 Target)
+{
+	const int32 Slot = ShortcutObjects.Find(Source);
+	if (Slot == INDEX_NONE || GetShortcutAccess(Target) != EShortcutAccess::Carried) return;
+	RemoveObjectShortcuts(Source);
+	RemoveObjectShortcuts(Target);
+	SendAddShortcut(Slot, Target);
+}
+
+void FACESession::PlaceItemShortcut(int32 SlotIndex, int32 ObjectGuid, int32 SourceSlot, int32 PickupContainer, int32 MergeTarget)
+{
+	if (State != EACESessionState::InWorld || SlotIndex < 0 || SlotIndex >= NumItemShortcuts) return;
+	const EShortcutAccess Access = GetShortcutAccess(ObjectGuid);
+	if (Access == EShortcutAccess::Unavailable) return;
+	if (Access == EShortcutAccess::Pickup)
 	{
+		if (!PickupContainer || ResolveContainerRoot(PickupContainer) != PlayerGuid) return;
+		if (MergeTarget)
+		{
+			if (GetShortcutAccess(MergeTarget) != EShortcutAccess::Carried) return;
+			const int32 Before = PendingStackMerges.Num();
+			SendStackableMerge(ObjectGuid, MergeTarget, FMath::Max(1, WorldObjects[ObjectGuid].StackSize));
+			if (PendingStackMerges.Num() == Before) return;
+		}
+		else SendPutItemInContainer(ObjectGuid, PickupContainer, 0, false);
+	}
+	const int32 Displaced = GetShortcutObject(SlotIndex);
+	const bool bSwap = SourceSlot != SlotIndex && GetShortcutObject(SourceSlot) == ObjectGuid;
+	if (Displaced == ObjectGuid) return;
+	if (Displaced) SendRemoveShortcut(SlotIndex);
+	RemoveObjectShortcuts(ObjectGuid);
+	WriteAddShortcut(SlotIndex, ObjectGuid);
+	if (!Displaced) return;
+	if (bSwap)
+	{
+		WriteAddShortcut(SourceSlot, Displaced);
 		return;
 	}
-	const uint32 Index = static_cast<uint32>(FMath::Clamp(SlotIndex, 0, 17));
+	for (int32 Offset = 1; Offset < NumItemShortcuts; ++Offset)
+	{
+		const int32 Index = (SlotIndex + Offset) % NumItemShortcuts;
+		if (!GetShortcutObject(Index))
+		{
+			WriteAddShortcut(Index, Displaced);
+			break;
+		}
+	}
+}
+
+void FACESession::RemoveObjectShortcuts(int32 ObjectGuid)
+{
+	if (!ObjectGuid) return;
+	for (int32 Index = 0; Index < ShortcutObjects.Num(); ++Index)
+		if (ShortcutObjects[Index] == ObjectGuid) SendRemoveShortcut(Index);
+}
+
+void FACESession::CheckRestoredShortcuts()
+{
+	if (!PlayerGuid || State != EACESessionState::InWorld) return;
+	// The player module and object descriptions can arrive in either order.
+	// Keep unresolved IDs until the server supplies their descriptions.
+	for (int32 Index = 0; Index < ShortcutObjects.Num(); ++Index)
+		if (const auto* Item = WorldObjects.Find(ShortcutObjects[Index]);
+			Item && IsForbiddenShortcut(*Item, PlayerGuid, OpenVendorGuid)) SendRemoveShortcut(Index);
+}
+
+void FACESession::SendAddShortcut(int32 SlotIndex, int32 ObjectGuid)
+{
+	// A programmatic add has no interactive pickup request.
+	PlaceItemShortcut(SlotIndex, ObjectGuid, INDEX_NONE, 0, 0);
+}
+
+void FACESession::WriteAddShortcut(int32 SlotIndex, int32 ObjectGuid)
+{
+	const uint32 Index = static_cast<uint32>(SlotIndex);
 	// Shortcut wire: index u32, objectId u32, LayeredSpell (spellId u16 + layer u16) unused zeros.
 	FACEBinaryWriter W;
 	W.WriteUInt32(Index);
@@ -6052,11 +6509,11 @@ void FACESession::SendAddShortcut(int32 SlotIndex, int32 ObjectGuid)
 
 void FACESession::SendRemoveShortcut(int32 SlotIndex)
 {
-	if (State != EACESessionState::InWorld)
+	if (State != EACESessionState::InWorld || SlotIndex < 0 || SlotIndex >= NumItemShortcuts)
 	{
 		return;
 	}
-	const uint32 Index = static_cast<uint32>(FMath::Clamp(SlotIndex, 0, 17));
+	const uint32 Index = static_cast<uint32>(SlotIndex);
 	FACEBinaryWriter W;
 	W.WriteUInt32(Index);
 	SendGameAction(ACEGameAction::RemoveShortCut, W.GetData(), ACEQueue::WeenieQueue);
@@ -6315,7 +6772,8 @@ FACELinkStatus FACESession::GetLinkStatusAt(double Now) const
 {
 	FACELinkStatus Status = LinkStatus;
 	Status.bConnected = State >= EACESessionState::CharacterSelect && State < EACESessionState::Failed;
-	Status.SecondsSinceLastPacket = LastServerPacketAt > 0.0 ? FMath::Max(0.0, Now - LastServerPacketAt) : 0.f;
+	const double LastValidPacket = FMath::Max(LastServerPacketAt, LastValidControlAt);
+	Status.SecondsSinceLastPacket = LastValidPacket > 0.0 ? FMath::Max(0.0, Now - LastValidPacket) : 0.f;
 	uint64 Sent = 0, Retransmits = 0;
 	const int64 Second = FMath::FloorToInt64(Now);
 	for (const auto& Bucket : LinkTraffic)
@@ -6422,7 +6880,17 @@ void FACESession::HandleMagicUpdateEnchantment(FACEBinaryReader& Reader)
 	NotifyEnchantmentsChanged();
 }
 
-void FACESession::HandleMagicRemoveEnchantment(FACEBinaryReader& Reader)
+void FACESession::ReportEnchantmentExpiry(uint16 SpellId)
+{
+	// ClientMagicSystem::NotifyOfEnchantmentRemoval excludes cooldown IDs.
+	if (SpellId >= 0x8000 || !SpellNameResolver) return;
+	FString Name = SpellNameResolver(SpellId);
+	if (Name.IsEmpty()) return;
+	if (SpellId == 666) Name += TEXT(" penalty");
+	EmitChatMessage(Name + TEXT(" has expired."), {}, ACEChatMessageType::Magic);
+}
+
+void FACESession::HandleMagicRemoveEnchantment(FACEBinaryReader& Reader, bool NotifyExpiry)
 {
 	if (!Reader.CanRead(4))
 	{
@@ -6436,6 +6904,7 @@ void FACESession::HandleMagicRemoveEnchantment(FACEBinaryReader& Reader)
 	{
 		NotifyEnchantmentsChanged();
 	}
+	if (NotifyExpiry) ReportEnchantmentExpiry(SpellId);
 }
 
 void FACESession::HandleMagicUpdateMultipleEnchantments(FACEBinaryReader& Reader)
@@ -6446,7 +6915,7 @@ void FACESession::HandleMagicUpdateMultipleEnchantments(FACEBinaryReader& Reader
 	if (!Updates.IsEmpty()) NotifyEnchantmentsChanged();
 }
 
-void FACESession::HandleMagicRemoveMultipleEnchantments(FACEBinaryReader& Reader)
+void FACESession::HandleMagicRemoveMultipleEnchantments(FACEBinaryReader& Reader, bool NotifyExpiry)
 {
 	if (!Reader.CanRead(4))
 	{
@@ -6455,6 +6924,7 @@ void FACESession::HandleMagicRemoveMultipleEnchantments(FACEBinaryReader& Reader
 	const uint32 Count = Reader.ReadUInt32();
 	if (Count > static_cast<uint32>(Reader.Remaining() / 4)) return;
 	bool bChanged = false;
+	TArray<uint16> Expired;
 	for (uint32 i = 0; i < Count; ++i)
 	{
 		const uint16 SpellId = Reader.ReadUInt16();
@@ -6462,11 +6932,13 @@ void FACESession::HandleMagicRemoveMultipleEnchantments(FACEBinaryReader& Reader
 		const int32 Before = ActiveEnchantments.Num();
 		RemoveEnchantment(SpellId, Layer);
 		bChanged |= ActiveEnchantments.Num() != Before;
+		if (NotifyExpiry && SpellId < 0x8000) Expired.Add(SpellId);
 	}
 	if (bChanged)
 	{
 		NotifyEnchantmentsChanged();
 	}
+	for (uint16 SpellId : Expired) ReportEnchantmentExpiry(SpellId);
 }
 
 void FACESession::HandleMagicPurgeEnchantments(FACEBinaryReader& /*Reader*/)
@@ -6504,12 +6976,12 @@ void FACESession::HandleMagicPurgeBadEnchantments(FACEBinaryReader& /*Reader*/)
 
 void FACESession::HandleMagicDispelEnchantment(FACEBinaryReader& Reader)
 {
-	HandleMagicRemoveEnchantment(Reader);
+	HandleMagicRemoveEnchantment(Reader, false);
 }
 
 void FACESession::HandleMagicDispelMultipleEnchantments(FACEBinaryReader& Reader)
 {
-	HandleMagicRemoveMultipleEnchantments(Reader);
+	HandleMagicRemoveMultipleEnchantments(Reader, false);
 }
 
 bool FACESession::IsNearbyHealthObject(int32 Guid) const
@@ -6569,6 +7041,7 @@ void FACESession::HandleIdentifyObjectResponse(FACEBinaryReader& Reader)
 		return;
 	}
 	FACEAppraisalInfo Info;
+	Info.ReceivedUnixSeconds = FDateTime::UtcNow().ToUnixTimestamp();
 	Info.ObjectGuid = static_cast<int32>(Reader.ReadUInt32());
 	if (Info.ObjectGuid==CursorAppraisalGuid) { CursorAppraisalGuid=0; CursorAppraisalUntil=0.; }
 	const uint32 Flags = Reader.ReadUInt32();
@@ -6718,6 +7191,7 @@ void FACESession::HandleIdentifyObjectResponse(FACEBinaryReader& Reader)
 		{
 			const uint32 Prop = Reader.ReadUInt32();
 			const uint32 Did = Reader.ReadUInt32();
+			Info.DataIdProperties.Add(Prop, Did);
 			if (Prop == 8) // PropertyDataId.Icon (including an explicit clear)
 			{
 				Info.IconDid = static_cast<int32>(Did);
@@ -6895,6 +7369,19 @@ void FACESession::HandleViewContents(FACEBinaryReader& Reader)
 	// A partial list must not revoke known contents, alter ownership, or cancel
 	// closed-container expiry. Bound before reserving or changing any live state.
 	if (!ContainerGuid || ItemCount > static_cast<uint32>(Reader.Remaining() / 8)) return;
+	// Resolve from the live parent before touching the incoming list. A stale
+	// bag update must not reparent loot already confirmed in our inventory,
+	// or cancel expiry for items left on a previous corpse.
+	const int32 RootGuid = ResolveContainerRoot(ContainerGuid);
+	const FACEWorldObject* RootObject = WorldObjects.Find(RootGuid);
+	const bool bWorldContainer = RootObject && RootObject->bHasPosition && !RootObject->ContainerId;
+	if (ContainerGuid != RootGuid && RootGuid != PlayerGuid && RootGuid != OpenExternalContainerGuid
+		&& (bWorldContainer || ClosedContainerItemDeadlines.Contains(ContainerGuid))
+		&& !IsPendingWorldUse(RootGuid))
+	{
+		Reader.Skip(ItemCount * 8);
+		return;
+	}
 	TArray<FACEContainerItemRef> Items;
 	Items.Reserve(static_cast<int32>(ItemCount));
 	for (uint32 i = 0; i < ItemCount; ++i)
@@ -6920,18 +7407,12 @@ void FACESession::HandleViewContents(FACEBinaryReader& Reader)
 	ContainerContents.FindOrAdd(ContainerGuid) = MoveTemp(Items);
 	RestampContainerListPlacements(ContainerGuid);
 
-	// Contents for a bag inside a corpse are metadata for the same open root,
-	// not a second container-open event. Resolve through lists as well as objects
-	// because ACE sends root/bag ViewContents before the corresponding creates.
-	const int32 RootGuid = ResolveContainerRoot(ContainerGuid);
 	bool bIsPlayerInventory = (RootGuid == PlayerGuid);
 	if (bIsPlayerInventory && PlayerGuid) ++InventoryDataRevision;
 	// ViewContents is also unsolicited inventory metadata at login. Retail
 	// ClientUISystem::OnViewContents only opens the requested ground object.
 	// In particular, bag A and B may arrive before PlayerDescription and their
 	// CreateObjects: treating B as a new ground container discarded A's order.
-	const FACEWorldObject* RootObject = WorldObjects.Find(RootGuid);
-	const bool bWorldContainer = RootObject && RootObject->bHasPosition && !RootObject->ContainerId;
 	if (!bIsPlayerInventory)
 	{
 		TArray<FACEWorldObject> Packs;
@@ -6958,7 +7439,9 @@ void FACESession::HandleViewContents(FACEBinaryReader& Reader)
 		return;
 	}
 
-	if (!bIsPlayerInventory && (bWorldContainer || IsPendingWorldUse(RootGuid)))
+	// ClientUISystem::OnViewContents notifies the ground panel for its root
+	// only. A bag snapshot must not open (or reopen) its former corpse.
+	if (!bIsPlayerInventory && ContainerGuid == RootGuid && (bWorldContainer || IsPendingWorldUse(RootGuid)))
 	{
 		if (OpenExternalContainerGuid && OpenExternalContainerGuid != RootGuid)
 		{
@@ -6971,6 +7454,7 @@ void FACESession::HandleViewContents(FACEBinaryReader& Reader)
 			Corpse->bCorpseOpenedByPlayer = true;
 		OnViewContentsExternal.Broadcast(RootGuid);
 	}
+	OnContainerContentsReceived.Broadcast(ContainerGuid);
 }
 
 void FACESession::HandleCloseGroundContainer(FACEBinaryReader& Reader)
@@ -6999,6 +7483,17 @@ void FACESession::ClearContainerContents(int32 ContainerGuid)
 	if (OpenExternalContainerGuid == ContainerGuid) OpenExternalContainerGuid = 0;
 	if (ContainerGuid != 0)
 	{
+		// ClientUISystem::SetGroundObject clears a selected descendant, even
+		// after switching packs or when no loot panel is mounted. Do this
+		// before removing the lists that can be the only ownership evidence.
+		const int32 Selected = SelectedObject.Guid;
+		if (Selected && Selected != ContainerGuid && Selected != PlayerGuid)
+		{
+			const FACEWorldObject* Object = WorldObjects.Find(Selected);
+			if ((!Object || (!Object->WielderId && !Object->ParentGuid))
+				&& ResolveContainerRoot(Selected) == ContainerGuid)
+				SelectObject(0);
+		}
 		TArray<FACEContainerItemRef> Contents;
 		ContainerContents.RemoveAndCopyValue(ContainerGuid, Contents);
 		for (const auto& Ref : Contents)
@@ -7066,6 +7561,8 @@ void FACESession::HandleApproachVendor(FACEBinaryReader& Reader)
 	}
 	const int32 VendorGuid = static_cast<int32>(Reader.ReadUInt32());
 	const bool SameVendor = OpenVendorGuid == VendorGuid;
+	++VendorQuoteRevision;
+	VendorDealMagic = 0;
 	OpenVendorGuid = VendorGuid;
 	VendorMerchandise.Reset();
 	VendorBuyRate = 1.f;
@@ -7080,7 +7577,7 @@ void FACESession::HandleApproachVendor(FACEBinaryReader& Reader)
 		VendorItemTypes = Reader.ReadUInt32();
 		VendorMinValue = static_cast<int32>(Reader.ReadUInt32());
 		VendorMaxValue = static_cast<int32>(Reader.ReadUInt32());
-		Reader.ReadUInt32(); // DealMagicalItems
+		VendorDealMagic = Reader.ReadUInt32();
 		VendorBuyRate = Reader.ReadFloat();
 		VendorSellRate = Reader.ReadFloat();
 		VendorCurrencyWeenie = Reader.ReadUInt32();
@@ -7154,6 +7651,7 @@ void FACESession::HandleApproachVendor(FACEBinaryReader& Reader)
 		Obj.HookItemTypes = Decoded.HookItemTypes;
 		Obj.HookType = Decoded.HookType;
 		Obj.HouseOwnerId = Decoded.HouseOwnerId;
+		Obj.HouseRestrictions = Decoded.HouseRestrictions;
 		Obj.Value = Decoded.Value;
 		Obj.Burden = Decoded.Burden;
 		// Retail gmVendorUI::BuySingleItem requests one when the shop entry has
@@ -7167,6 +7665,13 @@ void FACESession::HandleApproachVendor(FACEBinaryReader& Reader)
 		Obj.MaxStructure = Decoded.MaxStructure;
 		Obj.ItemUseable = Decoded.ItemUseable;
 		Obj.TargetType = Decoded.TargetType;
+		Obj.UseRadius = Decoded.UseRadius;
+		Obj.AmmoType = Decoded.AmmoType;
+		Obj.CombatUse = Decoded.CombatUse;
+		Obj.SpellDID = Decoded.SpellDID;
+		Obj.MonarchGuid = Decoded.MonarchGuid;
+		Obj.RadarBlipColor = Decoded.RadarBlipColor;
+		Obj.RadarBehavior = Decoded.RadarBehavior;
 		Obj.MaterialType = Decoded.MaterialType;
 		Obj.SalvageWorkmanship = Decoded.SalvageWorkmanship;
 		Obj.ValidLocations = static_cast<int64>(Decoded.ValidLocations);
@@ -7180,6 +7685,7 @@ void FACESession::HandleApproachVendor(FACEBinaryReader& Reader)
 		// renewed description while its merchandise icon is still displayed.
 		ClosedContainerItemDeadlines.Remove(Obj.Guid);
 		WorldObjects.Add(Obj.Guid, Obj);
+		RemoveObjectShortcuts(Obj.Guid); // Advertised merchandise belongs to the open vendor.
 		VendorMerchandise.Add(Obj);
 		FACEContainerItemRef Ref;
 		Ref.ItemGuid = Obj.Guid;
@@ -7736,6 +8242,7 @@ void FACESession::RestampContainerListPlacements(int32 ContainerGuid)
 
 void FACESession::ApplyPropertyDataID(int32 ObjectGuid, uint32 PropertyId, uint32 Value)
 {
+	if (PlayerGuid && PlayerGuid==ObjectGuid) PlayerVitals.QualityDataIds.Add(PropertyId,Value);
 	FACEWorldObject* Obj = WorldObjects.Find(ObjectGuid);
 	if (!Obj) return;
 	bool bChanged = false;
@@ -7783,6 +8290,14 @@ void FACESession::HandleInventoryPutObjInContainer(FACEBinaryReader& Reader)
 	const int32 Placement = Reader.ReadInt32();
 	const int32 ContainerType = Reader.ReadInt32();
 	const auto* GivingItem = WorldObjects.Find(ItemGuid);
+#if !UE_BUILD_SHIPPING
+	static const bool bTraceHunt = FParse::Param(FCommandLine::Get(), TEXT("DecalHuntTrace"));
+	if (bTraceHunt && GivingItem && PendingInventoryTransfers.Contains(ItemGuid))
+	{
+		UE_LOG(LogTemp, Display, TEXT("Decal hunt containment receipt %s %08X from=%08X to=%08X"),
+			*GivingItem->Name, ItemGuid, GivingItem->ContainerId, ContainerGuid);
+	}
+#endif
 	LogGiveUpdate(ItemGuid, TEXT("ContainId"), GivingItem ? GivingItem->StackSize : -1, ContainerGuid);
 	ApplyInventoryContainment(ItemGuid, ContainerGuid, Placement, ContainerType);
 }
@@ -7844,6 +8359,8 @@ void FACESession::ApplyInventoryContainment(int32 ItemGuid, int32 ContainerGuid,
 	}
     if (PrevContainer) RestampContainerListPlacements(PrevContainer);
     RestampContainerListPlacements(ContainerGuid);
+	if (ShortcutObjects.Contains(ItemGuid) && GetShortcutAccess(ItemGuid) != EShortcutAccess::Carried)
+		RemoveObjectShortcuts(ItemGuid);
 	if (!PendingEquipmentRemovals.IsEmpty() && ItemGuid == PendingEquipmentRemovals[0])
 	{
 		if (ContainerGuid && ResolveContainerRoot(ContainerGuid) == PlayerGuid)
@@ -7969,6 +8486,7 @@ void FACESession::HandleInventoryPutObjIn3D(FACEBinaryReader& Reader)
 	const int32 ItemGuid = static_cast<int32>(Reader.ReadUInt32());
 	RetailInventoryActivity.Drop(ItemGuid);
 	if(ItemGuid==WatchedNamedDrop)bNamedDropConfirmed=true;
+	RemoveObjectShortcuts(ItemGuid);
 	EquipmentRemovalEvidence.Remove(ItemGuid);
 	PendingInventoryTransfers.Remove(ItemGuid);
 	FACEPosition SpawnPos;
@@ -8043,10 +8561,12 @@ void FACESession::HandleInventoryServerSaveFailed(FACEBinaryReader& Reader)
 
 	RejectStackMerge(ItemGuid);
 	RetailInventoryActivity.Refuse(ItemGuid);
+	if (ShortcutObjects.Contains(ItemGuid) && GetShortcutAccess(ItemGuid) != EShortcutAccess::Carried)
+		RemoveObjectShortcuts(ItemGuid);
 	InventoryFailureItem = ItemGuid;
 	InventoryFailureError = Reader.CanRead(4) ? Reader.ReadUInt32() : 0;
 	++InventoryFailureSerial;
-	Log(FString::Printf(TEXT("InventoryServerSaveFailed guid=0x%08X — retained server inventory"), ItemGuid));
+	Log(FString::Printf(TEXT("InventoryServerSaveFailed guid=0x%08X error=0x%08X — retained server inventory"), ItemGuid, InventoryFailureError));
 }
 
 void FACESession::HandlePickupEvent(FACEBinaryReader& Reader)
@@ -8142,12 +8662,27 @@ void FACESession::HandleInventoryRemoveObject(FACEBinaryReader& Reader)
 		return;
 	}
 	const int32 ItemGuid = static_cast<int32>(Reader.ReadUInt32());
+	if (const auto* Item = WorldObjects.Find(ItemGuid); Item && IsFullStackMergePending(ItemGuid)
+		&& !HasPlayerInventoryState(*Item))
+	{
+		// Retain only for the remainder of the merge reservation, never for
+		// a partial merge or a failed request.
+		for (const auto& Merge : PendingStackMerges)
+			if (Merge.Source == ItemGuid && Merge.bConsumesSource)
+			{
+				RemovedMergeSources.Add(ItemGuid, {Item->WeenieClassId, Merge.ExpiresAt});
+				break;
+			}
+	}
 	RemoveInventoryObject(ItemGuid);
 }
 
 void FACESession::RemoveInventoryObject(int32 ItemGuid)
 {
 	RetailInventoryActivity.Remove(ItemGuid);
+	for (const auto& Merge : PendingStackMerges)
+		if (Merge.bConsumesSource && Merge.Source == ItemGuid) TransferMergedShortcut(ItemGuid, Merge.Target);
+	RemoveObjectShortcuts(ItemGuid);
 	LogGiveUpdate(ItemGuid, TEXT("RemoveInventoryObject"), 0, 0);
 	// Deleting a consumed source can precede the recipient's new stack count.
 	ConfirmStackCount(ItemGuid, MAX_int32);
@@ -8405,10 +8940,7 @@ void FACESession::HandlePublicUpdatePropertyInt(FACEBinaryReader& Reader)
 		}
 		else if (Prop == 107) Obj->ItemCurrentMana = FMath::Max(0, Value);
 		else if (Prop == 108) Obj->ItemMaximumMana = FMath::Max(0, Value);
-		else if (Prop == 95) // PropertyInt.RadarBlipColor (e.g. advocate items).
-		{
-			Obj->RadarBlipColor = static_cast<uint8>(Value);
-		}
+		else if (Prop == 95 || Prop == 133) ApplyRadarProperty(*Obj, Prop, Value);
 		else if (Prop == 131) // PropertyInt.MaterialType
 		{
 			Obj->MaterialType = Value;
@@ -8523,6 +9055,7 @@ void FACESession::HandlePrivateUpdateInstanceId(FACEBinaryReader& Reader)
 void FACESession::ApplyPropertyInstanceId(int32 Guid, uint32 Prop, int32 Value)
 {
 	if (PlayerGuid && Guid == PlayerGuid) PlayerInstanceIds.Add(Prop,uint32(Value));
+	if (PlayerGuid && Guid==PlayerGuid) PlayerVitals.QualityInstanceIds.Add(Prop,Value);
 	if (Guid == PlayerGuid && Prop == 11)
 	{
 		// ACE sends this only when the attacker changes, including on evade or
@@ -8795,6 +9328,7 @@ bool FACESession::GetWorldObject(int32 Guid, FACEWorldObject& Out) const
 
 void FACESession::HandleUpdatePosition(FACEBinaryReader& Reader)
 {
+	TOptional<FACEPosition> Departure;
 	const int32 PayloadStart = Reader.Tell();
 	if (!Reader.CanRead(8)) return;
 	const int32 Guid = static_cast<int32>(Reader.ReadUInt32());
@@ -8864,6 +9398,11 @@ void FACESession::HandleUpdatePosition(FACEBinaryReader& Reader)
 				const bool bForceSelf = Guid == PlayerGuid && ACEPhysicsTimeStamp::IsNewer(
 					Obj->PhysicsTimestamps[ACEPhysicsTimeStamp::ForcePosition], IncomingForce);
 				if (!bNewPosition && !bForceSelf) return;
+				// ACE can broadcast the destination before the hidden state. Keep
+				// the last accepted source pose for observers of the transition.
+				if (Guid != PlayerGuid && Obj->bIsPlayer && Obj->bHasPosition
+					&& ACEPhysicsTimeStamp::IsNewer(Obj->PhysicsTimestamps[ACEPhysicsTimeStamp::Teleport], IncomingTeleport))
+					Departure = Obj->Position;
 			}
 			// POSITION_TS can advance while an older FORCE_POSITION_TS is still
 			// in flight. Retail newer_event never rolls the force epoch backwards.
@@ -8908,6 +9447,7 @@ void FACESession::HandleUpdatePosition(FACEBinaryReader& Reader)
 		MaybeEnterWorldComplete();
 	}
 
+	if (Departure) OnRemotePlayerTeleport.Broadcast(Guid, *Departure);
 	OnPositionUpdate.Broadcast(Guid, Pos);
 }
 

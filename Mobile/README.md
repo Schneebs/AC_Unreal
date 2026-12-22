@@ -1,7 +1,17 @@
 # AC:Unreal Mobile
 
 Android phone and tablet development target. This is separate from the Quest app:
-`com.acecommunity.acunreal.mobile`, landscape, ARM64, Android 10+, Vulkan/ASTC.
+`com.acecommunity.acunreal.mobile`, landscape, ARM64, Android 10+. The phone build
+includes Vulkan 1.1 and OpenGL ES 3.2 renderers and both ASTC and ETC2 textures.
+Unreal selects the renderer using the phone's GPU and driver profile. The phone
+build disables background Vulkan pipeline precaching and uses ordinary OpenGL
+staging buffers. These defaults apply on first launch across phone models.
+On Android 11 and later, if Android records a native crash during Vulkan startup,
+the next normal launch tries OpenGL on devices that report ES 3.2 or newer.
+Subsequent launches keep that fallback for the same app installation, OS and
+driver. An APK or driver update gets a fresh selection. If the supported paths
+have already failed, the launcher offers a retry and directions to Startup report.
+On Android 10, players can long-press the icon and select **Start with OpenGL**.
 Compatibility and performance still require testing on physical devices. No
 Google Play publication is configured. From v142, the website offers a separate
 phone/tablet preview APK, and in-game updates use the Android artifact rather
@@ -21,24 +31,46 @@ also save if the app goes into the background before you lift your finger.
 
 ## Install the downloaded preview
 
-Download the Android preview APK from [AC:Unreal downloads](https://thwargle.com/unreal/#android-setup).
-On a Windows PC, download/extract this repository (or clone it), install PowerShell 7,
-and install Google's Android SDK platform tools and build tools. You do not need
-Unreal Engine to install an existing APK. From the repository folder, run:
+1. Download the **Android USB setup for Windows** from [AC:Unreal downloads](https://thwargle.com/unreal/#android-setup). Right-click the ZIP and choose **Extract All**.
+2. Enable USB debugging, connect your unlocked phone or tablet to the PC with a USB data cable, and accept the USB debugging prompt.
+3. Double-click **Install-Android.cmd**. If prompted, select **client_portal.dat** from your updated Asheron's Call folder. Setup verifies the APK and your game files, copies missing DATs, and launches the game.
+
+Run the same setup to repair missing game files. Players who already have their DATs can update with the direct APK. Both paths preserve accounts and settings.
+
+If the app closes on launch, long-press **AC:Unreal Mobile**, choose **Startup report**,
+and tap **Copy report**. Paste the report into your support message. For detailed
+logs, connect the unlocked tablet to a Windows PC with USB debugging enabled
+and double-click `Collect-Android-Logs.cmd`. It finds the device, collects the
+original exit, retries a normal launch and tests OpenGL when the installed build
+and reported driver support it. It saves
+an `ACUnreal-Android-Logs-*.zip` beside the tool. It downloads Google's
+platform-tools if ADB is missing. The PowerShell command also accepts a device
+serial and an optional `-OutputDirectory`.
 
 ```powershell
-& 'C:/Android/platform-tools/adb.exe' devices -l
-./Mobile/Install-Android.ps1 -Serial 'YOUR_DEVICE_SERIAL' `
-  -Apk 'C:/Users/YOU/Downloads/AC-Unreal-Android-v142.apk' `
-  -AdbPath 'C:/Android/platform-tools/adb.exe' `
-  -AaptPath 'C:/Android/build-tools/35.0.1/aapt.exe' `
-  -DatDirectory "C:/Turbine/Asheron's Call"
+./Mobile/Diagnose-Android.ps1 -Serial 'YOUR_DEVICE_SERIAL' -AdbPath 'C:/Android/platform-tools/adb.exe'
 ```
 
-Replace the example paths and serial with your own. Keep `Mobile/` and `Quest/Sharing/`
-in their original repository structure: the installer uses the shared DAT-transfer helper.
-Unlock the device and authorize USB debugging when prompted. Later APK updates retain
-the copied DATs and settings; initial DAT setup still requires this USB helper.
+With the dual-renderer APK installed, add `-TryOpenGL` to save the original report,
+restart the game once using OpenGL, and save a second report. Opening the game
+normally from its icon uses automatic graphics selection again after the app exits.
+
+## Galaxy Tab S8+ emulator
+
+On Windows, install Android Emulator and the Android 15 (API 35) Google APIs
+x86_64 image in the project's Android SDK. With the local mobile APK built,
+run the following from the repository root in PowerShell 7.
+
+```powershell
+./Mobile/Start-TabS8Plus.ps1 -DatDirectory "C:/Turbine/Asheron's Call"
+```
+
+For subsequent launches, run `./Mobile/Start-TabS8Plus.ps1`. The virtual tablet
+keeps its APK, DATs and settings under the SDK's `avd` folder. It uses a
+2800×1752 display, 8 GB of configured RAM and the host GPU. Samsung firmware
+and Adreno driver behavior require a physical device. Google's Android 12 and
+12L images lack the Vulkan entry point `vkCmdEndRenderPass2KHR` required by
+the current Unreal build.
 
 ## Build from source
 
@@ -50,10 +82,10 @@ From the repository root in PowerShell 7:
 ./Mobile/Install-Android.ps1 -Serial 'YOUR_DEVICE_SERIAL' -DatDirectory "C:/Turbine/Asheron's Call"
 ```
 
-The build uses UE 5.8, the same Android SDK/NDK/JDK as Quest, and the shared client
+The build uses UE 5.9, the same Android SDK/NDK/JDK as Quest, and the shared client
 source and generated DAT runtime materials. Override the script parameters for
 different tool locations. The output is
-`Mobile/Packaged/Android_ASTC/ACUnreal-arm64.apk`.
+`Mobile/Packaged/Android_Multi/ACUnreal-arm64.apk`.
 
 Enable USB debugging and authorize the computer on the device before installing.
 The installer validates the app ID, checks Android/ARM64 support, and verifies
@@ -78,18 +110,21 @@ for installing these files; a future store build needs a platform file importer.
 - Menu → Combat settings changes height, power/accuracy, auto repeat, and auto target.
 - Menu → Edit control layout lets you drag, resize, rebind, and hide buttons. Touch settings
   adds buttons, restores hidden buttons, mirrors the layout, and adjusts camera sensitivity
-  and opacity. Layouts persist locally. Reserved menu space and overlapping controls are blocked.
+  and opacity. Drag from anywhere on a control to place it, including on top of another
+  control. Use **Choose item** and tap a destination to recover a covered item. Vitals,
+  navigation buttons, status readouts, pinned chat, plugin shortcuts, and plugin panels
+  can each be moved. Layouts persist locally. Android Back opens the menu from gameplay.
 - Actions can use any of the 18 item shortcut slots or the first 12 slots of the active spell bank.
 - The D-pad's transparent corners remain available for camera gestures.
   Mode uses retail peace/combat artwork; item and spell buttons follow their current bindings.
-  The footer shows the selected attack spell, and its reserved space cannot be covered by controls.
+  The footer shows the selected attack spell and can be moved in the layout editor.
 - Icons retain their native proportions. Resizing scales the artwork, labels, padding,
   corner radii, and borders together. D-pad keys have equal frames and gaps; turn keys
   remain square at every size. Short labels fit within their reserved text area.
 - Plugins opens the installed plugin browser. Enabled plugins also appear in a scrollable
   left rail with their own icons. Waypoint readouts, ledgers, UCM Micro, Action Deck, and
-  companion readouts can remain visible in a horizontally scrollable HUD area. Its space
-  is reserved above movement/action controls; each panel title opens its full settings.
+  companion readouts can remain visible in a horizontally scrollable HUD area. Drag an individual panel in the layout editor
+  to place it elsewhere. Tap its title during play to open its full settings.
   Touch settings and each plugin page offer a separate Show/Hide on screen option.
 - Chat can use the full-screen phone panel or a pinned transcript with an inline message
   field. Pin/Unpin in Chat or change the mode in Touch settings. Typing cancels held movement;
@@ -104,6 +139,14 @@ for installing these files; a future store build needs a platform file importer.
 - Books and server confirmations open readable touch dialogs, including accept/decline actions.
 - Menus block world touches and release held movement/attacks. Backgrounding, capture loss,
   rotation/resizing, logout, and portal transitions also clear input.
+- Tap **Low data** in the in-game **Menu** or the launcher's **Updates** page to cycle through
+  **Off** (default), **Cellular**, and **Always**. Cellular returns to normal traffic on Wi-Fi
+  or Ethernet. Use Always for a metered hotspot. Low data spaces out idle acknowledgments
+  and ping samples, defers automatic game downloads, and shows saved plugin listings until
+  you tap **Refresh**. Movement, combat, chat, and world updates keep their normal timing.
+- Switching to another app keeps your current character session open while Android allows
+  network traffic. Returning to the game processes waiting world updates. If Android closes
+  the game or the server ends the session, you may need to log in again.
 - Character creation uses the retail DAT model, validation, appearance rendering, and protocol.
 
 The mobile HUD replaces floating desktop windows while active. Its safe-area layout

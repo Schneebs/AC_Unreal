@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"
+#include "Tickable.h"
 #include "ACETypes.h"
 #include "ACEOpcodes.h"
 #include "ACEFrameDiagnostics.h"
@@ -18,11 +19,15 @@ struct FACEPluginChatItemLink
 
 struct FACEBufferedChatMessage
 {
+	// The low five bits select chat windows. Decal's explicit destinations
+	// replace normal routing, while a Lua "show" adds a destination.
+	static constexpr uint8 ExclusiveWindows = 0x80;
 	FString Text, Sender;
 	int32 Type = 0;
 	int32 FilterType = INDEX_NONE;
 	uint8 ForcedWindows = 0;
 	TOptional<FLinearColor> Color;
+	FString RetailLine;
     TOptional<FACEPluginChatItemLink> ItemLink;
 };
 
@@ -105,6 +110,7 @@ class ACECLIENT_API UACEClientSubsystem : public UGameInstanceSubsystem, public 
 	friend class FACEItemPresentationTest;
 	friend class FACESelectionToolbarTest;
     friend class FACEActionDeckTest;
+    friend class FACEPanelRangeTest;
     friend class FACERetailCursorTest;
 	friend class FACEChatParityTest;
 	friend class FACEArenaRecallTest;
@@ -117,6 +123,7 @@ class ACECLIENT_API UACEClientSubsystem : public UGameInstanceSubsystem, public 
 	friend class FACEMovementReviewTest;
 
 	friend class FACERetailScreenTest;
+	friend class FACECharacterTitlesTest;
 	friend class FACECameraEdgeTest;
     friend class FACERetailCharacterCreationTest;
     friend class FACERetailCharacterCreationScreenTest;
@@ -178,10 +185,33 @@ public:
 	// UI routing is independent of the wire type/color retained for plugin observers.
 	UPROPERTY()
 	FACERoutedChatMessageDyn OnRoutedChatMessage;
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnStatusText, const FString&);
+	FOnStatusText OnStatusText;
 
 	// Retain server messages received before the gameplay HUD exists (world entry).
 	const TArray<FACEBufferedChatMessage>& GetChatHistory() const { return ChatHistory; }
-	void ReceiveChatMessage(const FString& Text, const FString& Sender, int32 Type, int32 FilterType = INDEX_NONE, uint8 ForcedWindows = 0, TOptional<FLinearColor> Color = {}, TOptional<FACEPluginChatItemLink> ItemLink = {});
+	void ReceiveChatMessage(const FString& Text, const FString& Sender, int32 Type, int32 FilterType = INDEX_NONE, uint8 ForcedWindows = 0, TOptional<FLinearColor> Color = {}, const FString* RetailLine = nullptr, TOptional<FACEPluginChatItemLink> ItemLink = {});
+	const FString* GetRetailChatLine() const { return CurrentRetailChatLine; }
+#if PLATFORM_WINDOWS
+	uint64 ClaimDecalChat(const FString& Host);
+	uint64 DeferDecalChatClick(TSet<FString> Readers,TFunction<void()> OnUnhandled);
+	void ResolveDecalChat(const FString& Host, uint64 Id, bool ChatEaten, bool StatusEaten);
+	void ReleaseDecalChat(const FString& Host);
+	void FinishMagChatPoll();
+private:
+	struct FDeferredChat { FACEBufferedChatMessage Message;uint64 Id;double Deadline;bool ChatEaten=false;bool StatusEaten=false;TSet<FString> Readers;TFunction<void()> OnUnhandledClick; };
+	friend class FACEMagCompatibilityTest;
+	TArray<FDeferredChat> MagChatQueue;
+	TSet<FString>* CurrentChatReaders=nullptr;
+	uint64 MagChatSequence=0,CurrentMagChat=0,LastMagChatPoll=0;
+	bool bClaimableMagChat=false;
+	void FlushMagChat(bool All=false, uint64 ExpireThrough=0);
+#endif
+private:
+	friend class UACEUIGameplayBinder;
+	const FString* CurrentRetailChatLine = nullptr;
+	void PresentChatMessage(const FString& Text,const FString& Sender,int32 Type,int32 FilterType,uint8 ForcedWindows,TOptional<FLinearColor> Color,const FString* RetailLine,bool ChatEaten=false,bool StatusEaten=false);
+public:
     bool ResolveChatItemLink(const FACEPluginChatItemLink& Link) const;
     TOptional<FACEPluginChatItemLink> CurrentChatItemLink;
     struct FItemInfoEvent
@@ -210,8 +240,10 @@ public:
 	FACEAppraisalDyn OnAppraisal;
 	/** All appraisal responses, including background plugin requests. */
 	UPROPERTY() FACEAppraisalDyn OnAppraisalObserved;
+	FACEOnObjectStringQuality OnObjectStringQuality;
 	void RequestBackgroundAppraisal(int32 Guid);
-	TSet<int32> BackgroundAppraisals;
+	// Multiple plugins can identify the same item before the first reply.
+	TMap<int32, int32> BackgroundAppraisals;
 
 	UPROPERTY(BlueprintAssignable, Category = "ACE")
 	FACESelectionChangedDyn OnSelectionChanged;
@@ -366,11 +398,11 @@ public:
 
 	/** Spend AvailableExperience on Strength..Self (AttributeId 1..6). */
 	UFUNCTION(BlueprintCallable, Category = "ACE")
-	void SendRaiseAttribute(int32 AttributeId, int32 XpAmount);
+	void SendRaiseAttribute(int32 AttributeId, int64 XpAmount);
 
 	/** Spend AvailableExperience on Health/Stamina/Mana (VitalId 1/3/5). */
 	UFUNCTION(BlueprintCallable, Category = "ACE")
-	void SendRaiseVital(int32 VitalId, int32 XpAmount);
+	void SendRaiseVital(int32 VitalId, int64 XpAmount);
 
 	/** Spend AvailableExperience on a trained/specialized skill. */
 	UFUNCTION(BlueprintCallable, Category = "ACE")
@@ -659,7 +691,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "ACE|Magic")
 	bool SendCastSpell(int32 SpellId, int32 CasterItemGuid = 0);
 	/** Shared retail target eligibility, used by UI, keyboard and VR trigger casting. */
-	bool ResolveSpellCastTarget(int32 SpellId, int32 SelectedGuid, int32& OutTarget, bool bAllowFreeAim = false) const;
+	bool ResolveSpellCastTarget(int32 SpellId, int32 SelectedGuid, int32& OutTarget, bool bAllowFreeAim = false, bool* bUsedSelection = nullptr) const;
 
 	UFUNCTION(BlueprintPure, Category = "ACE|Magic")
 	TArray<int32> GetKnownSpells() const;
@@ -675,6 +707,7 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "ACE")
 	int32 GetShortcutObject(int32 SlotIndex) const;
+	int32 GetCarriedShortcutObject(int32 SlotIndex) const;
 
 	/** Local player attributes + vitals (valid after PlayerDescription arrives). */
 	UFUNCTION(BlueprintPure, Category = "ACE")
@@ -762,6 +795,9 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "ACE")
 	bool GetWorldObject(int32 Guid, FACEWorldObject& OutObject) const;
+
+	/** Borrow a session record for an immediate game-thread read. Invalidated by session or object-map changes. */
+	const FACEWorldObject* FindWorldObject(int32 Guid) const;
 
 	UFUNCTION(BlueprintPure, Category = "ACE")
 	TArray<FACEWorldObject> GetWorldObjects() const;

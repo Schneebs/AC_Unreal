@@ -4,7 +4,7 @@
 
 class USpringArmComponent;
 
-/** Personal camera changes: adjustable height, optional free zoom limit, optional saved position. */
+/** Camera preferences: remembered zoom, adjustable height, optional free zoom and saved pitch. */
 namespace PersonalCamera
 {
 	/** With Free Camera Restriction on: same zoom-out limit at every angle. Retail allows 450 only straight above. */
@@ -19,7 +19,7 @@ namespace PersonalCamera
 	constexpr const TCHAR* SaveKey = TEXT("PersonalCameraSave");
 	constexpr const TCHAR* FreeKey = TEXT("PersonalCameraFree");
 
-	/** Save Camera Position: keep distance and pitch between sessions. */
+	/** Save Camera Position: also keep pitch between sessions. Zoom is always saved. */
 	bool SavePosition();
 	/** Free Camera Restriction: one zoom-out limit at every angle. */
 	bool FreeZoom();
@@ -30,9 +30,12 @@ namespace PersonalCamera
 	/** Zoom-out limit: 450 units with Free Camera Restriction, else retail's limit for this angle. */
 	float MaxArmLength(const FRotator& Rotation, float ScaleCm);
 
-	/** Apply the saved distance and pitch after the login reset (Save Camera Position on). */
+	/** Apply saved zoom after the login reset, and pitch when Save Camera Position is on. */
 	void Restore(USpringArmComponent* Boom, float& UserArmLength, float ScaleCm);
 
-	/** Call every frame. Saves distance and pitch once they stop changing (Save Camera Position on). */
+	/** Save the requested distance after input settles; optionally save pitch too. */
 	void Update(const USpringArmComponent* Boom, float UserArmLength, float ScaleCm, bool bSpecialView, float DeltaSeconds);
+
+	/** Commit pending changes before logout/shutdown, even during the save delay. */
+	void Flush();
 }

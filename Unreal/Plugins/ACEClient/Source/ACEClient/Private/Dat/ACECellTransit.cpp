@@ -488,16 +488,16 @@ namespace ACECellTransit
 		return false;
 	}
 
-	bool ResolveTransitCellId(
+	static bool ResolveTransitWithCells(
 		UACEDatSubsystem& Dat,
 		uint32 HintCellId,
 		const FVector& UnrealWorldPos,
 		float CapsuleRadiusCm,
 		float WorldScale,
-		uint32& OutCellId)
+		uint32& OutCellId,
+		TArray<uint32>& Transit)
 	{
 		OutCellId = HintCellId;
-		TArray<uint32> Transit;
 		bool bHitsInterior = false;
 		FindCellList(Dat, HintCellId, UnrealWorldPos, CapsuleRadiusCm, WorldScale, Transit, &bHitsInterior);
 
@@ -569,6 +569,27 @@ namespace ACECellTransit
 		return true;
 	}
 
+	bool ResolveTransitCellId(
+		UACEDatSubsystem& Dat,
+		uint32 HintCellId,
+		const FVector& UnrealWorldPos,
+		float CapsuleRadiusCm,
+		float WorldScale,
+		uint32& OutCellId)
+	{
+		TArray<uint32> Transit;
+		return ResolveTransitWithCells(Dat, HintCellId, UnrealWorldPos, CapsuleRadiusCm, WorldScale, OutCellId, Transit);
+	}
+
+	// CLandCell::check_add_cell_boundary uses the radius on each axis, including corners.
+	static double LandCellClearance(uint32 Cell, const FVector& Ace)
+	{
+		const uint32 Index = (Cell & 0xffffu) - 1;
+		const double X = (Cell >> 24) * LandblockSize + (Index / 8 + .5) * LandCellSize;
+		const double Y = ((Cell >> 16) & 0xff) * LandblockSize + (Index % 8 + .5) * LandCellSize;
+		return FMath::Max(FMath::Abs(Ace.X - X), FMath::Abs(Ace.Y - Y)) - LandCellSize * .5;
+	}
+
 	bool ResolvePathCellId(
 		UACEDatSubsystem& Dat,
 		uint32 HintCellId,
@@ -576,7 +597,8 @@ namespace ACECellTransit
 		const FVector& UnrealEnd,
 		float CapsuleRadiusCm,
 		float WorldScale,
-		uint32& OutCellId)
+		uint32& OutCellId,
+		TFunctionRef<bool(int32)> CanEnter)
 	{
 		OutCellId = HintCellId;
 		uint32 Cell = HintCellId;
@@ -584,14 +606,50 @@ namespace ACECellTransit
 		const float Dist = Delta.Size();
 		const float StepCm = FMath::Max(CapsuleRadiusCm, 24.f);
 		const int32 Steps = FMath::Clamp(FMath::CeilToInt(Dist / StepCm), 1, 12);
+		TArray<uint32> Transit;
+		FVector Previous = UnrealStart;
 		for (int32 i = 1; i <= Steps; ++i)
 		{
 			const FVector P = UnrealStart + Delta * (static_cast<float>(i) / static_cast<float>(Steps));
 			uint32 Next = Cell;
-			if (!ResolveTransitCellId(Dat, Cell, P, CapsuleRadiusCm, WorldScale, Next))
+			if (!ResolveTransitWithCells(Dat, Cell, P, CapsuleRadiusCm, WorldScale, Next, Transit))
 			{
 				break;
 			}
+			// Check intermediate cells too. The viewer and server placements do
+			// not use this local movement path.
+			if (Next && Next != Cell)
+			{
+				int32 Restriction = 0;
+				if (IsIndoorCell(Next))
+				{
+					if (const auto* Mesh = Dat.FindEnvCellMesh(Next, WorldScale))
+						Restriction = static_cast<int32>(Mesh->RestrictionObj);
+				}
+				else if (const auto Info = Dat.GetLandblockInfo(LandblockKey(Next)))
+				{
+					Restriction = Info->RestrictionObjects.FindRef(Next);
+				}
+				if (Restriction && !CanEnter(Restriction)) return false;
+			}
+			// Retail checks all land cells touched by the moving sphere. Waiting for the
+			// center can leave a saved position that ACE rejects on the next login.
+			if (!IsIndoorCell(Cell) && !IsIndoorCell(Next))
+			{
+				for (uint32 Neighbor : Transit)
+				{
+					if (Neighbor == Cell || Neighbor == Next || IsIndoorCell(Neighbor)) continue;
+					const auto Info = Dat.GetLandblockInfo(LandblockKey(Neighbor));
+					const int32 Restriction = Info ? Info->RestrictionObjects.FindRef(Neighbor) : 0;
+					if (!Restriction) continue;
+					const double Distance = LandCellClearance(Neighbor, UnrealToAceGlobal(P, WorldScale));
+					// Let visitors already overlapping an edge back away or move along it.
+					if (Distance * WorldScale < CapsuleRadiusCm
+						&& Distance < LandCellClearance(Neighbor, UnrealToAceGlobal(Previous, WorldScale))
+						&& !CanEnter(Restriction)) return false;
+				}
+			}
+			Previous = P;
 			Cell = Next;
 		}
 		OutCellId = Cell;

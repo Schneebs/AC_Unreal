@@ -21,5 +21,11 @@ public class ACUnreal : ModuleRules
 		{
 			"Landscape"
 		});
+		if (Target.IsInPlatformGroup(UnrealPlatformGroup.Linux) &&
+			(Target.Type == TargetType.Game || Target.Type == TargetType.Client))
+		{
+			PrivateDependencyModuleNames.Add("RHI");
+			AddEngineThirdPartyPrivateStaticDependencies(Target, "Vulkan");
+		}
 	}
 }

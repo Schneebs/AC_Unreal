@@ -46,7 +46,7 @@
 #include "Engine/StaticMesh.h"
 #include "Misc/CommandLine.h"
 #include "Misc/ScopeExit.h"
-#include "Scalability.h"
+#include "HAL/IConsoleManager.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACERetailCombatProtocolTest, "ACE.RetailParity.CombatProtocol",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -142,13 +142,23 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACERetailRuntimeRegressionTest, "ACE.RetailPar
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FACERetailRuntimeRegressionTest::RunTest(const FString& Parameters)
 {
-    // Saved editor scalability can disable shadows entirely. Exercise the
-    // rendering contract at a known quality without changing the user's INI.
-    const auto SavedQuality = Scalability::GetQualityLevels();
-    auto RenderQuality = SavedQuality;
-    RenderQuality.SetFromSingleQualityLevel(3);
-    Scalability::SetQualityLevels(RenderQuality);
-    ON_SCOPE_EXIT { Scalability::SetQualityLevels(SavedQuality); };
+    // Only the occluder captures require a known shadow setting. Applying a
+    // whole preset also tries to reset AC's lighting and texture overrides.
+    auto* ShadowQuality=IConsoleManager::Get().FindConsoleVariable(TEXT("sg.ShadowQuality"));
+    if(!TestNotNull(TEXT("Shadow quality is available"),ShadowQuality))return false;
+    const int32 SavedQuality=ShadowQuality->GetInt();
+    auto* DistanceFields=IConsoleManager::Get().FindConsoleVariable(TEXT("r.DistanceFieldShadowing"));
+    const bool bFixedShadows=DistanceFields && (DistanceFields->GetFlags() & ECVF_SetByMask)==ECVF_SetByCode;
+    // An already-Epic editor needs no preset change and emits no priority messages.
+    // Otherwise both applying and restoring the shadow preset hit the fixed override.
+    if (bFixedShadows && SavedQuality!=3)
+        AddExpectedMessagePlain(TEXT("Setting the console variable 'r.DistanceFieldShadowing' with 'SetByScalability' was ignored as it is lower priority than the previous 'SetByCode'. Value remains '0'"),
+            ELogVerbosity::Warning,EAutomationExpectedMessageFlags::Contains,2);
+    if(SavedQuality!=3)ShadowQuality->SetWithCurrentPriority(3);
+    ON_SCOPE_EXIT { if(SavedQuality!=3)ShadowQuality->SetWithCurrentPriority(SavedQuality); };
+    TestEqual(TEXT("Shadow capture uses Epic quality"),ShadowQuality->GetInt(),3);
+    AddInfo(FString::Printf(TEXT("Shadow capture started with sg.ShadowQuality=%d"),SavedQuality));
+    if(bFixedShadows)TestEqual(TEXT("Shadow preset respects AC's distance-field override"),DistanceFields->GetInt(),0);
     const auto Values = UWorld::InitializationValues().AllowAudioPlayback(false)
         .RequiresHitProxies(false).CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
     auto* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Values);
@@ -810,7 +820,7 @@ bool FACERetailRuntimeRegressionTest::RunTest(const FString& Parameters)
             const auto* Region = Dat->GetRegionSkyInfo();
             if (!Region || Region->DayGroups.IsEmpty() || Region->DayGroups[0].TimesOfDay.IsEmpty()) return false;
             const auto& InitialLight = Region->DayGroups[0].TimesOfDay[0];
-            Sky->UpdateWorldLighting(InitialLight, InitialLight, 0.f, InitialLight.Begin);
+            Sky->UpdateWorldLighting({InitialLight, InitialLight, 0.f}, InitialLight.Begin, false);
             if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
             auto* Target=NewObject<UTextureRenderTarget2D>(Land); Target->ClearColor=FLinearColor(.1f,.15f,.25f);
             Target->InitCustomFormat(640,480,PF_B8G8R8A8,false);
@@ -1217,7 +1227,7 @@ bool FACERetailRuntimeRegressionTest::RunTest(const FString& Parameters)
                 const FACEDatSkyTimeOfDay* NightKey=&InitialLight;
                 for (const auto& Key:Region->DayGroups[0].TimesOfDay)
                     if (Key.DirBright<NightKey->DirBright) NightKey=&Key;
-                Sky->UpdateWorldLighting(*NightKey,*NightKey,0,NightKey->Begin);
+                Sky->UpdateWorldLighting({*NightKey, *NightKey, 0.f}, NightKey->Begin, false);
                 for (const auto& Pair:Rooms) Pair.Value->SetEnvCellHiddenInGame(false);
                 const FVector DoorEye=Door+Exit.WorldNormal*600+FVector(0,0,100);
                 Capture->SetWorldLocationAndRotation(DoorEye,(Door-FVector(0,0,65)-DoorEye).Rotation());
@@ -1273,7 +1283,7 @@ bool FACERetailRuntimeRegressionTest::RunTest(const FString& Parameters)
                 for (const auto& Group : Region->DayGroups)
                 for (const auto& Key : Group.TimesOfDay)
                 {
-                    Sky->UpdateWorldLighting(Key, Key, 0.f, Key.Begin);
+                    Sky->UpdateWorldLighting({Key, Key, 0.f}, Key.Begin, false);
                     for (auto* Shell : Shells) Shell->SetCastShadow(true);
                     const FString KeyName = FString::Printf(TEXT("YaraqRuntime_%s_Time%03d"), *Group.DayName, FMath::RoundToInt(Key.Begin * 1000));
                     const auto Shadows = Render(KeyName + TEXT("_Shadows"));

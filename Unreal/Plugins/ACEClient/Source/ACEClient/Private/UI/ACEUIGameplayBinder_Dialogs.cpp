@@ -90,8 +90,10 @@ void UACEUIGameplayBinder::HandleBookChanged()
 	const FACEBookInfo Info = Client->GetBookInfo();
 	if (Info.bOpen)
 	{
+		if (BookRange.Guid != Info.BookGuid) RegisterUseRange(BookRange, Info.BookGuid, true);
 		ShowPanelPage(TEXT("BookPanel_Field"));
 	}
+	else BookRange = {};
 	RefreshBookOverlays();
 }
 

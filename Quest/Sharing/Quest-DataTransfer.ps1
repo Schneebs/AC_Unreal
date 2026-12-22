@@ -19,7 +19,7 @@ function Send-QuestDataFile {
     }
 }
 function Install-QuestData {
-    param([string]$DatDirectory, [string]$DiagnosticDirectory)
+    param([string]$DatDirectory, [string]$DiagnosticDirectory, [string]$RecoveryCommand = 'Repair-Quest.cmd')
     $saved = 'files/ACUnreal/Saved/DAT'
     $required = @('client_portal.dat', 'client_cell_1.dat', 'client_local_English.dat')
     foreach ($name in $required) {
@@ -35,7 +35,7 @@ function Install-QuestData {
     foreach ($name in ($required + @('client_highres.dat'))) {
         $source = Join-Path $DatDirectory $name
         if (!(Test-Path -LiteralPath $source -PathType Leaf)) { continue }
-        Install-QuestFile $source $saved $name $DiagnosticDirectory 'Repair-Quest.cmd'
+        Install-QuestFile $source $saved $name $DiagnosticDirectory $RecoveryCommand
     }
 }
 function Resolve-QuestSkySource {
@@ -45,7 +45,7 @@ function Resolve-QuestSkySource {
     $file = Get-Item -LiteralPath $Path -ErrorAction Stop
     $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($file.FullName))
     try {
-        if ($file.Extension -ieq '.sky' -and $file.Length -ge 12 -and $file.Length -le (40MB + 512 * 8 + 12)) {
+        if ($file.Extension -ieq '.sky' -and $file.Length -ge 12 -and $file.Length -le (40MB + 640 * 8 + 12)) {
             if ($reader.ReadUInt32() -in @(0x314b534c, 0x324b534c, 0x334b534c, 0x344b534c, 0x354b534c, 0x364b534c, 0x374b534c, 0x384b534c, 0x394b534c)) { return $file.FullName }
         } elseif ($file.Name -ieq 'portal.dat' -and $file.Length -ge 380) {
             $reader.BaseStream.Position = 300
@@ -56,7 +56,7 @@ function Resolve-QuestSkySource {
             if ($magic -eq 0x5442 -and $length -eq $file.Length -and $type -eq 1 -and
                 $sector -ge 256 -and $sector -le 65536 -and ($sector -band ($sector-1)) -eq 0) { return $file.FullName }
         }
-        throw "Choose AC2 Legions portal.dat or an imported Legions.sky. Unrecognized file: $($file.Name)"
+        throw "Choose AC2 portal.dat or an imported Legions.sky. Unrecognized file: $($file.Name)"
     } finally { $reader.Dispose() }
 }
 
@@ -98,18 +98,19 @@ function Install-QuestFile {
         } catch {
             $failure = $_.Exception.Message
             $failures += "File: $name; attempt ${attempt}: $failure"
-            $diagnosticPath = Join-Path $DiagnosticDirectory 'Quest-Data.txt'
+            $reportName = if ($package -eq 'com.acecommunity.acunreal.mobile') { 'Android-Data.txt' } else { 'Quest-Data.txt' }
+            $diagnosticPath = Join-Path $DiagnosticDirectory $reportName
             try {
-                @("AC:VR data repair; $([DateTime]::Now.ToString('o'))", "Device: $Serial") + $failures |
+                @("Game data repair for $package at $([DateTime]::Now.ToString('o'))", "Device: $Serial") + $failures |
                     Set-Content -LiteralPath $diagnosticPath -Encoding UTF8
             } catch { Write-Host 'Could not save the data diagnostic file.' }
             if ($attempt -eq 3 -or $failure -match 'No space left|Permission denied|not debuggable') {
                 try { Invoke-Adb -Arguments ($deviceArgs + @('shell', 'run-as', $package, 'rm', '-f', $partial)) | Out-Host }
-                catch { Write-Warning "Reconnect the headset and retry to replace any partial transfer." }
-                throw "Game data installation did not complete. $failure See Quest-Data.txt. Run $RecoveryCommand after correcting the problem."
+                catch { Write-Warning "Reconnect the device and retry to replace any partial transfer." }
+                throw "Game data installation did not complete. $failure See $diagnosticPath. Run $RecoveryCommand after correcting the problem."
             }
             Write-Host $failure
-            Write-Host 'Checking the same Quest before retrying this file. Previously verified files are preserved.'
+            Write-Host 'Waiting for the same device before retrying this file.'
             $connection = Wait-QuestConnection -RequestedSerial $Serial
         }
     }

@@ -39,7 +39,7 @@ if ($SkyOnly -and !$AC2SkyPath -and !$CheckConnection) {
     Add-Type -AssemblyName System.Windows.Forms
     $dialog = New-Object System.Windows.Forms.OpenFileDialog
     try {
-        $dialog.Title = 'Choose your AC2 Legions portal.dat or imported Legions.sky'
+        $dialog.Title = 'Choose your AC2 portal.dat or imported Legions.sky'
         $dialog.Filter = 'AC2 sky sources (portal.dat or *.sky)|portal.dat;*.sky'
         if ($dialog.ShowDialog() -ne 'OK') { Write-Host 'Sky transfer cancelled.'; return }
         $AC2SkyPath = $dialog.FileName

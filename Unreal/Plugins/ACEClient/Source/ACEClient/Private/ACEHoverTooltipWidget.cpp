@@ -87,6 +87,7 @@ namespace
 void UACEHoverTooltipWidget::SetWidgetTooltip(UWidget* Widget, const FText& Text, uint32 TemplateId)
 {
 	if (!Widget) return;
+	if (Text.IsEmpty() && !Widget->GetToolTip() && Widget->GetToolTipText().IsEmpty()) return;
 	auto* Tip = Cast<UACEHoverTooltipWidget>(Widget->GetToolTip());
 	if (Widget->GetToolTipText().EqualTo(Text) && Tip && Tip->CurrentTemplate == TemplateId) return;
 	Widget->SetToolTipText(Text);

@@ -5,13 +5,17 @@
 /** Top-level GameMessage opcodes used by this plugin (ACE / retail client 1802). */
 namespace ACEOpcode
 {
+	constexpr uint32 AdminEnvirons                  = 0xEA60;
+	constexpr uint32 CharacterVerificationResponse  = 0xF643;
+	constexpr uint32 CharacterDeleteResponse        = 0xF655;
 	constexpr uint32 CharacterLogOff                = 0xF653;
 	constexpr uint32 CharacterEnterWorld            = 0xF657;
 	constexpr uint32 CharacterList                  = 0xF658;
 	constexpr uint32 CharacterError                 = 0xF659;
 	constexpr uint32 HearSpeech                     = 0x02BB;
 	constexpr uint32 HearRangedSpeech               = 0x02BC;
-	/** Soul emote broadcast (senderId, senderName, emoteText) — Mag-nus 0x01E2. */
+	/** Both emote broadcasts carry senderId, senderName and emoteText. */
+	constexpr uint32 EmoteText                      = 0x01E0;
 	constexpr uint32 SoulEmote                      = 0x01E2;
 	constexpr uint32 InventoryRemoveObject          = 0x0024;
 	constexpr uint32 SetStackSize                   = 0x0197;
@@ -24,6 +28,12 @@ namespace ACEOpcode
 	constexpr uint32 PublicRemovePropertyFloat      = 0x01D6;
 	constexpr uint32 PrivateRemovePropertyString    = 0x01D7;
 	constexpr uint32 PublicRemovePropertyString     = 0x01D8;
+	constexpr uint32 PrivateRemovePropertyDataID    = 0x01D9;
+	constexpr uint32 PublicRemovePropertyDataID     = 0x01DA;
+	constexpr uint32 PrivateRemoveInstanceId        = 0x01DB;
+	constexpr uint32 PublicRemoveInstanceId         = 0x01DC;
+	constexpr uint32 PrivateRemovePosition          = 0x01DD;
+	constexpr uint32 PublicRemovePosition           = 0x01DE;
 	constexpr uint32 PrivateRemovePropertyInt64     = 0x02B8;
 	constexpr uint32 PublicRemovePropertyInt64      = 0x02B9;
 	constexpr uint32 PrivateUpdatePropertyInt       = 0x02CD;
@@ -52,8 +62,20 @@ namespace ACEOpcode
 	constexpr uint32 PrivateUpdateAttribute         = 0x02E3;
 	constexpr uint32 PrivateUpdateAttributeLevel    = 0x02E5;
 	constexpr uint32 PrivateUpdateVital             = 0x02E7;
-	constexpr uint32 PublicUpdateVital              = 0x02E8;
 	constexpr uint32 PrivateUpdateAttribute2ndLevel = 0x02E9;
+	constexpr uint32 PublicUpdateSkill             = 0x02DE;
+	constexpr uint32 PublicUpdateSkillLevel        = 0x02E0;
+	constexpr uint32 PublicUpdateSkillAC           = 0x02E2;
+	constexpr uint32 PublicUpdateAttribute         = 0x02E4;
+	constexpr uint32 PublicUpdateAttributeLevel    = 0x02E6;
+	constexpr uint32 PublicUpdateVital             = 0x02E8;
+	constexpr uint32 PublicUpdateAttribute2ndLevel = 0x02EA;
+	// UIQueueManager dispatches alternating private/public CM_Qualities messages.
+	// Only this consecutive block shares the same payload after the owner ID.
+	constexpr bool IsPublicStat(uint32 Opcode)
+	{
+		return Opcode >= PublicUpdateSkill && Opcode <= PublicUpdateAttribute2ndLevel && !(Opcode & 1u);
+	}
 	constexpr uint32 ObjectCreate                   = 0xF745;
 	constexpr uint32 PlayerCreate                   = 0xF746;
 	constexpr uint32 ObjectDelete                    = 0xF747;
@@ -158,6 +180,13 @@ namespace ACEGameEvent
 	constexpr uint32 MagicPurgeEnchantments    = 0x02C6;
 	constexpr uint32 MagicDispelEnchantment    = 0x02C7;
 	constexpr uint32 MagicDispelMultipleEnchantments = 0x02C8;
+	constexpr uint32 AdminQueryPluginList      = 0x02AE;
+	constexpr uint32 AdminQueryPlugin          = 0x02B1;
+	constexpr uint32 AdminQueryPluginResponse  = 0x02B3;
+	constexpr uint32 PortalStormBrewing        = 0x02C9;
+	constexpr uint32 PortalStormImminent       = 0x02CA;
+	constexpr uint32 PortalStorm               = 0x02CB;
+	constexpr uint32 PortalStormSubsided       = 0x02CC;
 	constexpr uint32 PingResponse              = 0x01EA;
 	constexpr uint32 MagicPurgeBadEnchantments = 0x0312;
 	constexpr uint32 CommunicationTransientString = 0x02EB;
@@ -165,6 +194,11 @@ namespace ACEGameEvent
 	constexpr uint32 SendClientContractTracker = 0x0315;
 	/** House panel payload for dwelling owners (buy/rent items + location). */
 	constexpr uint32 HouseData                 = 0x0225;
+	constexpr uint32 HouseProfile              = 0x021D;
+	constexpr uint32 HouseUpdateRestrictions   = 0x0248;
+	constexpr uint32 HouseTransaction          = 0x0259;
+	constexpr uint32 AvailableHouses           = 0x0271;
+	constexpr uint32 ConfirmationRequest       = 0x0274;
 	/** Answer to HouseQuery when the character owns nothing (WeenieError). */
 	constexpr uint32 HouseStatus               = 0x0226;
 	constexpr uint32 HouseUpdateRentTime       = 0x0227;
@@ -270,6 +304,8 @@ namespace ACETurbineChat
 /** Nested GameAction opcodes (inside 0xF7B1). */
 namespace ACEGameAction
 {
+	constexpr uint32 QueryPluginListResponse = 0x02AF;
+	constexpr uint32 QueryPluginResponse     = 0x02B2;
 	constexpr uint32 QueryAge = 0x01C2;
 	constexpr uint32 QueryBirth = 0x01C4;
 	constexpr uint32 EnterPkLite = 0x028F;

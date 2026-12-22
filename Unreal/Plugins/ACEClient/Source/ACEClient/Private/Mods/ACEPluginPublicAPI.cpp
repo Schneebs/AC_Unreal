@@ -1408,7 +1408,7 @@ bool UACEPluginSubsystem::ApplyPluginServices(FACEClientPlugin& P,const TSharedP
                     if(!L.Name.IsEmpty() && Text.StartsWith(Prefix+L.Name,ESearchCase::CaseSensitive) && C->ResolveChatItemLink(L))ItemLink=MoveTemp(L);
                 }
                 C->ReceiveChatMessage(TEXT("[")+P.Name.Left(80)+TEXT("] ")+Text,TEXT(""),DisplayType,ACEChatMessageType::Plugin,
-                    R->HasField(TEXT("window"))?Parsed[0].Windows:0,Parsed[0].Color,ItemLink);
+                    R->HasField(TEXT("window"))?Parsed[0].Windows:0,Parsed[0].Color,nullptr,ItemLink);
                 Ok=true;
             }
             else Failure=TEXT("A local notice requires one line, 1-500 characters");

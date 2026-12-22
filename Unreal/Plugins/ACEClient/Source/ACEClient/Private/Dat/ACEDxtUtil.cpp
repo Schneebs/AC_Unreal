@@ -27,7 +27,7 @@ namespace ACEDxtUtil
 
 	void DecompressDxt1(const TArray<uint8>& Src, int32 Width, int32 Height, TArray<uint8>& OutRGBA)
 	{
-		OutRGBA.SetNumZeroed(Width * Height * 4);
+		OutRGBA.SetNumUninitialized(Width * Height * 4);
 		int32 Pos = 0;
 		const int32 BlockCountX = (Width + 3) / 4;
 		const int32 BlockCountY = (Height + 3) / 4;
@@ -58,51 +58,30 @@ namespace ACEDxtUtil
 			{
 				const uint16 C0 = ReadU16();
 				const uint16 C1 = ReadU16();
-				uint8 R0, G0, B0, R1, G1, B1;
-				ConvertRgb565ToRgb888(C0, R0, G0, B0);
-				ConvertRgb565ToRgb888(C1, R1, G1, B1);
-				const uint32 Lookup = ReadU32();
-
-				for (int32 BlockY = 0; BlockY < 4; ++BlockY)
+				uint8 Palette[4][4] = {{0,0,0,255}, {0,0,0,255}, {0,0,0,255}, {0,0,0,0}};
+				ConvertRgb565ToRgb888(C0, Palette[0][0], Palette[0][1], Palette[0][2]);
+				ConvertRgb565ToRgb888(C1, Palette[1][0], Palette[1][1], Palette[1][2]);
+				for (int32 Channel = 0; Channel < 3; ++Channel)
 				{
-					for (int32 BlockX = 0; BlockX < 4; ++BlockX)
+					const int32 A = Palette[0][Channel], B = Palette[1][Channel];
+					if (C0 > C1)
 					{
-						uint8 R = 0, G = 0, B = 0, A = 255;
-						const uint32 Index = (Lookup >> (2 * (4 * BlockY + BlockX))) & 0x03;
-						if (C0 > C1)
-						{
-							switch (Index)
-							{
-							case 0: R = R0; G = G0; B = B0; break;
-							case 1: R = R1; G = G1; B = B1; break;
-							case 2:
-								R = static_cast<uint8>((2 * R0 + R1) / 3);
-								G = static_cast<uint8>((2 * G0 + G1) / 3);
-								B = static_cast<uint8>((2 * B0 + B1) / 3);
-								break;
-							case 3:
-								R = static_cast<uint8>((R0 + 2 * R1) / 3);
-								G = static_cast<uint8>((G0 + 2 * G1) / 3);
-								B = static_cast<uint8>((B0 + 2 * B1) / 3);
-								break;
-							}
-						}
-						else
-						{
-							switch (Index)
-							{
-							case 0: R = R0; G = G0; B = B0; break;
-							case 1: R = R1; G = G1; B = B1; break;
-							case 2:
-								R = static_cast<uint8>((R0 + R1) / 2);
-								G = static_cast<uint8>((G0 + G1) / 2);
-								B = static_cast<uint8>((B0 + B1) / 2);
-								break;
-							case 3: R = 0; G = 0; B = 0; A = 0; break;
-							}
-						}
-						WritePixel(OutRGBA, Width, Height, (Bx << 2) + BlockX, (By << 2) + BlockY, R, G, B, A);
+						Palette[2][Channel] = (2*A + B) / 3;
+						Palette[3][Channel] = (A + 2*B) / 3;
 					}
+					else
+						Palette[2][Channel] = (A + B) / 2;
+				}
+				Palette[3][3] = C0 > C1 ? 255 : 0;
+				const uint32 Lookup = ReadU32();
+				const int32 Columns = FMath::Min(4, Width - 4*Bx);
+				const int32 Rows = FMath::Min(4, Height - 4*By);
+				for (int32 Y = 0; Y < Rows; ++Y)
+				{
+					uint32 Indices = Lookup >> (8*Y);
+					uint8* Pixel = OutRGBA.GetData() + 4*((4*By + Y)*Width + 4*Bx);
+					for (int32 X = 0; X < Columns; ++X, Pixel += 4, Indices >>= 2)
+						FMemory::Memcpy(Pixel, Palette[Indices & 3], 4);
 				}
 			}
 		}

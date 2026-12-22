@@ -7,7 +7,9 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -128,11 +130,11 @@ class ReleasePackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'must ship separately'):
             build.verify_client_plugin_boundary(windows)
 
-    def phone_fixture(self):
-        self.fixture(version=142)
+    def phone_fixture(self, version=142):
+        self.fixture(version=version)
         self.args.android_version = self.args.windows_version
-        apk = put(self.root, 'Mobile/Packaged/Android_ASTC/ACUnreal-arm64.apk', b'phone APK fixture')
-        manifest = {'package': 'com.acecommunity.acunreal.mobile', 'versionCode': 142,
+        apk = put(self.root, 'Mobile/Packaged/Android_Multi/ACUnreal-arm64.apk', b'phone APK fixture')
+        manifest = {'package': 'com.acecommunity.acunreal.mobile', 'versionCode': version,
                     'version': self.args.android_version, 'bytes': apk.stat().st_size,
                     'sha256': build.sha(apk)}
         put(self.root, 'Mobile/Packaged/android-manifest.json', json.dumps(manifest))
@@ -151,6 +153,78 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertEqual(public['updates']['android'], meta['android'])
         self.assertEqual(public['updates']['quest'], meta['questApk'])
         self.assertNotEqual(public['updates']['android'], public['updates']['quest'])
+
+    def android_setup_fixture(self):
+        apk = self.phone_fixture(173)
+        for name in ('Install-Android.cmd', 'Install-Android.ps1', 'Diagnose-Android.ps1',
+                     'Collect-Android-Logs.cmd', 'START-HERE.txt'):
+            put(self.root / 'Mobile', name, 'first line\nsecond line\n')
+        put(self.root, 'Quest/Sharing/Quest-DataTransfer.ps1')
+        release, meta = self.assemble()
+        return apk, release, meta
+
+    def test_android_usb_setup_includes_installer_and_verified_apk(self):
+        apk, release, meta = self.android_setup_fixture()
+        public = self.publish_local(release)
+        self.assertEqual(public['updates']['android'], meta['android'])
+        setup = release / public['androidSetup']['file']
+        self.assertIn(build.sha(setup), (release / 'SHA256SUMS.txt').read_text())
+        with zipfile.ZipFile(setup) as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertEqual(archive.read(meta['android']['file']), apk.read_bytes())
+            self.assertEqual(json.loads(archive.read('android-manifest.json'))['sha256'], build.sha(apk))
+            self.assertEqual(archive.read('Install-Android.cmd'), b'first line\r\nsecond line\r\n')
+            self.assertIn('Quest-DataTransfer.ps1', archive.namelist())
+
+    def test_revised_android_usb_setup_preserves_previous_download_and_game_updates(self):
+        _, release, meta = self.android_setup_fixture()
+        first = self.publish_local(release)
+        revised = put(release, 'AC-Unreal-Android-v173-Windows-Setup-r2.zip', b'revised setup')
+        repair = put(release, 'AC-Unreal-Android-v173-USB-Setup-Repair.zip', b'script repair')
+        meta.update(androidSetup=build.artifact(revised), androidSetupRepair=build.artifact(repair))
+        self.write_meta(release, meta)
+        public = self.publish_local(release)
+        self.assertEqual(first['updates'], public['updates'])
+        folder = self.site / 'downloads/ac/v173'
+        for entry in (first['androidSetup'], public['androidSetup'], public['androidSetupRepair']):
+            self.assertEqual(build.sha(folder / entry['file']), entry['sha256'])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Runs the Windows PowerShell 5.1 installer')
+    def test_phone_installer_selects_device_with_and_without_a_serial(self):
+        apk = self.phone_fixture(176)
+        source = Path(build.__file__).resolve().parents[3]
+        for name in ('Install-Android.cmd', 'Install-Android.ps1', 'Diagnose-Android.ps1',
+                     'Collect-Android-Logs.cmd', 'START-HERE.txt'):
+            put(self.root / 'Mobile', name, (source / 'Mobile' / name).read_bytes())
+        transfer = 'Quest/Sharing/Quest-DataTransfer.ps1'
+        put(self.root, transfer, (source / transfer).read_bytes())
+        phone = put(self.root, 'AC-Unreal-Android-v176.apk', apk.read_bytes())
+        setup = self.root / "Asheron's Call" / 'USB setup'
+        with zipfile.ZipFile(build.build_android_setup(self.root, phone)) as archive:
+            archive.extractall(setup)
+        for name in ('client_portal.dat', 'client_cell_1.dat', 'client_local_English.dat'):
+            put(setup / 'DAT', name)
+        # Stop at the install request and record its actual -s target.
+        put(setup, 'adb.cmd', b'@echo off\r\n'
+            b'if "%1"=="devices" (echo MOBILE device& exit /b 0)\r\n'
+            b'if "%~5"=="ro.product.model" (echo Phone& exit /b 0)\r\n'
+            b'if "%~5"=="ro.build.version.sdk" (echo 32& exit /b 0)\r\n'
+            b'if "%~5"=="ro.product.cpu.abilist" (echo arm64-v8a& exit /b 0)\r\n'
+            b'if "%3"=="install" echo %1 %2>target.txt\r\n'
+            b'exit /b 1\r\n')
+        # Explorer starts Windows PowerShell with its own standard library.
+        env = os.environ.copy()
+        env.pop('PSMODULEPATH', None)
+        for extra, selected in [([], 'MOBILE'), (['-Serial', 'EXPLICIT'], 'EXPLICIT')]:
+            with self.subTest(selected=selected):
+                result = subprocess.run(
+                    ['cmd.exe', '/d', '/c', 'Install-Android.cmd', '-DatDirectory', 'DAT',
+                     '-AdbPath', 'adb.cmd', *extra], cwd=setup, env=env, input='\n', text=True,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+                target = setup / 'target.txt'
+                self.assertTrue(target.is_file(), result.stdout)
+                self.assertEqual(target.read_text().strip(), '-s ' + selected)
+                target.unlink()
 
     def test_android_stale_build_rejected_before_release_is_created(self):
         apk = self.phone_fixture()

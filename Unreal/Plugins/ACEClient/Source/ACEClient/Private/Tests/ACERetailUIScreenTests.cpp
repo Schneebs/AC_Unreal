@@ -11,7 +11,6 @@
 #include "ACEDatSubsystem.h"
 #include "ACEClientSubsystem.h"
 #include "ACESession.h"
-#include "Protocol/ACECharacterTitleNames.inl"
 #include "ACEInventoryRules.h"
 #include "ACERetailChat.h"
 #include "ACEInputBindings.h"
@@ -1225,6 +1224,12 @@ bool FACERetailScreenTest::RunTest(const FString& Parameters)
         Repeat->ResolvePaintState(false,false,false);
         TestEqual(TEXT("Checkbox paints its authored on/off state"),Repeat->PaintState,Gameplay->bCombatAutoRepeat ? 6u : 1u);
     }
+    FACEWorldObject HeightTarget;
+    HeightTarget.Guid=0x70002130;
+    HeightTarget.ItemType=ACEItemType::Creature;
+    HeightTarget.ObjectDescriptionFlags=ACEObjectDescFlag::Attackable;
+    Client->Session->WorldObjects.Add(HeightTarget.Guid,HeightTarget);
+    Client->SelectObject(HeightTarget.Guid);
     Click(TEXT("LowAttack"));
     TestEqual(TEXT("Combat height click selects low attack"),Gameplay->CombatAttackHeight,ACEAttackHeight::Low);
     const auto Slider=Manager->FindElementByName(TEXT("PowerSlider"));
@@ -1240,6 +1245,8 @@ bool FACERetailScreenTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("Height button preserves the selected slider power"),Gameplay->RequestedAttackPower,Requested);
         TestTrue(TEXT("Height activation queues one charged attack"),Gameplay->bCombatAttackRequestPending);
     }
+    Client->SelectObject(0);
+    Client->Session->WorldObjects.Remove(HeightTarget.Guid);
     const bool RepeatSaved=Gameplay->bCombatAutoRepeat;
     Gameplay->ApplyCombatMode(static_cast<int32>(ACECombatMode::NonCombat));
     Gameplay->ApplyCombatMode(static_cast<int32>(ACECombatMode::Melee));
@@ -1274,6 +1281,7 @@ bool FACERetailScreenTest::RunTest(const FString& Parameters)
         FACEPosition Pose;Pose.CellId=0xDA55001D;Pose.Location=FVector(100,100,20);
         Client->Session->SetLocalPosition(Pose);
         FACEWorldObject RadarNPC;RadarNPC.Guid=24680;RadarNPC.ItemType=ACEItemType::Creature;
+        RadarNPC.RadarBehavior=ACERadarBehavior::ShowAlways;
         RadarNPC.bHasPosition=true;RadarNPC.Position=Pose;RadarNPC.Position.Location.Y+=20;
         Client->Session->WorldObjects.Add(RadarNPC.Guid,RadarNPC);
         // A behind-camera object and an adjacent indoor cell stay on radar;
@@ -3631,7 +3639,7 @@ bool FACERetailScreenTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("Title list leaves room for current title and footer"), TitleList && SetTitleButton
             && TitleList->Y==90 && SetTitleButton->Y>=TitleList->Y+TitleList->Height);
         TestTrue(TEXT("Title list is sorted by retail title names"),Gameplay->SortedTitleIds.Num()==60
-            && FCString::Strcmp(GetCharacterTitleName(Gameplay->SortedTitleIds[0]),GetCharacterTitleName(Gameplay->SortedTitleIds[1]))<=0);
+            && Resources->ResolveCharacterTitleName(Gameplay->SortedTitleIds[0]) <= Resources->ResolveCharacterTitleName(Gameplay->SortedTitleIds[1]));
         for (int32 I=0; I<3; ++I)
         {
             auto* TitleRowWidget=Gameplay->TitleRows[I].Get();
@@ -3650,7 +3658,7 @@ bool FACERetailScreenTest::RunTest(const FString& Parameters)
         FACEBinaryWriter TitleUpdate; TitleUpdate.WriteUInt32(Gameplay->SelectedTitleId); TitleUpdate.WriteUInt32(1);
         FACEBinaryReader TitleUpdateReader(TitleUpdate.GetData()); Session.HandleUpdateTitle(TitleUpdateReader);
         Gameplay->RefreshTitleOverlays();
-        TestEqual(TEXT("Server display-title response refreshes the panel"),Gameplay->TitleCurrentValue->GetText().ToString(),FString(GetCharacterTitleName(Gameplay->SelectedTitleId)));
+        TestEqual(TEXT("Server display-title response refreshes the panel"),Gameplay->TitleCurrentValue->GetText().ToString(),Resources->ResolveCharacterTitleName(Gameplay->SelectedTitleId));
         TestTrue(TEXT("Current display title cannot be set again"),SetTitleButton->bGhosted);
         Gameplay->ScrollStatList(-1);
         TestTrue(TEXT("Title scrolling advances visible rows"),Gameplay->TitleListScrollOffset>0);
@@ -4520,6 +4528,7 @@ bool FACERetailScreenTest::RunTest(const FString& Parameters)
             auto AddObject=[&](int32 Guid,float Distance,bool Player)
             {
                 auto Object=Self;Object.Guid=Guid;Object.Position.Location.X+=Distance;Object.bIsPlayer=Player;
+                Object.RadarBehavior=ACERadarBehavior::ShowMovement;
                 Session.WorldObjects.Add(Guid,Object);
             };
             AddObject(80001,10,true);AddObject(80002,20,true);AddObject(80003,5,false);AddObject(80004,80,true);

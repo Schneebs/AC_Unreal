@@ -6,7 +6,7 @@ Use this to build a **World Composition** Dereth map with distance-based tile st
 
 ## Requirements
 
-- UE 5.8, Visual Studio 2022
+- UE 5.9, Visual Studio 2022
 - **32 GB RAM** recommended for full-world import (or import one landscape column at a time)
 - Retail DAT files (`cell.dat`, `portal.dat`, `highres.dat`, `locale/english.dat`)
 

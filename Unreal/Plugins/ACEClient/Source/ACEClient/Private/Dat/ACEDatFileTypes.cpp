@@ -942,7 +942,7 @@ namespace ACEDatUnpack
 		Out = FACEDatMotionData();
 		bool bOk = true;
 		const uint8 NumAnims = Cur.ReadU8(bOk);
-		Cur.ReadU8(bOk); // Bitfield
+		Out.bBlocksModifiers = (Cur.ReadU8(bOk) & 1) != 0;
 		const uint8 Flags = Cur.ReadU8(bOk);
 		Cur.AlignBoundary();
 		Out.Anims.SetNum(NumAnims);
@@ -1370,15 +1370,16 @@ namespace ACEDatUnpack
 			Out.Buildings.Add(Building);
 		}
 
-		// Restriction table (optional) — skip so we don't leave the cursor mid-file.
+		// CLandBlock assigns a restriction object to each listed outdoor cell.
 		if ((PackMask & 1) != 0)
 		{
 			const uint16 TableSize = Cur.ReadU16(bOk);
 			Cur.ReadU16(bOk); // bucket size
 			for (uint16 i = 0; i < TableSize && bOk; ++i)
 			{
-				Cur.ReadU32(bOk);
-				Cur.ReadU32(bOk);
+				const uint32 CellId = Cur.ReadU32(bOk);
+				const uint32 ObjectId = Cur.ReadU32(bOk);
+				if (bOk) Out.RestrictionObjects.Add(CellId, static_cast<int32>(ObjectId));
 			}
 		}
 		return bOk;

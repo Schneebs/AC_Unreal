@@ -8,6 +8,10 @@
 #include "ACEDatSubsystem.h"
 #include "ACEClientSubsystem.h"
 #include "ACESession.h"
+#if PLATFORM_WINDOWS
+#include "Engine/GameInstance.h"
+#include "Mods/ACEPluginSubsystem.h"
+#endif
 #include "Dat/ACEDatTextLayout.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/CanvasPanel.h"
@@ -171,6 +175,11 @@ bool UACEUICharSelectBinder::KeyDown(const FKeyEvent& Event)
 		if (Event.GetKey()==EKeys::Escape) CloseDialog();
 		return true;
 	}
+#if PLATFORM_WINDOWS
+	if(Event.GetKey()==EKeys::Escape && !Event.IsRepeat() && Client && Client->GetGameInstance())
+		if(auto* Plugins=Client->GetGameInstance()->GetSubsystem<UACEPluginSubsystem>())
+			return Plugins->TryMagFilterFastQuit();
+#endif
 	return false;
 }
 

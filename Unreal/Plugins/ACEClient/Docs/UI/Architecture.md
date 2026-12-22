@@ -44,7 +44,8 @@ box (user-dragged floaties). Disagreeing pairs stretch (SmartBox/Keyboard fill, 
 | PowerBar | 95, 400 | 610×25 | hidden | 1/1/1/2 → stretches horizontally |
 | FloatyChat1–4 | left column | 250×104 | hidden | 0/0/0/0 → keep runtime box (draggable) |
 | FloatyVitals | 0, 0 | 160×58 | hidden (alt to SideVitals) | 3/1/3/2 → top-center |
-| Keyboard / SmartBox | 800×600 | — | hidden | 1/1/1/1 → stretch to fill viewport |
+| Keyboard | 0, 0 | 800×600 | hidden | fills viewport |
+| SmartBox (desktop world view) | 0, 0 | 800×600 | fills viewport | unlock UI to resize from any edge or corner, down to 490×300 on a large enough desktop |
 | Admin | 0, 0 | 416×400 | hidden | 3/3/3/3 → centered |
 
 Toggle via `UACEUIElementManager::SetElementVisibleByName` (e.g. `RootGameplay_FloatyPanel_Field`).

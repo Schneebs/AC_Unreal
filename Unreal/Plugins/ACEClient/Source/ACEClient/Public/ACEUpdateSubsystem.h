@@ -34,7 +34,7 @@ public:
     virtual void Initialize(FSubsystemCollectionBase& Collection) override;
     virtual void Deinitialize() override;
     void Check(bool bAutomatic = false);
-    void Download();
+    void Download(bool bAutomatic = false);
     void Cancel();
     void Install(bool bVR);
     void PollInstall();
@@ -54,7 +54,8 @@ private:
     friend class FACEUpdateNoticeTest;
     bool AdvanceInstallNotice(double Now);
     void LaunchInstaller();
-    EACEAutoUpdateAction TakeAutomaticAction(double Now, bool bInLobby);
+    EACEAutoUpdateAction TakeAutomaticAction(double Now, bool bInLobby, bool bLowData = false);
+    void DeferAutomaticDownload();
     void ResetRequest();
     void Fail(const FString& Reason);
     void VerifyDownload(const FString& Path, bool bCached);

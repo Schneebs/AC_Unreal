@@ -1,6 +1,6 @@
 #requires -Version 7.0
 param(
-    [string]$EngineRoot = 'C:\Program Files\Epic Games\UE_5.8',
+    [string]$EngineRoot = 'C:\Program Files\Epic Games\UE_5.9',
     [string]$ToolchainRoot = $env:LINUX_MULTIARCH_ROOT
 )
 $ErrorActionPreference = 'Stop'
@@ -12,7 +12,7 @@ if (!(Test-Path -LiteralPath $versionFile) -or (Get-Content -LiteralPath $versio
     throw "Install Epic's $($sdk.MainVersion) Linux cross-compile SDK, then set LINUX_MULTIARCH_ROOT or pass -ToolchainRoot. See https://dev.epicgames.com/documentation/en-us/unreal-engine/linux-development-requirements-for-unreal-engine"
 }
 if (!(Test-Path -LiteralPath (Join-Path $EngineRoot 'Engine\Binaries\Linux\UnrealGame.target'))) {
-    throw 'Install the Linux engine platform in Epic Games Launcher > Unreal Engine > Library > UE 5.8 > Options.'
+    throw 'Install the Linux engine platform in Epic Games Launcher > Unreal Engine > Library > UE 5.9 > Options.'
 }
 $env:LINUX_MULTIARCH_ROOT = $ToolchainRoot
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))

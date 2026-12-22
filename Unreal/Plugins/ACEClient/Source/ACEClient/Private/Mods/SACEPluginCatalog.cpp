@@ -3,6 +3,7 @@
 #include "Mods/ACEPluginStyle.h"
 #include "Mods/ACEPluginIcon.h"
 #include "ACEUpdateSubsystem.h"
+#include "Mobile/ACEMobileSettings.h"
 #include "Engine/GameInstance.h"
 #include "Async/Async.h"
 #include "HttpModule.h"
@@ -84,7 +85,14 @@ public:
     {
         SCompoundWidget::Tick(G,Time,Delta);
         // The lobby constructs all switcher pages on startup. Fetch only on first display.
-        if(!Started&&Host.IsValid()){Started=true;LoadCache();Refresh();}
+        if(!Started&&Host.IsValid())
+        {
+            Started=true;
+            LoadCache();
+            if(UACEMobileSettings::IsLowDataActive())
+                Status=TEXT("Low data is on. Tap Refresh to download the current plugin listings.");
+            else Refresh();
+        }
         if(Host.IsValid()&&Revision!=Host->GetPluginOrderRevision()){Revision=Host->GetPluginOrderRevision();if(Browsing)ReadInstallations();else Body->SetContent(Host->MakePanel());}
     }
     ~SCatalog(){if(Request)Request->CancelRequest();}

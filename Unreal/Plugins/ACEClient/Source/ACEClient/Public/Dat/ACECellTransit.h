@@ -105,7 +105,8 @@ namespace ACECellTransit
 		const FVector& UnrealEnd,
 		float CapsuleRadiusCm,
 		float WorldScale,
-		uint32& OutCellId);
+		uint32& OutCellId,
+		TFunctionRef<bool(int32)> CanEnter);
 
 	/**
 	 * SmartBox::update_viewer analogue. Walk a 0.3 AC sphere from the player cell toward

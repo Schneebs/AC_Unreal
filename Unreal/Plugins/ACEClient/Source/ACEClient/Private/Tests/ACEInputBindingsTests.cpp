@@ -51,6 +51,9 @@ bool FACEInputBindingsTest::RunTest(const FString&)
  auto CheckRetailKeys=[&]()
  {
   using namespace ACEInputBindings;
+  const FKey Classic=Action(TEXT("ToggleClassicRendering"));
+  Hold({EKeys::V});TestFalse(TEXT("V alone leaves the renderer unchanged"),Pressed(PC,Classic));
+  Hold({EKeys::LeftAlt,EKeys::V});TestTrue(TEXT("Alt+V switches rendering profiles"),Pressed(PC,Classic));
   const FKey Help=Action(TEXT("ToggleHelp")),Plugins=Action(TEXT("TogglePluginManager"));
   Hold({EKeys::F1});TestTrue(TEXT("F1 opens Help"),Pressed(PC,Help));
   TestFalse(TEXT("F1 alone leaves plugins closed"),Pressed(PC,Plugins));
@@ -274,6 +277,7 @@ bool FACEInputBindingsTest::RunTest(const FString&)
  for(int32 Slot=9;Slot<12;++Slot)TestEqual(TEXT("Spell slots 10–12 survive keymap export/import"),ACEInputBindings::Get(ACEInputBindings::SpellSlot(Slot),0).Key,Slot==9?EKeys::Zero:Slot==10?EKeys::Hyphen:EKeys::Equals);
  TestEqual(TEXT("Toggle Chat Entry is rebindable and survives keymap export/import"),ACEInputBindings::Get(ACEInputBindings::Action(TEXT("ToggleChat")),0).Key,EKeys::F12);
  TestTrue(TEXT("Retail keymap import retains the local interface shortcut"),ACEInputBindings::Get(ToggleInterface,0)==FInputChord(EKeys::Z,false,false,true,false));
+ TestTrue(TEXT("Retail keymap import retains the classic render shortcut"),ACEInputBindings::Get(ACEInputBindings::Action(TEXT("ToggleClassicRendering")),0)==FInputChord(EKeys::V,false,false,true,false));
  TestTrue(TEXT("Retail keymap import retains local quick-show binding"),ACEInputBindings::Get(QuickShow,0)==FInputChord(EKeys::LeftControl));
  TestTrue(TEXT("Save and load preserve modifier bindings"),ACEInputBindings::Get(EKeys::Q,1)==FInputChord(EKeys::A,false,false,true,false));
  TestFalse(TEXT("Save and load preserve unbound actions without invalid empty control records"),ACEInputBindings::Get(EKeys::W,0).Key.IsValid());
@@ -381,9 +385,12 @@ bool FACEInputBindingsTest::RunTest(const FString&)
  const auto CycleMap=ACEInputBindings::ImportRetailKeymap(TEXT(
   "\"User Defined Keymap\" [ 00000000-0000-0000-0000-000000000000 ] Devices [ Keyboard [ GUID_SysKeyboard ] ] Bindings [ "
   "ItemSelectionCommands [ SelectionPreviousMonster [ \"\" [ 0 DIK_MINUS ] ] SelectionNextMonster [ \"\" [ 0 DIK_EQUALS ] ] "
+  "SelectionUseNextUnopenedCorpse [ \"\" [ 0 DIK_F10 ] ] "
   "SelectionPreviousSelection [ \"\" [ 0 DIK_P ] ] ] ToggleChatEntry [ ToggleChatEntry [ \"\" [ 0 DIK_TAB ] ] ] "
   "MagicCombat [ UseSpellSlot_11 [ \"\" [ 0 DIK_MINUS ] ] UseSpellSlot_12 [ \"\" [ 0 DIK_EQUALS ] ] ] ]"));
  TestTrue(TEXT("Retail selection and chat-entry actions import"),CycleMap.bSuccess && CycleMap.Skipped.IsEmpty());
+ TestEqual(TEXT("Next unopened corpse imports as a separate bindable action"),
+  ACEInputBindings::Get(ACEInputBindings::Action(TEXT("SelectionUseNextUnopenedCorpse")),0).Key,EKeys::F10);
  TestEqual(TEXT("Both monster cycling conflicts are identified"),ACEInputBindings::MonsterCycleConflicts(false).Num(),2);
  ACEInputBindings::MonsterCycleConflicts(true);
  ACEInputBindings::Commit();

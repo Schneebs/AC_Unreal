@@ -113,11 +113,12 @@ namespace
 		double Num = 0;
 		if (Obj->TryGetNumberField(TEXT("x"), Num))
 		{
-			Out->X = static_cast<int32>(Num);
+			// DAT coordinates are signed. The resolved JSON also represents -1 as 4294967295.
+			Out->X = static_cast<int32>(static_cast<int64>(Num));
 		}
 		if (Obj->TryGetNumberField(TEXT("y"), Num))
 		{
-			Out->Y = static_cast<int32>(Num);
+			Out->Y = static_cast<int32>(static_cast<int64>(Num));
 		}
 		if (Obj->TryGetNumberField(TEXT("width"), Num))
 		{
@@ -317,7 +318,8 @@ namespace
 	 *   Radar 680,0 120×140 | SideVitals 0,0 460×26 | Indicators 0,0 150×30
 	 *   Toolbar 490,500 310×100 | MainChat 0,500 410×100
 	 * Hidden until needed: Panel, Examination, Combat/Env, Chat1–4, PowerBar,
-	 * Keyboard, Admin, SmartBox, FloatyVitals (alternate to SideVitals).
+	 * Keyboard, Admin, FloatyVitals (alternate to SideVitals). The desktop view
+	 * exposes its SmartBox grips when the UI is unlocked.
 	 */
 	void ApplyClassicGameplayDefaultVisibility(const TSharedPtr<FACEUIElement>& Root)
 	{
@@ -349,6 +351,11 @@ namespace
 				continue;
 			}
 			Child->bVisible = IsAlwaysOnChrome(Child->ElementName);
+			if (Child->ElementName == TEXT("RootGameplay_SmartBox_Field"))
+			{
+				// The renderer and gameplay binders present portal space, targeting and barber content.
+				for (const auto& Part : Child->Children) Part->bVisible = false;
+			}
 			if (Child->ElementName == TEXT("RootGameplay_FloatyToolbar_Field"))
 			{
 				// Start expanded, but retain retail's 100..132 height limits so the

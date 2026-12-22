@@ -32,6 +32,38 @@ bool FACEVisualMeshCollisionTest::RunTest(const FString&)
     Section(0,true); const FGuid All=Mesh->GetBodySetup()->BodySetupGuid; Mesh->ClearAllMeshSections();
     TestTrue(TEXT("Clearing all solid sections rebuilds physics"),Mesh->GetBodySetup()->BodySetupGuid!=All);
     TestFalse(TEXT("No stale collision remains after clearing"),Mesh->ContainsPhysicsTriMeshData(false));
+    const FGuid BeforeBatch = Mesh->GetBodySetup()->BodySetupGuid;
+    {
+        UProceduralMeshComponent::FScopedSectionUpdate Outer(*Mesh);
+        Section(0, true);
+        {
+            UProceduralMeshComponent::FScopedSectionUpdate Inner(*Mesh);
+            Section(1, true);
+            Section(2, false);
+            Mesh->SetMeshSectionCollisionEnabled(0, false);
+            Mesh->SetMeshSectionCollisionEnabled(2, true);
+        }
+        TestEqual(TEXT("Nested edits do not cook intermediate bodies"), Mesh->GetBodySetup()->BodySetupGuid, BeforeBatch);
+    }
+    const FGuid AfterBatch = Mesh->GetBodySetup()->BodySetupGuid;
+    TestTrue(TEXT("Completing a section batch cooks the finished body"), AfterBatch != BeforeBatch);
+    FTriMeshCollisionData Final;
+    Mesh->GetPhysicsTriMeshData(&Final, false);
+    TestEqual(TEXT("Only the two enabled sections collide"), Final.Indices.Num(), 2);
+    if (TestEqual(TEXT("Each physical triangle retains its material"), Final.MaterialIndices.Num(), 2))
+    {
+        TestEqual(TEXT("First selected section"), int32(Final.MaterialIndices[0]), 1);
+        TestEqual(TEXT("Second selected section"), int32(Final.MaterialIndices[1]), 2);
+    }
+    Mesh->SetMeshSectionCollisionEnabled(1, true);
+    TestEqual(TEXT("Reapplying the same flags reuses the body"), Mesh->GetBodySetup()->BodySetupGuid, AfterBatch);
+    TestTrue(TEXT("Batch publishes final mesh bounds"), Mesh->CalcBounds(FTransform::Identity).BoxExtent.X >= 50.);
+    Mesh->CreateCollisionSection(1, V, I, {});
+    Mesh->SetMeshSectionVisible(1, true);
+    TestFalse(TEXT("Physics BSP has no drawable surface"), Mesh->IsMeshSectionVisible(1));
+    TestTrue(TEXT("Physics BSP remains available for traces"), Mesh->GetProcMeshSection(1)->bEnableCollision);
+    Section(1, false);
+    TestTrue(TEXT("Reusing the index for drawable geometry restores visibility"), Mesh->IsMeshSectionVisible(1));
     return true;
 }
 #endif

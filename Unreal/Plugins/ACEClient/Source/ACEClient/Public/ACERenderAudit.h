@@ -9,6 +9,7 @@ struct FACERenderAuditGroup
 {
 	int32 Actors = 0, Primitives = 0, MainPrimitives = 0, Sections = 0;
 	int32 TranslucentSections = 0, ShadowSections = 0, Instances = 0;
+	int32 ExtraOpaqueSections = 0, RepeatedOpaqueMaterials = 0;
 };
 
 struct ACECLIENT_API FACERenderAudit

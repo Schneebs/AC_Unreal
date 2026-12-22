@@ -106,8 +106,10 @@ void UACEVRMenu::BuildCharacter()
         for(int32 I=0;I<9;++I)
         {
             int64 One=0,Ten=0;
-            if(I<6){Dat->TryGetAttributeXpToNextRank(V.GetAttributeXpSpent(Ids[I]),One);Dat->TryGetAttributeXpToNextRank(V.GetAttributeXpSpent(Ids[I]),Ten,nullptr,10);}
-            else{const int32 Spent=I==6?V.HealthXpSpent:I==7?V.StaminaXpSpent:V.ManaXpSpent;Dat->TryGetVitalXpToNextRank(Spent,One);Dat->TryGetVitalXpToNextRank(Spent,Ten,nullptr,10);}
+            const int32 AttributeId = I < 6 ? Ids[I] : 0;
+            const int32 VitalId = I < 6 ? 0 : 1 + 2 * (I - 6);
+            Dat->TryGetStatRaiseCost(V, AttributeId, VitalId, One);
+            Dat->TryGetStatRaiseCost(V, AttributeId, VitalId, Ten, nullptr, 10);
             Row(Names[I],Icons[I],I<6?V.GetAttributeCurrent(Ids[I]):I==6?V.MaxHealth:I==7?V.MaxStamina:V.MaxMana,
                 One,Ten,[this,I](int32 Count){Binder->SelectedAttributeRow=I;Binder->ActiveSkillTab="AttributePage";Binder->RaiseSelectedStat(Count);});
         }

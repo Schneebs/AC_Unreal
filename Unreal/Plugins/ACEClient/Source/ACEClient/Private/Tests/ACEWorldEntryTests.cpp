@@ -65,9 +65,23 @@
 #include "Engine/Texture2D.h"
 #include "GameFramework/GameModeBase.h"
 #include "UObject/GarbageCollection.h"
+#include "UObject/ReachabilityAnalysis.h"
 
 namespace
 {
+    // These synchronous fixtures tick the controller without the engine loop.
+    // Resume a suspended mark before sweeping, as UEngine::ConditionalCollectGarbage
+    // does. IncrementalPurgeGarbage alone cannot finish reachability analysis.
+    void AdvancePortalCollection(bool bRequestCollection)
+    {
+        if (IsIncrementalReachabilityAnalysisPending())
+            PerformIncrementalReachabilityAnalysis(GetReachabilityAnalysisTimeLimit());
+        else if (bRequestCollection)
+            CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, false);
+        else
+            IncrementalPurgeGarbage(true, .002);
+    }
+
     struct FEntryWorld
     {
         UWorld* World;
@@ -341,7 +355,7 @@ bool FACEPortalCellLookupTest::RunTest(const FString&)
     Invalid.CellId=0xFFFFFFFF;
     TestFalse(TEXT("Missing landblock has no placement"),Dat->ResolveWorldEntryCell(Invalid,Resolved,Complete));
     TestFalse(TEXT("Missing data never qualifies for no-room recall"),Complete);
-    AddInfo(FString::Printf(TEXT("Checked %d distinct reported destinations in %.3fs (raw DAT only)"),
+    AddInfo(FString::Printf(TEXT("Checked %zu distinct reported destinations in %.3fs (raw DAT only)"),
         UE_ARRAY_COUNT(Arrivals),FPlatformTime::Seconds()-Start));
     return !HasAnyErrors();
 }
@@ -459,6 +473,7 @@ bool FACEPortalDropTest::RunTest(const FString&)
         {TEXT("Fort Tethana town-network arrival"),0x2681001D,FVector(77.7,108.1,240),false},
         // Same real outdoor geometry, with a server-authored drop above it.
         {TEXT("Fort Tethana elevated arrival"),0x2681001D,FVector(77.7,108.1,260),true},
+        {TEXT("Coral Tunnels exit to Aerlinthe Island"),0xB8E80103,FVector(175.8,132.1,-1.8),false},
         {TEXT("Aerlinthe Reservoir"),0x02EE03D2,FVector(80,-110,6),true},
         {TEXT("Aerlinthe Lower Reservoir"),0x02ED01B5,FVector(70,-30,-72),true}
     };
@@ -500,6 +515,13 @@ bool FACEPortalDropTest::RunTest(const FString&)
         }
         TestTrue(TEXT("Independent shallow riverbank fixture exists"),FoundShore);
     }
+    // Each outdoor drop is repeated with the destination collision intentionally removed.
+    int32 MissingCollisionCases=0;
+    for(const auto& Arrival:Arrivals)
+        if(Arrival.Airborne && !ACECellTransit::IsIndoorCell(Arrival.Cell)) ++MissingCollisionCases;
+    if(!TestTrue(TEXT("Missing collision cases exercise timed failure"),MissingCollisionCases>0)) return false;
+    AddExpectedMessagePlain(TEXT("ACE: world entry failed: The destination geometry could not finish loading. Please reconnect and check the client DAT files. No lifestone recall was requested."),
+        ELogVerbosity::Warning,EAutomationExpectedMessageFlags::Contains,MissingCollisionCases);
     for (const auto& Arrival : Arrivals)
     {
         FEntryWorld F;
@@ -522,7 +544,10 @@ bool FACEPortalDropTest::RunTest(const FString&)
         Terrain->LastKnownCellId=Pose.CellId;Terrain->bHasKnownCell=true;
         Dat->SetWorldStreamingAllowed(true);Dat->SetInPortalSpace(true);
         const bool Indoor=ACECellTransit::IsIndoorCell(Pose.CellId);
-        if(Indoor)
+        // Stream surface rooms alongside their landblock. A room-only fixture
+        // misses the outdoor sheet crossing the player's head at the island exit.
+        const bool SurfaceRoom=Indoor && Terrain->NeedsExteriorTerrain(Pose.CellId);
+        if(Indoor && !SurfaceRoom)
         {
             TArray<int32> Ordered;TSet<int32> Needed;Terrain->CollectNeededEnvCells(Ordered,Needed);
             const FVector Origin=FACEPosition::AceVectorToUnreal(FVector((Arrival.Cell>>24)*192,((Arrival.Cell>>16)&255)*192,0),100);
@@ -545,10 +570,11 @@ bool FACEPortalDropTest::RunTest(const FString&)
         do
         {
             ++GFrameCounter;FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+            if(SurfaceRoom) Terrain->SyncEnvCells();
             Terrain->UpdateBuildingVisibility();
             for(const auto& Pair:Terrain->SpawnedEnvCells) Pair.Value->Tick(.016f);
             for(const auto& Pair:Terrain->Spawned) Pair.Value->Tick(.016f);
-            if(PC->IsWorldEntryGeometryReady()) break;
+            if(PC->IsWorldEntryGeometryReady() && (!SurfaceRoom || Terrain->IsEnvCellSyncComplete())) break;
             FPlatformProcess::Sleep(.002f);
         } while(FPlatformTime::Seconds()<Deadline);
         TestTrue(FString::Printf(TEXT("%s destination collision finishes loading"),Arrival.Name),PC->IsWorldEntryGeometryReady());
@@ -556,6 +582,11 @@ bool FACEPortalDropTest::RunTest(const FString&)
         FHitResult Floor;FCollisionQueryParams Q(SCENE_QUERY_STAT(PortalDropFloor),false,Pawn);
         const bool HasFloor=F.World->LineTraceSingleByChannel(Floor,Feet,Feet-FVector(0,0,20000),ECC_Pawn,Q);
         AddInfo(FString::Printf(TEXT("%s floor=%d drop=%.2f AC cells=%d"),Arrival.Name,HasFloor,(Feet.Z-Floor.Location.Z)/100,Terrain->SpawnedEnvCells.Num()));
+        if(SurfaceRoom)
+        {
+            TestTrue(TEXT("Surface room finishes streaming alongside the landscape"),Terrain->IsEnvCellSyncComplete());
+            TestTrue(TEXT("The resident room supplies the destination floor"),HasFloor && Cast<AACEEnvCellActor>(Floor.GetActor()));
+        }
         FVector Placement;AACEPlayerController::EWorldEntryPlacement State;
         uint32 PlacementCell=0;
         TestTrue(FString::Printf(TEXT("%s has a valid placement"),Arrival.Name),PC->FindWorldEntryPlacement(Placement,&State,&PlacementCell));
@@ -602,6 +633,12 @@ bool FACEPortalDropTest::RunTest(const FString&)
         TestEqual(TEXT("Arrival reports the resolved room to the server"),uint32(Session->GetPlayerPosition().CellId),PlacementCell);
         if(!Arrival.Airborne)
         {
+            if(SurfaceRoom)
+            {
+                for(int32 Frame=0;Frame<15;++Frame) PC->PlayerTick(1.f/90.f);
+                TestTrue(TEXT("Arrival remains on the indoor floor below the landscape"),Pawn->GetActorLocation().Equals(Placement,2.f));
+                TestEqual(TEXT("Arrival stays in the server's room after reveal"),uint32(Session->GetPlayerPosition().CellId),Arrival.Cell);
+            }
             if(Arrival.Water)
             {
                 for(int32 Frame=0;Frame<15;++Frame)PC->PlayerTick(1.f/90.f);
@@ -634,6 +671,7 @@ bool FACEPortalDropTest::RunTest(const FString&)
             TestTrue(TEXT("Missing geometry is not a trapped character"),State==AACEPlayerController::EWorldEntryPlacement::Unavailable);
             PC->EnterWorldLoadElapsed=46;
             TestTrue(TEXT("Missing collision has a bounded load failure"),PC->TickWorldEntryRecovery(.016f,TEXT("cell-collision")));
+            TestFalse(TEXT("Timed out drop leaves the loading tunnel"),PC->bEnterWorldLoading);
             TestFalse(TEXT("Missing collision never sends a lifestone recall"),PC->bWorldEntryRecoveryAttempted);
         }
     }
@@ -823,9 +861,8 @@ bool FACEPortalRetirementTest::RunTest(const FString&)
         const double Deadline=FPlatformTime::Seconds()+15;
         bool Ready=false;
         do {
-            if(PC->PortalRetirement==AACEPlayerController::EPortalRetirement::WaitCollection
-                && GetLastGCTime()<=PC->PortalRetirementLastGC) CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS,false);
-            IncrementalPurgeGarbage(true,.002);
+            AdvancePortalCollection(PC->PortalRetirement==AACEPlayerController::EPortalRetirement::WaitCollection
+                && GetLastGCTime()<=PC->PortalRetirementLastGC);
             Ready=PC->RetirePortalScene();
             FPlatformProcess::Sleep(.001f);
         } while(!Ready && FPlatformTime::Seconds()<Deadline);
@@ -1001,9 +1038,8 @@ bool FACELoadingTransitionTest::RunTest(const FString&)
     const double RetirementDeadline=FPlatformTime::Seconds()+15;
     while(!PC->bDestinationStreamingStarted && FPlatformTime::Seconds()<RetirementDeadline)
     {
-        if(PC->PortalRetirement==AACEPlayerController::EPortalRetirement::WaitCollection
-            && GetLastGCTime()<=PC->PortalRetirementLastGC) CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS,false);
-        IncrementalPurgeGarbage(true,.002);
+        AdvancePortalCollection(PC->PortalRetirement==AACEPlayerController::EPortalRetirement::WaitCollection
+            && GetLastGCTime()<=PC->PortalRetirementLastGC);
         ++GFrameCounter;PC->TickWorldTransition();
         FPlatformProcess::Sleep(.001f);
     }
@@ -1260,14 +1296,31 @@ bool FACETerrainArrivalTest::RunTest(const FString& Parameters)
         for(const auto& Mip:Texture->GetPlatformData()->Mips) CpuMipBytes+=Mip.BulkData.GetBulkDataSize();
     TestEqual(TEXT("Loaded terrain retains no duplicate CPU mip chains"),CpuMipBytes,uint64(0));
     Dat->ClearLoadedState(); // joins any outstanding work before removing test-owned files
-    for(const FString& Dir:{ACEDiskTileCache::GetLandblocksDir(),ACEDiskTileCache::GetPCodesDir()})
+    // PCode tiles may have an artwork key after the DAT fingerprint. Match
+    // the test's exact DAT field in both layouts, leaving other clients' tiles alone.
+    const FString TestKey=FString::Printf(TEXT("%016llX"),Fingerprint);
+    auto RemoveTestTiles=[this,&TestKey](const FString& Dir,const TCHAR* Pattern,int32 KeyIndex)
     {
+        auto& Manager=IFileManager::Get();
         TArray<FString> Files;
-        const FString Suffix=FString::Printf(TEXT("_%016llX"),Fingerprint);
-        IFileManager::Get().FindFiles(Files,*(Dir/TEXT("*")),true,false);
+        Manager.FindFiles(Files,*(Dir/Pattern),true,false);
+        int32 Removed=0;
         for(const FString& Name:Files)
-            if(FPaths::GetBaseFilename(Name).EndsWith(Suffix)) IFileManager::Get().Delete(*(Dir/Name),false,true);
-    }
+        {
+            if(!Name.Contains(TestKey)) continue;
+            TArray<FString> Fields;
+            FPaths::GetBaseFilename(Name).ParseIntoArray(Fields,TEXT("_"),false);
+            if(!Fields.IsValidIndex(KeyIndex) || Fields[KeyIndex]!=TestKey) continue;
+            if(Manager.Delete(*(Dir/Name),false,true)) ++Removed;
+            else AddError(TEXT("Failed to remove test tile ")+Name);
+        }
+        Files.Reset();
+        Manager.FindFiles(Files,*(Dir/(TEXT("*_")+TestKey+TEXT("*"))),true,false);
+        TestEqual(FString::Printf(TEXT("No cold-arrival tiles left in %s"),*Dir),Files.Num(),0);
+        AddInfo(FString::Printf(TEXT("Removed %d test tiles (%s) for %s"),Removed,Pattern,*TestKey));
+    };
+    RemoveTestTiles(ACEDiskTileCache::GetLandblocksDir(),TEXT("*.aclb"),2);
+    RemoveTestTiles(ACEDiskTileCache::GetPCodesDir(),TEXT("*.acpx"),1);
     return !HasAnyErrors();
 }
 
@@ -1854,15 +1907,16 @@ bool FACERetailWorldEntryTest::RunTest(const FString& Parameters)
         Session->OnMotionUpdate.AddUObject(Controller,&AACEPlayerController::HandleMotionUpdate);
         Session->OnMoveToFailed.AddUObject(Controller,&AACEPlayerController::HandleMoveToFailed);
         uint16 MotionSequence=1;
-        auto ReceiveApproach=[&](float Limit,float Distance=.6f)
+        auto ReceiveApproach=[&](float Limit,float Distance=.6f,uint32 Flags=0x603u,float Minimum=0.f,float Heading=0.f,
+            float Speed=1.f,float RunRate=1.f)
         {
             FACEBinaryWriter W;W.WriteUInt32(SelfObject.Guid);W.WriteUInt16(0);
             W.WriteUInt16(MotionSequence++);W.WriteUInt16(0);W.WriteUInt8(0);W.Align();
             W.WriteUInt8(6);W.WriteUInt8(0);W.WriteUInt16(0);W.WriteUInt32(UseTarget.Guid);
             W.WriteUInt32(UseTarget.Position.CellId);W.WriteFloat(UseTarget.Position.Location.X);
             W.WriteFloat(UseTarget.Position.Location.Y);W.WriteFloat(UseTarget.Position.Location.Z);
-            W.WriteUInt32(0);W.WriteFloat(Distance);W.WriteFloat(0);W.WriteFloat(Limit);
-            W.WriteFloat(1);W.WriteFloat(15);W.WriteFloat(0);W.WriteFloat(1);
+            W.WriteUInt32(Flags);W.WriteFloat(Distance);W.WriteFloat(Minimum);W.WriteFloat(Limit);
+            W.WriteFloat(Speed);W.WriteFloat(15);W.WriteFloat(Heading);W.WriteFloat(RunRate);
             FACEBinaryReader R(W.GetData());Session->HandleUpdateMotion(R);
         };
         // A corpse can already be inside its advertised radius when clicked,
@@ -1877,6 +1931,34 @@ bool FACERetailWorldEntryTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("Corpse range fixture loads retail Setup dimensions"),
             Dat->TryGetSetupPhysics(UseTarget.SetupId,CorpseStep,CorpseHeight,CorpseRadius,CorpseAnim));
         const float InitialOffset=(Controller->PlayerSetupRadiusAc*Controller->GetLocalCreatureScale()+CorpseRadius+.5f)*100.f;
+        using EPhase=AACEPlayerController::EACEUseApproachPhase;
+        ResetApproach(FVector(InitialOffset,0,0));
+        ReceiveApproach(MAX_flt,.6f,0x203u);
+        TestTrue(TEXT("Point MoveTo cannot stop early at the cylinder boundary"),Controller->UseApproachPhase!=EPhase::Holding);
+        ReceiveApproach(MAX_flt,.6f,0x603u);
+        for(int32 Frame=0;Frame<100 && Controller->UseApproachPhase!=EPhase::Holding;++Frame) TickPlayer(.016f);
+        TestEqual(TEXT("UseSpheres echo uses the authored collision surfaces"),Controller->UseApproachPhase,EPhase::Holding);
+        ResetApproach(FVector(InitialOffset,0,0));
+        ReceiveApproach(MAX_flt,3.f,0x703u,1.2f);
+        TestTrue(TEXT("Inside the minimum distance the player must back up"),Controller->UseApproachPhase!=EPhase::Holding);
+        for(int32 Frame=0;Frame<160 && Controller->UseApproachPhase!=EPhase::Holding;++Frame) TickPlayer(.016f);
+        TestTrue(TEXT("Backing up reaches the minimum distance while facing the target"),
+            Controller->UseApproachPhase==EPhase::Holding && Controller->PredictedPose.GetFacingDotUnreal2D(FVector::ForwardVector)>.99f
+            && Controller->GetUseCylinderDistanceCm(UseTarget,Controller->PredictedPose.ToUnrealLocation(100),
+                UseTarget.Position.ToUnrealLocation(100))>=119.99f);
+        TestEqual(TEXT("Server-only motion never attempts a pickup or Use"),CountAction(ACEGameAction::Use),0);
+        ResetApproach(FVector(600,0,0));
+        Controller->InteractWithObject(UseTarget.Guid);
+        ReceiveApproach(MAX_flt,.4f,0x203u);
+        Controller->BeginUseApproach(UseTarget.Guid,.6f);
+        TestTrue(TEXT("Repeated Use preserves server distance mode"),Controller->ServerApproachMotion.IsSet()
+            && Controller->ServerApproachMotion->MoveToFlags==0x203u && Controller->ServerMoveToDistance==.4f);
+        Controller->HandlePhysicsStateUpdate(UseTarget.Guid,ACEPhysicsState::Ethereal);
+        TestTrue(TEXT("An ethereal corpse is not an opened door"),Controller->bServerMoveToActive);
+        Session->WorldObjects.Remove(UseTarget.Guid);TickPlayer(.016f);
+        TestFalse(TEXT("A despawned destination releases movement and the pending world Use"),
+            Controller->bServerMoveToActive || Session->bForcePositionReporting || Client->IsUseBusy());
+        TestEqual(TEXT("Loss of the corpse never replays its Use"),CountAction(ACEGameAction::Use),1);
         for(float EchoDelay:{.0f,.5f,1.5f}) for(float Dt:{1.f/30,1.f/144})
         {
             ResetApproach(FVector(InitialOffset,0,0));
@@ -1945,6 +2027,33 @@ bool FACERetailWorldEntryTest::RunTest(const FString& Parameters)
                 TickPlayer(.016f);TestEqual(TEXT("Later ticks cannot repeat the failure"),ChargeErrors,1);
             }
         }
+        // Point movement to an already close object neither advances nor
+        // rotates unless UseFinalHeading queues a turn. +90 on +X faces +Y.
+        ResetApproach(FVector(100,0,0));ReceiveApproach(15,2.f,0x203u);
+        const FQuat BeforeClose=Controller->PredictedPose.GetAcQuat();
+        for(int32 Frame=0;Frame<10;++Frame)TickPlayer(.016f);
+        TestTrue(TEXT("In-range MoveTo without UseFinalHeading preserves facing"),
+            Controller->PredictedPose.GetAcQuat().Equals(BeforeClose,.0001));
+        ResetApproach(FVector(100,0,0));ReceiveApproach(15,2.f,0x243u,0,90);
+        for(int32 Frame=0;Frame<75;++Frame)TickPlayer(.016f);
+        TestTrue(TEXT("Final heading uses the bearing to the object plus the server offset"),
+            Controller->PredictedPose.GetFacingDotUnreal2D(FVector::YAxisVector)>.999f);
+        UseTarget.ItemType=ACEItemType::Creature;UseTarget.ObjectDescriptionFlags=ACEObjectDescFlag::Attackable;
+        ResetApproach(FVector(1000,0,0));ReceiveApproach(15,.6f,0x7F3u,0,0,1.5f,2.f);
+        for(int32 Frame=0;Frame<120 && Controller->UseApproachPhase!=EPhase::Walking;++Frame) TickPlayer(.016f);
+        const FVector PriorCharge=Controller->PredictedPose.ToUnrealLocation(100);
+        TickPlayer(.05f);
+        TestEqual(TEXT("Charge cadence includes both the server speed and run rate"),App->LocomotionPlayRate,3.f);
+        TestTrue(TEXT("Fast charge travels at the same rate through collision steps"),
+            FMath::IsNearlyEqual(float(FVector::Dist2D(PriorCharge,Controller->PredictedPose.ToUnrealLocation(100))),
+                60.f*Controller->GetLocalCreatureScale(),.25f));
+        ResetApproach(FVector(300,0,0));ReceiveApproach(15,.6f,0x7F3u);
+        for(int32 Frame=0;Frame<180 && !Controller->ServerStickyTargetGuid;++Frame) TickPlayer(.016f);
+        TestEqual(TEXT("Completed charge follows its target before the next swing packet"),Controller->ServerStickyTargetGuid,UseTarget.Guid);
+        TestFalse(TEXT("Sticky follow replaces approach control"),Controller->bServerMoveToActive);
+        Session->WorldObjects[UseTarget.Guid].bDying=true;TickPlayer(.016f);
+        TestEqual(TEXT("A dying target immediately releases sticky movement"),Controller->ServerStickyTargetGuid,0);
+        UseTarget.ObjectDescriptionFlags=ACEObjectDescFlag::Stuck;UseTarget.ItemType=0;
         ResetApproach(FVector(2000,0,0));ReceiveApproach(15);ChargeErrors=0;
         Controller->PredictedPose=UseTarget.Position;TickPlayer(.016f);
         TestEqual(TEXT("Arrival wins over charge distance at target"),ChargeErrors,0);
@@ -2135,6 +2244,10 @@ bool FACERetailWorldEntryTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("Slow loading within grace does not recall"), Controller->TickWorldEntryRecovery(.016f, TEXT("cell-collision")));
     Controller->EnterWorldLoadElapsed = 46;
     TestFalse(TEXT("Visual scenery wait does not trigger recall"), Controller->TickWorldEntryRecovery(.016f, TEXT("near-scenery")));
+    // These are the two deliberately unsafe arrivals and the two terminal failures below.
+    AddExpectedMessagePlain(TEXT("unsafe world entry (spawn-placement) -- requesting one lifestone recall"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 2);
+    AddExpectedMessagePlain(TEXT("world entry failed: The lifestone destination could not load a safe spawn"), ELogVerbosity::Warning);
+    AddExpectedMessagePlain(TEXT("world entry failed: The spawn location is blocked and the server did not complete lifestone recall"), ELogVerbosity::Warning);
     TestTrue(TEXT("Unsafe destination requests recovery"), Controller->TickWorldEntryRecovery(.016f, TEXT("spawn-placement")));
     for (int32 I = 0; I < 120; ++I) Controller->TickWorldEntryRecovery(1.f / 60.f, TEXT("cell-collision"));
     int32 Recalls = 0;

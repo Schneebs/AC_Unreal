@@ -18,6 +18,7 @@
 #include "Components/TextBlock.h"
 #include "Components/CanvasPanel.h"
 #include "ACEDatSubsystem.h"
+#include "Dat/ACEDatTextLayout.h"
 #include "ACEClientSubsystem.h"
 #include "ACESession.h"
 #include "ACEInputBindings.h"
@@ -137,21 +138,25 @@ bool FACEPanelResizeSocialTest::RunTest(const FString&)
     AllegianceWire.WriteUInt32(0); for (int32 I=0; I<8; ++I) AllegianceWire.WriteUInt32(0);
     AllegianceWire.WriteString16L(TEXT("The Test Allegiance"));
     for (int32 I=0; I<3; ++I) AllegianceWire.WriteUInt32(0);
-    auto Member = [&](uint32 Guid, const TCHAR* Name, uint16 Rank, uint8 Gender, uint8 Heritage, bool Online)
+    auto Member = [&](uint32 Guid, const TCHAR* Name, uint16 Rank, uint8 Gender, uint8 Heritage, bool Online, uint32 TithedXP)
     {
-        AllegianceWire.WriteUInt32(Guid); AllegianceWire.WriteUInt32(12); AllegianceWire.WriteUInt32(1234567);
+        AllegianceWire.WriteUInt32(Guid); AllegianceWire.WriteUInt32(3000000000u); AllegianceWire.WriteUInt32(TithedXP);
         AllegianceWire.WriteUInt32(8 | (Online ? 1 : 0));
         AllegianceWire.WriteUInt8(Gender); AllegianceWire.WriteUInt8(Heritage); AllegianceWire.WriteUInt16(Rank);
         AllegianceWire.WriteUInt32(100); AllegianceWire.WriteUInt16(150); AllegianceWire.WriteUInt16(200);
         AllegianceWire.WriteUInt64(0); AllegianceWire.WriteString16L(Name);
     };
-    Member(7777,TEXT("Monarch"),9,2,1,true);
-    AllegianceWire.WriteUInt32(7777); Member(8888,TEXT("Patron"),5,1,3,false);
-    AllegianceWire.WriteUInt32(8888); Member(1234,TEXT("UI regression"),3,1,1,true);
+    Member(7777,TEXT("Monarch"),9,2,1,true,0);
+    AllegianceWire.WriteUInt32(7777); Member(8888,TEXT("Patron"),5,1,3,false,100);
+    AllegianceWire.WriteUInt32(8888); Member(1234,TEXT("UI regression"),3,1,1,true,2147483648u);
     for (int32 I=0; I<16; ++I)
-    { AllegianceWire.WriteUInt32(1234); Member(20000+I,*FString::Printf(TEXT("Vassal %d"),I+1),1,1,1,I%2==0); }
+    {
+        AllegianceWire.WriteUInt32(1234);
+        Member(20000+I,*FString::Printf(TEXT("Vassal %d"),I+1),1,1,1,I%2==0,I==1 ? MAX_uint32 : 1234567u);
+    }
     FACEBinaryReader AR(AllegianceWire.GetData()); Session.HandleAllegianceUpdate(AR);
     auto& A=Session.Allegiance;
+    TestEqual(TEXT("Cached XP preserves the unsigned server value"),A.SelfCPCached,int64(3000000000));
     TestEqual(TEXT("Wire preserves monarch title gender"),A.Monarch.Gender,2);
     TestEqual(TEXT("Wire preserves patron heritage"),A.Patron.HeritageGroup,3);
     TestEqual(TEXT("Wire preserves self rank"),A.Self.Rank,3);
@@ -259,6 +264,15 @@ bool FACEPanelResizeSocialTest::RunTest(const FString&)
     TestEqual(TEXT("Player followers counts descendants, not all allegiance members"),Binder->AllegianceCaptionLabels[1]->GetText().ToString(),FString(TEXT("Followers: 23")));
     TestEqual(TEXT("Monarch followers excludes monarch"),Binder->AllegianceCaptionLabels[2]->GetText().ToString(),FString(TEXT("Followers: 99")));
     TestEqual(TEXT("Vassal XP retains numeric value"),Binder->VassalXPRows[0]->GetText().ToString(),FString(TEXT("1,234,567")));
+    TestEqual(TEXT("Vassal XP at the wire maximum stays positive"),Binder->VassalXPRows[1]->GetText().ToString(),FString(TEXT("4,294,967,295")));
+    TestEqual(TEXT("Patron field shows the player's contribution past the signed limit"),Binder->AllegiancePatronXPLabel->GetText().ToString(),FString(TEXT("2,147,483,648")));
+    const auto* PatronXP = CastChecked<UACERetailTextBlock>(Binder->AllegiancePatronXPLabel);
+    if (!TestNotNull(TEXT("Patron XP uses its retail font"), PatronXP->GetBitmapFont())) return false;
+    const auto XPLine = ACEDatText::Layout(*PatronXP->GetBitmapFont(), PatronXP->GetText().ToString(), MAX_int32, true);
+    const FMargin XPMargins = PatronXP->GetRetailElement()->TextMargins;
+    TestTrue(TEXT("The complete XP number fits the visible patron field"),
+        XPLine.Num()==1 && XPLine[0].Width * PatronXP->GetBitmapScale().X
+            + (XPMargins.Left + XPMargins.Right) * Canvas->GetLastScale2D().X <= PatronXP->GetCachedGeometry().GetLocalSize().X);
     TestEqual(TEXT("Rank is titled, numbered, and has no markup escapes"),Binder->AllegianceCaptionLabels[0]->GetText().ToString(),FString(TEXT("Rank: Baron [3]")));
     FACEBinaryWriter Login; Login.WriteUInt32(8888);Login.WriteUInt32(1);
     FACEBinaryReader LR(Login.GetData());Session.HandleAllegianceLoginNotification(LR);
@@ -289,6 +303,7 @@ bool FACEPanelResizeSocialTest::RunTest(const FString&)
     Binder->RefreshAllegianceOverlays(); Binder->RefreshSocialButtonLabels();Draw(TEXT("AllegianceDirectMonarch"));
     TestFalse(TEXT("Direct monarch does not duplicate patron field"),bool(Manager->FindElementUnder(TEXT("AllegiancePage"),TEXT("PatronField"))->bVisible));
     TestTrue(TEXT("Direct monarch shows tithed XP"),bool(Manager->FindElementUnder(TEXT("MonarchField"),TEXT("XPProducedFrame"))->bVisible));
+    TestEqual(TEXT("Direct monarch field shows the player's contribution"),Binder->AllegianceXPLabel->GetText().ToString(),FString(TEXT("2,147,483,648")));
     A.MonarchGuid=Session.PlayerGuid;A.PatronGuid=0;
     Binder->RefreshAllegianceOverlays();Binder->RefreshSocialButtonLabels();Draw(TEXT("AllegianceIsMonarch"));
     TestFalse(TEXT("Monarch does not show self as upstream monarch"),bool(Manager->FindElementUnder(TEXT("AllegiancePage"),TEXT("MonarchField"))->bVisible));

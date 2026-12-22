@@ -91,6 +91,8 @@ bool FACEMansionPresentationTest::RunTest(const FString&)
  {
   Dat->GetOrBuildSetupMesh(B.ModelId,100);
   auto* Mesh=NewObject<UStaticMeshComponent>(Host);Host->AddInstanceComponent(Mesh);
+  // This pass draws the exterior only. The loaded room supplies collision.
+  Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
   Mesh->SetStaticMesh(Dat->GetOrCreateSetupStaticMesh(B.ModelId,100,false,0,false,true));
   Mesh->SetWorldTransform(Frame(B.Origin,B.Orientation)*FTransform(Origin));Mesh->RegisterComponent();
  }

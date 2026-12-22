@@ -3,6 +3,9 @@
 #include "HAL/PlatformProcess.h"
 #include "Misc/Paths.h"
 #include "Misc/Crc.h"
+#if PLATFORM_WINDOWS
+#include "Windows/WindowsHWrapper.h"
+#endif
 
 namespace
 {
@@ -101,8 +104,29 @@ uint64 FACEDatDatabase::GetSourceFingerprint() const
 	{
 		return 0;
 	}
-	const FFileStatData Stat = FPlatformFileManager::Get().GetPlatformFile().GetStatData(*FilePath);
-	uint32 Hash = FCrc::StrCrc32(*FilePath);
+	IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
+	const FFileStatData Stat = PlatformFile.GetStatData(*FilePath);
+	// Login and streaming can open the same DAT through different path spellings.
+	// A different fingerprint here evicts every tile from the previous session.
+	FString SourcePath = FPaths::ConvertRelativePathToFull(FilePath);
+#if PLATFORM_WINDOWS
+	// GetFilenameOnDisk corrects case but deliberately preserves 8.3 aliases.
+	if (SourcePath.Contains(TEXT("~")))
+	{
+		FPaths::MakePlatformFilename(SourcePath);
+		const DWORD Capacity = ::GetLongPathNameW(*SourcePath, nullptr, 0);
+		if (Capacity > 0 && Capacity <= MAX_int32)
+		{
+			TArray<TCHAR> Expanded;
+			Expanded.SetNumUninitialized(static_cast<int32>(Capacity));
+			const DWORD Length = ::GetLongPathNameW(*SourcePath, Expanded.GetData(), Capacity);
+			if (Length && Length < Capacity) SourcePath = Expanded.GetData();
+		}
+	}
+	SourcePath = PlatformFile.GetFilenameOnDisk(*SourcePath);
+#endif
+	FPaths::NormalizeFilename(SourcePath);
+	uint32 Hash = FCrc::StrCrc32(*SourcePath);
 	Hash = HashCombine(Hash, GetTypeHash(Stat.FileSize));
 	Hash = HashCombine(Hash, GetTypeHash(Stat.ModificationTime.ToUnixTimestamp()));
 	Hash = HashCombine(Hash, DatFileSize);

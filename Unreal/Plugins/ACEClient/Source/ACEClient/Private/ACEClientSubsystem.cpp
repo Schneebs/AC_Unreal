@@ -1,5 +1,8 @@
 #include "ACEClientSubsystem.h"
 #include "UI/ACERetailObjectNames.h"
+#include "ACEGameEngine.h"
+#include "Tests/ACEHuntProfile.h"
+#include "ACERetailChat.h"
 #include "ACECameraSettings.h"
 #include "ACECharacterOptions.h"
 #include "ACETerrainPresenterComponent.h"
@@ -20,6 +23,10 @@
 #include "Engine/GameInstance.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/App.h"
+#if PLATFORM_ANDROID
+#include "Misc/CoreDelegates.h"
+#include "Mobile/ACEMobileSettings.h"
+#endif
 
 static TAutoConsoleVariable<int32> CVarACEFrameHitches(TEXT("ace.Performance.Hitches"),1,
 	TEXT("Log up to 20 slow gameplay frames per session, at least 10 seconds apart. No capture or GPU readback."));
@@ -45,18 +52,108 @@ bool UACEClientSubsystem::ResolveChatItemLink(const FACEPluginChatItemLink& L) c
     return L.Scope==TEXT("world") && O->IsSelectableWorldObject();
 }
 
-void UACEClientSubsystem::ReceiveChatMessage(const FString& Text, const FString& Sender, int32 Type, int32 FilterType, uint8 ForcedWindows, TOptional<FLinearColor> Color, TOptional<FACEPluginChatItemLink> ItemLink)
+void UACEClientSubsystem::ReceiveChatMessage(const FString& Text, const FString& Sender, int32 Type, int32 FilterType, uint8 ForcedWindows, TOptional<FLinearColor> Color, const FString* RetailLine, TOptional<FACEPluginChatItemLink> ItemLink)
 {
 	TGuardValue<TOptional<FACEPluginChatItemLink>> ItemScope(CurrentChatItemLink,ItemLink);
 	TGuardValue<uint8> WindowsScope(CurrentChatWindows, ForcedWindows);
 	TGuardValue<TOptional<FLinearColor>> ColorScope(CurrentChatColor, Color);
+	TGuardValue<const FString*> LineScope(CurrentRetailChatLine, RetailLine);
+#if PLATFORM_WINDOWS
+	TSet<FString> Readers;
+	TGuardValue<TSet<FString>*> ReadersScope(CurrentChatReaders,&Readers);
+	TGuardValue<uint64> Ticket(CurrentMagChat,0);
+	TGuardValue<bool> Claimable(bClaimableMagChat,FilterType!=ACEChatMessageType::Plugin);
+#endif
+	OnChatMessage.Broadcast(Text, Sender, Type);
+#if PLATFORM_WINDOWS
+	if(CurrentMagChat||!MagChatQueue.IsEmpty())
+	{
+		if(MagChatQueue.Num()>=128)
+		{
+			MagChatQueue[0].Id=0;
+			FlushMagChat();
+		}
+		MagChatQueue.Add({{Text.Left(16384),Sender.Left(256),Type,FilterType,ForcedWindows,Color,RetailLine ? RetailLine->Left(16384) : FString(),ItemLink},CurrentMagChat,FPlatformTime::Seconds()+.25,false,false,MoveTemp(Readers),{}});
+		FlushMagChat();
+		return;
+	}
+#endif
+	PresentChatMessage(Text,Sender,Type,FilterType,ForcedWindows,Color,RetailLine);
+}
+
+#if PLATFORM_WINDOWS
+uint64 UACEClientSubsystem::ClaimDecalChat(const FString& Host)
+{
+	if (!bClaimableMagChat || !CurrentChatReaders) return 0;
+	CurrentChatReaders->Add(Host);
+	if (!CurrentMagChat) CurrentMagChat = ++MagChatSequence;
+	return CurrentMagChat;
+}
+void UACEClientSubsystem::ResolveDecalChat(const FString& Host,uint64 Id,bool ChatEaten,bool StatusEaten)
+{
+	if(!Id)return;
+	for (auto& Line : MagChatQueue)
+	{
+		if (Line.Id != Id || !Line.Readers.Remove(Host)) continue;
+		Line.ChatEaten |= ChatEaten;
+		Line.StatusEaten |= StatusEaten;
+		if (Line.Readers.IsEmpty()) Line.Id = 0;
+		break;
+	}
+	FlushMagChat();
+}
+uint64 UACEClientSubsystem::DeferDecalChatClick(TSet<FString> Readers,TFunction<void()> OnUnhandled)
+{
+	if(Readers.IsEmpty()){OnUnhandled();return 0;}
+	if(MagChatQueue.Num()>=128){MagChatQueue[0].Id=0;FlushMagChat();}
+	const uint64 Ticket=++MagChatSequence;
+	MagChatQueue.Add({{},Ticket,FPlatformTime::Seconds()+.25,false,false,MoveTemp(Readers),MoveTemp(OnUnhandled)});
+	return Ticket;
+}
+void UACEClientSubsystem::ReleaseDecalChat(const FString& Host)
+{
+	for (auto& Line : MagChatQueue)
+		if (Line.Readers.Remove(Host) && Line.Readers.IsEmpty()) Line.Id = 0;
+	FlushMagChat();
+}
+void UACEClientSubsystem::FinishMagChatPoll()
+{
+	// Drain returned decisions before expiring any tickets. A slow frame can span
+	// the entire timeout while the helper's reply is already waiting in the pipe.
+	FlushMagChat(false, LastMagChatPoll);
+	LastMagChatPoll=MagChatSequence;
+}
+void UACEClientSubsystem::FlushMagChat(bool All, uint64 ExpireThrough)
+{
+	const double Now=FPlatformTime::Seconds();
+	while(!MagChatQueue.IsEmpty()&&(All||!MagChatQueue[0].Id||(MagChatQueue[0].Id<=ExpireThrough&&MagChatQueue[0].Deadline<=Now)))
+	{
+		auto Line=MoveTemp(MagChatQueue[0]);MagChatQueue.RemoveAt(0,1,EAllowShrinking::No);
+		if(Line.OnUnhandledClick)
+		{
+			if(!Line.ChatEaten)Line.OnUnhandledClick();
+			continue;
+		}
+		const auto& M=Line.Message;
+		TGuardValue<TOptional<FACEPluginChatItemLink>> ItemScope(CurrentChatItemLink,M.ItemLink);
+		PresentChatMessage(M.Text,M.Sender,M.Type,M.FilterType,M.ForcedWindows,M.Color,M.RetailLine.IsEmpty()?nullptr:&M.RetailLine,Line.ChatEaten,Line.StatusEaten);
+	}
+}
+#endif
+
+void UACEClientSubsystem::PresentChatMessage(const FString& Text,const FString& Sender,int32 Type,int32 FilterType,uint8 ForcedWindows,TOptional<FLinearColor> Color,const FString* RetailLine,bool ChatEaten,bool StatusEaten)
+{
+	TGuardValue<const FString*> LineScope(CurrentRetailChatLine,RetailLine);
+	TGuardValue<uint8> WindowsScope(CurrentChatWindows, ForcedWindows);
+	TGuardValue<TOptional<FLinearColor>> ColorScope(CurrentChatColor, Color);
+	if (!StatusEaten && ACEChatMessageType::IsTransientNotice(Type)) OnStatusText.Broadcast(ACERetailChat::DisplayText(Text));
+	if (ChatEaten || Type == ACEChatMessageType::TransientInfo) return;
 	// Transient notices should not reappear after changing the HUD.
 	if (!ACEChatMessageType::IsTransientNotice(Type))
 	{
 		if (ChatHistory.Num() >= 256) ChatHistory.RemoveAt(0);
-		ChatHistory.Add({Text.Left(16384), Sender.Left(256), Type, FilterType, ForcedWindows, Color,ItemLink});
+		ChatHistory.Add({Text.Left(16384), Sender.Left(256), Type, FilterType, ForcedWindows, Color, RetailLine ? RetailLine->Left(16384) : FString(), CurrentChatItemLink});
 	}
-	OnChatMessage.Broadcast(Text, Sender, Type);
 	OnRoutedChatMessage.Broadcast(Text, Sender, Type, FilterType);
 }
 
@@ -65,6 +162,13 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	Super::Initialize(Collection);
 	Collection.InitializeDependency<UACEDatSubsystem>();
 	Session = MakeShared<FACESession>();
+#if PLATFORM_ANDROID
+	if (UACEMobileSettings::IsEnabled())
+	{
+		FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddSP(Session.ToSharedRef(), &FACESession::EnterMobileBackground);
+		FCoreDelegates::ApplicationHasEnteredForegroundDelegate.AddSP(Session.ToSharedRef(), &FACESession::ResumeMobileSession);
+	}
+#endif
 
 	UIElementManager = NewObject<UACEUIElementManager>(this);
 	UIElementManager->Initialize();
@@ -73,6 +177,12 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	if (UGameInstance* GI = GetGameInstance())
 	{
 		UACEDatSubsystem* Dat = GI->GetSubsystem<UACEDatSubsystem>();
+		Session->SpellNameResolver = [Dat](uint16 Id)
+		{
+			FString Name;
+			uint32 Icon = 0;
+			return Dat && Dat->TryGetSpellInfo(Id, Name, Icon) ? Name : FString();
+		};
 		Session->StatResolver = [Dat](FACEPlayerVitals& Vitals, const TArray<FACEActiveEnchantment>& Enchantments)
 		{
 			if (Dat) { Dat->RecomputePlayerStats(Vitals, Enchantments); }
@@ -85,6 +195,14 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 	Session->OnStateChanged.AddLambda([this](EACESessionState S)
 	{
+		if (S != EACESessionState::InWorld)
+		{
+			BackgroundAppraisals.Reset();
+			IdentifyRequestGuid = 0;
+		}
+#if PLATFORM_WINDOWS
+		if(S!=EACESessionState::InWorld)MagChatQueue.Reset();
+#endif
 		if (S == EACESessionState::EnteringWorld || S == EACESessionState::Connecting || S == EACESessionState::Disconnected)
 			ChatHistory.Reset();
 		OnSessionStateChanged.Broadcast(S);
@@ -99,6 +217,7 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	});
 	Session->OnPositionUpdate.AddLambda([this](int32 Guid, const FACEPosition& Pos)
 	{
+		ACE_HUNT_DISPATCH(PositionUpdate, 0);
 		OnPositionUpdate.Broadcast(Guid, Pos);
 	});
 	Session->OnPlayerTeleportStarted.AddLambda([this]()
@@ -107,22 +226,27 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	});
 	Session->OnMotionUpdate.AddLambda([this](int32 Guid, const FACEObjectMotionState& Motion)
 	{
+		ACE_HUNT_DISPATCH(MotionUpdate, 0);
 		OnMotionUpdate.Broadcast(Guid, Motion);
 	});
 	Session->OnVectorUpdate.AddLambda([this](int32 Guid, const FVector& AceVelocity, const FVector& AceOmega)
 	{
+		ACE_HUNT_DISPATCH(VectorUpdate, 0);
 		OnVectorUpdate.Broadcast(Guid, AceVelocity, AceOmega);
 	});
 	Session->OnObjectCreated.AddLambda([this](const FACEWorldObject& Obj)
 	{
+		ACE_HUNT_DISPATCH(ObjectCreated, 0);
 		OnObjectCreated.Broadcast(Obj);
 	});
 	Session->OnObjectDeleted.AddLambda([this](int32 Guid)
 	{
+		ACE_HUNT_DISPATCH(ObjectDeleted, 0);
 		OnObjectDeleted.Broadcast(Guid);
 	});
 	Session->OnPhysicsStateUpdate.AddLambda([this](int32 Guid, int32 PhysicsState)
 	{
+		ACE_HUNT_DISPATCH(PhysicsStateUpdate, 0);
 		OnPhysicsStateUpdate.Broadcast(Guid, PhysicsState);
 	});
 	Session->OnPkStatusUpdated.AddLambda([this](int32 Guid, int32 Status)
@@ -131,22 +255,27 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	});
 	Session->OnSound.AddLambda([this](int32 Guid, int32 SoundType, float Volume)
 	{
+		ACE_HUNT_DISPATCH(Sound, 0);
 		OnSound.Broadcast(Guid, SoundType, Volume);
 	});
 	Session->OnPlayScriptId.AddLambda([this](int32 Guid, int32 PhysicsScriptId, float Intensity)
 	{
+		ACE_HUNT_DISPATCH(PlayScriptId, 0);
 		OnPlayScriptId.Broadcast(Guid, PhysicsScriptId, Intensity);
 	});
 	Session->OnPlayEffect.AddLambda([this](int32 Guid, int32 ScriptType, float Intensity)
 	{
+		ACE_HUNT_DISPATCH(PlayEffect, 0);
 		OnPlayEffect.Broadcast(Guid, ScriptType, Intensity);
 	});
 	Session->OnRoutedChatMessage.AddLambda([this](const FString& Text, const FString& Sender, int32 Type, int32 FilterType)
 	{
-		ReceiveChatMessage(Text, Sender, Type, FilterType);
+		ACE_HUNT_DISPATCH(RoutedChatMessage, 0);
+		ReceiveChatMessage(Text, Sender, Type, FilterType, 0, {}, Session->GetRetailChatLine());
 	});
 	Session->OnVitalsUpdated.AddLambda([this](const FACEPlayerVitals& Vitals)
 	{
+		ACE_HUNT_DISPATCH(VitalsUpdated, 0);
 		if (Vitals.bValid)
 		{
 			SetRunSkill(Vitals.RunSkillCurrent);
@@ -156,18 +285,35 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	});
 	Session->OnObjectHealth.AddLambda([this](int32 Guid, float Fraction)
 	{
+		ACE_HUNT_DISPATCH(ObjectHealth, 0);
 		OnObjectHealth.Broadcast(Guid, Fraction);
+	});
+	Session->OnObjectStringQuality.AddLambda([this](int32 Guid, uint32 Key, const FString* Value)
+	{
+		OnObjectStringQuality.Broadcast(Guid, Key, Value);
 	});
 	Session->OnAppraisal.AddLambda([this](const FACEAppraisalInfo& Info)
 	{
-		OnAppraisalObserved.Broadcast(Info);
-		const bool bBackground = BackgroundAppraisals.Remove(Info.ObjectGuid) != 0;
+		ACE_HUNT_DISPATCH(Appraisal, 0);
+		{
+			ACE_HUNT_DISPATCH(AppraisalObservers, 0);
+			OnAppraisalObserved.Broadcast(Info);
+		}
+		// Observers need the marker until they finish. Consume only one reply,
+		// so a second plugin's scan cannot open the inspection window.
+		if (int32* Pending = BackgroundAppraisals.Find(Info.ObjectGuid))
+		{
+			if (--*Pending == 0) BackgroundAppraisals.Remove(Info.ObjectGuid);
+			if (Info.ObjectGuid != IdentifyRequestGuid) return;
+		}
 		// Automation may appraise the same object while a manual request is pending.
 		// That must not consume the reply intended for the open inspection panel.
-		if (!bBackground || Info.ObjectGuid == IdentifyRequestGuid) OnAppraisal.Broadcast(Info);
+		ACE_HUNT_DISPATCH(AppraisalPanel, Info.ObjectGuid == IdentifyRequestGuid ? 1u : 0u);
+		OnAppraisal.Broadcast(Info);
 	});
 	Session->OnSelectionChanged.AddLambda([this](const FACESelectedObject& Sel)
 	{
+		ACE_HUNT_DISPATCH(SelectionChanged, 0);
 		OnSelectionChanged.Broadcast(Sel);
 	});
 	Session->OnLog.AddLambda([this](const FString& Msg)
@@ -176,10 +322,12 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	});
 	Session->OnViewContentsExternal.AddLambda([this](int32 Guid)
 	{
+		ACE_HUNT_DISPATCH(ViewContentsExternal, 0);
 		OnExternalContainerOpened.Broadcast(Guid);
 	});
 	Session->OnCloseGroundContainer.AddLambda([this](int32 Guid)
 	{
+		ACE_HUNT_DISPATCH(CloseGroundContainer, 0);
 		OnExternalContainerClosed.Broadcast(Guid);
 	});
 	Session->OnApproachVendor.AddLambda([this](int32 Guid)
@@ -228,6 +376,7 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	});
 	Session->OnEnchantmentsChanged.AddLambda([this]()
 	{
+		ACE_HUNT_DISPATCH(EnchantmentsChanged, 0);
 		OnEnchantmentsChanged.Broadcast();
 	});
 	Session->OnSpellLearned.AddLambda([this](int32 SpellId)
@@ -265,6 +414,10 @@ void UACEClientSubsystem::Deinitialize()
 	if (Session)
 	{
 		// Best-effort CharacterLogOff before sockets close (PIE stop / map unload).
+#if PLATFORM_ANDROID
+		FCoreDelegates::ApplicationWillEnterBackgroundDelegate.RemoveAll(Session.Get());
+		FCoreDelegates::ApplicationHasEnteredForegroundDelegate.RemoveAll(Session.Get());
+#endif
 		Session->RequestLogOff();
 		Session->Disconnect();
 		Session.Reset();
@@ -280,7 +433,8 @@ void UACEClientSubsystem::Tick(float DeltaTime)
 	UWorld* World=GetWorld();
 	const auto* PC=World?Cast<AACEPlayerController>(World->GetFirstPlayerController()):nullptr;
 	const bool bGameplay=CVarACEFrameHitches.GetValueOnGameThread()!=0 && FApp::HasFocus()
-		&& Session && Session->GetState()==EACESessionState::InWorld && PC && !PC->IsWorldTransitionActive();
+		&& Session && Session->GetState()==EACESessionState::InWorld && PC && !PC->IsWorldTransitionActive()
+		&& !ACEBackgroundActivity::IsWorldViewHidden(World);
 	if(FrameReportGate.Update(Now,FrameMs,bGameplay))
 		for(const FString& Line:ACEFrameDiagnostics::Describe(World,FrameMs))
 			UE_LOG(LogTemp,Display,TEXT("ACE slow frame: %s"),*Line);
@@ -683,17 +837,17 @@ void UACEClientSubsystem::SendIdentifyObject(int32 ObjectGuid)
 	}
 }
 
-void UACEClientSubsystem::SendRaiseAttribute(int32 AttributeId, int32 XpAmount)
+void UACEClientSubsystem::SendRaiseAttribute(int32 AttributeId, int64 XpAmount)
 {
-	if (Session && AttributeId > 0 && XpAmount > 0)
+	if (Session && AttributeId > 0 && XpAmount > 0 && XpAmount <= MAX_uint32)
 	{
 		Session->SendRaiseAttribute(static_cast<uint32>(AttributeId), static_cast<uint32>(XpAmount));
 	}
 }
 
-void UACEClientSubsystem::SendRaiseVital(int32 VitalId, int32 XpAmount)
+void UACEClientSubsystem::SendRaiseVital(int32 VitalId, int64 XpAmount)
 {
-	if (Session && VitalId > 0 && XpAmount > 0)
+	if (Session && VitalId > 0 && XpAmount > 0 && XpAmount <= MAX_uint32)
 	{
 		Session->SendRaiseVital(static_cast<uint32>(VitalId), static_cast<uint32>(XpAmount));
 	}
@@ -884,7 +1038,18 @@ void UACEClientSubsystem::SendSetSingleCharacterOption(int32 Option, bool bValue
 
 void UACEClientSubsystem::SendCharacterOptions(uint32 Options1, uint32 Options2)
 {
-	ACECameraSettings::SetUseMouseTurning((Options2 & ACECharacterOptions::MouseTurningFlag) != 0);
+	// GetCharacterOptions2 overlays the local camera preference. Applying an
+	// unrelated checkbox must preserve the server's original mouse-turning bit.
+	constexpr uint32 MouseTurning = ACECharacterOptions::MouseTurningFlag;
+	const bool bTurning = (Options2 & MouseTurning) != 0;
+	if (bTurning != ACECameraSettings::GetUseMouseTurning())
+	{
+		ACECameraSettings::SetUseMouseTurning(bTurning);
+	}
+	else if (Session)
+	{
+		Options2 = (Options2 & ~MouseTurning) | (Session->GetCharacterOptions2() & MouseTurning);
+	}
 	if (Session)
 	{
 		Session->SendCharacterOptions(Options1, Options2);
@@ -1333,9 +1498,10 @@ void UACEClientSubsystem::SendRemoveShortcut(int32 SlotIndex)
 	}
 }
 
-bool UACEClientSubsystem::ResolveSpellCastTarget(int32 SpellId, int32 SelectedGuid, int32& OutTarget, bool bAllowFreeAim) const
+bool UACEClientSubsystem::ResolveSpellCastTarget(int32 SpellId, int32 SelectedGuid, int32& OutTarget, bool bAllowFreeAim, bool* bUsedSelection) const
 {
 	OutTarget = 0;
+	if (bUsedSelection) *bUsedSelection = false;
 	if (!Session || !SpellId) return false;
 	auto* Dat = GetGameInstance() ? GetGameInstance()->GetSubsystem<UACEDatSubsystem>() : nullptr;
 	uint32 Flags = 0, Type = 0;
@@ -1347,6 +1513,7 @@ bool UACEClientSubsystem::ResolveSpellCastTarget(int32 SpellId, int32 SelectedGu
 	if (ACESpellTargeting::IsCompatible(Type, Session->GetPlayerGuid(), SelectedGuid, Object))
 	{
 		OutTarget = SelectedGuid;
+		if (bUsedSelection) *bUsedSelection = true;
 		return true;
 	}
 	// VR projectile aim is independent of selection. Invalid selections cannot
@@ -1364,7 +1531,8 @@ bool UACEClientSubsystem::SendCastSpell(int32 SpellId, int32 CasterItemGuid)
 	const auto Sel = Session->GetSelectedObject();
 	const int32 PlayerGuid = Session->GetPlayerGuid();
 	int32 Target = 0;
-	if (!ResolveSpellCastTarget(SpellId, Sel.bValid ? Sel.Guid : 0, Target)) return false;
+	bool bUsedSelection = false;
+	if (!ResolveSpellCastTarget(SpellId, Sel.bValid ? Sel.Guid : 0, Target, false, &bUsedSelection)) return false;
 	if (auto* Controller = GetWorld() ? Cast<AACEPlayerController>(GetWorld()->GetFirstPlayerController()) : nullptr)
 		Controller->PrepareManualCombat();
 
@@ -1390,6 +1558,15 @@ bool UACEClientSubsystem::SendCastSpell(int32 SpellId, int32 CasterItemGuid)
 	}
 
 	Session->SendCastSpell(SpellId, Target);
+	// ClientMagicSystem::ObjectCompatibleWithSpell emits this notice only on the selected-target path.
+	if (bUsedSelection)
+	{
+		FString Name;
+		uint32 Icon = 0;
+		auto* Dat = GetGameInstance()->GetSubsystem<UACEDatSubsystem>();
+		if (Dat && Dat->TryGetSpellInfo(SpellId, Name, Icon))
+			ReceiveChatMessage(TEXT("Casting ") + Name, FString(), ACEChatMessageType::ChatError);
+	}
 	return true;
 }
 
@@ -1419,6 +1596,12 @@ int32 UACEClientSubsystem::GetActiveSpellBar() const
 int32 UACEClientSubsystem::GetShortcutObject(int32 SlotIndex) const
 {
 	return Session ? Session->GetShortcutObject(SlotIndex) : 0;
+}
+
+int32 UACEClientSubsystem::GetCarriedShortcutObject(int32 SlotIndex) const
+{
+	const int32 Guid = GetShortcutObject(SlotIndex);
+	return Guid && Session->GetShortcutAccess(Guid) == FACESession::EShortcutAccess::Carried ? Guid : 0;
 }
 
 FACEPlayerVitals UACEClientSubsystem::GetPlayerVitals() const
@@ -1610,6 +1793,11 @@ bool UACEClientSubsystem::GetWorldObject(int32 Guid, FACEWorldObject& OutObject)
 	return Session ? Session->GetWorldObject(Guid, OutObject) : false;
 }
 
+const FACEWorldObject* UACEClientSubsystem::FindWorldObject(int32 Guid) const
+{
+	return Session ? Session->GetWorldObjects().Find(Guid) : nullptr;
+}
+
 TArray<FACEWorldObject> UACEClientSubsystem::GetWorldObjects() const
 {
 	TArray<FACEWorldObject> Out;
@@ -1751,5 +1939,7 @@ float UACEClientSubsystem::GetSidestepSpeed(bool bRunning) const
 
 void UACEClientSubsystem::RequestBackgroundAppraisal(int32 Guid)
 {
-    if(Session && Guid){BackgroundAppraisals.Add(Guid);Session->SendIdentifyObject(Guid, true);}
+	if (!Session || !Guid || Session->GetState() != EACESessionState::InWorld) return;
+	++BackgroundAppraisals.FindOrAdd(Guid);
+	Session->SendIdentifyObject(Guid, true);
 }

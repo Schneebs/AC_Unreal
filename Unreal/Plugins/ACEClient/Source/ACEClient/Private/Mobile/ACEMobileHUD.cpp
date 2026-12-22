@@ -47,7 +47,7 @@ public:
 void UACEMobileWidget::FitControls()
 {
     Layout=Settings?Settings->Controls:Layout;
-    ACEMobile::FitLayout(Layout,ViewSize,ControlsTop);
+    ACEMobile::FitLayout(Layout,ViewSize);
     FittedLayout=Layout;
 }
 bool UACEMobileWidget::WantsHUDPlugin(const FString& Id)const
@@ -104,9 +104,9 @@ void UACEMobileWidget::RefreshHUDPanels()
     if(!HUDHost || !Settings || !Client || Client->GetSessionState()!=EACESessionState::InWorld)return;
     auto* Host=GetGameInstance()->GetSubsystem<UACEPluginSubsystem>();if(!Host)return;
     TArray<FString> Ids;
-    float LargestControl=168;
-    for(const auto& C:Settings->Controls)if(C.bVisible)LargestControl=FMath::Max(LargestControl,float(ACEMobile::ControlRect(C,ViewSize).GetSize().Y));
-    const float PanelHeight=FMath::Min(200.f,float(ViewSize.Y)-48-LargestControl-PanelTop-12);
+    // The default Jump and Target buttons start 32 units above 48% screen height.
+    // Keep the initial dock clear of them, independently of custom placements.
+    const float PanelHeight=FMath::Min(200.f,float(ViewSize.Y)*.48f-32.f-PanelTop-4.f);
     FString Signature=FString::Printf(TEXT("%.0f,%.0f:%.0f:%d"),ViewSize.X,ViewSize.Y,PanelHeight,Settings->bPinnedChat);
     for(const auto& Id:Host->PluginDisplayOrder())for(const auto& P:Host->Plugins)
     {
@@ -122,17 +122,14 @@ void UACEMobileWidget::RefreshHUDPanels()
     }
     Signature+=FString::Join(Ids,TEXT("|"));
     if(Signature==HUDSignature)return;
-    const bool HasPanels=Settings->bPinnedChat || !Ids.IsEmpty();
-    const float NewTop=HasPanels?PanelTop+PanelHeight+12:100;
-    if(NewTop!=ControlsTop){CancelTouches();ControlsTop=NewTop;FitControls();}
     HUDSignature=Signature;HUDPluginIds=Ids;PinnedChatLines.Reset();PinnedChatScroll.Reset();PinnedChatEntry.Reset();
-    auto Panels=SNew(SScrollBox).Orientation(Orient_Horizontal).ScrollBarThickness(FVector2D(8,8)).ScrollBarAlwaysVisible(true);
-    auto Add=[&](float Width,TSharedRef<SWidget> Content)
+    TArray<FDockItem> Items;
+    auto Add=[&](FName Id,const FString& Label,float Width,TSharedRef<SWidget> Content)
     {
-        Panels->AddSlot().Padding(0,0,8,0)[SNew(SBox).WidthOverride(Width).HeightOverride(PanelHeight-12)
-            [SNew(SHUDPanel)[SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(MobileHUDInk).Padding(4)[Content]]]];
+        Items.Add({Id,Label,{Width,PanelHeight-12},
+            SNew(SHUDPanel)[SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(MobileHUDInk).Padding(4)[Content]]});
     };
-    if(Settings->bPinnedChat)Add(320,MakePinnedChat());
+    if(Settings->bPinnedChat)Add("Pinned chat",TEXT("Pinned chat"),320,MakePinnedChat());
     for(const FString& Id:Ids)
     {
         const bool Arrow=Id==TEXT("waypoint.arrow"),Map=Id==TEXT("waypoint.dungeon");
@@ -153,12 +150,111 @@ void UACEMobileWidget::RefreshHUDPanels()
             Body->AddSlot().FillHeight(1)[SNew(SScrollBox)+SScrollBox::Slot()
                 [SNew(SBox).MinDesiredHeight(Height)[Host->MakePanel(Id)]]];
         }
-        Add(Arrow?210:Id==TEXT("supplyledger")?200:Id==TEXT("actiondeck")?420:310,Body);
+        Add(FName(*(TEXT("Panel:")+Id)),Title,Arrow?210:Id==TEXT("supplyledger")?200:Id==TEXT("actiondeck")?420:310,Body);
     }
-    HUDHost->SetContent(SNew(SScaleBox).Stretch(EStretch::ScaleToFit).Visibility(EVisibility::SelfHitTestInvisible)
-        [SNew(SBox).WidthOverride(ViewSize.X).HeightOverride(ViewSize.Y).Visibility(EVisibility::SelfHitTestInvisible)
-            [SNew(SOverlay).Visibility(EVisibility::SelfHitTestInvisible)
-                +SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(80,PanelTop,0,0)
-                    [SNew(SBox).WidthOverride(ViewSize.X-88).HeightOverride(HasPanels?PanelHeight:0).Visibility(HasPanels?EVisibility::Visible:EVisibility::Collapsed)[Panels]]]]);
+    MountHUDDock(false,Items,{80,PanelTop},{ViewSize.X-88,PanelHeight});
     RefreshChat();
+}
+
+// A panel or shortcut stays in its scrollable dock until the player places it.
+// Detached widgets keep the same content (including input, scrolling and live data).
+void UACEMobileWidget::MountHUDDock(bool Vertical,const TArray<FDockItem>& Items,FVector2D Origin,FVector2D Size)
+{
+    auto& Dock=Vertical?RailDock:PanelDock;
+    auto& Entries=Vertical?RailItems:PanelItems;
+    auto& Bounds=Vertical?RailBounds:PanelBounds;
+    const float Offset=Dock?Dock->GetScrollOffset():0.f;
+    Entries.Reset();
+    Dock=SNew(SScrollBox).Orientation(Vertical?Orient_Vertical:Orient_Horizontal)
+        .ScrollBarThickness(Vertical?FVector2D(4,4):FVector2D(8,8));
+    auto Layer=SNew(SOverlay).Visibility(EVisibility::SelfHitTestInvisible);
+    auto Mount=[&](FSlateRect Rect,TSharedRef<SWidget> Content)
+    {
+        Layer->AddSlot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(Rect.Left,Rect.Top,0,0)
+            [SNew(SBox).WidthOverride(Rect.Right-Rect.Left).HeightOverride(Rect.Bottom-Rect.Top)[Content]];
+    };
+    // Add the dock first so individually placed widgets are on top.
+    double Length=0;
+    for(const auto& Item:Items)if(!Settings->HUDPositions.Contains(Item.Id))
+        Length+=(Vertical?Item.Size.Y:Item.Size.X)+8;
+    if(Vertical)Size.Y=FMath::Min(Size.Y,Length);
+    else Size.X=FMath::Min(Size.X,Length);
+    Bounds=FSlateRect::FromPointAndExtent(Origin,Size);
+    if(Length>0)Mount(Bounds,Dock.ToSharedRef());
+    FVector2D DockPoint=Origin;
+    for(const auto& Item:Items)
+    {
+        const auto Default=FSlateRect::FromPointAndExtent(DockPoint,Item.Size);
+        Entries.Add({Item.Id,Item.Label,Default,Default,true});
+        if(Settings->HUDPositions.Contains(Item.Id))
+            Mount(HUDRect(Item.Id,Default),Item.Widget);
+        else
+        {
+            Dock->AddSlot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(0,0,Vertical?0:8,Vertical?8:0)
+                [SNew(SBox).WidthOverride(Item.Size.X).HeightOverride(Item.Size.Y)[Item.Widget]];
+            if(Vertical)DockPoint.Y+=Item.Size.Y+8;
+            else DockPoint.X+=Item.Size.X+8;
+        }
+    }
+    Dock->SetScrollOffset(Offset);
+    auto& Host=Vertical?PluginRailHost:HUDHost;
+    Host->SetContent(SNew(SScaleBox).Stretch(EStretch::ScaleToFit).Visibility(EVisibility::SelfHitTestInvisible)
+        [SNew(SBox).WidthOverride(ViewSize.X).HeightOverride(ViewSize.Y).Visibility(EVisibility::SelfHitTestInvisible)[Layer]]);
+}
+
+void UACEMobileWidget::InvalidateHUDLayout()
+{
+    HUDSignature.Reset();
+    RailSize=FVector2D::ZeroVector;
+    RefreshHUDPanels();
+    RefreshPluginRail();
+}
+
+FSlateRect UACEMobileWidget::HUDRect(FName Id,FSlateRect Default) const
+{
+    if(Settings)if(const FVector2D* Saved=Settings->HUDPositions.Find(Id);Saved && !Saved->ContainsNaN())
+    {
+        const FVector2D Extent=Default.GetSize();
+        const FVector2D Center=ACEMobile::ClampCenter(*Saved*ViewSize,Extent,ViewSize);
+        return FSlateRect::FromPointAndExtent(Center-Extent*.5,Extent);
+    }
+    return Default;
+}
+
+FSlateRect UACEMobileWidget::ReadoutRect(FName Id) const
+{
+    static const FName Vitals[]={"Health","Stamina","Mana"};
+    for(int32 I=0;I<3;++I)if(Id==Vitals[I])
+        return HUDRect(Id,FSlateRect::FromPointAndExtent(FVector2D(10.+146*I,12),FVector2D(138,32)));
+    static const FName NavIds[]={"Chat","Inventory","Plugins","Menu"};
+    for(int32 I=0;I<4;++I)if(Id==NavIds[I])
+        return HUDRect(Id,FSlateRect::FromPointAndExtent(FVector2D(ViewSize.X-432+108*I,12),FVector2D(100,64)));
+    if(Id=="Target name")return HUDRect(Id,FSlateRect::FromPointAndExtent(FVector2D(12,48),FVector2D(FMath::Min(480.,ViewSize.X-464),26)));
+    if(Id=="Chat preview")return HUDRect(Id,FSlateRect::FromPointAndExtent(FVector2D(12,76),FVector2D(FMath::Min(600.,ViewSize.X-32),20)));
+    return HUDRect(Id,FSlateRect::FromPointAndExtent(FVector2D((ViewSize.X-480)*.5,ViewSize.Y-40),FVector2D(480,34)));
+}
+
+TArray<UACEMobileWidget::FHUDItem> UACEMobileWidget::EditorHUDItems() const
+{
+    TArray<FHUDItem> Items;
+    for(FName Id: {FName("Health"),FName("Stamina"),FName("Mana"),FName("Target name"),FName("Chat preview"),
+        FName("Ability / jump charge"),FName("Chat"),FName("Inventory"),FName("Plugins"),FName("Menu")})
+    {
+        const auto R=ReadoutRect(Id);
+        Items.Add({Id,Id.ToString(),R,R});
+    }
+    auto AppendDock=[&](const TArray<FHUDItem>& Entries,FSlateRect Bounds,FVector2D Scroll)
+    {
+        // The scroll view paints below detached widgets, including after a drag.
+        for(bool Detached:{false,true})for(auto Entry:Entries)
+        {
+            if(Settings->HUDPositions.Contains(Entry.Id)!=Detached)continue;
+            Entry.Rect=Detached?HUDRect(Entry.Id,Entry.Rect):Entry.Rect.OffsetBy(-Scroll);
+            Entry.Visible=Detached?Entry.Rect:Bounds.IntersectionWith(Entry.Rect);
+            Items.Add(MoveTemp(Entry));
+        }
+    };
+    AppendDock(PanelItems,PanelBounds,{PanelDock?PanelDock->GetScrollOffset():0,0});
+    AppendDock(RailItems,RailBounds,{0,RailDock?RailDock->GetScrollOffset():0});
+    return Items;
 }

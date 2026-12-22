@@ -102,7 +102,9 @@ FACEPluginChatPresentation UACEPluginSubsystem::PresentPluginChat(const FString&
     const auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
     if(C)
     {
-        Result.Forced=C->CurrentChatWindows;
+        Result.Forced=C->CurrentChatWindows & 0x1f;
+        if(C->CurrentChatWindows & FACEBufferedChatMessage::ExclusiveWindows)
+            Result.Hidden=0x1f & ~Result.Forced;
         if(C->CurrentChatColor.IsSet())for(int32 W=0;W<5;++W)Result.Colors.Add(W,C->CurrentChatColor.GetValue());
     }
     if(!C||C->GetSessionState()!=EACESessionState::InWorld)return Result;

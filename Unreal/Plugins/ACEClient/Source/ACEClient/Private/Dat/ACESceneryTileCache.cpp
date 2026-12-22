@@ -1,8 +1,6 @@
 #include "Dat/ACESceneryTileCache.h"
 #include "Dat/ACEDiskTileCache.h"
-#include "HAL/FileManager.h"
 #include "Misc/Compression.h"
-#include "Misc/FileHelper.h"
 #include "Serialization/MemoryReader.h"
 
 namespace ACESceneryTileCache
@@ -77,29 +75,14 @@ namespace ACESceneryTileCache
 		WritePod(FileBytes, static_cast<uint32>(Compressed.Num()));
 		FileBytes.Append(Compressed);
 
-		const FString TempPath = FString::Printf(TEXT("%s.%u.tmp"), *Path, FPlatformProcess::GetCurrentProcessId());
-		if (!FFileHelper::SaveArrayToFile(FileBytes, *TempPath))
-		{
-			return false;
-		}
-		IFileManager& FM = IFileManager::Get();
-		if (!FM.Move(*Path, *TempPath, true, true, false, true))
-		{
-			FM.Delete(*TempPath, false, true);
-			return FM.FileExists(*Path);
-		}
-		return true;
+		return ACEDiskTileCache::WriteTile(Path, FileBytes);
 	}
 
 	bool Load(const FString& Path, TArray<FACEDatRegionSceneryItem>& OutItems, float ExpectedWorldScale, uint64 ExpectedFingerprint)
 	{
 		OutItems.Reset();
-		if (Path.IsEmpty() || !IFileManager::Get().FileExists(*Path))
-		{
-			return false;
-		}
 		TArray<uint8> FileBytes;
-		if (!FFileHelper::LoadFileToArray(FileBytes, *Path) || FileBytes.Num() < 32)
+		if (!ACEDiskTileCache::ReadTile(Path, FileBytes, 33 * 1024 * 1024) || FileBytes.Num() < 32)
 		{
 			return false;
 		}
@@ -116,7 +99,8 @@ namespace ACESceneryTileCache
 		}
 		const uint32 ExpectedScaleBits = *reinterpret_cast<const uint32*>(&ExpectedWorldScale);
 		if (ScaleBits != ExpectedScaleBits || Fingerprint != ExpectedFingerprint
-			|| CompressedSize == 0 || UncompressedSize == 0 || UncompressedSize > 32u * 1024u * 1024u)
+			|| CompressedSize == 0 || CompressedSize > Ar.TotalSize() - Ar.Tell()
+			|| UncompressedSize == 0 || UncompressedSize > 32u * 1024u * 1024u)
 		{
 			return false;
 		}

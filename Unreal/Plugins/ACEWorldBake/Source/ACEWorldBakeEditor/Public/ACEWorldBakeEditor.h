@@ -2,7 +2,6 @@
 
 #include "UnrealEd.h"
 #include "Engine.h"
-#include "ParticleDefinitions.h"
 #include "SoundDefinitions.h"
 #include "Net/UnrealNetwork.h"
 #include "ACEWorldBakeClasses.h"

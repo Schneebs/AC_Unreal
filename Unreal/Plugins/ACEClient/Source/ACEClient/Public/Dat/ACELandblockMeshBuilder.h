@@ -98,6 +98,9 @@ public:
 	void SetCacheFingerprint(uint64 Fingerprint) { CacheFingerprint = Fingerprint; }
 	TSharedPtr<FACETerrainBlendCache, ESPMode::ThreadSafe> GetBlendCache() const { return BlendCache; }
 	bool EnsureTexMerge();
+	const FACEDatTerrainTex* GetRoomDetailDescriptor();
+	/** Decode the 9x9 terrain/height samples without building render sections or baking textures. */
+	bool ReadLandblockSamples(uint32 LandblockId, FACEBuiltLandblockMesh& OutMesh);
 	bool BuildLandblock(uint32 LandblockId, float WorldScale, FACEBuiltLandblockMesh& OutMesh);
 
 	/**

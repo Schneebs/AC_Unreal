@@ -1,4 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/ScopedCVar.h"
 #include "Misc/AutomationTest.h"
 #include "Async/TaskGraphInterfaces.h"
 #include "ACEEffectLightSubsystem.h"
@@ -10,6 +11,8 @@
 #include "ACERuntimeOptions.h"
 #include "Misc/ConfigCacheIni.h"
 #include "ACEEnvCellActor.h"
+#include "ACERegionSceneryActor.h"
+#include "ACEScriptComponent.h"
 #include "Dat/ACEEnvCellTileCache.h"
 #include "Dat/ACEOutdoorPortalPlan.h"
 #include "RHICommandList.h"
@@ -64,26 +67,13 @@ namespace ACECrowdLightingTests
         IConsoleVariable* Desktop = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightBudget"));
         IConsoleVariable* Mobile = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightBudgetMobile"));
         IConsoleVariable* Distance = IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightMaxDistance"));
-        int32 PreviousDesktop = Desktop ? Desktop->GetInt() : 0;
-        int32 PreviousMobile = Mobile ? Mobile->GetInt() : 0;
-        float PreviousDistance = Distance ? Distance->GetFloat() : 0.f;
-
-        FBudgetScope()
-        {
-            if (Distance) Distance->Set(3500.f, ECVF_SetByCode);
-        }
-
-        ~FBudgetScope()
-        {
-            if (Desktop) Desktop->Set(PreviousDesktop, ECVF_SetByCode);
-            if (Mobile) Mobile->Set(PreviousMobile, ECVF_SetByCode);
-            if (Distance) Distance->Set(PreviousDistance, ECVF_SetByCode);
-        }
+        FScopedCVar<float> MaxDistance{TEXT("ace.FXLightMaxDistance"),3500.f};
+        TOptional<FScopedCVar<int32>> DesktopOverride, MobileOverride;
         bool IsValid() const { return Desktop && Mobile && Distance; }
-        void Set(int32 Value) const
+        void Set(int32 Value)
         {
-            Desktop->Set(Value, ECVF_SetByCode);
-            Mobile->Set(Value, ECVF_SetByCode);
+            DesktopOverride.Emplace(TEXT("ace.FXLightBudget"), Value);
+            MobileOverride.Emplace(TEXT("ace.FXLightBudgetMobile"), Value);
         }
     };
 
@@ -250,7 +240,7 @@ bool FACEDungeonFixtureLightTest::RunTest(const FString&)
         TArray<FColor> Display;
         Display.Reserve(Pixels.Num());
         for (const auto& P:Pixels) Display.Add(P.CopyWithNewOpacity(1.f).ToFColor(true));
-        if (Display.Num()==Size*Size)
+        if (Name && Display.Num()==Size*Size)
         {
             TArray64<uint8> PNG; FImageUtils::PNGCompressImageArray(Size,Size,Display,PNG);
             FFileHelper::SaveArrayToFile(PNG,*(CaptureDir/Name));
@@ -304,6 +294,77 @@ bool FACEDungeonFixtureLightTest::RunTest(const FString&)
     if (!TestTrue(TEXT("Backlit floor captured"),Backlit.Num()==Size*Size && Backlit.Num()==Control.Num())) return false;
     for (int I=0; I<Control.Num(); ++I) BacklitPixels+=Backlit[I].GetLuminance()-Control[I].GetLuminance()>.01f;
     TestTrue(TEXT("Offscreen torch still illuminates visible floor"),BacklitPixels>100);
+
+    // Red Rat Cave wall torch. Isolate the camera-facing halo from the flame
+    // and the actual room light. Tilt the view so the card intersects the wall.
+    constexpr uint32 CaveId = 0x01D90109;
+    const auto* CaveMesh = Dat->GetOrBuildEnvCellMesh(CaveId,100);
+    if (!TestTrue(TEXT("Red Rat Cave mount decoded"),CaveMesh && CaveMesh->PointLights.Num()==1)) return false;
+    auto* Cave = F.World->SpawnActor<AACEEnvCellActor>();
+    if (!TestTrue(TEXT("Gate room streamed"), Cave->LoadEnvCell(CaveId,FVector::ZeroVector,100))) return false;
+    Cave->SetEnvCellHiddenInGame(false);
+    const FVector Torch = CaveMesh->PointLights[0].BlockPosition;
+    const FVector Camera = Torch + FVector(-180,-195,18);
+    F.SetView(Camera);
+    Capture->FOVAngle = 52.f;
+    Capture->SetWorldLocationAndRotation(Camera,(Torch-FVector(0,0,35)-Camera).Rotation());
+    Preferences.Mode->Set(2,ECVF_SetByCode); Budget.Set(8);
+    FScopedCVar<int32> Enhanced(TEXT("ace.Particles.LegacyFixtureHalos"),0);
+    for (const auto& Stab : CaveMesh->StaticObjects)
+    {
+        Dat->GetOrBuildSetupMesh(Stab.Id,100,UACEDatSubsystem::ACEPlacementResting);
+        if (!TestTrue(TEXT("Cave prop loaded"),Cave->TrySpawnOneStaticObject(Dat,Stab))) return false;
+    }
+    if (!TestEqual(TEXT("One scripted wall torch"),Cave->AnimatedStabs.Num(),1)) return false;
+    auto* FX = Cave->AnimatedStabs[0]->ScriptComponent.Get();
+    auto TickTorch = [&]()
+    {
+        FX->TickComponent(1.f/30.f,LEVELTICK_All,nullptr);
+        F.Lights->RefreshLights(1.f/30.f);
+    };
+    for (int32 Frame=0;Frame<60;++Frame) TickTorch();
+    int32 Emitters=0, Degraded=0, Live=0, Inferred=0;
+    FX->AccumulateParticleAudit(Emitters,Degraded,Live,Inferred);
+    TestTrue(TEXT("Only the halo is suppressed, with live flame particles"),Emitters==2 && Degraded==1 && Live>1);
+    TestEqual(TEXT("The flame adds no duplicate lights"),Inferred,0);
+    TestEqual(TEXT("Torch still lights the room"),F.Lights->GetVisibleLightCount(Cave->GetRootComponent()),1);
+    if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+    CaptureFrame(nullptr);
+    const auto NewTorch = CaptureFrame(TEXT("CaveEnhanced.png"));
+    TArray<FLinearColor> OldTorch;
+    {
+        FScopedCVar<int32> Reference(TEXT("ace.Particles.LegacyFixtureHalos"),1);
+        TickTorch();
+        if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+        CaptureFrame(nullptr);
+        OldTorch = CaptureFrame(TEXT("CaveLegacy.png"));
+    }
+    TickTorch();
+    const auto RestoredTorch = CaptureFrame(TEXT("CaveRestored.png"));
+    if (!TestTrue(TEXT("All three views rendered"),NewTorch.Num()==Size*Size && OldTorch.Num()==NewTorch.Num() && RestoredTorch.Num()==NewTorch.Num())) return false;
+    int32 Removed=0, LitWall=0;
+    for (int32 I=0;I<NewTorch.Num();++I)
+    {
+        const float NewLuma=NewTorch[I].GetLuminance();
+        if (NewLuma>.04f) ++LitWall;
+        if (OldTorch[I].GetLuminance()>FMath::Max(NewLuma,RestoredTorch[I].GetLuminance())+.01f) ++Removed;
+    }
+    AddInfo(FString::Printf(TEXT("Red Rat Cave: %d illuminated pixels, %d lost the extra billboard"),LitWall,Removed));
+    TestTrue(TEXT("Real lighting remains after removing the broad glow"),LitWall>1000 && Removed>1000);
+    auto CheckCard = [&](const TCHAR* Setting, bool Enabled, int32 Expected)
+    {
+        ACERuntimeOptions::Set(Setting,Enabled ? 1 : 0);
+        ACERuntimeOptions::Apply();
+        TickTorch();
+        int32 Count=0, Hidden=0, Particles=0, Sources=0;
+        FX->AccumulateParticleAudit(Count,Hidden,Particles,Sources);
+        TestEqual(FString::Printf(TEXT("%s=%d keeps the correct torch layers"),Setting,int32(Enabled)),Count-Hidden,Expected);
+    };
+    CheckCard(TEXT("ClassicRendering"),true,2);
+    CheckCard(TEXT("ClassicRendering"),false,1);
+    CheckCard(TEXT("UniformDungeonLighting"),true,2);
+    CheckCard(TEXT("UniformDungeonLighting"),false,1);
+    Cave->Destroy();
     Room->Destroy(); F.Lights->RefreshLights(.1f);
     TestEqual(TEXT("Unloading the room releases its fixtures"),F.Lights->GetVisibleLightCount(),0);
     return !HasAnyErrors();
@@ -346,7 +407,7 @@ bool FACEDungeonHeadingLightTest::RunTest(const FString&)
     Pawn->SetRootComponent(Root); Root->RegisterComponent();
     Pawn->SetActorLocation(FACEPosition::AceVectorToUnreal(Pose.Location,100));
     F.PC->Possess(Pawn); F.PC->SetViewTarget(F.View);
-    Budget.Distance->Set(1900.f,ECVF_SetByCode);
+    FScopedCVar<float> NearDistance(TEXT("ace.FXLightMaxDistance"),1900.f,TEXT("NearDistance"));
     for (const int32 Mode : {0,2})
     {
         Preferences.Mode->Set(Mode,ECVF_SetByCode);
@@ -376,6 +437,13 @@ bool FACEDungeonHeadingLightTest::RunTest(const FString&)
         }
     }
     auto* ShadowQuality=IConsoleManager::Get().FindConsoleVariable(TEXT("sg.ShadowQuality"));
+    // Scalability presets also request distance-field shadows. The AC renderer
+    // keeps those disabled while allowing individual torch shadows to change.
+    auto* DistanceFields=IConsoleManager::Get().FindConsoleVariable(TEXT("r.DistanceFieldShadowing"));
+    const bool bFixedShadows=DistanceFields && (DistanceFields->GetFlags() & ECVF_SetByMask)==ECVF_SetByCode;
+    if (bFixedShadows)
+        AddExpectedMessagePlain(TEXT("Setting the console variable 'r.DistanceFieldShadowing' with 'SetByScalability' was ignored as it is lower priority than the previous 'SetByCode'. Value remains '0'"),
+            ELogVerbosity::Warning,EAutomationExpectedMessageFlags::Contains,0);
     const int32 PreviousShadowQuality=ShadowQuality->GetInt();
     ON_SCOPE_EXIT { ShadowQuality->SetWithCurrentPriority(PreviousShadowQuality); };
     Preferences.Mode->Set(-1,ECVF_SetByCode);
@@ -383,6 +451,8 @@ bool FACEDungeonHeadingLightTest::RunTest(const FString&)
     for (const int32 Quality : {0,1,2,3,4})
     {
         ShadowQuality->SetWithCurrentPriority(Quality);
+        if (bFixedShadows)
+            TestEqual(TEXT("Shadow presets respect the renderer's distance-field override"),DistanceFields->GetInt(),0);
         F.Lights->RefreshLights(.1f);
         const auto Lamps=F.ActualLights();
         TestEqual(TEXT("Shadow quality preserves every fixture"),Lamps.Num(),11);

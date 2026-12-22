@@ -1,4 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/ScopeExit.h"
 #include "Misc/AutomationTest.h"
 #include "ACEPlayerController.h"
 #include "ACEClientSubsystem.h"
@@ -20,6 +21,7 @@ bool FACEVRInteriorNetworkTest::RunTest(const FString&)
  auto& Context = GEngine->CreateNewWorldContext(EWorldType::Game);
  auto* GI = NewObject<UGameInstance>(GEngine); World->SetGameInstance(GI);
  Context.OwningGameInstance = GI; Context.SetCurrentWorld(World); GI->Init();
+ ON_SCOPE_EXIT { GI->Shutdown(); World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
  auto* Client = GI->GetSubsystem<UACEClientSubsystem>(); auto Session = Client->GetSession();
  Session->PlayerGuid = 12345; Session->State = EACESessionState::InWorld;
  auto* PC = World->SpawnActor<AACEPlayerController>(); PC->Client = Client;
@@ -84,6 +86,6 @@ bool FACEVRInteriorNetworkTest::RunTest(const FString&)
  TestEqual(TEXT("Teleport sequence is committed"), PC->LastAppliedTeleportSeq, Session->TeleportSeq);
  TestFalse(TEXT("Teleport clears previous local movement"), PC->bLocalPredicting);
  Session->State = EACESessionState::Disconnected; Session->PlayerGuid = 0;
- World->DestroyWorld(false); GEngine->DestroyWorldContext(World); return true;
+ return true;
 }
 #endif

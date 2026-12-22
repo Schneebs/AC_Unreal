@@ -307,7 +307,7 @@ bool FACELandblockMeshBuilder::BuildLodSections(const FACEBuiltLandblockMesh& Fu
 			const int32 LR = (CX + 1) * SideVert + CY;
 			const int32 TL = CX * SideVert + (CY + 1);
 			const int32 TR = (CX + 1) * SideVert + (CY + 1);
-			if (GetSplitDir(LandblockId, CX * PS, CY * PS))
+			if (GetSplitDir(LandblockId, CX, CY))
 			{
 				GridTris.Append({TL, LL, LR, TL, LR, TR});
 			}
@@ -396,7 +396,7 @@ bool FACELandblockMeshBuilder::BuildLodSections(const FACEBuiltLandblockMesh& Fu
 				Section.UVs.Add(FVector2D(CornerU[Corner], CornerV[Corner]));
 				Section.VertexColors.Add(FLinearColor::White);
 			}
-			if (GetSplitDir(LandblockId, CX * PS, CY * PS))
+			if (GetSplitDir(LandblockId, CX, CY))
 			{
 				Section.Triangles.Append({Base + 3, Base + 0, Base + 1, Base + 3, Base + 1, Base + 2});
 			}
@@ -586,6 +586,12 @@ uint32 FACELandblockMeshBuilder::GetPalCode(int32 R1, int32 R2, int32 R3, int32 
 	return SizeBits | RoadBits | TerrainBits;
 }
 
+const FACEDatTerrainTex* FACELandblockMeshBuilder::GetRoomDetailDescriptor()
+{
+	// LScape::SetDetailTexturing uses TexMerge entry 2 for EnvCells.
+	return EnsureTexMerge() && TexMerge.TerrainDesc.IsValidIndex(2) ? &TexMerge.TerrainDesc[2].TerrainTex : nullptr;
+}
+
 const FACEDatTerrainTex* FACELandblockMeshBuilder::TerrainDescriptor(uint32 TerrainType) const
 {
     for (const auto& Desc : TexMerge.TerrainDesc)
@@ -621,7 +627,7 @@ const FACEDatDecodedSurface* FACELandblockMeshBuilder::LoadTerrainSurface(uint32
 		return Artwork->Terrain(TerrainType,FMath::CeilToInt(Size / (OutTiling*CellsAcross)));
 	}
 	auto Surface = MakeShared<FACEDatDecodedSurface, ESPMode::ThreadSafe>();
-	if (!Textures->DecodeSurfaceTexture(Tex->TexGID, *Surface) || !Surface->bHasPixels) return nullptr;
+	if (!Textures->DecodeSurfaceTexture(Tex->TexGID, *Surface, Artwork->bClassicRendering) || !Surface->bHasPixels) return nullptr;
 	TerrainTilingCache.Add(TerrainType, Tex->TexTiling ? Tex->TexTiling : 1u);
 	return TerrainSurfCache.Add(TerrainType, MoveTemp(Surface)).Get();
 }
@@ -839,7 +845,7 @@ bool FACELandblockMeshBuilder::FindTerrainAlpha(uint32 PCode, uint32 TCode, FACE
 				*OutTexGID = Alpha.TexGID;
 				return Alpha.TexGID != 0;
 			}
-			return Alpha.TexGID != 0 && Textures->DecodeSurfaceTexture(Alpha.TexGID, OutAlpha);
+			return Alpha.TexGID != 0 && Textures->DecodeSurfaceTexture(Alpha.TexGID, OutAlpha, Artwork->bClassicRendering);
 		}
 		AlphaCode *= 2;
 		if (AlphaCode >= 16)
@@ -884,7 +890,7 @@ bool FACELandblockMeshBuilder::FindRoadAlpha(uint32 PCode, uint32 RCode, FACEDat
 					*OutTexGID = Alpha.RoadTexGID;
 					return Alpha.RoadTexGID != 0;
 				}
-				return Alpha.RoadTexGID != 0 && Textures->DecodeSurfaceTexture(Alpha.RoadTexGID, OutAlpha);
+				return Alpha.RoadTexGID != 0 && Textures->DecodeSurfaceTexture(Alpha.RoadTexGID, OutAlpha, Artwork->bClassicRendering);
 			}
 			AlphaCode *= 2;
 			if (AlphaCode >= 16)
@@ -1184,7 +1190,7 @@ void FACELandblockMeshBuilder::HydrateSectionBakes(FACEBuiltLandblockMesh& Mesh,
     }
 }
 
-bool FACELandblockMeshBuilder::BuildLandblock(uint32 LandblockId, float WorldScale, FACEBuiltLandblockMesh& OutMesh)
+bool FACELandblockMeshBuilder::ReadLandblockSamples(uint32 LandblockId, FACEBuiltLandblockMesh& OutMesh)
 {
 	OutMesh = FACEBuiltLandblockMesh();
 	OutMesh.LandblockId = LandblockId;
@@ -1192,8 +1198,6 @@ bool FACELandblockMeshBuilder::BuildLandblock(uint32 LandblockId, float WorldSca
 	{
 		return false;
 	}
-	const bool bHaveTex = EnsureTexMerge() && Textures != nullptr;
-
 	const uint32 FileId = (LandblockId & 0xFFFF0000) | 0xFFFF;
 	TArray<uint8> Blob;
 	if (!Cell->ReadFile(FileId, Blob))
@@ -1209,6 +1213,24 @@ bool FACELandblockMeshBuilder::BuildLandblock(uint32 LandblockId, float WorldSca
 		return false;
 	}
 
+	for (int32 I = 0; I < VertexDim * VertexDim; ++I)
+	{
+		const uint8 HeightIndex = LB.Height[I];
+		OutMesh.HeightsAc[I] = LandHeightTable.IsValidIndex(HeightIndex) ? LandHeightTable[HeightIndex] : 0.f;
+		OutMesh.Terrain[I] = LB.Terrain[I];
+	}
+	OutMesh.bHasHeights = true;
+	OutMesh.bHasTerrain = true;
+	return true;
+}
+
+bool FACELandblockMeshBuilder::BuildLandblock(uint32 LandblockId, float WorldScale, FACEBuiltLandblockMesh& OutMesh)
+{
+	if (!ReadLandblockSamples(LandblockId, OutMesh))
+	{
+		return false;
+	}
+	const bool bHaveTex = EnsureTexMerge() && Textures != nullptr;
 	TArray<FVector> GridVerts;
 	TArray<FVector> GridNormals;
 	TArray<FLinearColor> GridColors;
@@ -1220,14 +1242,11 @@ bool FACELandblockMeshBuilder::BuildLandblock(uint32 LandblockId, float WorldSca
 	{
 		for (int32 Y = 0; Y < VertexDim; ++Y)
 		{
-			const uint8 HeightIdx = LB.Height[X * VertexDim + Y];
-			const float Z = LandHeightTable.IsValidIndex(HeightIdx) ? LandHeightTable[HeightIdx] : 0.f;
-			OutMesh.HeightsAc[X * VertexDim + Y] = Z;
+			const float Z = OutMesh.HeightsAc[X * VertexDim + Y];
 			GridVerts.Add(FACEPosition::AceVectorToUnreal(FVector(X * CellSize, Y * CellSize, Z), WorldScale));
 			GridNormals.Add(FVector::UpVector);
 
-			const uint16 RawTerrain = LB.Terrain[X * VertexDim + Y];
-			OutMesh.Terrain[X * VertexDim + Y] = RawTerrain;
+			const uint16 RawTerrain = OutMesh.Terrain[X * VertexDim + Y];
 			FLinearColor Color = GetTerrainTypeColor(GetTerrainType(RawTerrain));
 			if (GetRoadType(RawTerrain) != 0)
 			{
@@ -1239,9 +1258,6 @@ bool FACELandblockMeshBuilder::BuildLandblock(uint32 LandblockId, float WorldSca
 			GridColors.Add(Color);
 		}
 	}
-	OutMesh.bHasHeights = true;
-	OutMesh.bHasTerrain = true;
-
 	// Retail LandblockStruct.CalcCellWater → LandCell.WaterType per 24×24 cell,
 	// then LandblockStruct.water_type aggregate (EntirelyWater only if every cell is fully wet).
 	{
@@ -1358,10 +1374,10 @@ bool FACELandblockMeshBuilder::BuildLandblock(uint32 LandblockId, float WorldSca
 		{
 			const int32 I = VertIndex(CX, CY);
 			const int32 J = VertIndex(CX + 1, CY);
-			const uint16 Tr1 = LB.Terrain[I];
-			const uint16 Tr2 = LB.Terrain[J];
-			const uint16 Tr3 = LB.Terrain[J + 1];
-			const uint16 Tr4 = LB.Terrain[I + 1];
+			const uint16 Tr1 = OutMesh.Terrain[I];
+			const uint16 Tr2 = OutMesh.Terrain[J];
+			const uint16 Tr3 = OutMesh.Terrain[J + 1];
+			const uint16 Tr4 = OutMesh.Terrain[I + 1];
 			const uint32 PCode = GetPalCode(
 				GetRoadType(Tr1), GetRoadType(Tr2), GetRoadType(Tr3), GetRoadType(Tr4),
 				GetTerrainType(Tr1), GetTerrainType(Tr2), GetTerrainType(Tr3), GetTerrainType(Tr4));

@@ -94,6 +94,19 @@ bool FACEUILayoutCommandsTest::RunTest(const FString&)
         Manager->NotifyMouseMove(Body+FVector2D(20,30),View);
         Manager->NotifyMouseUp(Body+FVector2D(20,30),View,EKeys::LeftMouseButton);
         TestEqual(TEXT("Dragging the jump fill moves the complete window"),FIntPoint(Jump->UserDragX,Jump->UserDragY),Old+FIntPoint(65,-40));
+        const auto Right = Manager->FindElementUnder(Jump->ElementName, TEXT("PowerbarRightBorder"));
+        const auto Meter = Manager->FindElementUnder(Jump->ElementName, TEXT("Powerbar"));
+        if (TestTrue(TEXT("Jump meter has a right grip and track"), Right && Meter))
+        {
+            const FVector2D StartEdge = FVector2D(Right->GetScreenOrigin()) + FVector2D(2, 2);
+            const int32 OldWidth = Jump->Width, OldTrack = Meter->Width;
+            TestEqual(TEXT("Jump right edge offers horizontal resizing"), Manager->GetWindowCursor(StartEdge, View), EMouseCursor::ResizeLeftRight);
+            Manager->NotifyMouseDown(StartEdge, View, EKeys::LeftMouseButton);
+            Manager->NotifyMouseMove(StartEdge - FVector2D(80, 0), View);
+            Manager->NotifyMouseUp(StartEdge - FVector2D(80, 0), View, EKeys::LeftMouseButton);
+            TestEqual(TEXT("Jump meter frame follows the right grip"), Jump->Width, OldWidth - 80);
+            TestEqual(TEXT("Jump meter fill track follows the frame"), Meter->Width, OldTrack - 80);
+        }
         const FString SavedJump=Manager->ExportScreenLayout();
         Jump->UserDragX=Jump->UserDragY=0;Jump->RecomputeLayoutOffset();
         Manager->ImportScreenLayout(SavedJump,Error);
@@ -104,6 +117,7 @@ bool FACEUILayoutCommandsTest::RunTest(const FString&)
         Jump->bVisible=false;
     }
     Manager->SetUiLocked(true); Hidden->bVisible = false;
+    Manager->SetDesktopWorldViewEnabled(true);
     const FString Retail = TEXT("<CHAT> X:35 Y: 640 W: 520 H: 240\n<TBAR> X:1500 Y: 920 W: 310 H: 132\n")
         TEXT("<FCH1> X:5000 Y: -40 W: 450 H: 180\n<VITS> X:90 Y: 35 W: 160 H: 500\n<RADA> X:1600 Y: 25 W: 120 H: 140\n")
         TEXT("<SBOX> X:300 Y: 50 W: 700 H: 500\n<UNKNOWN> X:0 Y:0 W:1 H:1\n");
@@ -116,7 +130,26 @@ bool FACEUILayoutCommandsTest::RunTest(const FString&)
     TestEqual(TEXT("Hidden window clamped vertically"), Hidden->GetDrawY(), 0);
     TestFalse(TEXT("Layout load does not open hidden chat"), bool(Hidden->bVisible));
     TestTrue(TEXT("Loading does not change lock preference"), Manager->IsUiLocked());
-    TestEqual(TEXT("SmartBox record does not crop VR world view"), Manager->FindElementByName(TEXT("RootGameplay_SmartBox_Field"))->GetDrawX(), 0);
+    const FIntPoint Display(1920,1080);
+    const FIntRect ImportedView(300,50,1000,550);
+    TestEqual(TEXT("Desktop uses the imported world rectangle"), Manager->GetWorldViewRect(Display), ImportedView);
+    TestTrue(TEXT("Empty margin blocks world clicks"), Manager->IsCanvasOverUI(1200,400));
+    TestFalse(TEXT("World interior passes clicks through to targeting"), Manager->IsCanvasOverUI(600,400));
+    const auto TopLeft = Manager->FindElementUnder(TEXT("RootGameplay_SmartBox_Field"), TEXT("SmartBoxTopLeftCorner"));
+    if (!TestTrue(TEXT("Locked world window hides its grip"), TopLeft && !TopLeft->bVisible)) return false;
+    Manager->SetUiLocked(false);
+    const FVector2D P = FVector2D(ImportedView.Min) + FVector2D(1,1);
+    TestEqual(TEXT("World corner advertises two-axis resizing"), Manager->GetWindowCursor(P,FVector2D(Display)), EMouseCursor::ResizeSouthEast);
+    Manager->NotifyMouseDown(P,FVector2D(Display),EKeys::LeftMouseButton);
+    Manager->NotifyMouseMove(P+FVector2D(60,40),FVector2D(Display));
+    Manager->NotifyMouseUp(P+FVector2D(60,40),FVector2D(Display),EKeys::LeftMouseButton);
+    TestEqual(TEXT("Moving the near edges preserves the opposite corner"), Manager->GetWorldViewRect(Display), FIntRect(360,90,1000,550));
+    Manager->SetUiLocked(true);
+    Manager->ImportScreenLayout(Retail,Error);
+    Manager->SetDesktopWorldViewEnabled(false);
+    TestEqual(TEXT("VR retains the complete view"), Manager->GetWorldViewRect(Display), FIntRect(FIntPoint::ZeroValue, Display));
+    TestFalse(TEXT("VR hides world-window handles"), bool(TopLeft->bVisible));
+    Manager->SetDesktopWorldViewEnabled(true);
     const FString Snapshot = Manager->ExportScreenLayout();
     TArray<FRect> Rects;
     TestTrue(TEXT("Export uses readable retail format"), Parse(Snapshot, Rects, Error));
@@ -155,7 +188,28 @@ bool FACEUILayoutCommandsTest::RunTest(const FString&)
     auto* FreshManager = NewObject<UACEUIElementManager>(); FreshManager->Initialize();
     auto* FreshLayout = NewObject<UACEUILayoutResolver>(); FreshLayout->Initialize(Dat, FreshManager);
     TestTrue(TEXT("Fresh gameplay layout loads"), FreshLayout->LoadLayout(ACEUI::LayoutId::ClassicGameplay));
+    FreshManager->SetDesktopWorldViewEnabled(true);
     FreshManager->ApplyEdgeAnchoredLayout(1920,1080);
+    TestEqual(TEXT("World view restores after initial 800x600 layout"), FreshManager->GetWorldViewRect(Display), ImportedView);
+    FreshManager->ApplyEdgeAnchoredLayout(800,600);
+    TestTrue(TEXT("World view fits the smaller desktop"), FIntRect(0,0,800,600).Contains(FreshManager->GetWorldViewRect({800,600}).Max - FIntPoint(1,1)));
+    FreshManager->ApplyEdgeAnchoredLayout(640,480);
+    const auto SmallView = FreshManager->FindElementByName(TEXT("RootGameplay_SmartBox_Field"));
+    TestEqual(TEXT("Small desktop keeps world grips on the drawable canvas"), SmallView->GetScreenOrigin() + FIntPoint(SmallView->Width, SmallView->Height),
+        FreshManager->GetWorldViewRect(FIntPoint(640,480)).Max);
+    FreshManager->ApplyEdgeAnchoredLayout(1920,1080);
+    TestEqual(TEXT("Resolution round trip recovers the world layout"), FreshManager->GetWorldViewRect(Display), ImportedView);
+    FreshManager->SetUiLocked(false);
+    for (const auto& Root : FreshManager->GetSyntheticRoot()->Children)
+    for (const auto& Window : Root->Children)
+    for (const auto& GripNode : Window->Children)
+    {
+        if (GripNode->Type == ACEUI::ElementType::Resizebar && !GripNode->ElementName.EndsWith(TEXT("_Locked"))
+            && (GripNode->bResizeLeft || GripNode->bResizeRight || GripNode->bResizeTop || GripNode->bResizeBottom))
+            TestTrue(*FString::Printf(TEXT("%s accepts its authored %s handle"), *Window->ElementName, *GripNode->ElementName),
+                UACEUIElementManager::IsFloatyResizeHandle(GripNode));
+    }
+    FreshManager->SetUiLocked(true);
     const auto FreshChat = FreshManager->FindElementByName(TEXT("RootGameplay_FloatyMainChat_Field"));
     TestEqual(TEXT("Fresh session keeps saved chat size"), FIntPoint(FreshChat->Width,FreshChat->Height), FIntPoint(520,240));
     TestEqual(TEXT("Fresh session keeps saved chat position"), FIntPoint(FreshChat->GetDrawX(),FreshChat->GetDrawY()), FIntPoint(35,640));

@@ -22,6 +22,7 @@ bool FACESwarmWallTest::RunTest(const FString&)
  auto& Context=GEngine->CreateNewWorldContext(EWorldType::Game);
  auto* GI=NewObject<UGameInstance>(GEngine);World->SetGameInstance(GI);
  Context.OwningGameInstance=GI;Context.SetCurrentWorld(World);GI->Init();
+ ON_SCOPE_EXIT { GI->Shutdown(); World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
  auto* Dat=GI->GetSubsystem<UACEDatSubsystem>();
  if(!Dat->LoadDatDirectory(TEXT("C:/Turbine/Asheron's Call")))return false;
  FACEPosition Seed;Seed.CellId=0x01430171;Seed.Location=FVector(49.011993,-74.999023,0);
@@ -192,6 +193,6 @@ bool FACESwarmWallTest::RunTest(const FString&)
   TestTrue(*FString::Printf(TEXT("%s exercises real authored contacts"),*Name),AuthoredOverlaps[Profile]>0);
   AddInfo(FString::Printf(TEXT("%s: %d wall/strafe/jump cases; %d initially overlapping swarms"),*Name,AuthoredCases[Profile],AuthoredOverlaps[Profile]));
  }
- World->DestroyWorld(false);GEngine->DestroyWorldContext(World);return true;
+ return true;
 }
 #endif

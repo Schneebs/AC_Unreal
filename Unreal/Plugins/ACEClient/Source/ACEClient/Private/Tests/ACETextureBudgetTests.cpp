@@ -46,6 +46,21 @@ bool FACETextureBudgetTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("World cutouts retain the native-tested coverage"), Owner->EnsureAceOutdoorLitMaskedMaterialBase()->GetMaterial()->bUseAlphaToCoverage != 0);
 	TestFalse(TEXT("Unlit cutouts retain the native-tested coverage"), Owner->EnsureAceUnlitMaskedMaterialBase()->GetMaterial()->bUseAlphaToCoverage != 0);
 	FACEDatTextureResolver Resolver(nullptr, nullptr); Resolver.SetGcOwner(Owner.Get());
+	// A short texture payload, an invalid index and a clip-map hole have
+	// distinct fallback behavior. Exercise both indexed DAT encodings.
+	TArray<uint32> Palette; Palette.Init(0x80402010u,9);
+	for (bool Wide : {false,true}) for (bool Clip : {false,true})
+	{
+		FACEDatTexture Raw; Raw.Width=4; Raw.Height=1;
+		Raw.Format=Wide ? EACESurfacePixelFormat::INDEX16 : EACESurfacePixelFormat::P8;
+		Raw.SourceData=Wide ? TArray<uint8>{7,0,8,0,255,255,8} : TArray<uint8>{7,8,255};
+		FACEDatDecodedSurface Decoded;
+		if (!TestTrue(TEXT("Indexed fixture decodes"), Resolver.DecodeTexture(Raw,&Palette,Decoded,Clip))) return false;
+		const FColor Authored(64,32,16,128);
+		const TArray<FColor> Expected={Clip ? FColor::Transparent : Authored,Authored,
+			Clip ? FColor::Transparent : FColor::Magenta,FColor::Transparent};
+		TestTrue(TEXT("Indexed colors, holes, invalid indices and truncation match DAT semantics"),Decoded.Pixels==Expected);
+	}
 	// The strong pointer models a visible material retaining the texture while
 	// the bounded cache releases it. No database is available to reload it.
 	Resolver.TextureObjects.Add(123, World.Get());

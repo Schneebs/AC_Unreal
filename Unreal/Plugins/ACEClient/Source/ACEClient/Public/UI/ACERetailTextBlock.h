@@ -44,10 +44,12 @@ public:
 	FSimpleDelegate OnTextClicked;
 	// Chat links use character offsets so wrapping and drag-to-copy remain intact.
 	TArray<FIntPoint> TextLinks;
+	TArray<FIntPoint> TellLinks;
 	TFunction<bool()> AreLinksEnabled;
 	TFunction<bool(int32)> OnLinkClicked;
 	bool IsLinkAt(int32 Index) const
 	{
+		for(const auto& Range:TellLinks)if(Index>=Range.X && Index<Range.Y)return true;
 		if (TextLinks.IsEmpty()) return false;
 		if (AreLinksEnabled && !AreLinksEnabled()) return false;
 		for (const auto& Range:TextLinks) if(Index>=Range.X && Index<Range.Y)return true;

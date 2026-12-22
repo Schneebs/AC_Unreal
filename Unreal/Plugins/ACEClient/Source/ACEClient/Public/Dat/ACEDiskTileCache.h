@@ -19,7 +19,13 @@ namespace ACEDiskTileCache
 	FString GetEnvCellsDir();
 	FString GetPCodesDir();
 	FString GetSceneryDir();
-	/** Delete *.tmp leftovers and files whose name does not contain CurrentFingerprint. */
+	/** Read and size-check one open file. A missing or evicted tile is a cache miss. */
+	bool ReadTile(const FString& Path, TArray<uint8>& Bytes, int32 MaxBytes);
+
+	/** Publish a complete tile without deleting an existing tile that readers may still need. */
+	bool WriteTile(const FString& Path, const TArray<uint8>& Bytes);
+
+	/** Delete abandoned temporary files and tiles with a stale DAT fingerprint. */
 	int32 PurgeStaleFingerprint(const FString& Dir, uint64 CurrentFingerprint);
 
 	/** Delete oldest files until total size <= MaxBytes. Returns files removed. */

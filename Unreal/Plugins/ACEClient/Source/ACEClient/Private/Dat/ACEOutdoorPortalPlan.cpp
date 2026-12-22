@@ -21,13 +21,13 @@ namespace ACEOutdoorPortalPlan
 	// when the camera is closer to its doorway than GNearClippingPlane.
 	static FConvexVolume MakeCameraPortalFrustum(const FVector& Eye, const FConvexVolume& RenderFrustum)
 	{
-		FConvexVolume Result = RenderFrustum;
+		FConvexVolume Result;
+		Result.Planes = RenderFrustum.Planes;
 		for (FPlane& Plane : Result.Planes)
 		{
 			if (Plane.PlaneDot(Eye) > 0.1)
 				Plane.W = FVector::DotProduct(FVector(Plane.X, Plane.Y, Plane.Z), Eye);
 		}
-		Result.Init();
 		return Result;
 	}
 
@@ -104,11 +104,12 @@ namespace ACEOutdoorPortalPlan
 		return OutFrustum.Planes.Num() >= 4;
 	}
 
-	bool ClipPolygonAgainstPlane(
-		const TArray<FVector>& InVerts,
+	template<typename Allocator>
+	static bool ClipEdges(
+		TConstArrayView<FVector> InVerts,
 		const FVector& PlaneN,
 		double PlaneD,
-		TArray<FVector>& OutVerts)
+		TArray<FVector, Allocator>& OutVerts)
 	{
 		OutVerts.Reset();
 		const int32 N = InVerts.Num();
@@ -124,11 +125,11 @@ namespace ACEOutdoorPortalPlan
 			return FVector::DotProduct(PlaneN, P) + PlaneD;
 		};
 
+		double Da = Dist(InVerts[0]);
 		for (int32 i = 0; i < N; ++i)
 		{
 			const FVector& A = InVerts[i];
-			const FVector& B = InVerts[(i + 1) % N];
-			const double Da = Dist(A);
+			const FVector& B = InVerts[i + 1 == N ? 0 : i + 1];
 			const double Db = Dist(B);
 			const bool bAIn = Da >= -KINDA_SMALL_NUMBER;
 			const bool bBIn = Db >= -KINDA_SMALL_NUMBER;
@@ -147,8 +148,20 @@ namespace ACEOutdoorPortalPlan
 				OutVerts.Add(FMath::Lerp(A, B, T));
 				OutVerts.Add(B);
 			}
+			Da = Db;
 		}
 		return OutVerts.Num() >= 3;
+	}
+
+	bool ClipPolygonAgainstPlane(const TArray<FVector>& InVerts, const FVector& PlaneN,
+		double PlaneD, TArray<FVector>& OutVerts)
+	{
+		if (&InVerts == &OutVerts)
+		{
+			const TArray<FVector> Input = MoveTemp(OutVerts);
+			return ClipEdges(Input, PlaneN, PlaneD, OutVerts);
+		}
+		return ClipEdges(InVerts, PlaneN, PlaneD, OutVerts);
 	}
 
 	bool ClipPolygonAgainstFrustum(
@@ -156,32 +169,38 @@ namespace ACEOutdoorPortalPlan
 		const FConvexVolume& Frustum,
 		TArray<FVector>& OutVerts)
 	{
-		TArray<FVector> Cur = InVerts;
-		TArray<FVector> Next;
+		// Most apertures have four corners. Borrow the input and alternate
+		// inline scratch buffers, allocating output only for admitted polygons.
+		TConstArrayView<FVector> Cur(InVerts);
+		TArray<FVector,TInlineAllocator<12>> Scratch[2];
+		int32 Write = 0;
 		for (const FPlane& Plane : Frustum.Planes)
 		{
 			// FConvexVolume planes point OUT: inside is PlaneDot <= 0. Our
 			// polygon clipper keeps N·P+D >= 0, so negate the entire plane.
 			const FVector N(-Plane.X, -Plane.Y, -Plane.Z);
 			const double D = Plane.W;
-			if (!ClipPolygonAgainstPlane(Cur, N, D, Next))
+			if (!ClipEdges(Cur, N, D, Scratch[Write]))
 			{
 				OutVerts.Reset();
 				return false;
 			}
-			// Keep both scratch allocations across planes; moving Next discarded
-			// Cur's buffer and allocated again for every plane of every portal.
-			Swap(Cur, Next);
-			Next.Reset();
+			Cur = TConstArrayView<FVector>(Scratch[Write]);
+			Write ^= 1;
 		}
-		OutVerts = MoveTemp(Cur);
+		if (Frustum.Planes.IsEmpty()) OutVerts = InVerts;
+		else OutVerts = Scratch[Write ^ 1];
 		return OutVerts.Num() >= 3;
 	}
 
-	FConvexVolume MakePortalFrustum(const FVector& CameraWorldPos,
+	// Traversal only clips polygons against Planes. Avoid building and copying
+	// the SIMD box-intersection arrays at every edge of every portal path.
+	static FConvexVolume PortalPlanes(const FVector& CameraWorldPos,
 		const TArray<FVector>& ClippedAperture, const FConvexVolume& ParentFrustum)
 	{
-		FConvexVolume Result = ParentFrustum;
+		FConvexVolume Result;
+		Result.Planes.Reserve(ParentFrustum.Planes.Num()+ClippedAperture.Num());
+		Result.Planes.Append(ParentFrustum.Planes);
 		if (ClippedAperture.Num() < 3) return Result;
 		FVector Center = FVector::ZeroVector;
 		for (const FVector& V : ClippedAperture) Center += V;
@@ -195,6 +214,13 @@ namespace ACEOutdoorPortalPlan
 			if (FVector::DotProduct(N, Center - CameraWorldPos) > 0) N = -N;
 			Result.Planes.Add(FPlane(CameraWorldPos, N));
 		}
+		return Result;
+	}
+
+	FConvexVolume MakePortalFrustum(const FVector& CameraWorldPos,
+		const TArray<FVector>& ClippedAperture, const FConvexVolume& ParentFrustum)
+	{
+		FConvexVolume Result = PortalPlanes(CameraWorldPos, ClippedAperture, ParentFrustum);
 		Result.Init();
 		return Result;
 	}
@@ -235,7 +261,7 @@ namespace ACEOutdoorPortalPlan
 				}
 				TSet<int32> ThroughDoor; bool Outside=false; TArray<FAdmittedAperture> Exits;
 				CollectIndoorPViewCells(Dat,Door.DestEnvCellId,CameraWorldPos,
-					MakePortalFrustum(CameraWorldPos,Clipped,PortalFrustum),WorldScale,
+					PortalPlanes(CameraWorldPos,Clipped,PortalFrustum),WorldScale,
 					ThroughDoor,Outside,128,OutExitApertures ? &Exits : nullptr);
 				OutAdmittedEnvCells.Append(ThroughDoor);
 				if (OutExitApertures) OutExitApertures->Append(Exits);
@@ -304,7 +330,7 @@ namespace ACEOutdoorPortalPlan
 					if (!ClipPolygonAgainstFrustum(Door.WorldVerts, View.Frustum, Clipped)) continue;
 					if (!OutDrawCells.Contains(Door.DestEnvCellId) && OutDrawCells.Num() >= MaxCells) continue;
 					OutDrawCells.Add(Door.DestEnvCellId);
-					FView Next{Door.DestEnvCellId, MakePortalFrustum(CameraWorldPos, Clipped, View.Frustum), View.Path};
+					FView Next{Door.DestEnvCellId, PortalPlanes(CameraWorldPos, Clipped, View.Frustum), View.Path};
 					Next.Path.Add(Door.DestEnvCellId); Queue.Add(MoveTemp(Next));
 				}
 				continue;
@@ -337,9 +363,8 @@ namespace ACEOutdoorPortalPlan
 					}
 					if (!View.Path.Contains(0u) && Queue.Num() < MaxViews)
 					{
-						FConvexVolume Through = MakePortalFrustum(CameraWorldPos, Clipped, View.Frustum);
+						FConvexVolume Through = PortalPlanes(CameraWorldPos, Clipped, View.Frustum);
 						Through.Planes.Add(FPlane(Clipped[0], -Xform.TransformVectorNoScale(N).GetSafeNormal()));
-						Through.Init();
 						FView Next{0, MoveTemp(Through), View.Path};
 						Next.Path.Add(0); Queue.Add(MoveTemp(Next));
 					}
@@ -349,7 +374,7 @@ namespace ACEOutdoorPortalPlan
 				if (Portal.OtherCellId < 0x0100u || View.Path.Contains(Dest)
 					|| Queue.Num() >= MaxViews) continue;
 				if (!OutDrawCells.Contains(static_cast<int32>(Dest)) && OutDrawCells.Num() >= MaxCells) continue;
-				FConvexVolume Through = MakePortalFrustum(CameraWorldPos, Clipped, View.Frustum);
+				FConvexVolume Through = PortalPlanes(CameraWorldPos, Clipped, View.Frustum);
 				const FACEBuiltEnvCellMesh* Other = Dat.FindEnvCellMesh(Dest, WorldScale);
 				if (!Portal.IsExactMatch() && Portal.OtherPortalId != 0xFFFFu)
 				{
@@ -360,7 +385,7 @@ namespace ACEOutdoorPortalPlan
 					for (const FVector& V : Other->PortalApertureLocalVerts[Portal.OtherPortalId])
 						Verts.Add(OtherXform.TransformPosition(V));
 					if (!ClipPolygonAgainstFrustum(Verts, Through, Clipped)) continue;
-					Through = MakePortalFrustum(CameraWorldPos, Clipped, Through);
+					Through = PortalPlanes(CameraWorldPos, Clipped, Through);
 				}
 				OutDrawCells.Add(static_cast<int32>(Dest));
 				FView Next{Dest, MoveTemp(Through), View.Path};

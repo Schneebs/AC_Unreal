@@ -72,10 +72,29 @@ public:
 private:
     friend class FACEMobileTouchTest;
     friend class FACEMobilePersistenceTest;
-    // Last fitted/committed layout, used to distinguish edits from temporary
-    // relocation or hidden overflow on a different screen or around HUD panels.
+    // Keep preferred positions when a narrower viewport temporarily clamps a control.
     TArray<FACETouchControl> FittedLayout;
-    struct FFinger {FName Action;int32 Control=INDEX_NONE;FVector2D Start=FVector2D::ZeroVector,Point=FVector2D::ZeroVector;bool Moved=false;};
+    struct FFinger
+    {
+        FName Action,HUD;
+        int32 Control=INDEX_NONE;
+        FVector2D Start=FVector2D::ZeroVector,Point=FVector2D::ZeroVector,GrabOffset=FVector2D::ZeroVector,Extent=FVector2D::ZeroVector;
+        bool Moved=false,Placing=false;
+    };
+    struct FHUDItem { FName Id; FString Label; FSlateRect Rect,Visible; bool bDockItem=false; };
+    struct FDockItem { FName Id; FString Label; FVector2D Size; TSharedRef<SWidget> Widget; };
+    TArray<FHUDItem> PanelItems,RailItems;
+    TSharedPtr<SScrollBox> PanelDock,RailDock;
+    FSlateRect PanelBounds,RailBounds;
+    FName SelectedHUD;
+    bool bPlaceSelected=false,bHUDLayoutDirty=false;
+    void MountHUDDock(bool Vertical,const TArray<FDockItem>& Items,FVector2D Origin,FVector2D Size);
+    TArray<FHUDItem> EditorHUDItems() const;
+    FSlateRect HUDRect(FName Id,FSlateRect Default) const;
+    FSlateRect ReadoutRect(FName Id) const;
+    FSlateRect EditorToolRect(int32 Index) const;
+    void PlaceItem(const FFinger& Finger,FVector2D Point);
+    void InvalidateHUDLayout();
     TMap<int32,FFinger> Fingers;
     FVector2D LookDelta=FVector2D::ZeroVector;
     TSharedPtr<SBox> PanelHost;
@@ -83,7 +102,6 @@ private:
     TSharedPtr<SBox> HUDHost;
     TArray<FString> HUDPluginIds;
     FString HUDSignature;
-    float ControlsTop=100;
     void RefreshHUDPanels();
     bool WantsHUDPlugin(const FString& Id) const;
     void SetPinnedChat(bool Pinned);
@@ -99,6 +117,7 @@ private:
     TSharedPtr<SScrollBox> PinnedChatScroll;
     TSharedPtr<SEditableTextBox> PinnedChatEntry;
     FString PinnedChatDraft;
+    FString ChatPreviewText;
     void SendPinnedChat();
     bool bChatDirty=true;
     bool bBookDirty=false;
@@ -106,7 +125,7 @@ private:
     uint64 ConfirmationPopupId=0;
     UFUNCTION() void BookChanged();
     void ResolveConfirmation(bool Accept);
-    UFUNCTION() void ChatReceived(const FString& Text,const FString& Sender,int32 Type);
+    UFUNCTION() void ChatReceived(const FString& Text,const FString& Sender,int32 Type,int32 FilterType);
     void RefreshChat();
     TArray<int32> WheelSpells;
     int32 LastVendor=0,LastContainer=0,LastTrade=0;

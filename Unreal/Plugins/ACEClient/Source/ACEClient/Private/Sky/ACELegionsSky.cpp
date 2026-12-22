@@ -41,7 +41,7 @@ TAtomic<int32> ImportRevision{0};
 FCriticalSection CacheMutex;
 FCriticalSection ImportMutex;
 // Increment when a fresh import selects different records from the same DATs.
-constexpr int32 ArtworkRecipe = 2;
+constexpr int32 ArtworkRecipe = 5;
 #if PLATFORM_WINDOWS || PLATFORM_LINUX
 FString ImportLockName(const FString& Destination)
 {
@@ -101,6 +101,7 @@ struct FReader
 struct FArchiveFile
 {
 	TUniquePtr<FArchive> File;
+	TMap<uint32,TArray<uint8>> DirectoryNodes;
 	uint32 Sector = 0, Root = 0;
 	bool Open(const FString& Path)
 	{
@@ -130,7 +131,7 @@ struct FArchiveFile
 			if (!ValidSector(At) || Visited.Contains(At))
 				return false;
 			Visited.Add(At);
-			File->Seek(At);
+			if (File->Tell() != At) File->Seek(At);
 			const uint32 Count = FMath::Min(Size - Written, Sector - 4);
 			File->Serialize(&At, 4);
 			File->Serialize(Out.GetData() + Written, Count);
@@ -145,10 +146,14 @@ struct FArchiveFile
 		uint32 At = Root;
 		for (int32 Depth = 0; At && Depth < 64; ++Depth)
 		{
-			TArray<uint8> Node;
-			if (!Chain(At, 1228, Node))
-				return false;
-			FReader R{Node};
+			const TArray<uint8>* Node = DirectoryNodes.Find(At);
+			TArray<uint8> Uncached;
+			if (!Node)
+			{
+				if (!Chain(At, 1228, Uncached)) return false;
+				Node = DirectoryNodes.Num() < MaxRecords ? &DirectoryNodes.Add(At, MoveTemp(Uncached)) : &Uncached;
+			}
+			FReader R{*Node};
 			R.Pos = 248;
 			const int32 N = R.Count(61);
 			if (!R.Ok)
@@ -178,11 +183,14 @@ struct FSource
 	FArchiveFile Portal, High;
 	bool HasPortal = false, HasHigh = false;
 	FRecords Records;
+	// All packed views borrow from this immutable buffer for the lifetime of one load.
+	TArray<uint8> PackBytes;
+	TMap<uint32,TConstArrayView<uint8>> PackedRecords;
 	int32 Total = 0;
 	int32 DecodedPixels = 0;
 	FReader Get(uint32 Id, int32 MaxDimension = 0)
 	{
-		auto WithinLimit = [MaxDimension](const TArray<uint8>& Bytes)
+		auto WithinLimit = [MaxDimension](TConstArrayView<uint8> Bytes)
 		{
 			if (!MaxDimension) return true;
 			FReader Surface{Bytes};
@@ -192,10 +200,15 @@ struct FSource
 		};
 		// Existing packs can contain higher mips for a mesh that previously
 		// shared a full-size atlas. Select the same mip as a fresh DAT import.
+		if (!HasPortal)
+		{
+			const auto* Bytes = PackedRecords.Find(Id);
+			return Bytes && WithinLimit(*Bytes) ? FReader{*Bytes} : FReader{{},0,false};
+		}
 		if (auto* Bytes = Records.Find(Id))
 			return WithinLimit(*Bytes) ? FReader{*Bytes} : FReader{{},0,false};
 		TArray<uint8> B;
-		if (!HasPortal || Records.Num() >= MaxRecords ||
+		if (Records.Num() >= MaxRecords ||
 		    !((HasHigh && (Id >> 24) == 0x41 && High.Read(Id, B)) || Portal.Read(Id, B)) ||
 		    B.Num() > MaxPack - Total)
 			return {{}, 0, false};
@@ -211,18 +224,18 @@ FLinearColor ReadColor(FReader& Value)
 	return FLinearColor(Red, Green, Blue, Alpha);
 }
 
-bool ReadTexture(FSource& Src, uint32 Id, TMap<uint32, FImage>& Images, bool World = false, bool CpuPixels = false, bool CompactAtlas = false)
+enum class EImageRead { RenderTexture, TerrainPixels, Validate };
+
+bool DecodeImage(FSource& Src, uint32 Id, FImage& Image, bool World, EImageRead Mode, bool CompactAtlas,
+                 TArray<FACEDatDecodedSurface>* TerrainMips = nullptr)
 {
-	if (Images.Contains(Id))
-		return true;
-	if (Images.Num() >= (World ? 40 : 16) || (Id >> 24) != 0x40)
+	if ((Id >> 24) != 0x40)
 		return false;
 	FReader R = Src.Get(Id);
 	if (R.Word() != Id)
 		return false;
 	R.Word();
 	const int32 Levels = R.Count(32);
-	FImage Image;
 	int32 NextWidth = 0, NextHeight = 0;
 	// Retain the installed high-resolution ground and canopy mips; compact tree atlases share a smaller budget.
 	const int32 MaxDimension = !World ? 0 : (CompactAtlas ? 512 : 1024);
@@ -246,7 +259,7 @@ bool ReadTexture(FSource& Src, uint32 Id, TMap<uint32, FImage>& Images, bool Wor
 		if (!S.Ok || !T.Width || !T.Height || S.Pos != S.Data.Num())
 			return false;
 		if (MaxDimension && FMath::Max(T.Width,T.Height) > MaxDimension) return false;
-		if (!Image.Mips.IsEmpty() && (T.Width != NextWidth || T.Height != NextHeight))
+		if (Image.Width && (T.Width != NextWidth || T.Height != NextHeight))
 			return false;
 		Src.DecodedPixels += T.Width * T.Height;
 		if (Src.DecodedPixels > (World ? 40 : 16) * 1024 * 1024)
@@ -276,14 +289,19 @@ bool ReadTexture(FSource& Src, uint32 Id, TMap<uint32, FImage>& Images, bool Wor
 		}
 		if (Bytes != Expected)
 			return false;
-		if (Image.Mips.IsEmpty())
+		if (!Image.Width)
 		{
 			Image.Width = T.Width;
 			Image.Height = T.Height;
-			if (!CpuPixels && Id != 0x400003e7 && BlockFormat != PF_Unknown && GPixelFormats[BlockFormat].Supported &&
+			if (Mode == EImageRead::RenderTexture && Id != 0x400003e7 && BlockFormat != PF_Unknown && GPixelFormats[BlockFormat].Supported &&
 			    T.Width % 4 == 0 && T.Height % 4 == 0)
 				Image.Format = BlockFormat;
 		}
+		NextWidth = FMath::Max<int32>(1, T.Width / 2);
+		NextHeight = FMath::Max<int32>(1, T.Height / 2);
+		// The import writes the original validated payload into the portable pack.
+		// Terrain pixels are only consumed when the player enables that artwork.
+		if (Mode == EImageRead::Validate) continue;
 		if (Image.Format != PF_B8G8R8A8)
 		{
 			if (Image.Format != BlockFormat) return false;
@@ -296,13 +314,22 @@ bool ReadTexture(FSource& Src, uint32 Id, TMap<uint32, FImage>& Images, bool Wor
 			FACEDatDecodedSurface Decoded;
 			if (!Decoder.DecodeTextureForUi(T, Decoded) || Decoded.Pixels.Num() != T.Width*T.Height)
 				return false;
-			Image.Mips.AddDefaulted_GetRef().Append(reinterpret_cast<const uint8*>(Decoded.Pixels.GetData()), Decoded.Pixels.Num()*sizeof(FColor));
+			if (TerrainMips)
+			{
+				auto& SurfaceMip = TerrainMips->AddDefaulted_GetRef();
+				SurfaceMip.Width = T.Width;
+				SurfaceMip.Height = T.Height;
+				SurfaceMip.SurfaceId = Id;
+				SurfaceMip.bHasPixels = true;
+				SurfaceMip.Pixels = MoveTemp(Decoded.Pixels);
+			}
+			else
+				Image.Mips.AddDefaulted_GetRef().Append(reinterpret_cast<const uint8*>(Decoded.Pixels.GetData()), Decoded.Pixels.Num()*sizeof(FColor));
 		}
-		NextWidth = FMath::Max<int32>(1, T.Width / 2);
-		NextHeight = FMath::Max<int32>(1, T.Height / 2);
 	}
-	if (!R.Ok || Image.Mips.IsEmpty())
+	if (!R.Ok || !Image.Width)
 		return false;
+	if (TerrainMips) return true;
 	// This matte encodes a vertical opacity ramp as dithered white DXT3
 	// blocks. Recover the row coverage so magnification doesn't expose the grid.
 	if (Id == 0x400003e7)
@@ -332,6 +359,14 @@ bool ReadTexture(FSource& Src, uint32 Id, TMap<uint32, FImage>& Images, bool Wor
 		}
 		Image.Width = 1;
 	}
+	return true;
+}
+
+bool ReadTexture(FSource& Src, uint32 Id, TMap<uint32, FImage>& Images, bool World = false, bool CompactAtlas = false)
+{
+	if (Images.Contains(Id)) return true;
+	FImage Image;
+	if (Images.Num() >= (World ? 40 : 16) || !DecodeImage(Src, Id, Image, World, EImageRead::RenderTexture, CompactAtlas)) return false;
 	Images.Add(Id, MoveTemp(Image));
 	return true;
 }
@@ -461,13 +496,36 @@ bool DecodeTree(FSource& Src, FEnvironment& Env, uint32 Mesh, bool CompactAtlas 
 {
 	if (Env.TreeModels.Contains(Mesh)) return true;
 	FReader R = Src.Get(Mesh);
-	if (R.Word() != Mesh || R.Word() != 2) return false;
+	uint32 NativeMesh = Mesh;
+	const FTreeMaterial* AlternateBinding = nullptr;
+	// These two Yaraq trees have identical draw geometry in both catalogs.
+	// Check each mesh's own material slot since the same IDs also name unrelated meshes.
+	struct FTreeVariant { uint32 Mesh, Material, AlternateMesh; FTreeMaterial Binding; };
+	static constexpr FTreeVariant Variants[] = {
+		{0x060007d9, 0x310004d1, 0x06000734, {0x310004b6, 0x40000747, true}},
+		{0x060007dc, 0x310004d2, 0x06000737, {0x310004b7, 0x40000747, true}}
+	};
+	if (const auto* Variant = Algo::FindBy(Variants, Mesh, &FTreeVariant::Mesh))
+	{
+		auto Matches = [](FReader Header, uint32 Id, uint32 Material)
+		{
+			return Header.Word() == Id && Header.Word() == 2 && Header.Word() == 1 && Header.Word() == Material;
+		};
+		if (!Matches(R, Mesh, Variant->Material))
+		{
+			NativeMesh = Variant->AlternateMesh;
+			R = Src.Get(NativeMesh);
+			if (!Matches(R, NativeMesh, Variant->Binding.Material)) return false;
+			AlternateBinding = &Variant->Binding;
+		}
+	}
+	if (R.Word() != NativeMesh || R.Word() != 2) return false;
 	const int32 Slots = R.Count(3);
 	FTree Tree;
 	for (int32 Slot = 0; Slot < Slots; ++Slot)
 	{
 		const uint32 Material = R.Word();
-		const auto* Binding = Algo::FindBy(TreeMaterials, Material, &FTreeMaterial::Material);
+		const auto* Binding = AlternateBinding ? AlternateBinding : Algo::FindBy(TreeMaterials, Material, &FTreeMaterial::Material);
 		if (!Binding) return false;
 		auto& Section = Tree.Sections.AddDefaulted_GetRef();
 		Section.Texture = Binding->Texture;
@@ -547,7 +605,7 @@ bool DecodeTree(FSource& Src, FEnvironment& Env, uint32 Mesh, bool CompactAtlas 
 	}
 	if (!R.Ok || Tree.Sections.IsEmpty() || Tree.Bounds.GetSize().GetMin() <= UE_SMALL_NUMBER) return false;
 	for (const auto& Section : Tree.Sections)
-		if (!ReadTexture(Src,Section.Texture,Env.SceneryTextures,true,false,CompactAtlas)) return false;
+		if (!ReadTexture(Src,Section.Texture,Env.SceneryTextures,true,CompactAtlas)) return false;
 	Env.TreeModels.Add(Mesh,MoveTemp(Tree));
 	return true;
 }
@@ -581,43 +639,100 @@ constexpr FBoulderSurface BoulderSurfaces[] = {
 bool DecodeBoulders(FSource& Src, FEnvironment& Env)
 {
 	for (const auto& Surface : BoulderSurfaces)
-		if (!ReadTexture(Src, Surface.Texture, Env.SceneryTextures, true, false, true)) return false;
+		if (!ReadTexture(Src, Surface.Texture, Env.SceneryTextures, true, true)) return false;
 	return true;
+}
+
+// The cobblestone road and lava cliff occupy stable SurfaceDesc slots, but their
+// material and image IDs differ between AC2 releases. Read the first diffuse stage.
+uint32 GroundDiffuse(FSource& Src, uint32 Material, uint32 LegacyImage)
+{
+	if (!Material) return 0;
+	FReader M = Src.Get(Material);
+	if (!M.Ok) return Src.HasPortal ? 0 : LegacyImage; // Older packs contain only the selected image.
+	if ((Material >> 24) != 0x2b || M.Word() != Material) return 0;
+	M.Word();
+	const int32 Defaults = M.Count(256);
+	for (int32 I = 0; I < Defaults; ++I)
+	{
+		M.Take(8);
+		M.Take(M.Count(4096));
+		M.Take(M.Count(256) * 16);
+	}
+	if (!M.Count(64)) return 0;
+	M.Take(8);
+	if (!M.Count(16)) return 0;
+	const uint32 Image = M.Word();
+	return M.Ok && (Image >> 24) == 0x40 ? Image : 0;
+}
+
+bool ReadGroundMaterials(FSource& Src, uint32& Road, uint32& Lava)
+{
+	FReader R = Src.Get(0x13000000);
+	R.Word();
+	if (R.Word() != 0x13000000) return false;
+	R.Take(28);
+	for (int32 List = 0; List < 2; ++List)
+	{
+		const int32 Surfaces = R.Count(4096);
+		for (int32 I = 0; I < Surfaces && R.Ok; ++I)
+		{
+			const uint32 Surface = R.Word();
+			const int32 Bands = R.Count(4096);
+			for (int32 Band = 0; Band < Bands && R.Ok; ++Band)
+			{
+				R.Take(24);
+				R.Take(R.Count(4096) * 48);
+				R.Word();
+				for (int32 Layer = 0; Layer < 7; ++Layer)
+				{
+					const auto Materials = R.Take(R.Count(4096) * 12);
+					if (!Layer && !Materials.IsEmpty())
+					{
+						const uint32 First = FReader{Materials}.Word();
+						if (List == 1 && Surface == 3 && Band == 0) Road = First;
+						if (List == 0 && Surface == 0x80000035 && Band == 1) Lava = First;
+					}
+					R.Word();
+				}
+			}
+			R.Word();
+		}
+	}
+	return R.Ok && R.Pos == R.Data.Num();
 }
 
 bool DecodeEnvironment(FSource& Src, uint8 Selected, FEnvironment& Env)
 {
-	auto ReadSurface = [&](uint32 Id)
+	uint32 Road = 0, Lava = 0;
+	if ((Selected & Ground) && !ReadGroundMaterials(Src, Road, Lava))
 	{
-		TMap<uint32, FImage> Decoded;
-		if (!ReadTexture(Src, Id, Decoded, true, true)) return false;
-		const FImage& Image = Decoded.FindChecked(Id);
-		auto& Levels = Env.Surfaces.Add(Id);
-		for (int32 I = 0; I < Image.Mips.Num(); ++I)
-		{
-			auto& Surface = Levels.AddDefaulted_GetRef();
-			Surface.Width = FMath::Max(1, Image.Width >> I);
-			Surface.Height = FMath::Max(1, Image.Height >> I);
-			Surface.SurfaceId = Id;
-			Surface.bHasPixels = true;
-			Surface.Pixels.SetNumUninitialized(Surface.Width * Surface.Height);
-			FMemory::Memcpy(Surface.Pixels.GetData(), Image.Mips[I].GetData(), Image.Mips[I].Num());
-		}
-		return true;
-	};
+		// A different surface layout can still supply the independently mapped artwork.
+		Road = Lava = 0;
+	}
+	const EImageRead Mode = Src.HasPortal ? EImageRead::Validate : EImageRead::TerrainPixels;
 	for (uint32 Type = 0; Type < UE_ARRAY_COUNT(TerrainTextures); ++Type)
 	{
-		const uint32 Id = TerrainTextures[Type];
+		const uint32 Key = TerrainTextures[Type];
+		if (!Key || !(Selected & TerrainGroup(Type)) || Env.Surfaces.Contains(Key)) continue;
+		const uint32 Id = Type == 32 ? GroundDiffuse(Src, Road, Key) : Type == 25 ? GroundDiffuse(Src, Lava, Key) : Key;
 		// Previously imported packs may lack an individual counterpart.
-		if (Id && (Selected & TerrainGroup(Type)) && !Env.Surfaces.Contains(Id) && Src.Get(Id).Ok && !ReadSurface(Id))
-			return false;
+		if (Id && Src.Get(Id).Ok)
+		{
+			FImage Image;
+			auto& Levels = Env.Surfaces.Add(Key);
+			if (!DecodeImage(Src, Id, Image, true, Mode, false, &Levels)) return false;
+			// TexMerge and its tile cache use a stable key across DAT revisions.
+			for (auto& Level : Levels) Level.SurfaceId = Key;
+		}
 	}
 	// Packs imported before the detail stage contain the diffuse records only.
 	if ((Selected & (Ground | Grass)) && Src.Get(FEnvironment::DetailTextureId).Ok)
 	{
-		TMap<uint32,FImage> Decoded;
-		if (!ReadTexture(Src,FEnvironment::DetailTextureId,Decoded,true,true)) return false;
-		Env.GroundDetail = MoveTemp(Decoded.FindChecked(FEnvironment::DetailTextureId));
+		if (!DecodeImage(Src,FEnvironment::DetailTextureId,Env.GroundDetail,true,Mode,false)) return false;
+	}
+	if (!Env.GroundDetail.Mips.IsEmpty())
+	{
 		int64 Sum = 0;
 		for (auto& Mip : Env.GroundDetail.Mips)
 		{
@@ -680,8 +795,13 @@ bool DecodeGrassCards(FSource& Src, FEnvironment& Env)
 			const float Weight = Scenes.Float();
 			Scenes.Word();
 			if (SceneType != Type) continue;
-			if (Id == 0x020001a9) { Meadow.DirectScene = Id; Meadow.DirectWeight = Weight; }
-			else if (Id == 0x0200025d) { Meadow.NestedScene = Id; Meadow.NestedWeight = Weight; }
+			FReader Branch = Src.Get(Id);
+			Branch.Word();
+			if ((Id >> 24) != 2 || Branch.Word() != Id || Branch.Word() != 1) return false;
+			const uint32 DirectGroup = Branch.Word();
+			if (!Branch.Ok) return false;
+			if (DirectGroup == 1 && !Meadow.DirectScene) { Meadow.DirectScene = Id; Meadow.DirectWeight = Weight; }
+			else if (!DirectGroup && !Meadow.NestedScene) { Meadow.NestedScene = Id; Meadow.NestedWeight = Weight; }
 			else return false;
 		}
 	}
@@ -910,7 +1030,68 @@ bool ReadMaterial(FSource& Src, uint32 Id, FSection& Section, FBackdrop& Sky)
 	       ReadTexture(Src, Section.Texture, Sky.Images);
 }
 
-bool ReadGeometry(FSource& Src, uint32 Setup, FLayer& Layer, FBackdrop& Sky)
+FQuat ReadSkyQuat(FReader& R)
+{
+	const float W = R.Float(), X = R.Float(), Y = R.Float(), Z = R.Float();
+	const FQuat Q(X,Y,Z,W);
+	R.Ok &= Q.IsNormalized();
+	return Q;
+}
+
+bool ReadSkyAnimation(FReader& Setup, FReader Clip, FSkyAnimation& Anim)
+{
+	const int32 Bones = Setup.Count(32);
+	Anim.Bones.SetNum(Bones);
+	for (int32 I = 0; I < Bones; ++I)
+	{
+		auto& Bone = Anim.Bones[I];
+		Bone.Parent = int32(Setup.Word());
+		if (Bone.Parent < INDEX_NONE || Bone.Parent >= I) return false;
+		Setup.Word(); // bone name
+	}
+	const int32 Placements = Setup.Count(32);
+	TArray<FTransform,TInlineAllocator<32>> Bind;
+	for (int32 I = 0; I < Placements; ++I)
+	{
+		const uint32 Kind = Setup.Word();
+		const int32 Count = Setup.Count(32);
+		if (Kind != 1) { Setup.Take(Count * 40); continue; }
+		if (Count != Bones || !Bind.IsEmpty()) return false;
+		for (auto& Bone : Anim.Bones)
+		{
+			const FVector Position = Setup.Vector(), Scale = Setup.Vector();
+			const FTransform Local(ReadSkyQuat(Setup),Position,Scale);
+			const FTransform World = Bone.Parent == INDEX_NONE ? Local : Local * Bind[Bone.Parent];
+			Bind.Add(World);
+			Bone.InverseBind = World.Inverse();
+		}
+	}
+	if (!Setup.Ok || !Bones || Bind.Num() != Bones || Clip.Word() != 0x40000001) return false;
+	Anim.Period = Clip.Float();
+	if (Anim.Period <= 0 || Clip.Count(32) != Bones) return false;
+	for (auto& Bone : Anim.Bones)
+	{
+		// Both winged sky visuals use fixed scale and offset, with keyed rotations.
+		if (Clip.Count(1) != 1) return false;
+		Bone.Scale = Clip.Vector();
+		if (Clip.Float() != 0.f || Clip.Count(1) != 1) return false;
+		Bone.Offset = Clip.Vector();
+		if (Clip.Float() != 0.f) return false;
+		const int32 Count = Clip.Count(1024);
+		if (!Count) return false;
+		for (int32 I = 0; I < Count; ++I)
+		{
+			const FQuat Q = ReadSkyQuat(Clip);
+			const float Time = Clip.Float();
+			if (Time < 0.f || (I && Time <= Bone.Rotations.Last().Key)) return false;
+			Bone.Rotations.Emplace(Time,Q);
+		}
+		if (Clip.Count(1) != 1 || Clip.Float() != 1.f || Clip.Float() != 0.f) return false;
+	}
+	return Clip.Ok;
+}
+
+bool ReadGeometry(FSource& Src, uint32 Setup, FLayer& Layer, FBackdrop& Sky, FReader Clip = {})
 {
 	FReader S = Src.Get(Setup);
 	if ((Setup >> 24) != 4 || S.Word() != Setup)
@@ -919,20 +1100,23 @@ bool ReadGeometry(FSource& Src, uint32 Setup, FLayer& Layer, FBackdrop& Sky)
 	if (S.Word() != 1)
 		return false;
 	const uint32 Mesh = S.Word();
-	// All native clear-day setups are single rigid meshes, with one placement frame.
-	if (S.Word() != 1 || S.Word() != MAX_uint32)
-		return false;
-	S.Word();
-	if (S.Count(32) < 1)
-		return false;
-	S.Word();
-	if (S.Word() != 1)
-		return false;
-	const FVector Origin = S.Vector(), Scale = S.Vector();
-	const float W = S.Float(), X = S.Float(), Y = S.Float(), Z = S.Float();
-	const FQuat Rotation(X, Y, Z, W);
-	if (!S.Ok || !Rotation.IsNormalized())
-		return false;
+	FTransform Placement = FTransform::Identity;
+	if (!Clip.Data.IsEmpty())
+	{
+		Layer.Animation = MakeShared<FSkyAnimation>();
+		if (!ReadSkyAnimation(S,Clip,*Layer.Animation)) return false;
+	}
+	else
+	{
+		if (S.Word() != 1 || S.Word() != MAX_uint32) return false;
+		S.Word();
+		if (S.Count(32) < 1) return false;
+		S.Word();
+		if (S.Word() != 1) return false;
+		const FVector Origin = S.Vector(), Scale = S.Vector();
+		Placement = FTransform(ReadSkyQuat(S),Origin,Scale);
+		if (!S.Ok) return false;
+	}
 	FReader R = Src.Get(Mesh);
 	if ((Mesh >> 24) != 6 || R.Word() != Mesh)
 		return false;
@@ -943,29 +1127,45 @@ bool ReadGeometry(FSource& Src, uint32 Setup, FLayer& Layer, FBackdrop& Sky)
 		MaterialIds.Add(R.Word());
 	const uint32 FVF = R.Word();
 	// Position, normal, diffuse, specular (two-UV variants include tangents).
-	if (FVF != 0x1d2 && FVF != 0x300002d2)
+	if (Layer.Animation ? FVF != 0x300202d2 : (FVF != 0x1d2 && FVF != 0x300002d2))
 		return false;
-	const int32 NV = R.Count(4096), Stride = FVF == 0x1d2 ? 40 : 72;
+	const int32 NV = R.Count(4096), Stride = Layer.Animation ? 82 : FVF == 0x1d2 ? 40 : 72;
 	const int32 UVOffset = FVF == 0x1d2 ? 32 : 56;
 	double Nearest = DBL_MAX;
 	for (int32 I = 0; I < NV; ++I)
 	{
 		FReader V{R.Take(Stride)};
-		const FVector P = Rotation.RotateVector(Scale * V.Vector()) + Origin;
+		const FVector P = Placement.TransformPosition(V.Vector());
 		V.Pos = UVOffset;
 		const float U = V.Float(), TexV = V.Float();
 		if (!V.Ok || P.ContainsNaN() || P.GetAbsMax() > 1.e6)
 			return false;
 		Layer.Vertices.Add(P);
 		Layer.UVs.Emplace(U, TexV);
+		if (Layer.Animation)
+		{
+			V.Pos = 72;
+			auto& Vertex = Layer.Animation->Vertices.AddDefaulted_GetRef();
+			Vertex.BindPosition = P;
+			for (auto& Bone : Vertex.Bones)
+			{
+				Bone = V.Scalar<uint8>();
+				if (!Layer.Animation->Bones.IsValidIndex(Bone)) return false;
+			}
+			for (float& Weight : Vertex.Weights) Weight = V.Float();
+			if (!V.Ok || Vertex.Weights[0] < 0 || Vertex.Weights[1] < 0 ||
+				!FMath::IsNearlyEqual(Vertex.Weights[0]+Vertex.Weights[1],1.f,.005f)) return false;
+		}
 		if (P.Size() > 0.01)
 			Nearest = FMath::Min(Nearest, P.Size());
 	}
 	if (Nearest == DBL_MAX)
 		return false;
+	if (Layer.Animation) Layer.Animation->ProjectionScale = 1.e7 / Nearest;
 	for (auto& P : Layer.Vertices)
 		P *= 1.e7 / Nearest;
 	Layer.Center = FBox(Layer.Vertices).GetCenter();
+	R.Take((-R.Pos) & 3);
 	R.Take(40);
 	const int32 Draws = R.Count(32);
 	bool Preferred = false;
@@ -1046,6 +1246,198 @@ bool ReadDayKeys(FReader& R, uint32 DayId, TArray<FKey>& Keys)
 	return R.Ok && NK >= 2 && Keys[0].Time == 0 && Keys.Last().Time == 1;
 }
 
+// A sky object normally names a rigid setup. The older catalog's special
+// moon names a VisualDesc with the same setup and one applied appearance key.
+// Accept a single diffuse material override on that setup's disk.
+uint32 ReadMoonAppearance(FSource& Src, uint32 VisualId, FBackdrop& Sky)
+{
+	FReader Visual = Src.Get(VisualId);
+	if (Visual.Data.Num() != 56 || Visual.Word() != 0x301 || Visual.Word() != VisualId || Visual.Word() != 0x21)
+		return 0;
+	Visual.Word(); // global part group key
+	if ((Visual.Word() & 0xffff) != 1) return 0;
+	const uint32 AppearanceId = Visual.Word();
+	if (AppearanceId >> 24 != 0x20 || (Visual.Word() & 0xffff) != 1) return 0;
+	const uint32 Key = Visual.Word();
+	const float Intensity = Visual.Float();
+	if ((Visual.Word() & 0xffff) != 1) return 0;
+	const uint32 Part = Visual.Word();
+	if (Visual.Word() != 9 || Visual.Word() != Part || Visual.Word() != 0x040000b6 || !Visual.Ok) return 0;
+	FReader Appearance = Src.Get(AppearanceId);
+	if (Appearance.Data.Num() != 80 || Appearance.Word() != AppearanceId || Appearance.Word() != 0 ||
+		(Appearance.Word() & 0xffff) != 1 || Appearance.Word() != Key || Appearance.Word() != 1 ||
+		Appearance.Float() > Intensity || Appearance.Word() != 1) return 0;
+	Appearance.Float(); // atom priority
+	if (Appearance.Word() != 0) return 0; // no replacement material template
+	const uint32 ModifierId = Appearance.Word();
+	if (ModifierId >> 24 != 0x30 || Appearance.Word() != 1 || Appearance.Word() != 2 || !Appearance.Ok) return 0;
+	FReader Mod = Src.Get(ModifierId);
+	if (Mod.Word() != ModifierId) return 0;
+	const int32 Count = Mod.Count(64);
+	uint32 Texture = 0;
+	for (int32 I = 0; I < Count; ++I)
+	{
+		const uint32 Name = Mod.Word(), Type = Mod.Word();
+		FReader Value{Mod.Take(Mod.Count(4096))};
+		if (Name == 3000 && Type == 3000 && Value.Data.Num() == 4) Texture = Value.Word();
+		Mod.Take(Mod.Count(64) * 16);
+	}
+	return Mod.Ok && Mod.Pos == Mod.Data.Num() && Texture >> 24 == 0x40 && ReadTexture(Src, Texture, Sky.Images) ? Texture : 0;
+}
+
+// Match by the slot name in this catalog. Its index differs across versions.
+uint32 FindSkySlotBySetup(FReader Objects, uint32 Setup)
+{
+	const int32 Count = Objects.Count(16);
+	for (int32 I = 0; I < Count; ++I)
+	{
+		const uint32 Name = Objects.Word(), Gfx = Objects.Word();
+		Objects.Take(56);
+		Objects.Take(Objects.Count(64) * 12); // lens flares
+		if (!Objects.Ok) return 0;
+		if (Gfx == Setup) return Name;
+	}
+	return 0;
+}
+
+void ReadLayerPlacement(FReader& R, FLayer& L)
+{
+	L.Name = R.Word(); L.Setup = R.Word();
+	L.Begin = R.Float(); L.End = R.Float();
+	L.BeginPitch = R.Float(); L.EndPitch = R.Float();
+	L.BeginHeading = R.Float(); L.EndHeading = R.Float();
+	R.Take(24);
+	L.West = R.Word() != 0;
+	R.Float();
+	R.Take(R.Count(64) * 12);
+}
+
+// Icefire and 7148 use VisualDesc -> one skinned setup and a motion table.
+// All six idle actions in these sky visuals resolve to the same looping clip.
+bool ReadAnimatedVisual(FSource& Src, FReader Visual, FLayer& Layer, FBackdrop& Sky)
+{
+	if (Visual.Word() != 0x22d || Visual.Word() != Layer.Setup || Visual.Word() != 0x32000002 ||
+		Visual.Word() != 0x44000000) return false;
+	const FVector Scale = Visual.Vector();
+	if (Scale.X <= 0 || !Scale.AllComponentsEqual() || Visual.Word() != 0x01000001) return false;
+	const uint32 Group = Visual.Word();
+	if (Visual.Word() != 0x19 || Visual.Word() != Group) return false;
+	const uint32 Setup = Visual.Word(), TableId = Visual.Word();
+	if (!Visual.Ok || Visual.Pos != Visual.Data.Num() || TableId >> 24 != 3) return false;
+	FReader Table = Src.Get(TableId);
+	if (Table.Word() != TableId) return false;
+	const uint32 Actions = Table.Word();
+	if (Actions != 0x02000006) return false;
+	uint32 ClipId = 0;
+	for (int32 I = 0; I < 6; ++I)
+	{
+		Table.Word();
+		const uint32 Id = Table.Word();
+		if (Id >> 24 != 5 || (I && Id != ClipId)) return false;
+		ClipId = Id;
+	}
+	FReader Clip = Src.Get(ClipId);
+	// Projection onto the distant sky cancels uniform scale about the viewer.
+	return Table.Ok && Clip.Word() == ClipId && ReadGeometry(Src,Setup,Layer,Sky,Clip);
+}
+
+bool ReadRegionDays(FSource& Src, FBackdrop& Sky, FReader& Objects, TArray<FLayer>& DayEffects)
+{
+	FReader Desc = Src.Get(0x15000000);
+	Desc.Word();
+	if (Desc.Word() != 0x15000000) return false;
+	Desc.Take(36);
+	const int32 Count = Desc.Count(16);
+	struct FSchedule
+	{
+		FRainDay Day;
+		TConstArrayView<uint8> Objects;
+		float Weight;
+		bool HasRain() const { return Day.Keys[Day.Wet].Rain > 0.f; }
+		bool SharesObjects(const FSchedule& Other) const
+		{
+			return Objects.Num() == Other.Objects.Num() && FMemory::Memcmp(Objects.GetData(), Other.Objects.GetData(), Objects.Num()) == 0;
+		}
+	};
+	TArray<FSchedule> Schedules;
+	for (int32 I = 0; I < Count; ++I)
+	{
+		const uint32 Id = Desc.Word();
+		const float Weight = Desc.Float();
+		if (Weight <= 0.f) continue;
+		if ((Id >> 24) != 0x1a) return false;
+		FReader R = Src.Get(Id);
+		auto& Schedule = Schedules.AddDefaulted_GetRef();
+		auto& Day = Schedule.Day;
+		if (!ReadDayKeys(R, Id, Day.Keys)) return false;
+		Schedule.Weight = Weight;
+		Schedule.Objects = R.Data.RightChop(R.Pos);
+		for (int32 K = 1; K < Day.Keys.Num(); ++K)
+			if (Day.Keys[K].Rain > Day.Keys[Day.Wet].Rain) Day.Wet = K;
+		Day.Cloudy = Day.Wet;
+		while (Day.Cloudy > 0 && Day.Keys[Day.Cloudy].Rain > 0) --Day.Cloudy;
+	}
+	if (!Desc.Ok || Desc.Pos != Desc.Data.Num()) return false;
+
+	// AC1 supplies the weather. Keep a coherent set of AC2 dry and wet schedules
+	// for the same geometry, preferring the region's weight when groups tie.
+	FSchedule* Clear = nullptr;
+	int32 BestRainCount = -1;
+	for (auto& Candidate : Schedules)
+	{
+		if (Candidate.HasRain()) continue;
+		int32 RainCount = 0;
+		for (const auto& Other : Schedules)
+			if (Other.HasRain() && Other.SharesObjects(Candidate)) ++RainCount;
+		if (!Clear || RainCount > BestRainCount || (RainCount == BestRainCount && Candidate.Weight > Clear->Weight))
+		{
+			Clear = &Candidate;
+			BestRainCount = RainCount;
+		}
+	}
+	if (!Clear) return false;
+	const uint32 MoonSlot = FindSkySlotBySetup(FReader{Clear->Objects}, 0x040000b6);
+	float Weight = 0.f;
+	for (const auto& Schedule : Schedules)
+	{
+		const int32 Index = Sky.Days.Num();
+		auto& Day = Sky.Days.AddDefaulted_GetRef();
+		Weight += Schedule.Weight;
+		Day.EndWeight = Weight;
+		FReader List{Schedule.Objects};
+		const int32 Layers = List.Count(16);
+		for (int32 I = 0; I < Layers; ++I)
+		{
+			FLayer Layer;
+			ReadLayerPlacement(List,Layer);
+			if (!List.Ok) return false;
+			if (Layer.Setup >> 24 != 0x1f) continue;
+			if (Layer.Name == MoonSlot)
+			{
+				Day.MoonTexture = ReadMoonAppearance(Src,Layer.Setup,Sky);
+				Sky.bHasMoonVariants |= Day.MoonTexture != 0;
+				Sky.bUse7148Calendar |= Layer.Setup == 0x1f001dd9;
+				continue;
+			}
+			FReader Visual = Src.Get(Layer.Setup);
+			// Older .sky caches lack the optional visual's geometry. They can
+			// still draw their base sky until the source DATs are available.
+			if (ReadAnimatedVisual(Src,Visual,Layer,Sky))
+			{
+				Layer.CalendarIndex = Index;
+				DayEffects.Add(MoveTemp(Layer));
+				if (Day.Keys.IsEmpty()) Day.Keys = Schedule.Day.Keys;
+			}
+		}
+	}
+	for (auto& Schedule : Schedules)
+		if (Schedule.HasRain() && Schedule.SharesObjects(*Clear))
+			Sky.RainDays.Add(MoveTemp(Schedule.Day));
+	Sky.Keys = MoveTemp(Clear->Day.Keys);
+	Objects = FReader{Clear->Objects};
+	return true;
+}
+
 bool Decode(FSource& Src, FBackdrop& Sky, bool WithCloudMask, bool WithWeather)
 {
 	if (WithCloudMask)
@@ -1061,66 +1453,83 @@ bool Decode(FSource& Src, FBackdrop& Sky, bool WithCloudMask, bool WithWeather)
 		if (!Surface.Ok || !ReadTexture(Src, Sky.CloudMask, Sky.Images))
 			return false;
 	}
-	FReader R = Src.Get(ClearDay);
-	if (!ReadDayKeys(R, ClearDay, Sky.Keys))
-		return false;
+	FReader R{};
+	TArray<FLayer> DayEffects;
 	if (WithWeather)
 	{
-		// Legions SkyDesc lists the early shower, daytime shower and clear day.
-		// Ignore unreferenced test days in portal.dat.
-		FReader Desc = Src.Get(0x15000000);
-		Desc.Word();
-		if (Desc.Word() != 0x15000000)
-			return false;
-		Desc.Take(36);
-		const int32 Count = Desc.Count(16);
-		const auto Objects = R.Data.RightChop(R.Pos);
-		for (int32 I = 0; I < Count; ++I)
-		{
-			const uint32 DayId = Desc.Word();
-			const float Weight = Desc.Float();
-			if (DayId == ClearDay || Weight <= 0)
-				continue;
-			auto& Day = Sky.RainDays.AddDefaulted_GetRef();
-			FReader Rain = Src.Get(DayId);
-			// These days share one object list. Do not silently apply a schedule
-			// to incompatible geometry if a different archive is selected.
-			if (!ReadDayKeys(Rain, DayId, Day.Keys) || Rain.Data.Num() - Rain.Pos != Objects.Num() ||
-			    FMemory::Memcmp(Rain.Data.GetData() + Rain.Pos, Objects.GetData(), Objects.Num()) != 0)
-				return false;
-			for (int32 K = 1; K < Day.Keys.Num(); ++K)
-				if (Day.Keys[K].Rain > Day.Keys[Day.Wet].Rain)
-					Day.Wet = K;
-			if (Day.Keys[Day.Wet].Rain <= 0)
-				return false;
-			Day.Cloudy = Day.Wet;
-			while (Day.Cloudy > 0 && Day.Keys[Day.Cloudy].Rain > 0)
-				--Day.Cloudy;
-		}
-		if (!Desc.Ok || Desc.Pos != Desc.Data.Num() || Sky.RainDays.IsEmpty())
-			return false;
+		if (!ReadRegionDays(Src, Sky, R, DayEffects)) return false;
+	}
+	else
+	{
+		R = Src.Get(ClearDay);
+		if (!ReadDayKeys(R, ClearDay, Sky.Keys)) return false;
 	}
 	const int32 NO = R.Count(16);
 	for (int32 I = 0; I < NO; ++I)
 	{
 		FLayer& L = Sky.Layers.AddDefaulted_GetRef();
-		L.Name = R.Word();
-		L.Setup = R.Word();
-		L.Begin = R.Float();
-		L.End = R.Float();
-		L.BeginPitch = R.Float();
-		L.EndPitch = R.Float();
-		L.BeginHeading = R.Float();
-		L.EndHeading = R.Float();
-		R.Take(24);
-		L.West = R.Word() != 0;
-		R.Float();
-		R.Take(R.Count(64) * 12);
+		ReadLayerPlacement(R,L);
 		if (!R.Ok || !ReadGeometry(Src, L.Setup, L, Sky))
+		{
+			UE_LOG(LogTemp, Warning, TEXT("Unsupported AC2 sky layer setup %08X"), L.Setup);
 			return false;
+		}
+	}
+	if (!DayEffects.IsEmpty())
+	{
+		const int32 Clouds = Sky.Layers.IndexOfByPredicate([](const auto& L){ return L.Setup == 0x04000089; });
+		Sky.Layers.Insert(MoveTemp(DayEffects),Clouds == INDEX_NONE ? Sky.Layers.Num() : Clouds);
 	}
 	return R.Ok && R.Pos == R.Data.Num() && NO > 0;
 }
+}
+
+int32 FBackdrop::CalendarIndex(uint32 CalendarDay) const
+{
+	if (Days.IsEmpty()) return INDEX_NONE;
+	// CSkyDesc::GetCurrentDay in 7148 normalizes the full unsigned hash.
+	// The Legions and 0930 builds truncate to the upper 16 bits first.
+	const uint32 Hash = (CalendarDay * 0x3fbb657fu - 0x6b3c5f11u) * CalendarDay + 0x0719baf0u;
+	const float Fraction = bUse7148Calendar ? float(Hash) / 4294967296.f : float(Hash >> 16) / 65536.f;
+	const float Draw = Fraction * Days.Last().EndWeight;
+	for (int32 I = 0; I < Days.Num(); ++I)
+		if (Draw < Days[I].EndWeight) return I;
+	return Days.Num()-1;
+}
+
+uint32 FBackdrop::MoonTextureForDay(uint32 CalendarDay) const
+{
+	const int32 Index = CalendarIndex(CalendarDay);
+	return Days.IsValidIndex(Index) ? Days[Index].MoonTexture : 0;
+}
+
+void FSkyAnimation::Sample(double Seconds, TArray<FVector>& Positions) const
+{
+	const float Time = float(FMath::Fmod(FMath::Max(0.,Seconds),double(Period)));
+	TArray<FTransform,TInlineAllocator<32>> World, Skin;
+	for (const auto& Bone : Bones)
+	{
+		const auto& Keys = Bone.Rotations;
+		FQuat Rotation = Keys.Last().Value;
+		for (int32 I = 0; I < Keys.Num(); ++I)
+			if (Time <= Keys[I].Key)
+			{
+				Rotation = I ? FQuat::Slerp(Keys[I-1].Value,Keys[I].Value,
+					(Time-Keys[I-1].Key)/(Keys[I].Key-Keys[I-1].Key)) : Keys[0].Value;
+				break;
+			}
+		const FTransform Local(Rotation,Bone.Offset,Bone.Scale);
+		const FTransform Pose = Bone.Parent == INDEX_NONE ? Local : Local * World[Bone.Parent];
+		World.Add(Pose);
+		Skin.Add(Bone.InverseBind * Pose);
+	}
+	Positions.Reset(Vertices.Num());
+	for (const auto& V : Vertices)
+	{
+		const FVector P = Skin[V.Bones[0]].TransformPosition(V.BindPosition) * V.Weights[0]
+			+ Skin[V.Bones[1]].TransformPosition(V.BindPosition) * V.Weights[1];
+		Positions.Add(P * ProjectionScale);
+	}
 }
 
 const FACEDatDecodedSurface* FEnvironment::Terrain(uint32 Type, int32 MaxSize) const
@@ -1209,6 +1618,7 @@ uint64 FEnvironment::SceneryCacheKey() const
 
 uint64 FEnvironment::TerrainCacheKey(uint64 Original) const
 {
+	if (bClassicRendering) return Original ^ 0x4143310400000000ull;
 	const uint8 TerrainMask = Enabled & (Grass | Ground);
 	return TerrainMask ? Original ^ (uint64(ContentCrc) << 16) ^ (0x4c53000700000000ull | TerrainMask) : Original;
 }
@@ -1277,14 +1687,14 @@ bool ImportArchives(const FString& Portal, const FString& HighRes, const FString
 	Src.HasPortal = Src.Portal.Open(Portal);
 	if (!Src.HasPortal)
 	{
-		Error = TEXT("Choose an AC2 Legions folder containing portal.dat.");
+		Error = TEXT("Choose an AC2 folder containing a readable portal.dat.");
 		return false;
 	}
 	Src.HasHigh = !HighRes.IsEmpty() && Src.High.Open(HighRes);
 	FBackdrop Sky;
 	if (!Decode(Src, Sky, true, true))
 	{
-		Error = TEXT("These DATs do not contain a supported Legions sky and weather.");
+		Error = TEXT("The AC2 portal.dat does not contain a supported sky schedule and its artwork.");
 		return false;
 	}
 
@@ -1302,8 +1712,6 @@ bool ImportArchives(const FString& Portal, const FString& HighRes, const FString
 		for (auto It = Src.Records.CreateIterator(); It; ++It)
 			if (!Keep.Contains(It.Key())) It.RemoveCurrent();
 	}
-	TArray<uint8> Pack;
-	FMemoryWriter Writer(Pack);
 	const bool WithGrass = WithEnvironment && DecodeGrassCards(Src, Environment);
 	TArray<uint32> ExistingRecords;
 	if (WithGrass) Src.Records.GenerateKeyArray(ExistingRecords);
@@ -1325,7 +1733,7 @@ bool ImportArchives(const FString& Portal, const FString& HighRes, const FString
 			if (!Keep.Contains(It.Key())) It.RemoveCurrent();
 		UE_LOG(LogTemp, Warning, TEXT("AC2 artwork: some Dereth tree records unavailable; retaining the Yaraq tree pack."));
 	}
-	const bool WithDetail = WithDereth && !Environment.GroundDetail.Mips.IsEmpty();
+	const bool WithDetail = WithDereth && Environment.GroundDetail.Width > 0;
 	if (WithDetail) Src.Records.GenerateKeyArray(ExistingRecords);
 	const bool WithScenery = WithDetail && DecodeBoulders(Src, Environment) && DecodeTree(Src, Environment, LegionsStumpMesh, true);
 	if (WithDetail && !WithScenery)
@@ -1341,6 +1749,9 @@ bool ImportArchives(const FString& Portal, const FString& HighRes, const FString
 		return false;
 	}
 	uint32 Count = Src.Records.Num();
+	TArray<uint8> Pack;
+	Pack.Reserve(Src.Total + Count * 8 + 12);
+	FMemoryWriter Writer(Pack);
 	Writer << Version << Count;
 	for (auto& Pair : Src.Records)
 	{
@@ -1392,7 +1803,7 @@ bool Import(const FString& DirectoryOrFile, const FString& Destination, FString&
 		Folder = FPaths::GetPath(Folder);
 	if (Folder.IsEmpty())
 	{
-		Error = TEXT("Choose an AC2 Legions folder containing portal.dat.");
+		Error = TEXT("Choose an AC2 folder containing a readable portal.dat.");
 		return false;
 	}
 	FScopeLock Lock(&ImportMutex);
@@ -1407,6 +1818,9 @@ FString StagedPath(const FString& Destination)
 {
 	return FPaths::GetPath(Destination) / TEXT("Import/Legions.source");
 }
+
+static bool ReadPack(const FString& Filename, FSource& Src, uint32& Version, uint32& Crc);
+static bool DecodePackedEnvironment(FSource& Src, uint32 Version, uint8 Selected, bool WantCards, FEnvironment& Result);
 
 bool ImportStaged(const FString& Destination, FString& Error)
 {
@@ -1425,9 +1839,19 @@ bool ImportStaged(const FString& Destination, FString& Error)
 	}
 	if (HasOutdoorArt(Version) || Version == PackVersion || Version == CloudPack || Version == LegacyPack)
 	{
+		FSource Src;
+		uint32 Crc;
 		FBackdrop Sky;
-		FEnvironment Environment;
-		if (!Load(Source, Sky, Error) || (HasOutdoorArt(Version) && !LoadEnvironment(Source, AllEnvironment, Environment)))
+		bool Valid = ReadPack(Source, Src, Version, Crc) &&
+			Decode(Src, Sky, Version != LegacyPack, Version == PackVersion || HasOutdoorArt(Version));
+		if (Valid && HasOutdoorArt(Version))
+		{
+			Sky = {};
+			Src.DecodedPixels = 0;
+			FEnvironment Environment;
+			Valid = DecodePackedEnvironment(Src, Version, AllEnvironment, true, Environment);
+		}
+		if (!Valid)
 		{
 			Error = TEXT("Invalid sky cache. Import your AC2 portal.dat or transfer a fresh Legions.sky.");
 			return false;
@@ -1443,7 +1867,7 @@ bool ImportStaged(const FString& Destination, FString& Error)
 
 static bool ReadPack(const FString& Filename, FSource& Src, uint32& Version, uint32& Crc)
 {
-	TArray<uint8> Pack;
+	TArray<uint8>& Pack = Src.PackBytes;
 	{
 		FScopeLock Lock(&CacheMutex);
 		const FString Path = IFileManager::Get().FileExists(*Filename) ? Filename : Filename + TEXT(".previous");
@@ -1461,13 +1885,14 @@ static bool ReadPack(const FString& Filename, FSource& Src, uint32& Version, uin
 	if (!HasOutdoorArt(Version) && Version != PackVersion && Version != CloudPack && Version != LegacyPack)
 		return false;
 	const int32 N = R.Count(MaxRecords);
+	Src.PackedRecords.Reserve(N);
 	for (int32 I = 0; I < N; ++I)
 	{
 		const uint32 Id = R.Word();
 		const auto Bytes = R.Take(R.Count(MaxRecord));
-		if (!R.Ok || Src.Records.Contains(Id))
+		if (!R.Ok || Src.PackedRecords.Contains(Id))
 			return false;
-		Src.Records.Add(Id, TArray<uint8>(Bytes));
+		Src.PackedRecords.Add(Id, Bytes);
 	}
 	return R.Ok && R.Pos == Pack.Num() - 4;
 }
@@ -1504,7 +1929,7 @@ bool RefreshImport(const FString& Destination, const FString& RetailFolder)
 	}
 	FSource Old;
 	uint32 Version, Crc;
-	if (!ReadPack(Destination, Old, Version, Crc) || Old.Records.IsEmpty()) return false;
+	if (!ReadPack(Destination, Old, Version, Crc) || Old.PackedRecords.IsEmpty()) return false;
 
 	TArray<FString> Candidates;
 	auto Add = [&](FString Folder)
@@ -1557,11 +1982,11 @@ bool RefreshImport(const FString& Destination, const FString& RetailFolder)
 		// Match every previously imported record, including optional high-res
 		// mips. A different or incomplete installation cannot replace the pack.
 		bool Match = true;
-		for (const auto& Record : Old.Records)
+		for (const auto& Record : Old.PackedRecords)
 		{
 			TArray<uint8> Bytes;
-			if (HasHigh && (Record.Key >> 24) == 0x41 && High.Read(Record.Key,Bytes) && Bytes == Record.Value) continue;
-			if (Portal.Read(Record.Key,Bytes) && Bytes == Record.Value) continue;
+			if (HasHigh && (Record.Key >> 24) == 0x41 && High.Read(Record.Key,Bytes) && Record.Value == Bytes) continue;
+			if (Portal.Read(Record.Key,Bytes) && Record.Value == Bytes) continue;
 			Match = false;
 			break;
 		}
@@ -1579,21 +2004,27 @@ bool RefreshImport(const FString& Destination, const FString& RetailFolder)
 	return false;
 }
 
-bool LoadEnvironment(const FString& Filename, uint8 Selected, FEnvironment& Out)
+static bool DecodePackedEnvironment(FSource& Src, uint32 Version, uint8 Selected, bool WantCards, FEnvironment& Result)
 {
-	Out = {};
-	FEnvironment Result;
-	FSource Src;
-	uint32 Version;
-	if (!ReadPack(Filename, Src, Version, Result.ContentCrc) || !HasOutdoorArt(Version)) return false;
 	if (Version != SceneryPack) Selected &= ~Boulders;
 	if (!DecodeEnvironment(Src, Selected, Result) ||
 	    ((Selected & Boulders) && !DecodeBoulders(Src, Result)) ||
 	    (Version == SceneryPack && (Selected & Trees) && !DecodeTree(Src, Result, LegionsStumpMesh, true)) ||
 	    (HasDetail(Version) && (Selected & (Ground | Grass)) && Result.GroundDetail.Mips.IsEmpty()) ||
-	    (HasMeadow(Version) && !DecodeGrassCards(Src, Result)) ||
+	    (WantCards && HasMeadow(Version) && !DecodeGrassCards(Src, Result)) ||
 	    (HasYaraq(Version) && (Selected & Trees) && !DecodeYaraqTrees(Src, Result)) ||
 	    (HasDereth(Version) && (Selected & Trees) && !DecodeDerethTrees(Src, Result))) return false;
+	return true;
+}
+
+bool LoadEnvironment(const FString& Filename, uint8 Selected, FEnvironment& Out, bool WantCards)
+{
+	Out = {};
+	FEnvironment Result;
+	FSource Src;
+	uint32 Version;
+	if (!ReadPack(Filename, Src, Version, Result.ContentCrc) || !HasOutdoorArt(Version) ||
+	    !DecodePackedEnvironment(Src, Version, Selected, WantCards, Result)) return false;
 	Out = MoveTemp(Result);
 	return true;
 }
@@ -1613,21 +2044,22 @@ FEnvironmentPtr ActiveEnvironment()
 void RefreshEnvironment()
 {
 	check(IsInGameThread());
-	const uint8 Selected = (ACERuntimeOptions::Get(TEXT("LegionsGround")) > .5f ? Ground : 0) |
+	const bool Classic = ACERuntimeOptions::ClassicRendering();
+	const uint8 Selected = Classic ? 0 : (ACERuntimeOptions::Get(TEXT("LegionsGround")) > .5f ? Ground : 0) |
 		(ACERuntimeOptions::Get(TEXT("LegionsGrass")) > .5f ? Grass : 0) |
 		(ACERuntimeOptions::Get(TEXT("LegionsTrees")) > .5f ? Trees : 0) |
 		(ACERuntimeOptions::Get(TEXT("LegionsBoulders")) > .5f ? Boulders : 0);
-	const bool WantCards = ACERuntimeOptions::Get(TEXT("LegionsGroundCover")) > .5f;
+	const bool WantCards = !Classic && ACERuntimeOptions::Get(TEXT("LegionsGroundCover")) > .5f;
 	const int32 Import = Revision();
 	static int32 LastImport = INDEX_NONE, LastSelection = INDEX_NONE;
-	const int32 Selection = Selected | (WantCards ? 16 : 0);
+	const int32 Selection = Selected | (WantCards ? 16 : 0) | (Classic ? 32 : 0);
 	if (LastImport == Import && LastSelection == Selection) return;
 	LastImport = Import;
 	LastSelection = Selection;
 	auto Next = MakeShared<FEnvironment, ESPMode::ThreadSafe>();
-	if ((Selected || WantCards) && !LoadEnvironment(CachePath(), Selected, *Next))
-		UE_LOG(LogTemp, Warning, TEXT("AC2 outdoor artwork unavailable. Reimport the Legions DAT in Graphics Options."));
-	if (!WantCards) Next->GrassCards = {};
+	if ((Selected || WantCards) && !LoadEnvironment(CachePath(), Selected, *Next, WantCards))
+		UE_LOG(LogTemp, Warning, TEXT("AC2 outdoor artwork unavailable. Check the AC2 import in Graphics Options."));
+	Next->bClassicRendering = Classic;
 	UE_LOG(LogTemp, Display, TEXT("AC2 artwork active: ground=%d grass textures=%d trees=%d boulders=%d ground cover=%dx%d"),
 		!!(Next->Enabled & Ground), !!(Next->Enabled & Grass), !!(Next->Enabled & Trees), !!(Next->Enabled & Boulders), Next->GrassCards.Width, Next->GrassCards.Height);
 	FScopeLock Lock(&EnvironmentMutex);
@@ -1637,7 +2069,7 @@ void RefreshEnvironment()
 bool Load(const FString& Filename, FBackdrop& Sky, FString& Error)
 {
 	Sky = {};
-	Error = TEXT("Import the AC2 Legions DAT in Graphics Options.");
+	Error = TEXT("Import your AC2 portal.dat in Graphics Options.");
 	FSource Src;
 	uint32 Version, Crc;
 	if (!ReadPack(Filename, Src, Version, Crc) ||

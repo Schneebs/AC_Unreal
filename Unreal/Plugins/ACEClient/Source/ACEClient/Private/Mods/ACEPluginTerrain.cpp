@@ -63,14 +63,19 @@ void UACEPluginSubsystem::UpdatePluginTerrain()
     TRACE_CPUPROFILER_EVENT_SCOPE(ACEPluginTerrain);
     auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();auto* W=GetWorld();
     auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
-    const FACEClientPlugin* Owner=nullptr;
+    const FACEPluginTerrain* ActiveTerrain=nullptr;
     if(W && C->GetSessionState()==EACESessionState::InWorld && (!PC||!PC->IsWorldTransitionActive()))
+    {
         for(const auto& P:Plugins)if(P->Enabled&&P->Running&&P->Terrain.Active()&&P->HasPresentation()&&P->Permissions.Contains(TEXT("terrain"))
             && P->Player==C->GetPlayerGuid()&&P->Server==C->GetServerName()&&P->VMSession.Pin()==C->GetSession())
-        {Owner=P.Get();break;} // One shared surface; plugins cannot multiply overdraw.
-    if(!Owner){if(TerrainOverlayActor)ClearPluginTerrain();return;}
+        {ActiveTerrain=&P->Terrain;break;}
+#if PLATFORM_WINDOWS
+        if(!ActiveTerrain)ActiveTerrain=GetDecalTerrain(*C);
+#endif
+    }
+    if(!ActiveTerrain){if(TerrainOverlayActor)ClearPluginTerrain();return;}
     if(TerrainOverlayActor && TerrainOverlayActor->GetWorld()!=W)ClearPluginTerrain();
-    auto* Dat=GetGameInstance()->GetSubsystem<UACEDatSubsystem>();const auto& S=Owner->Terrain;
+    auto* Dat=GetGameInstance()->GetSubsystem<UACEDatSubsystem>();const auto& S=*ActiveTerrain;
     if(!TerrainOverlayActor)
     {
         TerrainOverlayActor=W->SpawnActor<AActor>();if(!TerrainOverlayActor)return;

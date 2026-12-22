@@ -1,4 +1,5 @@
 #include "ACESkyDomeActor.h"
+#include "ACEGameEngine.h"
 #include "Sky/ACELegionsSkyRenderer.h"
 #include "Sky/ACESkyMotion.h"
 #include "ACERuntimeOptions.h"
@@ -9,6 +10,8 @@
 #include "ACEProfiling.h"
 #include "ACEDatSubsystem.h"
 #include "ACEClientSubsystem.h"
+#include "ACEPlayerController.h"
+#include "ACESession.h"
 #include "ACEScriptComponent.h"
 #include "ACETypes.h"
 #include "Dat/ACERetailGameTime.h"
@@ -40,6 +43,7 @@ namespace
 		TEXT("World fog parameter update rate. 0 updates every frame; sky motion is always frame-rate independent."));
 	/** Retail SkyObject.Properties bits (GameSky). */
 	constexpr uint32 SkyProp_After = 0x1u;
+	constexpr uint32 SkyProp_SkipUnderFog = 0x2u;
 	constexpr uint32 SkyProp_Weather = 0x4u;
 	constexpr uint32 SkyProp_NoWeatherZ = 0x8u;
 
@@ -56,7 +60,9 @@ namespace
 	/** GameSky::CalcFrame — heading about Z, then rotation about −Y (BeginAngle→EndAngle). */
 	FQuat CalcFrameQuat(float HeadingDeg, float RotationDeg)
 	{
-		const FQuat HeadingQ = AcAxisAngleToUnreal(FVector(0.f, 0.f, 1.f), FMath::DegreesToRadians(HeadingDeg));
+		// Frame::set_heading points AC +Y along (sin H, cos H, 0).
+		// Compass bearings therefore turn clockwise about the AC +Z axis.
+		const FQuat HeadingQ = AcAxisAngleToUnreal(FVector(0.f, 0.f, 1.f), FMath::DegreesToRadians(-HeadingDeg));
 		const FQuat RotQ = AcAxisAngleToUnreal(FVector(0.f, -1.f, 0.f), FMath::DegreesToRadians(RotationDeg));
 		// Frame::grotate pre-multiplies the heading by a world-axis rotation.
 		return RotQ * HeadingQ;
@@ -77,6 +83,7 @@ namespace
 	constexpr uint32 RetailSecondaryMoon = 0x01001F67;
 	constexpr uint32 RetailStars = 0x010015EF;
 	constexpr uint32 RetailOvercast = 0x01004C35;
+	constexpr uint32 RetailSkyGlowScript = 0x330007DB;
 	bool IsClearCloud(uint32 Gfx)
 	{
 		return Gfx == 0x01004C39 || Gfx == 0x01004C3A;
@@ -86,9 +93,21 @@ namespace
 		return !(Def.Properties & (SkyProp_After | SkyProp_Weather)) &&
 		       (!FMath::IsNearlyZero(Def.TexVelocityX) || !FMath::IsNearlyZero(Def.TexVelocityY));
 	}
-	bool ReplacedByLegions(uint32 Gfx)
+	bool IsRetailDayBackdrop(uint32 Gfx)
 	{
-		return IsRetailSkyShellGfx(Gfx) || Gfx == RetailSun || Gfx == RetailPrimaryMoon || IsClearCloud(Gfx);
+		return Gfx != RetailStars && IsRetailSkyShellGfx(Gfx);
+	}
+	bool IsStockCloudDeck(uint32 Gfx)
+	{
+		// Other scrolling artwork (including server-specific night effects) is
+		// independent of the cloud sheet supplied by the imported backdrop.
+		return Gfx == 0x010015B6 || (Gfx >= RetailOvercast && Gfx <= 0x01004C3A);
+	}
+	bool UsesImportedCloudSheet(uint32 Gfx, bool HasRainDays, bool UseAC1DayColors)
+	{
+		// The standard AC2 option uses AC1's sparse clear-day cards. With the
+		// AC1 backdrop, their coverage instead drives the imported cloud sheet.
+		return IsStockCloudDeck(Gfx) && (UseAC1DayColors || !IsClearCloud(Gfx)) && (Gfx != RetailOvercast || HasRainDays);
 	}
 }
 
@@ -255,11 +274,7 @@ void AACESkyDomeActor::ClearSky(bool KeepImported)
 	}
 	for (FSkySlot& Slot : Slots)
 	{
-		if (Slot.bPesPlaying && WeatherScripts && Slot.PesScriptId != 0)
-		{
-			WeatherScripts->StopScriptId(Slot.PesScriptId);
-			Slot.bPesPlaying = false;
-		}
+		SyncSlotPes(Slot,false);
 		DestroySlotMesh(Slot);
 	}
 	Slots.Reset();
@@ -294,6 +309,8 @@ void AACESkyDomeActor::DestroySlotMesh(FSkySlot& Slot)
 	Slot.SurfaceLighting.Reset();
 	Slot.ActiveGfxId = 0;
 	Slot.LocalBodyDirection = FVector::ZeroVector;
+	Slot.LocalCloudTravel = FVector::ZeroVector;
+	Slot.CloudTextureOpacity = 1.f;
 	Slot.BodyTanHalfAngle = 0.;
 }
 
@@ -552,6 +569,15 @@ void AACESkyDomeActor::RebuildSlotMesh(FSkySlot& Slot, uint32 GfxId)
 					bAdditive = Decoded.bAdditive && !(Decoded.bClipMap && Decoded.bSurfaceTranslucent);
 					bSoftAlpha = Decoded.bUsesAlpha || Decoded.bSurfaceTranslucent;
 					bClipMap = Decoded.bClipMap;
+					// The stock fair-weather cards each use one surface. Their
+					// opacity keys are identical at noon, but their texture masks differ.
+					if (bCloudLayer && IsStockCloudDeck(GfxId) && GfxId != RetailOvercast &&
+						!Decoded.Pixels.IsEmpty())
+					{
+						uint64 AlphaSum = 0;
+						for (const FColor& Pixel : Decoded.Pixels) AlphaSum += Pixel.A;
+						Slot.CloudTextureOpacity = float(double(AlphaSum) / (255.0 * Decoded.Pixels.Num()));
+					}
 				}
 				Tex = Resolver->GetOrCreateSkyUTexture(Sec.SurfaceId, DatSubsystem, bNeedWrap);
 			}
@@ -693,10 +719,10 @@ void AACESkyDomeActor::RebuildSlotMesh(FSkySlot& Slot, uint32 GfxId)
 	Slot.Mesh = Mesh;
 	Slot.ActiveGfxId = GfxId;
 	Slot.LocalCloudTravel = CloudBasis.Travel(FVector2D(Slot.Def.TexVelocityX, Slot.Def.TexVelocityY));
-	if (Slot.Def.DefaultGfxObjectId == RetailSun || Slot.Def.DefaultGfxObjectId == RetailPrimaryMoon)
+	if (GfxId == RetailSun || GfxId == RetailPrimaryMoon)
 	{
 		Slot.LocalBodyDirection = Mesh->CalcBounds(FTransform::Identity).Origin.GetSafeNormal();
-		if (Slot.Def.DefaultGfxObjectId == RetailPrimaryMoon)
+		if (GfxId == RetailPrimaryMoon)
 			if (const auto* Disc = Mesh->GetProcMeshSection(0))
 			{
 				TArray<FVector> Positions;
@@ -735,6 +761,7 @@ bool AACESkyDomeActor::TryBuild()
 
 	ActiveGroup = Sky->DayGroups[GroupIdx];
 	BuiltDayNumber = DayNumber;
+	CalendarDay = ACERetailGameTime::DaySeed(Ticks, *Sky);
 	const int32 Stars = ActiveGroup.Objects.IndexOfByPredicate([](const FACEDatSkyObject& O)
 		{ return O.DefaultGfxObjectId == RetailStars; });
 	// Read the four ends of the two star-field fades once per server day.
@@ -764,15 +791,37 @@ bool AACESkyDomeActor::TryBuild()
 	if (WeatherScripts)
 	{
 		WeatherScripts->InitializeForEnvironment(WorldScale);
+		// A lightning pulse lasts only one particle update. Request its material
+		// as the forecast loads so the first pulse can use the compiled shader.
+		if (ActiveGroup.Objects.ContainsByPredicate([](const FACEDatSkyObject& Def)
+			{ return Def.DefaultPesObjectId && (Def.Properties & SkyProp_After); }))
+			DatSubsystem->EnsureAceWeatherAdditiveMaterialBase();
 	}
 
+	BuildSkySlots();
+	bBuilt = Slots.Num() > 0;
+	if (bBuilt)
+	{
+		BuiltSkyMeshFormat = SkyMeshFormatVersion;
+		bBuiltClassic = ACERuntimeOptions::ClassicRendering();
+		AppliedSkyMaterialGeneration = DatSubsystem ? DatSubsystem->GetSkyMaterialGeneration() : AppliedSkyMaterialGeneration;
+		EnsureColorFillMesh();
+		UE_LOG(LogTemp, Log,
+			TEXT("ACESky: retail GameSky build '%s' — %d slots, day %d, fmt %d, scale=%.1f"),
+			*ActiveGroup.DayName, Slots.Num(), BuiltDayNumber, BuiltSkyMeshFormat,
+			WorldScale * SkyDistanceScale);
+	}
+	return bBuilt;
+}
+
+void AACESkyDomeActor::BuildSkySlots()
+{
+	// SkyDesc indexes every slot. A time-of-day key can supply the only
+	// artwork for a slot whose default GFX and particle script are both zero.
+	Slots.Reserve(ActiveGroup.Objects.Num());
 	for (int32 ObjIdx = 0; ObjIdx < ActiveGroup.Objects.Num(); ++ObjIdx)
 	{
 		const FACEDatSkyObject& Def = ActiveGroup.Objects[ObjIdx];
-		if (Def.DefaultGfxObjectId == 0 && Def.DefaultPesObjectId == 0)
-		{
-			continue;
-		}
 
 		FSkySlot Slot;
 		Slot.Def = Def;
@@ -794,19 +843,6 @@ bool AACESkyDomeActor::TryBuild()
 
 		Slots.Add(MoveTemp(Slot));
 	}
-
-	bBuilt = Slots.Num() > 0;
-	if (bBuilt)
-	{
-		BuiltSkyMeshFormat = SkyMeshFormatVersion;
-		AppliedSkyMaterialGeneration = DatSubsystem ? DatSubsystem->GetSkyMaterialGeneration() : AppliedSkyMaterialGeneration;
-		EnsureColorFillMesh();
-		UE_LOG(LogTemp, Log,
-			TEXT("ACESky: retail GameSky build '%s' — %d slots, day %d, fmt %d, scale=%.1f"),
-			*ActiveGroup.DayName, Slots.Num(), BuiltDayNumber, BuiltSkyMeshFormat,
-			WorldScale * SkyDistanceScale);
-	}
-	return bBuilt;
 }
 
 void AACESkyDomeActor::ResolveCelestialState(float DayFraction, int32 IdxA, int32 IdxB, float Alpha,
@@ -872,7 +908,7 @@ void AACESkyDomeActor::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	// A disconnected account must not keep displaying the previous server's rain.
 	// Wait for the new connection's authenticated clock before choosing a day group.
-	if (ClientSubsystem && !ClientSubsystem->HasGameTime())
+	if (ACEBackgroundActivity::IsWorldViewHidden(GetWorld()) || (ClientSubsystem && !ClientSubsystem->HasGameTime()))
 	{
 		if (bBuilt) ClearSky();
 		return;
@@ -899,6 +935,7 @@ void AACESkyDomeActor::Tick(float DeltaSeconds)
 	const int32 DayNumber = ClientSubsystem ? ClientSubsystem->GetGameDayNumber() : 0;
 	const int32 SkyMatGen = DatSubsystem ? DatSubsystem->GetSkyMaterialGeneration() : AppliedSkyMaterialGeneration;
 	if (DayNumber != BuiltDayNumber
+		|| bBuiltClassic != ACERuntimeOptions::ClassicRendering()
 		|| BuiltSkyMeshFormat != SkyMeshFormatVersion
 		|| SkyMatGen != AppliedSkyMaterialGeneration)
 	{
@@ -937,12 +974,29 @@ float AACESkyDomeActor::ImportedPaletteTime(float Time) const
 	if (Time < Twilight.X || Time >= Twilight.W)
 		return Map(Time < Twilight.X ? Time + 1.f : Time,Twilight.W,Twilight.X+1.f,0.f,.18f);
 	if (Time < Twilight.Y) return Map(Time,Twilight.X,Twilight.Y,.18f,.45f);
-	if (Time < Twilight.Z) return Map(Time,Twilight.Y,Twilight.Z,.45f,.8f);
+	if (Time < Twilight.Z)
+	{
+		// Keep the native noon key at noon while adapting sunrise and sunset
+		// to Dereth. A single daytime ramp samples the afternoon sky at noon.
+		if (Twilight.Y < .5f && .5f < Twilight.Z)
+			return Time < .5f ? Map(Time,Twilight.Y,.5f,.45f,.5f) : Map(Time,.5f,Twilight.Z,.5f,.8f);
+		return Map(Time,Twilight.Y,Twilight.Z,.45f,.8f);
+	}
 	return Map(Time,Twilight.Z,Twilight.W,.8f,1.f);
 }
 
-bool AACESkyDomeActor::UpdateImportedSky(float DayFraction, bool bEnabled)
+AACESkyDomeActor::FSampleTime AACESkyDomeActor::SampleSkySlots(float DayFraction)
 {
+	FSampleTime Sample{DayFraction};
+	BracketTimeOfDay(ActiveGroup.TimesOfDay,DayFraction,Sample.KeyA,Sample.KeyB,Sample.Alpha);
+	for (FSkySlot& Slot : Slots)
+		ResolveCelestialState(DayFraction,Sample.KeyA,Sample.KeyB,Sample.Alpha,Slot.ObjectIndex,Slot.Def,Slot.State);
+	return Sample;
+}
+
+bool AACESkyDomeActor::UpdateImportedSky(const FSampleTime& Sample, bool bEnabled, bool FogOverride)
+{
+	ImportedDayBackdropWeight = 0.f;
 	if (!bEnabled || !DatSubsystem)
 	{
 		if (ImportedRevision!=INDEX_NONE) ResetImportedSky();
@@ -980,6 +1034,8 @@ bool AACESkyDomeActor::UpdateImportedSky(float DayFraction, bool bEnabled)
 	const bool Visible=!DatSubsystem->IsIndoorEnvironment();
 	if (Visible!=bImportedVisible)
 	{
+		UE_LOG(LogTemp, Log, TEXT("ACESky: imported AC2 backdrop %s (day %d, %s)"),
+			Visible ? TEXT("visible") : TEXT("hidden"), BuiltDayNumber, *ActiveGroup.DayName);
 		ImportedSky->SetVisible(Visible);
 		if (Visible) EnsureColorFillMesh();
 		else
@@ -995,15 +1051,18 @@ bool AACESkyDomeActor::UpdateImportedSky(float DayFraction, bool bEnabled)
 	}
 	if (Visible)
 	{
-		LastImportedUpdate=GetWorld()->GetTimeSeconds();
+		const auto& [DayFraction, A, B, Alpha] = Sample;
 		LastImportedTime=DayFraction;
-		int32 A, B;
-		float Alpha;
-		BracketTimeOfDay(ActiveGroup.TimesOfDay,DayFraction,A,B,Alpha);
 		FACELegionsSkyFrame Frame;
+		const bool UseAC1DayColors = ACERuntimeOptions::LegionsAC1DayColors();
+		if (UseAC1DayColors)
+			ImportedDayBackdropWeight = FMath::SmoothStep(Twilight.X,Twilight.Y,DayFraction) *
+				(1.f - FMath::SmoothStep(Twilight.Z,Twilight.W,DayFraction));
+		Frame.CalendarDay = CalendarDay;
 		Frame.Seconds = ClientSubsystem && ClientSubsystem->HasGameTime()
 			? ClientSubsystem->GetGameTimeTicks() : GetWorld()->GetTimeSeconds();
 		float WindOpacity = -1.f;
+		bool SuppressStormSheet = false;
 		Frame.bClearForecast = ActiveGroup.DayName == TEXT("Clear") || ActiveGroup.DayName == TEXT("Sunny");
 		if (ActiveGroup.TimesOfDay.IsValidIndex(A) && ActiveGroup.TimesOfDay.IsValidIndex(B))
 		{
@@ -1020,18 +1079,35 @@ bool AACESkyDomeActor::UpdateImportedSky(float DayFraction, bool bEnabled)
 		}
 		for (FSkySlot& Slot : Slots)
 		{
-			const uint32 Gfx=Slot.Def.DefaultGfxObjectId;
-			const bool CloudDeck=IsCloudDeck(Slot.Def);
+			const FCelestialState& State = Slot.State;
+			if (!State.bVisible) continue;
+			const uint32 Gfx=State.GfxId;
+			const bool CloudDeck=IsStockCloudDeck(Gfx) && IsCloudDeck(Slot.Def);
 			const bool RainCurtain = Gfx == 0x01004C42 || Gfx == 0x01004C44;
+			const float Opacity=1.f-FMath::Clamp(State.Transparent/100.f,0.f,1.f);
+			if (FogOverride && !Slot.bAfterPass && (Slot.Def.Properties & SkyProp_SkipUnderFog))
+			{
+				if (CloudDeck && Gfx == RetailOvercast)
+				{
+					// GameSky culls the object. The day still supplies its overcast palette.
+					Frame.Overcast = Opacity;
+					SuppressStormSheet = true;
+				}
+				continue;
+			}
+			if (ImportedDayBackdropWeight > 0.f && IsRetailDayBackdrop(Gfx) && Opacity > 0.f)
+			{
+				if (Gfx != Slot.ActiveGfxId) RebuildSlotMesh(Slot,Gfx);
+				if (Slot.Mesh && !Slot.Mids.IsEmpty())
+					Frame.AC1BackdropOpacity = FMath::Max(Frame.AC1BackdropOpacity,Opacity * ImportedDayBackdropWeight);
+			}
 			if (Gfx != RetailSun && Gfx != RetailPrimaryMoon && !CloudDeck && !RainCurtain)
 				continue;
-			FCelestialState State;
-			ResolveCelestialState(DayFraction,A,B,Alpha,Slot.ObjectIndex,Slot.Def,State);
-			if (!State.bVisible) continue;
-			const float Opacity=1.f-FMath::Clamp(State.Transparent/100.f,0.f,1.f);
 			if (RainCurtain)
 			{
-				if (bWeatherEnabled) Frame.Rain=FMath::Max(Frame.Rain,Opacity);
+				// This samples the forecast for the AC2 palette. The weather checkbox
+				// gates drawing the rain curtain independently of world fog and light.
+				Frame.Rain=FMath::Max(Frame.Rain,Opacity);
 			}
 			else if (CloudDeck)
 			{
@@ -1043,7 +1119,8 @@ bool AACESkyDomeActor::UpdateImportedSky(float DayFraction, bool bEnabled)
 					WindOpacity = Opacity;
 				}
 				if (State.GfxId == RetailOvercast) Frame.Overcast=Opacity;
-				else Frame.CloudOpacity=FMath::Max(Frame.CloudOpacity,Opacity);
+				else if (UsesImportedCloudSheet(Gfx, ImportedSky->HasRainDays(), UseAC1DayColors))
+					Frame.CloudOpacity=FMath::Max(Frame.CloudOpacity,Opacity * Slot.CloudTextureOpacity);
 			}
 			else
 			{
@@ -1058,7 +1135,9 @@ bool AACESkyDomeActor::UpdateImportedSky(float DayFraction, bool bEnabled)
 			}
 		}
 		if (ImportedSky->HasRainDays())
-			Frame.CloudOpacity=FMath::Max3(Frame.CloudOpacity,Frame.Overcast,Frame.Rain);
+		{
+			if (!SuppressStormSheet) Frame.CloudOpacity=FMath::Max3(Frame.CloudOpacity,Frame.Overcast,Frame.Rain);
+		}
 		else
 			Frame.CloudOpacity*=1.f-Frame.Overcast;
 		const auto Haze=ImportedSky->Update(ImportedPaletteTime(DayFraction),Frame);
@@ -1075,18 +1154,25 @@ bool AACESkyDomeActor::UpdateImportedSky(float DayFraction, bool bEnabled)
 
 void AACESkyDomeActor::UpdateSky(float DayFraction, float DeltaSeconds, bool bUseImported)
 {
-	const bool UseImported=UpdateImportedSky(DayFraction, bUseImported);
+	const auto* PC = Cast<AACEPlayerController>(GetWorld()->GetFirstPlayerController());
+	const bool bDistanceFog = !(ClientSubsystem && ClientSubsystem->IsCharacterOptionSet(0x30))
+		&& !(PC && PC->IsCameraMapView());
+	if (DatSubsystem && bDriveWorldFog) DatSubsystem->SetWorldDistanceFogEnabled(bDistanceFog);
+	const auto Session = ClientSubsystem ? ClientSubsystem->GetSession() : nullptr;
+	const bool FogOverride = bDistanceFog && Session && Session->HasEnvironmentFogOverride();
+	const FSampleTime Sample = SampleSkySlots(DayFraction);
+	const bool UseImported=UpdateImportedSky(Sample, bUseImported && !ACERuntimeOptions::ClassicRendering(), FogOverride);
 	const double SkySeconds = ClientSubsystem && ClientSubsystem->HasGameTime()
 		? ClientSubsystem->GetGameTimeTicks() : GetWorld()->GetTimeSeconds();
 	if (WeatherScripts && ClientSubsystem && ClientSubsystem->HasGameTime())
 		WeatherScripts->SetEnvironmentSkyTime(SkySeconds);
 	const TArray<FACEDatSkyTimeOfDay>& Keys = ActiveGroup.TimesOfDay;
-	int32 IdxA = INDEX_NONE;
-	int32 IdxB = INDEX_NONE;
-	float Alpha = 0.f;
-	const bool bHaveTod = BracketTimeOfDay(Keys, DayFraction, IdxA, IdxB, Alpha);
-	if (HorizonMesh && HorizonMesh->IsVisible() != (bHaveTod && bDriveWorldFog))
-		HorizonMesh->SetVisibility(bHaveTod && bDriveWorldFog);
+	const bool bHaveTod = Sample.KeyA != INDEX_NONE;
+	// GameSky::Draw renders the DAT sky objects over the clear color. The
+	// feathered fog rim belongs to the extended landscape presentation.
+	const bool ShowHorizon = bHaveTod && bDriveWorldFog && bDistanceFog && !ACERuntimeOptions::ClassicRendering();
+	if (HorizonMesh && HorizonMesh->IsVisible() != ShowHorizon)
+		HorizonMesh->SetVisibility(ShowHorizon);
 
 	// Fog broadcasts touch all loaded material caches. Time-of-day changes are
 	// slow; keep that work at 10 Hz without throttling head tracking, sky motion,
@@ -1098,28 +1184,36 @@ void AACESkyDomeActor::UpdateSky(float DayFraction, float DeltaSeconds, bool bUs
 		|| FogUpdateAccumulator>=1.f/FMath::Max(FogHz,1.f)))
 	{
 		ACE_PROFILE_SCOPE(SkyFog);
-		UpdateFog(Keys[IdxA], Keys[IdxB], Alpha);
+		UpdateFog(Keys[Sample.KeyA], Keys[Sample.KeyB], Sample.Alpha);
 		FogUpdateAccumulator=0.f;
 		LastFogDayFraction=DayFraction;
 	}
-	if (bDriveWorldLighting && bHaveTod)
+	// LScape::SetDay changes the time passed to GetLighting only. GetSky and
+	// GetWorldFog continue to use the server's present time and day group.
+	const bool FixedDay = bPersistentAtDay || (ClientSubsystem && ClientSubsystem->IsCharacterOptionSet(0x05));
+	TOptional<FLandscapeLight> LandscapeLight;
+	if (bHaveTod)
 	{
-		ACE_PROFILE_SCOPE(SkyLighting);
-		UpdateWorldLighting(Keys[IdxA], Keys[IdxB], Alpha, DayFraction);
+		int32 LightA = Sample.KeyA, LightB = Sample.KeyB;
+		float LightAlpha = Sample.Alpha;
+		if (FixedDay) BracketTimeOfDay(Keys, .5f, LightA, LightB, LightAlpha);
+		LandscapeLight.Emplace(Keys[LightA], Keys[LightB], LightAlpha);
+		if (bDriveWorldLighting)
+		{
+			ACE_PROFILE_SCOPE(SkyLighting);
+			UpdateWorldLighting(*LandscapeLight, DayFraction, FixedDay);
+		}
+		if (WeatherScripts)
+			WeatherScripts->SetEnvironmentLighting(LandscapeLight->AmbientColor * LandscapeLight->ObjectAmbient(),
+				LandscapeLight->DirectColor * LandscapeLight->Direct, FLinearColor(LandscapeLight->TowardSun));
 	}
 	if (DatSubsystem && UseImported) DatSubsystem->SetSkyAnimationTime(SkySeconds);
 
+	const bool AllowWeather = IsWeatherEnabled();
 	for (FSkySlot& Slot : Slots)
 	{
-		FCelestialState State;
-		// Outdoor weather / after-pass gated by LScape::weather_enabled equivalent.
-		if (((Slot.bWeather || Slot.bAfterPass) && !bWeatherEnabled)
-			|| (UseImported && (ReplacedByLegions(Slot.Def.DefaultGfxObjectId) || Slot.PesScriptId == 0x330007DB ||
-				(ImportedSky->HasRainDays() && IsCloudDeck(Slot.Def)))))
-		{
-			State.bVisible = false;
-		}
-		else ResolveCelestialState(DayFraction, IdxA, IdxB, Alpha, Slot.ObjectIndex, Slot.Def, State);
+		const FCelestialState& State = Slot.State;
+		const bool WeatherAllowed=Slot.WeatherAllowsDraw(AllowWeather, bPlayerIsOutside);
 
 		float Opacity = 1.f;
 		if (State.Transparent >= 0.f)
@@ -1127,7 +1221,16 @@ void AACESkyDomeActor::UpdateSky(float DayFraction, float DeltaSeconds, bool bUs
 			Opacity = 1.f - FMath::Clamp(State.Transparent / 100.f, 0.f, 1.f);
 		}
 
-		const bool bDraw = State.bVisible && Opacity > KINDA_SMALL_NUMBER;
+		const bool HiddenByFog = FogOverride && !Slot.bAfterPass && (Slot.Def.Properties & SkyProp_SkipUnderFog);
+		const bool Active=State.bVisible && WeatherAllowed && !HiddenByFog && Opacity > KINDA_SMALL_NUMBER;
+		// A script can supply its own sky artwork even on an empty parent mesh.
+		SyncSlotPes(Slot,Active);
+		const bool SparseCloud = IsClearCloud(State.GfxId) && IsCloudDeck(Slot.Def);
+		if (UseImported && SparseCloud) Opacity *= ImportedSky->CloudLayerOpacity;
+		if (UseImported && IsRetailDayBackdrop(State.GfxId)) Opacity *= ImportedDayBackdropWeight;
+		const bool ImportedBody = State.GfxId == RetailStars || State.GfxId == RetailSun || State.GfxId == RetailPrimaryMoon;
+		const bool bDraw = Active && Opacity > KINDA_SMALL_NUMBER && State.GfxId != 0 && !(UseImported && (ImportedBody ||
+			(UsesImportedCloudSheet(State.GfxId, ImportedSky->HasRainDays(), ACERuntimeOptions::LegionsAC1DayColors()) && IsCloudDeck(Slot.Def))));
 		if (Slot.Def.DefaultGfxObjectId == 0x010015EFu)
 		{
 			static float StarLogAcc = 0.f;
@@ -1149,7 +1252,6 @@ void AACESkyDomeActor::UpdateSky(float DayFraction, float DeltaSeconds, bool bUs
 				Slot.Mesh->SetVisibility(false, true);
 				Slot.Mesh->SetHiddenInGame(true, true);
 			}
-			SyncSlotPes(Slot, false);
 			continue;
 		}
 
@@ -1160,16 +1262,25 @@ void AACESkyDomeActor::UpdateSky(float DayFraction, float DeltaSeconds, bool bUs
 
 		if (Slot.Mesh)
 		{
-			if (Slot.Def.DefaultGfxObjectId == RetailSecondaryMoon)
+			if (IsRetailDayBackdrop(State.GfxId))
+			{
+				const int32 Order = UseImported ? FACELegionsSkyRenderer::BackdropSortPriority + 1 : SlotDrawOrder(Slot);
+				if (Slot.Mesh->TranslucencySortPriority != Order) Slot.Mesh->SetTranslucentSortPriority(Order);
+			}
+			else if (State.GfxId == RetailSecondaryMoon)
 			{
 				const int32 Order = UseImported ? -2489 : SlotDrawOrder(Slot);
+				if (Slot.Mesh->TranslucencySortPriority != Order) Slot.Mesh->SetTranslucentSortPriority(Order);
+			}
+			else if (SparseCloud)
+			{
+				const int32 Order = UseImported ? -2486 : SlotDrawOrder(Slot);
 				if (Slot.Mesh->TranslucencySortPriority != Order) Slot.Mesh->SetTranslucentSortPriority(Order);
 			}
 			Slot.Mesh->SetHiddenInGame(false, true);
 			Slot.Mesh->SetVisibility(true, true);
 			ApplySlotFrame(Slot, State);
 		}
-		SyncSlotPes(Slot, true);
 
 		const bool bScrolls = !FMath::IsNearlyZero(Slot.Def.TexVelocityX)
 			|| !FMath::IsNearlyZero(Slot.Def.TexVelocityY);
@@ -1194,33 +1305,11 @@ void AACESkyDomeActor::UpdateSky(float DayFraction, float DeltaSeconds, bool bUs
 				Opacity * Surface.Z);
 			Mid->SetScalarParameterValue(TEXT("EmissiveStrength"), State.Luminosity > 0.f ? State.Luminosity * .01f : Surface.X);
 			Mid->SetScalarParameterValue(TEXT("DiffuseStrength"), State.MaxBright > 0.f ? State.MaxBright * .01f : Surface.Y);
-			if (bHaveTod)
+			if (LandscapeLight.IsSet())
 			{
-				const auto& A = Keys[IdxA];
-				const auto& B = Keys[IdxB];
-				// These are fixed-function lighting coefficients, not sRGB samples.
-				const auto Color = [](uint32 C)
-				{
-					return FLinearColor(float((C >> 16) & 255) / 255.f,
-						float((C >> 8) & 255) / 255.f, float(C & 255) / 255.f);
-				};
-				const float Bright = FMath::Lerp(A.DirBright, B.DirBright, Alpha);
-				// LScape::calc_object_light adds one fifth of sun intensity to ambient.
-				const FLinearColor Ambient = FMath::Lerp(Color(A.AmbColor), Color(B.AmbColor), Alpha)
-					* (FMath::Lerp(A.AmbBright, B.AmbBright, Alpha) + FMath::Abs(Bright) * .2f);
-				const float Heading = FMath::DegreesToRadians(FMath::Lerp(A.DirHeading, B.DirHeading, Alpha));
-				const float Pitch = FMath::DegreesToRadians(FMath::Lerp(A.DirPitch, B.DirPitch, Alpha));
-				const FVector Direction = FACEPosition::AceVectorToUnreal(FVector(
-					FMath::Cos(Pitch) * FMath::Sin(Heading), FMath::Cos(Pitch) * FMath::Cos(Heading),
-					FMath::Sin(Pitch)), 1.f);
-				Mid->SetVectorParameterValue(TEXT("SkyAmbient"), Ambient);
-				Mid->SetVectorParameterValue(TEXT("SkySunColor"),
-					FMath::Lerp(Color(A.DirColor), Color(B.DirColor), Alpha) * FMath::Abs(Bright));
-				Mid->SetVectorParameterValue(TEXT("SkySunDirection"),
-					FLinearColor(Direction.X, Direction.Y, Direction.Z));
-                if (WeatherScripts) WeatherScripts->SetEnvironmentLighting(Ambient,
-                    FMath::Lerp(Color(A.DirColor),Color(B.DirColor),Alpha)*FMath::Abs(Bright),
-                    FLinearColor(Direction.X,Direction.Y,Direction.Z));
+				Mid->SetVectorParameterValue(TEXT("SkyAmbient"), LandscapeLight->AmbientColor * LandscapeLight->ObjectAmbient());
+				Mid->SetVectorParameterValue(TEXT("SkySunColor"), LandscapeLight->DirectColor * LandscapeLight->Direct);
+				Mid->SetVectorParameterValue(TEXT("SkySunDirection"), FLinearColor(LandscapeLight->TowardSun));
 			}
 			if (bScrolls)
 			{
@@ -1237,18 +1326,21 @@ void AACESkyDomeActor::SyncSlotPes(FSkySlot& Slot, bool bVisible)
 	{
 		return;
 	}
-	if (bVisible && !Slot.bPesPlaying)
+	// In the imported sky the three AC1 glow sprites sit between the orbs
+	// and the cloud sheet. The storm haze can still cover them.
+	const int32 Order = bImportedVisible && Slot.PesScriptId == RetailSkyGlowScript && !Slot.bAfterPass && !Slot.bWeather
+		? -2487 : SlotDrawOrder(Slot);
+	if (Slot.PlayingPesDrawOrder.IsSet() && (!bVisible || Slot.PlayingPesDrawOrder.GetValue() != Order))
+	{
+		WeatherScripts->StopSkyScript(Slot.ObjectIndex);
+		Slot.PlayingPesDrawOrder.Reset();
+	}
+	if (bVisible && !Slot.PlayingPesDrawOrder.IsSet())
 	{
 		// GameSky::Draw recursively draws particle children with their owning
 		// celestial slot. Later cloud/star layers may cover these particles.
-		WeatherScripts->SetEnvironmentScriptDrawOrder(Slot.PesScriptId,SlotDrawOrder(Slot));
-		WeatherScripts->PlayScriptId(static_cast<int32>(Slot.PesScriptId), 1.f);
-		Slot.bPesPlaying = true;
-	}
-	else if (!bVisible && Slot.bPesPlaying)
-	{
-		WeatherScripts->StopScriptId(Slot.PesScriptId);
-		Slot.bPesPlaying = false;
+		WeatherScripts->StartSkyScript(Slot.ObjectIndex, Slot.PesScriptId, Order);
+		Slot.PlayingPesDrawOrder = Order;
 	}
 }
 
@@ -1265,19 +1357,26 @@ void AACESkyDomeActor::InvalidateAndRebuild()
 	TryBuild();
 }
 
-void AACESkyDomeActor::SetWeatherEnabled(bool bEnabled)
+bool AACESkyDomeActor::IsWeatherEnabled() const
 {
-	if (bWeatherEnabled == bEnabled)
+	return bWeatherEnabled && !(ClientSubsystem && ClientSubsystem->IsCharacterOptionSet(0x04));
+}
+
+void AACESkyDomeActor::SetWeatherEnabled(bool bEnabled, bool bPlayerOutside)
+{
+	if (bWeatherEnabled == bEnabled && bPlayerIsOutside == bPlayerOutside)
 	{
 		return;
 	}
 	bWeatherEnabled = bEnabled;
+	bPlayerIsOutside = bPlayerOutside;
 	LastImportedTime = -1.f;
-	if (!bWeatherEnabled)
+	const bool AllowWeather = IsWeatherEnabled();
+	if (!AllowWeather || !bPlayerIsOutside)
 	{
 		for (FSkySlot& Slot : Slots)
 		{
-			if (!Slot.bWeather && !Slot.bAfterPass)
+			if (Slot.WeatherAllowsDraw(AllowWeather, bPlayerIsOutside))
 			{
 				continue;
 			}
@@ -1350,7 +1449,8 @@ void AACESkyDomeActor::UpdateFog(const FACEDatSkyTimeOfDay& A, const FACEDatSkyT
 	const auto* Mode = World->GetAuthGameMode();
 	const auto* Terrain = Mode ? Mode->FindComponentByClass<UACETerrainPresenterComponent>() : nullptr;
 	const auto* Shell = World->GetSubsystem<UPersonalFarTerrainSubsystem>();
-	const int32 FarRadius = Shell ? Shell->VisibleRadius() : 0;
+	const bool Classic = ACERuntimeOptions::ClassicRendering();
+	const int32 FarRadius = !Classic && Shell ? Shell->VisibleRadius() : 0;
 	if (HorizonMesh)
 	{
 		// The optional extended retail star field fades in below eye level.
@@ -1382,13 +1482,14 @@ void AACESkyDomeActor::UpdateFog(const FACEDatSkyTimeOfDay& A, const FACEDatSkyT
 		const float Extent = Shell->FogCoverageDistanceCm(GetActorLocation()) / FMath::Max(WorldScale,1.f);
 		End = FMath::Min(Extent,MaxFog * (1.f + 3.f * FairVisibility));
 	}
-	else if (Terrain && Terrain->LoadRadius > 0)
+	else if (!Classic && Terrain && Terrain->LoadRadius > 0)
 		End = FMath::Min(End,Terrain->LoadRadius * 192.f);
 	End = PersonalFog::LimitFogEnd(End, FarRadius, Shell, GetActorLocation(), WorldScale); // personal: fog-distance
-	if (FogClampLandblocks > 0.f) End = FMath::Min(End,FogClampLandblocks * 192.f);
+	if (!Classic && FogClampLandblocks > 0.f) End = FMath::Min(End,FogClampLandblocks * 192.f);
 	const float MaxCm = FMath::Max(1.f,End * WorldScale);
 	const float MinCm = PersonalFog::FogStartCm(FMath::Clamp(MinFog * WorldScale,0.f,MaxCm - 1.f), MaxCm, FarRadius, ActiveGroup.DayName, Shell, WorldScale); // personal: fog-distance
-	if (Dat)
+	// LScape keeps the last device fog properties when SkyDesc has no fog on either key.
+	if (Dat && (!Classic || (A.WorldFog && B.WorldFog)))
 	{
 		Dat->SetWorldDistanceFog(MinCm, MaxCm, FogColor, PersonalFog::FogAmount(FarRadius)); // personal: fog-distance
 	}
@@ -1396,9 +1497,15 @@ void AACESkyDomeActor::UpdateFog(const FACEDatSkyTimeOfDay& A, const FACEDatSkyT
 	if (HorizonMid)
 	{
 		HorizonMid->SetVectorParameterValue(TEXT("FillColor"),FogColor);
+		// Continue fully fogged terrain below eye level where streaming ends.
+		// Above it, Legions draws only the DAT sky fog quad. Keep the optional
+		// extended horizon's feathering when the player explicitly selects it.
 		const float Height = FMath::Lerp(HorizonFadeHeight, ClearHorizonFadeHeight,
 			bImportedVisible ? ImportedSky->ClearDaylight : 0.f);
-		HorizonMid->SetScalarParameterValue(TEXT("HorizonFalloff"), 1.f / Height);
+		// Leave a subpixel transition that fits a half-precision material scalar.
+		const float Falloff = bImportedVisible && !PersonalSkyHorizon::IsEnabled()
+			? 1.f / KINDA_SMALL_NUMBER : 1.f / Height;
+		HorizonMid->SetScalarParameterValue(TEXT("HorizonFalloff"), Falloff);
 		HorizonMid->SetScalarParameterValue(TEXT("OpacityMul"), PersonalFog::HorizonOpacity()); // personal: fog-distance
 	}
 
@@ -1413,52 +1520,40 @@ void AACESkyDomeActor::UpdateFog(const FACEDatSkyTimeOfDay& A, const FACEDatSkyT
 	}
 }
 
-void AACESkyDomeActor::UpdateWorldLighting(const FACEDatSkyTimeOfDay& A, const FACEDatSkyTimeOfDay& B, float Alpha, float DayFraction)
+AACESkyDomeActor::FLandscapeLight::FLandscapeLight(const FACEDatSkyTimeOfDay& A, const FACEDatSkyTimeOfDay& B, float Alpha)
+{
+	// SkyDesc::GetLighting interpolates byte coefficients in their original color space.
+	auto Color = [Alpha](uint32 From, uint32 To)
+	{
+		auto Channel = [=](uint32 Shift)
+		{
+			return float(uint8(FMath::Lerp(float((From >> Shift) & 255), float((To >> Shift) & 255), Alpha))) / 255.f;
+		};
+		return FLinearColor(Channel(16), Channel(8), Channel(0));
+	};
+	AmbientColor = Color(A.AmbColor, B.AmbColor);
+	DirectColor = Color(A.DirColor, B.DirColor);
+	// LScape applies its default minimum ambient before calculating object light.
+	Ambient = FMath::Max(.2f, FMath::Lerp(A.AmbBright, B.AmbBright, Alpha));
+	Direct = FMath::Lerp(A.DirBright, B.DirBright, Alpha);
+	const float Heading = FMath::DegreesToRadians(FMath::Lerp(A.DirHeading, B.DirHeading, Alpha));
+	const float Pitch = FMath::DegreesToRadians(FMath::Lerp(A.DirPitch, B.DirPitch, Alpha));
+	TowardSun = FACEPosition::AceVectorToUnreal(FVector(FMath::Cos(Pitch) * FMath::Sin(Heading),
+		FMath::Cos(Pitch) * FMath::Cos(Heading), FMath::Sin(Pitch)), 1.f).GetSafeNormal();
+}
+
+void AACESkyDomeActor::UpdateWorldLighting(const FLandscapeLight& Light, float DayFraction, bool FixedDay)
 {
 	UWorld* World = GetWorld();
-	if (!World)
-	{
-		return;
-	}
+	if (!World) return;
 
-	FACEDatSkyTimeOfDay La = A;
-	FACEDatSkyTimeOfDay Lb = B;
-	float LerpAlpha = Alpha;
-	const bool FixedDay = bPersistentAtDay || (ClientSubsystem && (ClientSubsystem->GetCharacterOptions2() & 1u) != 0);
-	if (FixedDay)
-	{
-		const TArray<FACEDatSkyTimeOfDay>& Keys = ActiveGroup.TimesOfDay;
-		if (Keys.Num() > 0)
-		{
-			int32 NoonA = 0;
-			for (int32 i = 0; i < Keys.Num(); ++i)
-			{
-				if (Keys[i].Begin <= 0.5f)
-				{
-					NoonA = i;
-				}
-			}
-			const int32 NoonB = (NoonA + 1) % Keys.Num();
-			La = Keys[NoonA];
-			Lb = Keys[NoonB];
-			const float SpanEnd = (NoonB == 0) ? Keys[NoonB].Begin + 1.f : Keys[NoonB].Begin;
-			const float Span = FMath::Max(KINDA_SMALL_NUMBER, SpanEnd - La.Begin);
-			LerpAlpha = FMath::Clamp((0.5f - La.Begin) / Span, 0.f, 1.f);
-			(void)DayFraction;
-		}
-	}
-
-	const float DirBright = FMath::Lerp(La.DirBright, Lb.DirBright, LerpAlpha);
-	const float HeadingDeg = FMath::Lerp(La.DirHeading, Lb.DirHeading, LerpAlpha);
-	const float PitchDeg = FMath::Lerp(La.DirPitch, Lb.DirPitch, LerpAlpha);
-	auto Coefficient = [](uint32 C)
-    { return FLinearColor(float((C>>16)&255)/255.f,float((C>>8)&255)/255.f,float(C&255)/255.f); };
-    const FLinearColor DirColor = FMath::Lerp(Coefficient(La.DirColor),Coefficient(Lb.DirColor),LerpAlpha);
-    const FLinearColor RetailAmbient = FMath::Lerp(Coefficient(La.AmbColor),Coefficient(Lb.AmbColor),LerpAlpha);
-	const auto* Legions = bImportedVisible ? (FixedDay ? &ImportedSky->Noon : &ImportedSky->Current) : nullptr;
-	const FLinearColor AmbColor = Legions ? Legions->AmbientColor : RetailAmbient;
-    // LScape::calc_object_light: ambient_level + length(sunlight)*0.2.
-    const float ObjectAmbient = FMath::Lerp(La.AmbBright,Lb.AmbBright,LerpAlpha)+FMath::Abs(DirBright)*0.2f;
+	const auto* Legions = bImportedVisible ? &ImportedSky->Current : nullptr;
+	// The character option belongs to the active AC1 region, even when the artwork comes from Legions.
+	const bool UseImportedLight = Legions && !FixedDay;
+	const FLinearColor AmbColor = UseImportedLight ? Legions->AmbientColor : Light.AmbientColor;
+	const float Ambient = UseImportedLight ? Legions->Ambient : Light.Ambient;
+	const float Direct = UseImportedLight ? Legions->Direct : Light.Direct;
+	const float ObjectAmbient = Light.ObjectAmbient();
 
 	UACEDatSubsystem* Dat = nullptr;
 	if (UGameInstance* GI = World->GetGameInstance())
@@ -1468,7 +1563,7 @@ void AACESkyDomeActor::UpdateWorldLighting(const FACEDatSkyTimeOfDay& A, const F
 	const bool bIndoor = Dat && Dat->IsIndoorEnvironment();
 	if (Dat)
 	{
-        Dat->SetInteriorAmbient(RetailAmbient * ObjectAmbient);
+		Dat->SetInteriorAmbient(Light.AmbientColor * ObjectAmbient);
 		if (Legions)
 		{
 			FLinearColor Motion = ImportedSky->CloudMotion;
@@ -1479,17 +1574,20 @@ void AACESkyDomeActor::UpdateWorldLighting(const FACEDatSkyTimeOfDay& A, const F
 		}
 	}
 	// DirBright is ~0.25 night … 0.80 noon. Do not square — that crushed night to near-black.
-	const float Dayness = FMath::Clamp((DirBright - 0.20f) / 0.62f, 0.f, 1.f);
-	const float DirIntensity = Legions ? Legions->SunIntensity() : FMath::Lerp(5.5f, 8.5f, Dayness);
+	const float Dayness = FMath::Clamp((Light.Direct - 0.20f) / 0.62f, 0.f, 1.f);
+	const bool Classic = ACERuntimeOptions::ClassicRendering();
+	// Unreal normalizes diffuse lighting by pi. Match the DAT sunlight coefficient.
+	const float DirIntensity = Classic ? PI * FMath::Max(Direct, 0.f)
+		: Legions ? FACELegionsSkyRenderer::FLighting::SunIntensity(Direct) : FMath::Lerp(5.5f, 8.5f, Dayness);
 	// The Legions ambient term is already applied by the land and scenery materials.
-	const float SkyIntensityOut = Legions ? 0.f : FMath::Lerp(1.05f, 1.35f, Dayness);
+	const float SkyIntensityOut = (Classic || Legions) ? 0.f : FMath::Lerp(1.05f, 1.35f, Dayness);
 	// Skylight diffuse is global and ignores the dungeon lighting channel.
 	// Keep the exterior sky for doorways that still present the landscape.
 	const float SkyIntensity = bIndoor && !Dat->IsBuildingInteriorFill() ? 0.f : SkyIntensityOut;
-	const float LandEmis = Legions ? Legions->Ambient : FMath::Lerp(0.14f, 0.09f, Dayness);
+	const float LandEmis = (Classic || Legions) ? Ambient : FMath::Lerp(0.14f, 0.09f, Dayness);
 	// Outdoor shells/plants are DefaultLit — keep emissive low so CSM shows on walls/foliage.
 	// EnvCells use authored static vertex lights and the retail world ambient separately.
-	const float SceneryEmis = Legions ? Legions->Ambient : ObjectAmbient;
+	const float SceneryEmis = UseImportedLight ? Legions->Ambient : ObjectAmbient;
 
 	if (!SunLightActor || !IsValid(SunLightActor))
 	{
@@ -1519,20 +1617,14 @@ void AACESkyDomeActor::UpdateWorldLighting(const FACEDatSkyTimeOfDay& A, const F
 				DirEarly->SetMobility(EComponentMobility::Movable);
 			}
 		}
-		const float HeadingRad = FMath::DegreesToRadians(HeadingDeg);
-		const float PitchRad = FMath::DegreesToRadians(PitchDeg);
-		const float Cp = FMath::Cos(PitchRad);
-		const FVector AcTowardSun(
-			Cp * FMath::Sin(HeadingRad),
-			Cp * FMath::Cos(HeadingRad),
-			FMath::Sin(PitchRad));
-		const FVector UnrealTowardSun = FACEPosition::AceVectorToUnreal(AcTowardSun, 1.f).GetSafeNormal();
-		FVector LightDir = (-UnrealTowardSun).GetSafeNormal();
+		if (Classic && Dat)
+			Dat->SetClassicSunlight(Light.TowardSun * Light.Direct, Light.DirectColor, Light.AmbientColor * LandEmis, Light.AmbientColor * ObjectAmbient);
+		FVector LightDir = -Light.TowardSun;
 		// Night DAT pitch can put the moon under the horizon so upward land faces get N·L≤0
 		// and read as fully shadowed. Keep moonlight steep enough for CSM (~25°) — 9°
 		// (Z=-0.16) peter-panned large Yaraq casters while character specks still showed.
-		if (Legions && !FixedDay) LightDir = Legions->Direction;
-		else if (LightDir.Z > -0.35f)
+		if (UseImportedLight) LightDir = Legions->Direction;
+		else if (!Classic && !FixedDay && LightDir.Z > -0.35f)
 		{
 			LightDir.Z = -0.42f;
 			LightDir.Normalize();
@@ -1551,7 +1643,7 @@ void AACESkyDomeActor::UpdateWorldLighting(const FACEDatSkyTimeOfDay& A, const F
 			{
 				Dir->SetMobility(EComponentMobility::Movable);
 			}
-			const FLinearColor SunColor = Legions ? Legions->DirectColor : DirColor;
+			const FLinearColor SunColor = UseImportedLight ? Legions->DirectColor : Light.DirectColor;
 			if (!FMath::IsNearlyEqual(AppliedDirIntensity, DirIntensity, 0.04f))
 			{
 				Dir->SetIntensity(DirIntensity);
@@ -1565,7 +1657,7 @@ void AACESkyDomeActor::UpdateWorldLighting(const FACEDatSkyTimeOfDay& A, const F
 			Dir->SetVisibility(true);
 			static constexpr int32 ShadowSettingsRev = 22;
 			static const auto* ShadowQualityCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("sg.ShadowQuality"));
-			const int32 ShadowQuality = ShadowQualityCVar ? FMath::Clamp(ShadowQualityCVar->GetInt(), 0, 4) : 3;
+			const int32 ShadowQuality = Classic ? 0 : ShadowQualityCVar ? FMath::Clamp(ShadowQualityCVar->GetInt(), 0, 4) : 3;
 			const bool bWantDirShadows = ShadowQuality > 0;
 			const int8 DirShadowIndoor = 0;
 			if (!bDirShadowSettingsApplied || AppliedShadowSettingsRev != ShadowSettingsRev

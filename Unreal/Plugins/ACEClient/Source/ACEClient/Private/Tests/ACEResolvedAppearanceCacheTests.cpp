@@ -35,6 +35,15 @@ bool FACEResolvedAppearanceCacheTest::RunTest(const FString&)
  if(!TestTrue(TEXT("Retail DAT loads"),Dat->LoadDatDirectory(DatDirectory)))return false;
  // Apply the normal first-use material-version invalidation before warming.
  if(!TestTrue(TEXT("DAT material version is ready"),Dat->EnsureLoaded()))return false;
+ FACEObjDesc Outfit;Outfit.PaletteBaseId=0x0400007E;
+ auto& Dye=Outfit.SubPalettes.AddDefaulted_GetRef();Dye.SubPaletteId=0x0400008E;Dye.NumColors=256;
+ auto& Limb=Outfit.AnimPartChanges.AddDefaulted_GetRef();Limb.PartIndex=2;Limb.PartId=0x01000001;
+ auto* Left=Dat->GetOrCreateResolvedMaterial(0x080000DF,1,Outfit,0,1,Outfit.PaletteBaseId);
+ auto* Right=Dat->GetOrCreateResolvedMaterial(0x080000DF,2,Outfit,0,1,Outfit.PaletteBaseId);
+ TestTrue(TEXT("Different limb geometry shares identical surface bindings"),Left && Left==Right);
+ Outfit.SubPalettes[0].Offset=8;
+ TestTrue(TEXT("Changing a dye range gets a separate material"),
+  Dat->GetOrCreateResolvedMaterial(0x080000DF,2,Outfit,0,1,Outfit.PaletteBaseId)!=Left);
  TArray<TStrongObjectPtr<UMaterialInterface>> Visible;
  for(int32 I=0;I<128;++I)
  {

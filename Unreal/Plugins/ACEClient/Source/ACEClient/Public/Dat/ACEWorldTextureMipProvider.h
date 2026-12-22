@@ -9,6 +9,11 @@ class ACECLIENT_API UACEWorldTextureMipProvider : public UTextureAllMipDataProvi
 {
     GENERATED_BODY()
 public:
+    // Preserve material bindings while switching between the two image DIDs in a retail SurfaceTexture.
+    TFunction<bool(UTexture2D&, bool)> ReloadSource;
+    bool bUsingClassicSource = false;
+    void BeginMipChain(UTexture2D& Texture, TextureFilter Filter);
+    void ApplyQuality(UTexture2D& Texture);
     void AddMip(TConstArrayView<FColor> Pixels);
     int64 GetRetainedBytes() const;
     int64 GetRetainedAllocatedBytes() const;
@@ -19,5 +24,6 @@ public:
 private:
     struct FMip { TArray<uint8> Data; int32 Bytes=0; bool Packed=false; };
     TArray<FMip> Mips;
+    TextureFilter PreferredFilter = TF_Default;
     int32 UploadedFirstMip=INDEX_NONE;
 };

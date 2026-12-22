@@ -77,6 +77,8 @@ public:
 
 	/** Apply locked/unlocked chrome visibility under all floaties. */
 	void SyncLockedChromeVisibility();
+	void SetDesktopWorldViewEnabled(bool bEnabled);
+	FIntRect GetWorldViewRect(FIntPoint CanvasSize) const;
 
 	TSharedPtr<FACEUIElement> HitTestCanvas(int32 CanvasX, int32 CanvasY) const;
 	/** Retail CheckCursor gives captured chrome priority over the hovered element. */
@@ -145,6 +147,8 @@ private:
 	FIntPoint PointerCanvas = FIntPoint::ZeroValue;
 	bool bUiLocked = true;
 	bool bQuickShowUi = false;
+	bool bDesktopWorldView = false;
+	TWeakPtr<FACEUIElement> WorldViewElement;
 	uint32 NextFloatyZ = 1000;
 
 	TSharedPtr<FACEUIElement> DragFloaty;
@@ -159,7 +163,6 @@ private:
 	int32 ResizeGrabCanvasY = 0;
 	int32 ResizeStartUserH = 0;
 	int32 ResizeStartUserDragY = 0;
-	bool bResizeBottomAnchored = false;
 	int32 ResizeGrabCanvasX = 0, ResizeStartUserW = 0, ResizeStartUserDragX = 0;
-	bool bResizeChat = false, bResizeLeft = false, bResizeRight = false, bResizeTop = false, bResizeBottom = false;
+	bool bResizeLeft = false, bResizeRight = false, bResizeTop = false, bResizeBottom = false;
 };

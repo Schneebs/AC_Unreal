@@ -12,6 +12,8 @@
 
 namespace
 {
+TAutoConsoleVariable<int32> ClassicRendering(TEXT("ace.Display.ClassicRendering"), 0,
+    TEXT("Use the retail scene lighting and display response."), ECVF_RenderThreadSafe);
 TAutoConsoleVariable<float> Brightness(TEXT("ace.Display.Brightness"), 1.f,
     TEXT("Final scene brightness multiplier (0.2 to 2)."), ECVF_RenderThreadSafe);
 TAutoConsoleVariable<float> Contrast(TEXT("ace.Display.Contrast"), 1.f,
@@ -53,7 +55,27 @@ public:
     virtual void BeginRenderViewFamily(FSceneViewFamily&) override {}
     virtual void SetupView(FSceneViewFamily& Family, FSceneView& View) override
     {
-        if (!Eligible(View) || !Family.bIsHDR) return;
+        if (!Eligible(View)) return;
+        if (ClassicRendering.GetValueOnGameThread())
+        {
+            // Retail used a single frame's samples. Keep hardware multisampling where the device uses it.
+            if (View.AntiAliasingMethod != AAM_MSAA)
+            {
+                Family.EngineShowFlags.SetAntiAliasing(false);
+                View.AntiAliasingMethod = AAM_None;
+                if (View.PrimaryScreenPercentageMethod == EPrimaryScreenPercentageMethod::TemporalUpscale)
+                    View.PrimaryScreenPercentageMethod = EPrimaryScreenPercentageMethod::SpatialUpscale;
+            }
+            Family.EngineShowFlags.SetBloom(false);
+            Family.EngineShowFlags.SetAmbientOcclusion(false);
+            Family.EngineShowFlags.SetMotionBlur(false);
+            Family.EngineShowFlags.SetLensFlares(false);
+            Family.EngineShowFlags.SetEyeAdaptation(false);
+            View.FinalPostProcessSettings.ToneCurveAmount = 0.f;
+            View.FinalPostProcessSettings.ExpandGamut = 0.f;
+            View.FinalPostProcessSettings.VignetteIntensity = 0.f;
+        }
+        if (!Family.bIsHDR) return;
         // HDR has a different transfer function. Use native scene-linear grading
         // there rather than clamping an HDR output into the SDR display range.
         const float Gain = ValidValue(Brightness.GetValueOnGameThread(), .2f, 2.f);

@@ -7,8 +7,8 @@ Android clients. Start here for a Windows editor build. See the [source build gu
 
 ## Quick start
 
-1. Install Unreal Engine 5.8 and Visual Studio with **Game development with C++**,
-   an Unreal-supported MSVC toolset and Windows SDK 10.0.19041 or newer.
+1. Install Unreal Engine 5.9 and Visual Studio with **Game development with C++**,
+   an Unreal-supported MSVC toolset and Windows SDK 10.0.22621 or newer.
 2. Put your retail `client_portal.dat`, `client_cell_1.dat` and optional
    `client_highres.dat` in `C:\Turbine\Asheron's Call`. Use **Game files** on
    the [login screen](Docs/LOGIN.md) to select a different folder.
@@ -36,7 +36,7 @@ provides `/weather`, `/time set` and `/timelapse [multiplier]`.
 
 ## Windows packaging
 
-Close running game and editor instances. In UE 5.8, use **Platforms → Windows →
+Close running game and editor instances. In UE 5.9, use **Platforms → Windows →
 Package Project**, or follow the [command-line build guide](../SOURCE_CHECKOUT.md#windows--pc-vr).
 The cooker generates the required runtime materials automatically.
 

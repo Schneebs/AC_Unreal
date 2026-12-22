@@ -9,10 +9,11 @@ Edit shared client code in `Unreal`, not the generated Quest copy.
 ## Prerequisites
 
 - .NET 10 SDK for the server and tools.
-- Unreal Engine 5.8 with a supported Visual Studio C++ toolchain and Windows SDK.
+- Unreal Engine 5.9 with a supported Visual Studio C++ toolchain and Windows SDK.
+- For Linux cross-compilation, select the Linux target platform in the **5.9** installation options in Epic Games Launcher and install the toolchain named in `Engine/Config/Linux/Linux_SDK.json`.
 - PowerShell 7 for local build scripts.
-- For Quest: Unreal's Android platform component, JDK 21, Android platform-tools,
-  SDK platform 35, build-tools 35.0.1, and NDK 27.2.12479018. The scripts default to
+- For Quest and Android phones: the **5.9** Android target platform, JDK 21, Android platform-tools,
+  SDK platform 36, Android SDK Build-Tools 36.0.0 (the APK checks also work with 35.0.1), and NDK 27.2.12479018. The scripts default to
   a local, ignored `Quest/AndroidSDK`; `Build-Quest.ps1` also accepts
   `-AndroidSdkRoot`, `-JavaRoot`, and `-EngineRoot` for externally installed tools.
 - Your own retail DAT files. The default Windows location is

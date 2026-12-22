@@ -127,38 +127,48 @@ FACECryptoSystem::FACECryptoSystem(uint32 Seed)
 	CurrentKey = Next();
 }
 
-void FACECryptoSystem::ConsumeKey(uint32 Key)
+void FACECryptoSystem::Advance(bool bKeepForRetry)
 {
-	if (CurrentKey == Key)
+	// Expire by stream position, not the number of losses over the whole login.
+	const uint32 Expired = StreamPosition - MaxSequenceLead - 1;
+	uint32 OldKey;
+	if (SkippedByPosition.RemoveAndCopyValue(Expired, OldKey))
+		SkippedByKey.RemoveSingle(OldKey, Expired);
+	if (bKeepForRetry)
 	{
-		CurrentKey = Next();
+		SkippedByPosition.Add(StreamPosition, CurrentKey);
+		SkippedByKey.Add(CurrentKey, StreamPosition);
 	}
-	else
-	{
-		Xors.Remove(Key);
-	}
+	++StreamPosition;
+	CurrentKey = Next();
 }
 
-bool FACECryptoSystem::Search(uint32 Key)
+bool FACECryptoSystem::TryConsume(uint32 Key, uint32 SequenceLead)
 {
-	if (CurrentKey == Key)
+	if (Key == CurrentKey)
 	{
+		Advance(false);
 		return true;
 	}
-	if (Xors.Contains(Key))
+	if (const uint32* Saved = SkippedByKey.Find(Key))
 	{
+		const uint32 Position = *Saved;
+		SkippedByPosition.Remove(Position);
+		SkippedByKey.RemoveSingle(Key, Position);
 		return true;
 	}
 
-	const int32 Grown = Xors.Num();
-	for (int32 i = 0; i < MaximumEffortLevel - Grown; ++i)
+	// Retail reserves a checksum key for each missing sequence. Emulators can
+	// also encrypt an unsequenced control, so retain the short ACE lookahead.
+	// Probe a copy: a damaged datagram must never move the live generator.
+	FACEIsaac Probe = *this;
+	const uint32 Lookahead = FMath::Clamp(SequenceLead, 256u, MaxSequenceLead);
+	for (uint32 Steps = 1; Steps <= Lookahead; ++Steps)
 	{
-		Xors.Add(CurrentKey);
-		ConsumeKey(CurrentKey);
-		if (CurrentKey == Key)
-		{
-			return true;
-		}
+		if (Probe.Next() != Key) continue;
+		for (uint32 I = 0; I < Steps; ++I) Advance(true);
+		Advance(false);
+		return true;
 	}
 	return false;
 }

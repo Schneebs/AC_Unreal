@@ -389,6 +389,9 @@ struct ACECLIENT_API FACEObjDesc
 	/** Decal palette slots retain wire order before render-layer replacement. */
 	TArray<FACEObjDescSubPalette> WireSubPalettes;
 	bool bHasWireSubPalettes = false;
+#if PLATFORM_WINDOWS
+	TArray<uint8> DecalModelData;
+#endif
 
 	UPROPERTY(BlueprintReadOnly, Category = "ACE")
 	int32 PaletteBaseId = 0;
@@ -894,6 +897,7 @@ namespace ACEPhysicsState
 	constexpr int32 HasDefaultAnim = 0x00040000;
 	constexpr int32 HasDefaultScript = 0x00080000;
 	constexpr int32 Cloaked = 0x00100000;
+	constexpr int32 ReportCollisionsAsEnvironment = 0x00200000;
 }
 
 /** PhysicsDesc / PositionPack sequence indices (ACE PhysicsTimeStamp). */
@@ -1108,6 +1112,11 @@ struct ACECLIENT_API FACEPlayerVitals
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") TArray<FACESkillInfo> Skills;
 	/** Integer qualities contributing to skills (augmentation bonuses). */
 	TMap<int32, int32> StatQualityInts;
+	uint32 DescriptionType=0;
+	uint32 DescriptionAttributeMask=0;
+	uint32 DescriptionVectorHeader=0;
+	TMap<int32,uint32> QualityDataIds;
+	TMap<int32,int32> QualityInstanceIds;
 	/** Server character qualities retained for plugin queries, including custom IDs. */
 	TMap<int32, int64> QualityInt64s;
 	double ExperienceEarned = 0;
@@ -1199,6 +1208,19 @@ struct ACECLIENT_API FACEChessEvent
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") int32 FromY = -1;
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") int32 ToX = -1;
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") int32 ToY = -1;
+};
+
+/** RestrictionDB. A table entry grants entry even when its storage bit is clear. */
+struct FACEHouseRestrictions
+{
+	uint32 Flags = 0;
+	int32 Monarch = 0;
+	TMap<int32, uint32> Guests;
+
+	bool Allows(int32 Player, int32 PlayerMonarch) const
+	{
+		return (Flags & 1) || (Monarch && Monarch == PlayerMonarch) || (Player && Guests.Contains(Player));
+	}
 };
 
 /** World object known to the client (from ObjectCreate / updates). */
@@ -1336,6 +1358,8 @@ struct ACECLIENT_API FACEWorldObject
 	uint32 HookItemTypes = 0;
 	uint16 HookType = 0;
 	int32 HouseOwnerId = 0;
+	TSharedPtr<const FACEHouseRestrictions> HouseRestrictions;
+	TOptional<uint8> HouseRestrictionStamp;
 	float Friction = .95f;
 	float Elasticity = .05f;
 	/** CPhysicsObj::set_elasticity limits restitution to [0, 0.1]. */
@@ -1702,11 +1726,13 @@ USTRUCT(BlueprintType)
 struct ACECLIENT_API FACEAppraisalInfo
 {
 	GENERATED_BODY()
+	int64 ReceivedUnixSeconds = 0;
 	uint32 CreatureProfileFlags = 0;
 	/** Public descriptor flags used by retail item examination (e.g. Healer). */
 	int32 ObjectDescriptionFlags = 0;
 	TMap<uint32, int32> IntProperties;
 	TMap<uint32, uint64> Int64Properties;
+	TMap<uint32, uint32> DataIdProperties;
 	TMap<uint32, bool> BoolProperties;
 	TMap<uint32, double> FloatProperties;
 	TMap<uint32, FString> StringProperties;
@@ -1765,9 +1791,19 @@ struct ACECLIENT_API FACEAppraisalInfo
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") FString Summary;
 	/** PropertyString.Inscription (7) when present. */
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") FString Inscription;
+	// CM_Qualities sends an explicit remove, distinct from an empty string.
+	// The appraisal is independent of the public world object's display name.
+	void ApplyStringQuality(uint32 Key, const FString* Text)
+	{
+		if (Text) StringProperties.Add(Key, *Text);
+		else StringProperties.Remove(Key);
+		if (Key == 7) Inscription = Text ? *Text : FString();
+	}
 	/** Icon DID from world object / appraisal DID props when known. */
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") int32 IconDid = 0;
 };
+
+DECLARE_MULTICAST_DELEGATE_ThreeParams(FACEOnObjectStringQuality, int32, uint32, const FString*);
 
 /** Active enchantment from PlayerDescription / MagicUpdate* (excludes cooldown UI). */
 USTRUCT(BlueprintType)
@@ -2009,9 +2045,9 @@ struct ACECLIENT_API FACEAllegianceMember
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") bool bOnline = false;
 	/** 0=monarch, 1=patron, 2=self, 3=vassal */
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") int32 Role = 0;
-	/** Unpassed XP this member is holding, and XP already passed up. */
-	UPROPERTY(BlueprintReadOnly, Category = "ACE") int32 CPCached = 0;
-	UPROPERTY(BlueprintReadOnly, Category = "ACE") int32 CPTithed = 0;
+	/** The server sends both XP counters as unsigned 32-bit values. */
+	UPROPERTY(BlueprintReadOnly, Category = "ACE") int64 CPCached = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "ACE") int64 CPTithed = 0;
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") int32 Loyalty = 0;
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") int32 Leadership = 0;
 };
@@ -2035,8 +2071,8 @@ struct ACECLIENT_API FACEAllegianceInfo
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") FACEAllegianceMember Patron;
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") FACEAllegianceMember Self;
 	/** Own unpassed / passed allegiance XP, shown on the allegiance page footer. */
-	UPROPERTY(BlueprintReadOnly, Category = "ACE") int32 SelfCPCached = 0;
-	UPROPERTY(BlueprintReadOnly, Category = "ACE") int32 SelfCPTithed = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "ACE") int64 SelfCPCached = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "ACE") int64 SelfCPTithed = 0;
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") TArray<FACEAllegianceMember> Vassals;
 };
 

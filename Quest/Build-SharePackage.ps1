@@ -2,7 +2,7 @@
 param([ValidateRange(1, 999)][int]$InstallerRevision = 14)
 $ErrorActionPreference = 'Stop'
 $apk = Join-Path $PSScriptRoot 'Packaged\Android_ASTC\ACUnreal-arm64.apk'
-$aapt = Join-Path $PSScriptRoot 'AndroidSDK\build-tools\35.0.1\aapt.exe'
+$aapt = & (Join-Path $PSScriptRoot 'Get-AndroidAapt.ps1') (Join-Path $PSScriptRoot 'AndroidSDK')
 $metadata = & $aapt dump badging $apk | Out-String
 if ($LASTEXITCODE -ne 0 -or $metadata -notmatch "package: name='com\.acecommunity\.questtest' versionCode='(\d+)' versionName='([^']+)'") {
     throw 'Cannot verify APK package and version. Build the Quest APK first.'

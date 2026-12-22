@@ -2,6 +2,13 @@
 #include "CoreMinimal.h"
 #include "ACEOpcodes.h"
 
+struct FACETellLink
+{
+    FIntPoint Range;
+    int32 Id;
+    FString Payload;
+};
+
 namespace ACERetailChat
 {
     // ChatInterface::BuildChatColorLookupTable and retail global_vars.h.
@@ -84,6 +91,22 @@ namespace ACERetailChat
     {
         for (const auto& C : Channels) if (C.Id==Id) return C.Name;
         return FString::Printf(TEXT("%u"),Id);
+    }
+    inline FString TellLink(uint32 Id, const FString& Name)
+    {
+        return FString::Printf(TEXT("<Tell:IIDString:%u:%s>%s<\\Tell>"), Id, *Name, *Name);
+    }
+
+    // Use only at presentation time. Decal and Lua filters can match the original markup.
+    FString DisplayText(FString Text,TArray<FACETellLink>* Links=nullptr);
+
+    // HearSpeech and HearDirectSpeech distinguish players by IID, including speakers
+    // outside the client's current object list. NPC names are plain text.
+    inline FString Speech(const FString& Text, const FString& Sender, uint32 Id, bool Self, bool Direct)
+    {
+        if (Self) return FString::Printf(TEXT("You %s, \"%s\""), Direct ? TEXT("think") : TEXT("say"), *Text);
+        const FString Name = Id >= 0x50000001u && Id <= 0x6fffffffu ? TellLink(Id, Sender) : Sender;
+        return FString::Printf(TEXT("%s %s, \"%s\""), *Name, Direct ? TEXT("tells you") : TEXT("says"), *Text);
     }
     // ClientCommunicationSystem::OnChannelBroadcast: retain the destination's
     // wording and log type, including the empty sender used for a server echo.

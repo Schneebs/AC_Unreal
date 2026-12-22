@@ -75,7 +75,8 @@ public:
 	/** Sky / weather PES parents — camera-rooted, no weenie Setup metadata. */
 	void InitializeForEnvironment(float InWorldScale);
 	/** Sky particle children inherit their celestial object's before/after draw order. */
-	void SetEnvironmentScriptDrawOrder(uint32 ScriptId, int32 SortPriority);
+	void StartSkyScript(int32 ObjectIndex, uint32 ScriptId, int32 SortPriority);
+	void StopSkyScript(int32 ObjectIndex);
 	void SetEnvironmentSkyTime(double Seconds) { EnvironmentSkyTime = Seconds; }
 	void SetEnvironmentLighting(const FLinearColor& Ambient, const FLinearColor& SunColor, const FLinearColor& Direction);
 
@@ -86,6 +87,7 @@ public:
 	void NotifyAppearanceReady(bool bIsDoor = false);
 	/** Retire material backups before replacing geometry/textures on reused parts. */
 	void NotifyAppearanceChanging();
+	void RemapDissolveMaterials(const TMap<UMaterialInterface*, UMaterialInterface*>& Replacements);
 
 	/** CPhysicsObj::set_hidden starts Hidden/UnHide from the object's PE table. */
 	void SetPhysicsHidden(bool bHidden);
@@ -216,6 +218,8 @@ private:
 		float MaxDegradeDistance = 100.f;
 		bool bCreatureBodyEffect = false;
 		bool bDegraded = false;
+		bool bUsingFixtureLight = false;
+		bool bResetHiddenOrigin = false;
 		uint32 InstanceId = 0;
 		/** ParticleEmitterInfo DID (0x32…). */
 		uint32 AuthoredEmitterId = 0;
@@ -256,6 +260,8 @@ private:
 		/** Point-light tint sampled from the particle gfx surface. */
 		FLinearColor LightColor = FLinearColor::White;
 		float LightLum = 0.f;
+		/** Positive only for a placed fixture's persistent halo, in world units. */
+		float FixtureRadius = 0.f;
 	};
 
 	struct FScalarTween
@@ -280,6 +286,7 @@ private:
 	uint32 ResolveEffect(uint32 ScriptType, float Intensity) const;
 	uint32 SelectCandidate(const FACEDatPhysicsScriptTable* Table, uint32 ScriptType, float Intensity) const;
 	void PlayScriptInternal(uint32 ScriptId, float Intensity, int32 Depth, float Delay, uint32 SourcePlayScript = 0);
+	void EnqueueScript(FActiveScript&& Script);
 	/** Drop prior PeTable results for this PlayScript so intensity tiers cannot stack. */
 	void StopPlayScriptEffects(uint32 SourcePlayScript);
 	void ExecuteHook(const FACEDatAnimationHook& Hook, float Intensity, int32 Depth, uint32 SourcePlayScript = 0, uint32 CurrentScriptId = 0);
@@ -303,6 +310,7 @@ private:
 	void TickEmitters(float DeltaTime);
 	bool GetParticleViewLocation(FVector& OutLocation) const;
 	bool ShouldDegradeEmitter(const FActiveEmitter& Emitter, const FVector& ViewLocation) const;
+	bool UseFixtureLight(const FActiveEmitter& Emitter) const;
 	void SetEmitterDegraded(FActiveEmitter& Emitter, bool bDegraded);
 	void TickParticleLights(bool bPresentationOnly = false);
 	void TickTweens(float DeltaTime);

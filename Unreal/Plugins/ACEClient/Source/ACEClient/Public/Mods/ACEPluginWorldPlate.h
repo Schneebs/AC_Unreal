@@ -32,6 +32,11 @@ struct FACEPluginWorldPlate
     FVector2D OffsetFor(bool VR) const { return {VR && VROffsetX.IsSet()?VROffsetX.GetValue():OffsetX,VR && VROffsetY.IsSet()?VROffsetY.GetValue():OffsetY}; }
     FACEPluginPlateVital Health, Stamina, Mana;
     TArray<FACEPluginPlateEffect> Effects;
+    // Original Decal D3DObj icons share the billboard lifecycle, not Lua plate styling.
+    FString DecalIcon,DecalOverlay;
+    FVector IconScale=FVector::OneVector,AnchorOffset=FVector::ZeroVector;
+    float OrbitRadius=0,OrbitPeriod=0,Phase=0;
+    bool FaceCamera=true;
 };
 
 namespace ACEPluginWorldPlate

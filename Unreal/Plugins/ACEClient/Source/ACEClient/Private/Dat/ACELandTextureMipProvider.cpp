@@ -31,6 +31,7 @@ UTexture2D* UACELandTextureMipProvider::CreateTexture(UObject* Outer, FACETerrai
         W=FMath::Max(1,W/2); H=FMath::Max(1,H/2);
     }
     auto* Provider=NewObject<UACELandTextureMipProvider>(Texture);
+    Provider->BeginMipChain(*Texture, TF_Default);
     Provider->Blend=MoveTemp(Source); Texture->AddAssetUserData(Provider);
     Texture->UpdateResource();
     return Texture;

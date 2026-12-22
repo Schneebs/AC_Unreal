@@ -89,6 +89,8 @@ private:
 	friend class FACEArmorDistanceTest;
     friend class FACERetailCharacterCreationTest;
     friend class FACEAppearancePlacementTest;
+    friend class FACEPerformanceScene;
+    friend class FACEClassicMarketplaceTest;
     friend class FACETailoringLayersTest;
     friend class FACECustomWorldPresentationTest;
     friend class FACEDesktopHighlightTest;

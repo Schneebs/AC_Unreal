@@ -1,4 +1,9 @@
 #include "ACERuntimeOptions.h"
+#include "RenderUtils.h"
+#include "SceneManagement.h"
+#include "Mobile/ACEMobileSettings.h"
+#include "VR/ACEVRSettings.h"
+#include "HeadMountedDisplayFunctionLibrary.h"
 #include "Sky/ACELegionsEnvironment.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/App.h"
@@ -22,12 +27,40 @@ namespace
  int32 AppliedDynamicLightingQuality=2;
  bool bUniformDungeonLighting=false;
  bool bLegionsSky=false;
+ bool bLegionsAC1DayColors=DefaultLegionsAC1DayColors;
+ bool bClassicRendering=false;
  bool bClassicMovement=false;
  bool bStationaryMissileAttacks=false;
 }
 int32 DynamicLightingQuality() { return AppliedDynamicLightingQuality; }
 bool UniformDungeonLighting() { return bUniformDungeonLighting; }
 bool LegionsSky() { return bLegionsSky; }
+bool LegionsAC1DayColors() { return bLegionsAC1DayColors; }
+bool ClassicRendering() { return bClassicRendering; }
+bool SupportsDesktopLumenGI()
+{
+#if PLATFORM_WINDOWS || PLATFORM_LINUX
+ return GMaxRHIFeatureLevel>=ERHIFeatureLevel::SM6 && DoesPlatformSupportLumenGI(GMaxRHIShaderPlatform)
+  && DoesProjectSupportDistanceFields() && !UACEMobileSettings::IsEnabled()
+  && !(GetDefault<UACEVRSettings>()->bEnabled && UHeadMountedDisplayFunctionLibrary::IsHeadMountedDisplayEnabled());
+#else
+ return false;
+#endif
+}
+void ApplyDesktopLumenGI()
+{
+ const bool Enabled=!bClassicRendering && Get(TEXT("DesktopLumenGI"))>.5f && SupportsDesktopLumenGI();
+ for (const TCHAR* Name : {TEXT("r.Lumen.DiffuseIndirect.Allow"),TEXT("r.DynamicGlobalIlluminationMethod")})
+  if (auto* C=IConsoleManager::Get().FindConsoleVariable(Name); C && C->GetInt()!=int32(Enabled))
+   C->Set(int32(Enabled),ECVF_SetByCode);
+}
+// Render::Init starts retail at preset 3, with an eight-landblock landscape radius.
+int32 LandscapeDrawRadius() { return bClassicRendering ? 8 : FMath::RoundToInt(Get(TEXT("LandscapeRadius"))); }
+void ToggleClassicRendering()
+{
+ Set(TEXT("ClassicRendering"), bClassicRendering ? 0.f : 1.f);
+ Apply();
+}
 bool ClassicMovement() { return bClassicMovement; }
 bool StationaryMissileAttacks() { return bStationaryMissileAttacks; }
 float Get(const TCHAR* Key)
@@ -69,8 +102,12 @@ void Set(const TCHAR* Key,float Value)
 }
 void Apply()
 {
+ const bool WasClassic=bClassicRendering;
+ bClassicRendering=Get(TEXT("ClassicRendering"))>.5f;
+ ApplyDesktopLumenGI();
  ACELegionsSky::RefreshEnvironment();
- bLegionsSky=Get(TEXT("LegionsSky"))>.5f;
+ bLegionsSky=!bClassicRendering && Get(TEXT("LegionsSky"))>.5f;
+ bLegionsAC1DayColors=!bClassicRendering && Get(TEXT("LegionsAC1DayColors"))>.5f;
  bClassicMovement=Get(TEXT("ClassicMovement"))>.5f;
  bStationaryMissileAttacks=Get(TEXT("StationaryMissileAttacks"))>.5f;
  // Windows/Linux apply this gain to the entire audio device after focus loss.
@@ -83,19 +120,21 @@ void Apply()
  UACEWorldTextureMipProvider::RefreshQuality();
  for (TObjectIterator<UACETerrainPresenterComponent> It;It;++It)
   if (IsValid(*It) && It->GetWorld() && It->GetWorld()->IsGameWorld())
-   It->ApplyLandscapeDrawRadius(FMath::RoundToInt(Get(TEXT("LandscapeRadius"))));
- const int32 LightingQuality=FMath::RoundToInt(Get(TEXT("DynamicLightingQuality")));
- if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightBudget")))
-  C->Set(FMath::RoundToInt(Get(TEXT("EffectLightLimit"))),ECVF_SetByGameSetting);
- const bool bUniform=Get(TEXT("UniformDungeonLighting"))>.5f;
+   It->ApplyLandscapeDrawRadius(LandscapeDrawRadius(), WasClassic != bClassicRendering);
+ const int32 LightingQuality=bClassicRendering ? 1 : FMath::RoundToInt(Get(TEXT("DynamicLightingQuality")));
+ // An explicit renderer override takes precedence over a preferences refresh.
+ if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.FXLightBudget"));
+     C && (C->GetFlags() & ECVF_SetByMask)<=ECVF_SetByGameSetting)
+  C->Set(bClassicRendering ? ClassicDynamicLightLimit : FMath::RoundToInt(Get(TEXT("EffectLightLimit"))),ECVF_SetByGameSetting);
+ const bool bUniform=!bClassicRendering && Get(TEXT("UniformDungeonLighting"))>.5f;
  const bool bUniformChanged=bUniform!=bUniformDungeonLighting;
- if(bUniformChanged)
+ if(bUniformChanged || WasClassic != bClassicRendering)
  {
   bUniformDungeonLighting=bUniform;
   for(TObjectIterator<UACEDatSubsystem> It;It;++It)
    if(IsValid(*It) && !It->IsTemplate()) It->RefreshDungeonLighting();
  }
- if(AppliedDynamicLightingQuality!=LightingQuality || bUniformChanged)
+ if(AppliedDynamicLightingQuality!=LightingQuality || bUniformChanged || WasClassic!=bClassicRendering)
  {
   AppliedDynamicLightingQuality=LightingQuality;
   // Loaded rooms do not tick. Refresh only on preference changes; newly
@@ -106,9 +145,10 @@ void Apply()
  // Keep the existing neutral transfer function; brightness now adjusts the
  // final world image rather than bending gamma while leaving whites at full intensity.
  if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("r.TonemapperGamma"))) C->Set(2.2f,ECVF_SetByGameSetting);
- if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.Display.Brightness"))) C->Set(Get(TEXT("ScreenBrightness")),ECVF_SetByGameSetting);
- if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.Display.Contrast"))) C->Set(Get(TEXT("Contrast")),ECVF_SetByGameSetting);
- if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("r.MaxAnisotropy"))) C->Set(FMath::RoundToInt(Get(TEXT("Anisotropy"))),ECVF_SetByGameSetting);
+ if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.Display.ClassicRendering"))) C->Set(int32(bClassicRendering),ECVF_SetByGameSetting);
+ if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.Display.Brightness"))) C->Set(bClassicRendering ? 1.f : Get(TEXT("ScreenBrightness")),ECVF_SetByGameSetting);
+ if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.Display.Contrast"))) C->Set(bClassicRendering ? 1.f : Get(TEXT("Contrast")),ECVF_SetByGameSetting);
+ if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("r.MaxAnisotropy"))) C->Set(bClassicRendering ? 16 : FMath::RoundToInt(Get(TEXT("Anisotropy"))),ECVF_SetByGameSetting);
  if (GConfig) GConfig->Flush(false,GGameUserSettingsIni);
 }
 float SoundGain(bool bAmbient)

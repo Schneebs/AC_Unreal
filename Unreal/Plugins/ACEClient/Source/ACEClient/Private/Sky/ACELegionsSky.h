@@ -16,6 +16,27 @@ struct FSection
 	FVector2D Offset[2]{FVector2D::ZeroVector, FVector2D::ZeroVector};
 	FVector2D Velocity[2]{FVector2D::ZeroVector, FVector2D::ZeroVector};
 };
+struct FSkyAnimation
+{
+	struct FBone
+	{
+		int32 Parent = INDEX_NONE;
+		FTransform InverseBind;
+		FVector Offset, Scale;
+		TArray<TPair<float,FQuat>> Rotations;
+	};
+	struct FVertex
+	{
+		FVector BindPosition;
+		uint8 Bones[2];
+		float Weights[2];
+	};
+	float Period = 0.f;
+	double ProjectionScale = 1.;
+	TArray<FBone> Bones;
+	TArray<FVertex> Vertices;
+	void Sample(double Seconds, TArray<FVector>& Positions) const;
+};
 struct FLayer
 {
 	uint32 Name = 0;
@@ -23,6 +44,9 @@ struct FLayer
 	FVector Center = FVector::ZeroVector;
 	float Begin = 0, End = 1, BeginPitch = 0, EndPitch = 0, BeginHeading = 0, EndHeading = 0;
 	bool West = false;
+	// Extra sky visuals appear only in the selected native day record.
+	int32 CalendarIndex = INDEX_NONE;
+	TSharedPtr<FSkyAnimation> Animation;
 	TArray<FVector> Vertices;
 	TArray<FVector2D> UVs;
 	TArray<FSection> Sections;
@@ -54,6 +78,17 @@ struct FRainDay
 };
 struct FBackdrop
 {
+	struct FDay
+	{
+		float EndWeight = 0.f;
+		uint32 MoonTexture = 0;
+		TArray<FKey> Keys;
+	};
+	TArray<FDay> Days;
+	bool bHasMoonVariants = false;
+	bool bUse7148Calendar = false;
+	int32 CalendarIndex(uint32 CalendarDay) const;
+	uint32 MoonTextureForDay(uint32 CalendarDay) const;
 	uint32 CloudMask = 0;
 	FLinearColor CloudMotion = FLinearColor::Transparent;
 	TArray<FLayer> Layers;

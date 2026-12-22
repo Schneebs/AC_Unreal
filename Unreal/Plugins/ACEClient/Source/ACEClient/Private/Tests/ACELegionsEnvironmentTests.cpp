@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Sky/ACELegionsEnvironment.h"
+#include "Sky/ACELegionsSkyRenderer.h"
 #include "Sky/ACELegionsTreeFit.h"
 #include "Personal/PersonalFarSceneryPlacement.h"
 #include "Personal/PersonalFarTerrainBake.h"
@@ -74,6 +75,214 @@ bool FACELegionsTreeFitTest::RunTest(const FString&)
 	return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAlternateArchiveTest, "ACE.Graphics.LegionsArtwork.ArchiveVariants",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FACEAlternateArchiveTest::RunTest(const FString&)
+{
+	using namespace ACELegionsSky;
+	FString Paths;
+	if (!FParse::Value(FCommandLine::Get(), TEXT("AC2AlternateDats="), Paths))
+	{
+		AddInfo(TEXT("Supply -AC2AlternateDats with AC2 archive folders separated by |."));
+		return true;
+	}
+	TArray<FString> Folders;
+	Paths.ParseIntoArray(Folders, TEXT("|"));
+	const FString Pack = FPaths::ProjectSavedDir() / TEXT("Automation/LegionsArtwork/Alternate.sky");
+	FString ReferencePack;
+	FEnvironment Reference;
+	if (FParse::Value(FCommandLine::Get(), TEXT("AC2LegacyPack="), ReferencePack) &&
+	    !TestTrue(TEXT("Read reference artwork from the previous Legions import"), LoadEnvironment(ReferencePack, Ground | Trees, Reference, false))) return false;
+	for (const FString& Folder : Folders)
+	{
+		FString Error;
+		FBackdrop Sky;
+		FEnvironment Env;
+		if (!Import(Folder / TEXT("portal.dat"), Pack, Error) || !Load(Pack, Sky, Error))
+		{
+			AddError(Folder + TEXT(" - ") + Error);
+			continue;
+		}
+		TestFalse(Folder + TEXT(" has a dry schedule"), Sky.Keys.IsEmpty());
+		TestTrue(Folder + TEXT(" has sky geometry"), !Sky.Layers.IsEmpty() && !Sky.Images.IsEmpty());
+		TestEqual(Folder + TEXT(" pairs the two showers with matching sky geometry"), Sky.RainDays.Num(), 2);
+		TestTrue(Folder + TEXT(" reloads its outdoor artwork"), LoadEnvironment(Pack, AllEnvironment, Env));
+		TestTrue(Folder + TEXT(" resolves the meadow and its atlas"), !Env.Meadow.Rules.IsEmpty() && !Env.GrassCards.Mips.IsEmpty());
+		if (!Reference.Surfaces.IsEmpty())
+		{
+			for (uint32 Mesh : {0x060007d9u, 0x060007dcu})
+			{
+				const FTree* Expected = Reference.TreeModels.Find(Mesh);
+				const FTree* Actual = Env.TreeModels.Find(Mesh);
+				TestTrue(Folder + TEXT(" resolves the matching Yaraq tree geometry"), Actual && Expected &&
+					Actual->Vertices == Expected->Vertices && Actual->UVs == Expected->UVs);
+			}
+			for (uint32 Key : {0x40000b0fu, 0x400011acu})
+			{
+				auto Mip32 = [Key](const FEnvironment& Source)
+				{
+					const auto* Levels = Source.Surfaces.Find(Key);
+					return Levels ? Levels->FindByPredicate([](const auto& Mip) { return Mip.Width == 32 && Mip.Height == 32; }) : nullptr;
+				};
+				const auto* Expected = Mip32(Reference);
+				const auto* Actual = Mip32(Env);
+				TestTrue(FString::Printf(TEXT("%s uses the matching diffuse pixels for %08X"), *Folder, Key),
+					Expected && Actual && Actual->Pixels == Expected->Pixels);
+			}
+		}
+		AddInfo(FString::Printf(TEXT("%s: %d layers, %d rain schedules, %d ground surfaces, %d trees, grass atlas %dx%d"),
+			*Folder, Sky.Layers.Num(), Sky.RainDays.Num(), Env.Surfaces.Num(), Env.TreeModels.Num(), Env.GrassCards.Width, Env.GrassCards.Height));
+		const auto* Moon = Sky.Layers.FindByPredicate([](const auto& Layer){return Layer.Setup == 0x040000b6;});
+		if (!TestNotNull(TEXT("Catalog contains its base moon setup"), Moon)) return false;
+		const int32 Disk = Moon->Sections.IndexOfByPredicate([](const auto& Section){return !Section.Additive;});
+		if (!TestTrue(TEXT("Moon has a diffuse disk"), Disk != INDEX_NONE)) return false;
+		AddInfo(FString::Printf(TEXT("%s moon disk %08X, day 57 appearance override %08X"),
+			*Folder,Moon->Sections[Disk].Texture,Sky.MoonTextureForDay(57)));
+		const bool Icefire = Moon->Sections[Disk].Texture == 0x40000790;
+		if (Icefire)
+			TestFalse(TEXT("Icefire's unused glasses artwork stays out of the sky"), Sky.bHasMoonVariants);
+		const bool OldMoon = Moon->Sections[Disk].Texture == 0x400012e7;
+		if (OldMoon)
+		{
+			TestEqual(TEXT("7148 uses the regular moon before its rare day"), Sky.MoonTextureForDay(56), 0u);
+			TestEqual(TEXT("7148 selects the referenced glasses texture on its rare day"), Sky.MoonTextureForDay(57), 0x400012eeu);
+			TestEqual(TEXT("7148 restores the regular moon the following day"), Sky.MoonTextureForDay(58), 0u);
+			TestEqual(TEXT("7148 uses its full-width day hash at the 99 percent boundary"), Sky.MoonTextureForDay(424204), 0x400012eeu);
+		}
+		if (!OldMoon && !Icefire) continue;
+		const auto* Flyer = Sky.Layers.FindByPredicate([](const auto& L){return L.Animation.IsValid();});
+		if (!TestNotNull(TEXT("Alternate archive resolves the animated dry-day sky visual"), Flyer)) return false;
+		const FVector BindVertex = Flyer->Vertices[0];
+		TArray<int32> Dates;
+		for (int32 Index = 0; Index < Sky.Days.Num(); ++Index)
+		{
+			int32 Date = 0;
+			while (Date < 10000 && Sky.CalendarIndex(Date) != Index) ++Date;
+			if (!TestTrue(TEXT("Native calendar can reach each positive-weight day"), Date < 10000)) return false;
+			Dates.Add(Date);
+		}
+		TestEqual(TEXT("All native days including four flyby schedules survive packing"),Dates.Num(),OldMoon ? 8 : 7);
+		if (GUsingNullRHI) continue;
+		const FVector MoonCenter = Moon->Center;
+		const int32 Halo = Moon->Sections.IndexOfByPredicate([](const auto& Section){return Section.Additive;});
+		if (!TestTrue(TEXT("Moon has a separate glow"), Halo != INDEX_NONE)) return false;
+		const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).CreateNavigation(false).CreateAISystem(false);
+		UWorld* World = UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Init);
+		auto& Context = GEngine->CreateNewWorldContext(EWorldType::Game);
+		Context.SetCurrentWorld(World);
+		ON_SCOPE_EXIT { GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
+		AActor* Owner = World->SpawnActor<AActor>();
+		auto* Root = NewObject<USceneComponent>(Owner);
+		Owner->SetRootComponent(Root);
+		Root->RegisterComponent();
+		FACELegionsSkyRenderer Renderer;
+		if (!TestTrue(TEXT("Render the cached alternate artwork"), Renderer.Build(*Owner,MoveTemp(Sky)))) return false;
+		TInlineComponentArray<UProceduralMeshComponent*> Parts(Owner);
+		auto Flyers = Parts.FilterByPredicate([&](auto* Mesh)
+		{
+			const auto* Section = Mesh->GetProcMeshSection(0);
+			return Section && !Section->ProcVertexBuffer.IsEmpty() && Section->ProcVertexBuffer[0].Position.Equals(BindVertex,1.);
+		});
+		if (!TestEqual(TEXT("Four native schedules contain five flying sky objects"),Flyers.Num(),5)) return false;
+		FACELegionsSkyFrame Frame;
+		for (int32 I = 0; I < Dates.Num(); ++I)
+		{
+			Frame.CalendarDay = Dates[I];
+			Renderer.Update(.5f,Frame);
+			TestFalse(TEXT("No flyby is scheduled at clear noon"),Flyers.ContainsByPredicate([](const auto* M){return M->IsVisible();}));
+			for (const float Phase : {.555f,.315f,.7145f,.985f})
+			{
+				Frame.Seconds = .1;
+				Renderer.Update(Phase,Frame);
+				auto Visible = Flyers.FilterByPredicate([](const auto* M){return M->IsVisible();});
+				const int32 Expected = I == 0 && Phase == .555f ? 1 : I == 1 && Phase == .315f ? 1 :
+					I == 2 && Phase == .7145f ? 2 : I == 3 && Phase == .985f ? 1 : 0;
+				TestEqual(TEXT("Only the scheduled flybys draw on this day and time"),Visible.Num(),Expected);
+				if (!Visible.IsEmpty())
+				{
+					const auto Before = Visible[0]->GetProcMeshSection(0)->ProcVertexBuffer;
+					Frame.Seconds += .5;
+					Renderer.Update(Phase,Frame);
+					const auto& After = Visible[0]->GetProcMeshSection(0)->ProcVertexBuffer;
+					bool Moved = false;
+					for (int32 V = 0; V < Before.Num(); ++V) Moved |= !Before[V].Position.Equals(After[V].Position,1.);
+					TestTrue(TEXT("The original animation deforms the visible mesh"),Moved);
+					if (Visible.Num() == 2)
+					{
+						auto* Camera = NewObject<USceneCaptureComponent2D>(Owner);
+						Camera->bCaptureEveryFrame = false;
+						Camera->bCaptureOnMovement = false;
+						Camera->CaptureSource = ESceneCaptureSource::SCS_FinalColorLDR;
+						Camera->ShowFlags.SetEyeAdaptation(false);
+						Camera->ShowFlags.SetTonemapper(false);
+						Camera->ShowFlags.SetAtmosphere(false);
+						Camera->FOVAngle = 45.f;
+						auto* Target = NewObject<UTextureRenderTarget2D>(Owner);
+						Target->ClearColor = FLinearColor::Black;
+						Target->InitCustomFormat(640,360,PF_B8G8R8A8,false);
+						Target->UpdateResourceImmediate(true);
+						Camera->TextureTarget = Target;
+						Camera->RegisterComponent();
+						const auto* Section = Visible[0]->GetProcMeshSection(0);
+						const FVector Aim = Visible[0]->GetComponentTransform().TransformPosition(Section->SectionLocalBox.GetCenter());
+						Camera->SetWorldRotation(Aim.Rotation());
+#if WITH_EDITOR
+						if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+#endif
+						auto Capture = [&](TArray<FColor>& Pixels)
+						{
+							World->SendAllEndOfFrameUpdates();
+							Camera->CaptureScene(); FlushRenderingCommands();
+							return Target->GameThread_GetRenderTargetResource()->ReadPixels(Pixels);
+						};
+						TArray<FColor> With, Without;
+						if (!Capture(With)) return false;
+						for (auto* Mesh : Visible) Camera->HideComponent(Mesh);
+						if (!Capture(Without)) return false;
+						int32 Changed = 0;
+						for (int32 P = 0; P < With.Num(); ++P)
+						{
+							With[P].A = 255;
+							Changed += FMath::Max3(FMath::Abs(int32(With[P].R)-Without[P].R),
+								FMath::Abs(int32(With[P].G)-Without[P].G),FMath::Abs(int32(With[P].B)-Without[P].B)) > 4;
+						}
+						AddInfo(FString::Printf(TEXT("Scheduled AC2 sky objects at %.4f: %d changed pixels facing %s"),Phase,Changed,*Aim.Rotation().ToCompactString()));
+						TestTrue(TEXT("The native flyby contributes visible pixels"),Changed > 12);
+						TArray64<uint8> PNG;
+						FImageUtils::PNGCompressImageArray(640,360,With,PNG);
+						FFileHelper::SaveArrayToFile(PNG,*(FPaths::ProjectSavedDir() / TEXT("Automation/LegionsArtwork") /
+							(OldMoon ? TEXT("7148-flyby.png") : TEXT("icefire-flyby.png"))));
+						Camera->DestroyComponent();
+					}
+				}
+			}
+		}
+		if (!OldMoon) { Renderer.Clear(); continue; }
+		auto* Part = Parts.FindByPredicate([&](auto* Mesh)
+		{
+			const auto* Section = Mesh->GetProcMeshSection(0);
+			return Section && Section->SectionLocalBox.GetCenter().Equals(MoonCenter,2.);
+		});
+		if (!TestNotNull(TEXT("Locate the rendered 7148 moon"),Part)) return false;
+		auto* DiskMaterial = CastChecked<UMaterialInstanceDynamic>((*Part)->GetMaterial(Disk));
+		auto* HaloMaterial = CastChecked<UMaterialInstanceDynamic>((*Part)->GetMaterial(Halo));
+		Frame.CalendarDay = 56;
+		Renderer.Update(.04f,Frame);
+		auto* Regular = DiskMaterial->K2_GetTextureParameterValue(TEXT("ACETexture"));
+		auto* Glow = HaloMaterial->K2_GetTextureParameterValue(TEXT("ACETexture"));
+		Frame.Moon.Opacity = 1.f;
+		Frame.CalendarDay = 57;
+		Renderer.Update(.04f,Frame);
+		TestTrue(TEXT("Rare day changes the moon disk material"),Regular && DiskMaterial->K2_GetTextureParameterValue(TEXT("ACETexture")) != Regular);
+		TestTrue(TEXT("Rare day keeps the original halo"),Glow && HaloMaterial->K2_GetTextureParameterValue(TEXT("ACETexture")) == Glow);
+		Frame.CalendarDay = 58;
+		Renderer.Update(.04f,Frame);
+		TestTrue(TEXT("Normal day restores the original disk material"),DiskMaterial->K2_GetTextureParameterValue(TEXT("ACETexture")) == Regular);
+		Renderer.Clear();
+	}
+	return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACELegionsEnvironmentTest, "ACE.Graphics.LegionsArtwork.Import",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FACELegionsEnvironmentTest::RunTest(const FString&)
@@ -88,7 +297,33 @@ bool FACELegionsEnvironmentTest::RunTest(const FString&)
 	const FString Pack = FPaths::ProjectSavedDir() / TEXT("Automation/LegionsArtwork/Legions.sky");
 	FString Error;
 	if (!Import(Source, Pack, Error)) { AddError(Error); return false; }
+	if (FParse::Param(FCommandLine::Get(), TEXT("AC2LoadBenchmark")))
+	{
+		// Compare warm filesystem reads with fresh decoded objects on each iteration.
+		auto Measure = [&](const TCHAR* Name, auto LoadArtwork)
+		{
+			TArray<double> Samples;
+			for (int32 I = 0; I < 8; ++I)
+			{
+				const double Start = FPlatformTime::Seconds();
+				if (!TestTrue(Name, LoadArtwork())) return false;
+				if (I > 0) Samples.Add((FPlatformTime::Seconds() - Start) * 1000.);
+			}
+			Samples.Sort();
+			AddInfo(FString::Printf(TEXT("AC2 load %s: median %.2f ms (7 samples)"), Name, Samples[3]));
+			return true;
+		};
+		if (!Measure(TEXT("DAT import"), [&] { return Import(Source, Pack, Error); })) return false;
+		if (!Measure(TEXT("cached sky"), [&] { FBackdrop Sky; return Load(Pack, Sky, Error); })) return false;
+		for (const uint8 Mask : {uint8(Ground), uint8(Trees), uint8(AllEnvironment)})
+			if (!Measure(*FString::Printf(TEXT("cached environment mask %u"), Mask), [&] {
+				FEnvironment Loaded;
+				return LoadEnvironment(Pack, Mask, Loaded);
+			})) return false;
+	}
 	FEnvironment Env;
+	if (!TestTrue(TEXT("Load trees with meadow disabled"), LoadEnvironment(Pack, Trees, Env, false))) return false;
+	TestTrue(TEXT("Disabled meadow skips atlas and placement rules"), Env.GrassCards.Mips.IsEmpty() && Env.Meadow.Rules.IsEmpty());
 	uint64 Keys[4]{};
 	for (uint8 Mask = 0; Mask <= AllEnvironment; ++Mask)
 	{
@@ -691,8 +926,33 @@ bool FACEYaraqArtworkTest::RunTest(const FString&)
 		} while (!Paving && FPlatformTime::Seconds()<Deadline);
 		if (!TestNotNull(TEXT("Live road material has a dedicated paving texture"), Paving)) return false;
 		TestEqual(TEXT("GPU paving retains the installed top mip"), int32(Paving->GetSurfaceWidth()), ActiveEnvironment()->Terrain(32)->Width);
-		const auto After = Capture(TEXT("road-ac2.png"));
+        const auto WaitForArtwork = [&]()
+        {
+            const double Timeout = FPlatformTime::Seconds()+30;
+            while (Dat->ActiveLandblockBuilds.GetValue() && FPlatformTime::Seconds()<Timeout)
+            {
+                FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+                FPlatformProcess::Sleep(.01f);
+            }
+            // Workers enqueue one material update per code before decrementing the counter.
+            FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+            TestEqual(TEXT("All resident Yaraq road sections finished refreshing"), Dat->ActiveLandblockBuilds.GetValue(), 0);
+        };
+        WaitForArtwork();
+        const auto After = Capture(TEXT("road-ac2.png"));
 		TestTrue(TEXT("Rendered Yaraq road view changes on import"), Compare(Before,After)>500);
+        // Stay in this landblock and keep the same camera and material while the live tile is rebuilt.
+        const auto CaptureToggle = [&](const TCHAR* Name)
+        {
+            ACERuntimeOptions::ToggleClassicRendering();
+            Dat->ConsumeLandMeshReloadRequest();
+            WaitForArtwork();
+            return Capture(Name);
+        };
+        const auto Classic = CaptureToggle(TEXT("road-classic-toggle.png"));
+        TestTrue(TEXT("Classic profile changes the rendered road"), Compare(After,Classic)>500);
+        const auto Restored = CaptureToggle(TEXT("road-restored-toggle.png"));
+        TestTrue(TEXT("Toggling twice restores the same rendered road"), Compare(After,Restored)<50);
 		return !HasAnyErrors();
 	}
 	if (Shore)

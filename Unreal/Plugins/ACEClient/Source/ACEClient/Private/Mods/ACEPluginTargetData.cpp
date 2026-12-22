@@ -194,5 +194,24 @@ void UACEPluginSubsystem::UpdatePluginWorldPlates()
             Keep.Add(Component);
         }
     }
+    if(W)for(const auto& Marker:GetPluginMarkers())if(!Marker.Icon.IsEmpty())
+    {
+        if(Keep.Num()>=144)break;
+        const FString Key=TEXT("decal.icon.")+Marker.InstanceKey;
+        UACEPluginWorldPlateComponent* Component=nullptr;
+        for(auto Existing:WorldPlateComponents)if(IsValid(Existing)&&Existing->GetWorld()==W&&Existing->PluginId==Key){Component=Existing;break;}
+        FACEPluginWorldPlate Plate;Plate.Id=Marker.Id;Plate.SelectionOnly=false;Plate.DecalIcon=Marker.Icon;Plate.DecalOverlay=Marker.Overlay;
+        Plate.IconScale=Marker.IconScale;Plate.AnchorOffset=Marker.AnchorOffset;Plate.OrbitRadius=Marker.OrbitRadius;Plate.OrbitPeriod=Marker.OrbitPeriod;Plate.Phase=Marker.Phase;Plate.FaceCamera=Marker.FaceCamera;
+        if(Marker.AtCoordinates)Plate.AnchorOffset=Marker.WorldPosition;
+        if(!Component)
+        {
+            if(!WorldPlateActor||WorldPlateActor->GetWorld()!=W)
+            {if(WorldPlateActor)WorldPlateActor->Destroy();WorldPlateComponents.Reset();WorldPlateActor=W->SpawnActor<AActor>();if(!WorldPlateActor)return;}
+            Component=NewObject<UACEPluginWorldPlateComponent>(WorldPlateActor);WorldPlateActor->AddInstanceComponent(Component);Component->PluginId=Key;
+            Component->SetPlate(Plate,this);Component->RegisterComponentWithWorld(W);WorldPlateComponents.Add(Component);
+        }
+        else Component->SetPlate(Plate,this);
+        Keep.Add(Component);
+    }
     WorldPlateComponents.RemoveAll([&](auto Component){if(Keep.Contains(Component))return false;if(IsValid(Component))Component->DestroyComponent();return true;});
 }

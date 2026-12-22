@@ -50,7 +50,9 @@ bool FACEInteractionRecoveryTest::RunTest(const FString&)
     TestFalse(TEXT("Returning to world does not restore old cast"),Session.IsPlayerCasting());
     Session.LastServerPacketAt=100.;
     TestFalse(TEXT("Normal packet gap is tolerated"),Session.HasConnectionTimedOut(119.));
-    TestTrue(TEXT("Suspension/lost server expires with wall time"),Session.HasConnectionTimedOut(121.));
+    TestFalse(TEXT("The v170 twenty-second dropout is tolerated"),Session.HasConnectionTimedOut(121.));
+    TestFalse(TEXT("Retail keeps the session at exactly 140 seconds"),Session.HasConnectionTimedOut(240.));
+    TestTrue(TEXT("An active client times out beyond retail's 140 seconds"),Session.HasConnectionTimedOut(240.01));
     Session.LastServerPacketAt=120.; TestFalse(TEXT("Fresh received packet restores liveness"),Session.HasConnectionTimedOut(121.));
     Session.State=EACESessionState::Failed; TestFalse(TEXT("Authentication failure cannot start a reconnect loop"),Session.HasConnectionTimedOut(200.));
     Session.State=EACESessionState::InWorld;

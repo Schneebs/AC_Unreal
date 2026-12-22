@@ -27,7 +27,7 @@ The existing capability response, subscriptions and VR action formats are unchan
 
 For development from source, run `Unreal/Launch-VR.ps1`. It builds the editor target, checks the selected runtime, and starts `UnrealEditor` with `-game -vr`. `-BuildOnly` compiles without launching. Desktop play remains available through the existing launcher; use `-nohmd` for desktop play when a headset runtime is running.
 
-The renderer uses UE 5.8 OpenXR and instanced stereo. SteamVR supplies the OpenXR runtime; the old Unreal SteamVR plugin is not required. See [Epic's SteamVR development guide](https://dev.epicgames.com/documentation/unreal-engine/developing-for-steamvr-in-unreal-engine).
+The renderer uses UE 5.9 OpenXR and instanced stereo. SteamVR supplies the OpenXR runtime; the old Unreal SteamVR plugin is not required. See [Epic's SteamVR development guide](https://dev.epicgames.com/documentation/unreal-engine/developing-for-steamvr-in-unreal-engine).
 
 ## Touch controls
 

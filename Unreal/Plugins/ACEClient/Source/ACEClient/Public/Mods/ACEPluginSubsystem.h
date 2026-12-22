@@ -38,7 +38,21 @@ struct FACEPluginRouteStyle
     bool operator==(const FACEPluginRouteStyle&) const = default;
 };
 struct FACEPluginRouteSegment { FVector Start,End; FLinearColor Color; float Thickness; };
-struct FACEPluginMarker { int32 Id=0; FString Shape; FLinearColor Color; bool World=true, Map=true; };
+struct FACEPluginMarker
+{
+    int32 Id=0; FString Shape; FLinearColor Color; bool World=true, Map=true;
+    float Scale=1.f, BounceHeight=0.f, BouncePeriod=0.f, SpinPeriod=0.f;
+    bool AutoScale=false;
+    FString Icon,Overlay,InstanceKey;
+    FVector IconScale=FVector::OneVector,AnchorOffset=FVector::ZeroVector;
+    float OrbitRadius=0,OrbitPeriod=0,Phase=0;
+    bool FaceCamera=true;
+    bool TiltToCamera=true;
+    bool AtCoordinates=false;
+    FVector WorldPosition=FVector::ZeroVector;
+    FRotator Orientation=FRotator::ZeroRotator;
+    FString Label;
+};
 namespace ACEPluginChatLimits
 {
     constexpr int32 RetainedEvents=32768, RetainedTextBytes=8*1024*1024;
@@ -114,6 +128,8 @@ struct FACEClientPlugin
     TArray<TSharedPtr<FJsonValue>> MetaViews;
     uint64 MetaViewRevision = 0;
     bool Running = false;
+    bool bWaitingForResurrection = false;
+    bool StopsOnDeath() const;
     bool LocalService = false, LocalServiceStopped = false;
     bool Companion = false, CompanionStopped = false, StateDirty = false;
     int32 Api = 1;
@@ -185,6 +201,7 @@ class ACECLIENT_API UACEPluginSubsystem : public UGameInstanceSubsystem
     friend class FACEFoundryTest;
     friend class FACEPluginClientMessagingTest;
     friend class FACEPluginHostTest;
+    friend class FACEDecalCompatibilityTest;
     friend class FACEPluginCatalogTest;
     friend class FACEPluginCatalogCompanionSizeTest;
     TSharedPtr<ACEPluginCatalog::FLegacyRestore> LegacyRestore;
@@ -312,7 +329,37 @@ public:
     bool bScriptQuitRequested=false;
     void RequestScriptQuit();
     bool RunUCMCommand(const FString& Arguments);
+    bool LegacyCommandsEnabled(bool Tank) const;
+    void SetLegacyCommandsEnabled(bool Tank, bool Enabled);
+    bool DispatchLegacyCommand(const FString& Command, const FString& Arguments);
+    TSharedRef<SWidget> MakeDecalPanel();
+    TSharedRef<SWidget> MakeDecalCatalogPanel();
+    TSharedRef<SWidget> MakeLegacyCommandControl(bool Tank);
+#if PLATFORM_WINDOWS
+    void ToggleDecalHost(const FString& Id,const FString& DllPath,bool Browse=false,const FString& EntryType=FString(),const FString& SavedHash=FString());
+    bool ApplyDecalMovement(bool Manual,bool Blocked,float& Forward,float& Strafe,float& Turn,bool& Running,TOptional<float>& TurnBearing);
+    bool HasDecalHost(const FString& Id) const { return DecalHosts.Contains(Id); }
+    bool HasDecalHost() const { return !DecalHosts.IsEmpty(); }
+    void OpenDecalView(const FString& Id,int32 View);
+    void AppendDecalButtons(class SStackBox& Buttons);
+    void AppendDecalMarkers(TArray<FACEPluginMarker>& Out,const class UACEClientSubsystem& Client) const;
+    const FACEPluginTerrain* GetDecalTerrain(const class UACEClientSubsystem& Client) const;
+    uint32 DecalBarRevision=0, DecalViewRevision=0;
+    bool UseDecalManagerDesktop() const {return DesktopPanel.IsValid();}
+    void GetDecalSurfaces(TArray<TSharedPtr<struct FACEDecalSurface>>& Out) const;
+    void DecalInput(const TSharedPtr<struct FACEDecalSurface>& Surface,int32 Control,const FString& Event);
+    bool SendDecalCommand(const FString& Command,const FString& Arguments);
+    bool bRestoreDecalStarts=false,bRestoreDecalFilters=false;
+    void RestoreDecalStarts(bool Filters);
+    int32 GetMagFrameCap(bool InWorld,bool Focused) const;
+    void NotifyMagViewportClick(int32 X,int32 Y);
+    bool TryMagFilterFastQuit();
+    void ForwardDecalChat(const FString& Line, int32 Color);
+    void ClickDecalChatLink(int32 Id,const FString& Payload,TFunction<void()> OnUnhandled);
+#endif
     FString GetProfileFolder() const;
+    void ToggleWorldView();
+    bool IsWorldViewHidden() const { return SuspendedWorldViewport.IsValid(); }
     bool SetProfileFolder(const FString& Folder);
     TArray<FString> GetProfileFiles(const FString& Extension) const;
     bool SelectProfileFile(const FString& Filename);
@@ -387,6 +434,11 @@ public:
     TSharedRef<SWidget> MakeUCMLogPanel();
     const FACEUCMLog& GetUCMLog() const { return UCMLog; }
     void ClearUCMLog();
+    void CleanLogFiles();
+    bool bCleaningLogFiles = false;
+    FString LogCleanupStatus;
+    bool IsUCMLoggingReduced() const { return bReduceUCMLogging; }
+    void SetUCMLoggingReduced(bool bReduced);
     FString UCMLogSaveError;
     TSharedRef<SWidget> MakeWaypointPanel(bool bMap=false, bool bArrowOnly=false, bool bShowTitle=true);
     TSharedRef<SWidget> MakeWaypointArrowPreview();
@@ -452,6 +504,9 @@ public:
     int32 LootMatchSelection=0, LootMatchPlayer=0;
     uint32 LootMatchSerial=0;
     double LootMatchRevision=-1;
+#if PLATFORM_WINDOWS
+    bool CheckDecalGeometry(int32 Kind,int32 Target,int32 Height,float Radius,float Step) const;
+#endif
     bool HasClearCombatSight(const FACEWorldObject& Target) const;
     TFunction<bool(uint32,int32,int32,double,double)> MakeProjectileQuery() const;
     /** Plugin inspection/buffing includes both carried and equipped gear. */
@@ -520,6 +575,12 @@ private:
     bool ApplyPublicOutput(FACEClientPlugin& Plugin, const TSharedPtr<FJsonObject>& Output, FString& Error);
     bool ApplyClientMessaging(FACEClientPlugin& Plugin,const TSharedPtr<FJsonObject>& Output,FString& Error);
     bool TickClientMessaging(float Delta);
+#if PLATFORM_WINDOWS
+    TMap<FString,TSharedPtr<struct FACEDecalHost>> DecalHosts;
+    friend class FACEMagCompatibilityTest;
+    bool TickDecalHost(float Delta);
+    FTSTicker::FDelegateHandle DecalTicker;
+#endif
     void ResetClientMessaging(FACEClientPlugin& Plugin);
     TSharedPtr<FJsonObject> ClientMessagingSnapshot(const FACEClientPlugin& Plugin) const;
     TSharedPtr<class FACEPluginClientBus> ClientBus;
@@ -593,6 +654,7 @@ private:
     double NextPluginMarkerDraw=0;
     UPROPERTY(Transient) TObjectPtr<class UProceduralMeshComponent> PluginMarkerMesh;
     UPROPERTY(Transient) TObjectPtr<AActor> PluginMarkerActor;
+    TMap<FString,TWeakObjectPtr<class UTextRenderComponent>> CoordinateLabels;
     void UpdateItemToolsCharacter();
     TSharedPtr<FJsonObject> ItemToolsSnapshot(FACEClientPlugin* Policy = nullptr);
     bool ExecuteItemTools(FACEClientPlugin& Plugin, const TSharedPtr<FJsonObject>& Intent);
@@ -613,23 +675,44 @@ private:
     TArray<FACEPosition> RouteMovementSamples;
     uint32 RouteMovementTeleport=0;
     void ObserveFollowPosition(int32 Guid,const FACEPosition& Position);
+    void ObserveFollowState(int32 Guid,int32 PhysicsState);
+    void ObserveFollowDeparture(int32 Guid,const FACEPosition& Departure);
+    bool FollowsThroughPortals(int32 Guid,const FString& Name) const;
+    const FACEWorldObject* PendingFollowPortal();
+    void ResetFollowPortal();
+    struct FFollowPortal
+    {
+        int32 ApproachLeader=0, Approach=0;
+        double ApproachExpires=0;
+        int32 Leader=0, Id=0;
+        FString LeaderName;
+        FVector Origin=FVector::ZeroVector;
+        uint32 Teleport=0;
+        double Expires=0;
+        bool Submitted=false;
+    } FollowPortal;
+    FDelegateHandle FollowStateHandle, FollowDepartureHandle;
     TArray<FACEPosition> FollowMovementSamples;
     int32 FollowMovementTarget=0;
     uint32 FollowMovementTeleport=0;
     bool bFollowMovementOverflow=false;
     FACEUCMLog UCMLog;
+    bool bReduceUCMLogging = false;
     double NextUCMLogSave = 0;
-    void FlushUCMLog();
+    void FlushUCMLog(bool bExplicitClear = false);
     void LogUCMEvent(const FACEClientPlugin& Plugin, const FString& Message,
         EACEUCMLogLevel Level = EACEUCMLogLevel::Info, const TSharedPtr<FJsonObject>& Intent = nullptr);
     void LogUCMIntent(FACEClientPlugin& Plugin, const TSharedPtr<FJsonObject>& Intent);
-    static bool WorldRenderingRequested(uint8 Mode,bool Focused);
     void UpdateWorldRendering();
-    void ApplyWorldRendering(UGameViewportClient* Viewport,bool Suspend);
     void RestoreWorldRendering();
     TWeakObjectPtr<UGameViewportClient> SuspendedWorldViewport;
     bool PreviousWorldRenderingDisabled=false;
+    TSharedPtr<SWidget> HiddenWorldNotice;
+    TSharedPtr<class STextBlock> HiddenWorldLabel;
+    uint32 HiddenBindingRevision=0;
     bool Tick(float DeltaTime);
+    void ClearAutomationActions(FACEClientPlugin& Plugin, bool OwnsPolicy);
+    void TickDeadAutomation(FACEClientPlugin& Plugin);
     void TickIdleEquipmentMana();
     void Execute(FACEClientPlugin& Plugin, const TSharedPtr<FJsonObject>& Intent);
     void ReportActivityFailure(FACEClientPlugin& Plugin, const TSharedPtr<FJsonObject>& Intent, const FString& Reason, bool NotifyPolicy = true);

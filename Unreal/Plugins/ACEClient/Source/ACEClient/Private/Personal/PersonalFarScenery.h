@@ -92,8 +92,9 @@ namespace PersonalFarScenery
 	}
 
 	/** The outermost ring whose near edge is inside the fog end, at most LastRing. Past the fog end everything is the fog color. */
-	inline int32 FogRing(float FogEnd, float BlockSize)
+	inline int32 FogRing(float FogEnd, float BlockSize, bool bDistanceFogEnabled = true)
 	{
+		if (!bDistanceFogEnabled) return LastRing;
 		return FMath::Clamp(1 + FMath::FloorToInt32(FMath::Max(FogEnd, 0.f) / BlockSize), 0, LastRing);
 	}
 

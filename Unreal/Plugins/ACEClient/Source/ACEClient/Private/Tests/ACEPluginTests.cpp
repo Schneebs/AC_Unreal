@@ -39,6 +39,7 @@
 #include "Widgets/Views/SListView.h"
 #include "Mods/ACEWaypointAtlas.h"
 #include "Mods/ACEWaypointFilePicker.h"
+#include "Mods/ACEDecalInstallation.h"
 #include "Widgets/Text/STextBlock.h"
 #include "ImageUtils.h"
 #include "RenderingThread.h"
@@ -202,14 +203,17 @@ bool FACEUCMTest::RunTest(const FString&)
     S->SetNumberField(TEXT("health"),1);VM.Step(S,P,I,Error);TestFalse(TEXT("Low health alone does not stop UCM"),I->HasField(TEXT("action")));
     S->SetNumberField(TEXT("health"),100);P->SetBoolField(TEXT("buffing"),false);P->SetStringField(TEXT("combat"),TEXT("missile"));P->SetBoolField(TEXT("manual_combat"),true);S->SetNumberField(TEXT("nearest"),123);S->SetNumberField(TEXT("distance"),5);
     VM.Step(S,P,I,Error);TestEqual(TEXT("Missile action"),I->GetNumberField(TEXT("mode")),4.);
-    // A target outside the search radius is not attacked; UCM may release the lock it held on it (cancel_attack).
     S->SetNumberField(TEXT("distance"),100);VM.Step(S,P,I,Error);
-    {FString A;I->TryGetStringField(TEXT("action"),A);TestTrue(*(TEXT("Targets beyond profile radius not attacked: ")+A),(A.IsEmpty()||A==TEXT("cancel_attack"))&&!I->HasField(TEXT("mode")));}
+    TestEqual(TEXT("Leaving range cancels the active attack"),I->GetStringField(TEXT("action")),FString(TEXT("cancel_attack")));
+    VM.Step(S,P,I,Error);TestFalse(TEXT("Targets beyond profile radius not attacked again"),I->HasField(TEXT("action")));
     P->SetBoolField(TEXT("navigation"),true);P->SetArrayField(TEXT("route"),{MakeShared<FJsonValueObject>(Json(TEXT(R"({"cell":2103705613,"x":27,"y":97,"z":12})")))});
     VM.Step(S,P,I,Error);TestEqual(TEXT("Route requests collision-driven movement"),I->GetStringField(TEXT("action")),FString(TEXT("move")));
-    // Engage again in range so the meta transition below has a live attack to cancel.
-    P->SetBoolField(TEXT("navigation"),false);S->SetNumberField(TEXT("distance"),5);VM.Step(S,P,I,Error);
-    TestEqual(TEXT("Re-engages a target back in range"),I->GetNumberField(TEXT("mode")),4.);
+    // A long firing range must not override the acquisition limit of the nearest-only snapshot.
+    P->SetNumberField(TEXT("radius"),100);P->SetNumberField(TEXT("approach_range"),20);
+    S->SetNumberField(TEXT("distance"),21);VM.Step(S,P,I,Error);
+    TestEqual(TEXT("Navigation does not reacquire beyond acquisition range"),I->GetStringField(TEXT("action")),FString(TEXT("move")));
+    S->SetNumberField(TEXT("distance"),20);VM.Step(S,P,I,Error);
+    TestEqual(TEXT("Re-entering acquisition range restores the attack"),I->GetStringField(TEXT("action")),FString(TEXT("attack")));
     auto Rules=Json(TEXT(R"({"name":"Default","transitions":[{"when":"elapsed","value":10,"next":"Done"}]})"));
     auto Done=Json(TEXT(R"({"name":"Done","buffing":false,"combat":"off","navigation":false})"));
     P->SetArrayField(TEXT("states"),{MakeShared<FJsonValueObject>(Rules),MakeShared<FJsonValueObject>(Done)});
@@ -258,6 +262,9 @@ bool FACEPluginHostTest::RunTest(const FString&)
     ACERuntimeOptions::Set(TEXT("ConstrainUIWindows"),1);
     auto* GI=NewObject<UGameInstance>(); GI->Init();
     auto* H=GI->GetSubsystem<UACEPluginSubsystem>();
+    const FString Root=FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/TEXT("Automation")/(TEXT("PluginTest-")+FGuid::NewGuid().ToString(EGuidFormats::Digits)));
+    ON_SCOPE_EXIT {GI->Shutdown(); IFileManager::Get().DeleteDirectory(*Root,false,true);};
+    H->StorageRoot=Root;H->Settings=MakeShared<FJsonObject>();H->Discover();
     FString DatDirectory=TEXT("C:/Turbine/Asheron's Call");FParse::Value(FCommandLine::Get(),TEXT("RetailDatDir="),DatDirectory);
     if(FApp::CanEverRender()&&FPaths::DirectoryExists(DatDirectory))
     {
@@ -265,6 +272,7 @@ bool FACEPluginHostTest::RunTest(const FString&)
         // Keep that exact widget alive: opening another plugin used to hide the bug.
         auto* Dat=GI->GetSubsystem<UACEDatSubsystem>();
         TestFalse(TEXT("Initial plugin panel starts before DAT artwork is ready"),Dat->IsDatReady());
+        if(!TestFalse(TEXT("Manager fixture has installed plugins"),H->Plugins.IsEmpty()))return false;
         const auto FirstPlugin=H->Plugins[0];const bool WasEnabled=FirstPlugin->Enabled;FirstPlugin->Enabled=true;
         ON_SCOPE_EXIT{FirstPlugin->Enabled=WasEnabled;};
         auto Panel=H->MakePanel();auto Style=H->WindowPluginStyles.FindChecked(TEXT("__manager"));
@@ -283,6 +291,11 @@ bool FACEPluginHostTest::RunTest(const FString&)
             const FVector2D Size(740,530);FWidgetRenderer Renderer(false,true);
             auto* Target=FWidgetRenderer::CreateTargetFor(Size,TF_Bilinear,true);
             auto Draw=[&](){for(int32 Pass=0;Pass<3;++Pass){++GFrameCounter;Renderer.DrawWidget(Target,Panel,Size,.016f);FlushRenderingCommands();}};
+            const auto Scroll=StaticCastSharedPtr<SScrollBox>(FindControl(Panel,TEXT("PluginScroll")));
+            const auto BarCheck=StaticCastSharedPtr<SCheckBox>(FindControl(Panel,TEXT("PluginBarVisible")));
+            const auto OpacityCheck=StaticCastSharedPtr<SCheckBox>(FindControl(Panel,TEXT("PluginOpacityGlobal")));
+            if(!TestTrue(TEXT("Manager exposes the scrollable list and global controls"),Scroll&&BarCheck&&OpacityCheck))return false;
+            Scroll->ScrollDescendantIntoView(*PluginCheck,false,EDescendantScrollDestination::Center);
             Draw();
             TestTrue(TEXT("Render plugin UI using retail fonts and artwork"),Dat->LoadDatDirectory(DatDirectory));
             Draw(); // No Use(), Open, Refresh button or panel reconstruction.
@@ -293,17 +306,21 @@ bool FACEPluginHostTest::RunTest(const FString&)
             auto GreenPixels=[&](const TSharedRef<SCheckBox>& Check)
             {
                 const auto& G=Check->GetCachedGeometry();const auto At=Panel->GetCachedGeometry().AbsoluteToLocal(G.GetAbsolutePosition());int32 Count=0;
+                if(!TestTrue(TEXT("Checkbox marker is inside the rendered viewport"),
+                    G.GetLocalSize().Y>0 && At.X>=0 && At.X+24<=Size.X && At.Y>=0 && At.Y+G.GetLocalSize().Y<=Size.Y))return -1;
                 for(int32 Y=FMath::Max(0,FMath::FloorToInt(At.Y));Y<FMath::Min(530,FMath::CeilToInt(At.Y+G.GetLocalSize().Y));++Y)
                     for(int32 X=FMath::Max(0,FMath::FloorToInt(At.X));X<FMath::Min(740,FMath::CeilToInt(At.X+24));++X)
                     {const auto C=Pixels[Y*740+X];if(C.G>120&&int32(C.G)>int32(C.R)+40&&int32(C.G)>int32(C.B)+40)++Count;}
                 return Count;
             };
             TestTrue(TEXT("Initial enabled plugin draws its green retail marker without reopening"),GreenPixels(*PluginCheck)>20);
-            TestTrue(TEXT("Initial global checkbox also draws its green marker"),GreenPixels(Checks[0])>20);
-            TestEqual(TEXT("Initial unchecked control remains visually empty"),GreenPixels(Checks[1]),0);
+            TArray64<uint8> Png;FImageUtils::PNGCompressImageArray(740,530,Pixels,Png);
+            Scroll->ScrollDescendantIntoView(BarCheck,false,EDescendantScrollDestination::Center);
+            Draw();Target->GameThread_GetRenderTargetResource()->ReadPixels(Pixels,Flags);
+            TestTrue(TEXT("Initial global checkbox also draws its green marker"),GreenPixels(BarCheck.ToSharedRef())>20);
+            TestEqual(TEXT("Initial unchecked control remains visually empty"),GreenPixels(OpacityCheck.ToSharedRef()),0);
             TArray<TSharedRef<SCheckBox>> Original=Checks;Checks.Reset();FindChecks(Panel);
             TestTrue(TEXT("Artwork arrival preserves the existing controls"),Checks==Original);
-            TArray64<uint8> Png;FImageUtils::PNGCompressImageArray(740,530,Pixels,Png);
             IFileManager::Get().MakeDirectory(*(FPaths::ProjectSavedDir()/TEXT("Automation")),true);
             FFileHelper::SaveArrayToFile(Png,*(FPaths::ProjectSavedDir()/TEXT("Automation/PluginManager-InitialArtwork.png")));
             Target->ReleaseResource();
@@ -312,23 +329,14 @@ bool FACEPluginHostTest::RunTest(const FString&)
     }
     {
         auto* Viewport=NewObject<UGameViewportClient>(GEngine);
-        TestFalse(TEXT("World rendering request defaults off"),H->WorldRenderingRequested(0,false));
-        TestTrue(TEXT("Always request suppresses the focused desktop"),H->WorldRenderingRequested(1,true));
-        TestFalse(TEXT("Unfocused request renders the active game window"),H->WorldRenderingRequested(2,true));
-        TestTrue(TEXT("Unfocused request suppresses the inactive window"),H->WorldRenderingRequested(2,false));
         for(bool Previous:{false,true})
         {
-            Viewport->bDisableWorldRendering=Previous;
-            H->ApplyWorldRendering(Viewport,H->WorldRenderingRequested(2,false));
-            H->ApplyWorldRendering(Viewport,true); // UCM retains ownership when UB regains focus.
-            TestTrue(TEXT("Second request retains suspension"),Viewport->bDisableWorldRendering);
-            H->ApplyWorldRendering(Viewport,H->WorldRenderingRequested(2,true));
-            TestEqual(TEXT("Last request release restores the original state"),bool(Viewport->bDisableWorldRendering),Previous);
             H->SuspendedWorldViewport=Viewport;H->PreviousWorldRenderingDisabled=Previous;
             Viewport->bDisableWorldRendering=true;
             H->Stop(TEXT("ucm"),TEXT("Rendering test"));
-            TestEqual(TEXT("Stopping UCM restores the prior world-rendering state"),bool(Viewport->bDisableWorldRendering),Previous);
-            TestFalse(TEXT("Stopping relinquishes ownership of the viewport"),H->SuspendedWorldViewport.IsValid());
+            TestTrue(TEXT("Stopping UCM preserves the player's hidden view"),H->IsWorldViewHidden()&&Viewport->bDisableWorldRendering);
+            H->ToggleWorldView();
+            TestEqual(TEXT("Showing the world restores the prior viewport state"),bool(Viewport->bDisableWorldRendering),Previous);
         }
     }
     TestTrue(TEXT("High-power war can use optional jiggle"),ACEPluginCastMotion::Jiggle(1,300,0,0,0,false));
@@ -351,8 +359,6 @@ bool FACEPluginHostTest::RunTest(const FString&)
     TestFalse(TEXT("Other-target buffs retain ordinary casting"),ACEPluginCastMotion::FastBuff(4,300,4,300));
     TestFalse(TEXT("Item enchantments retain ordinary casting"),ACEPluginCastMotion::FastBuff(3,300,12,300));
     TestFalse(TEXT("War and void never use fast-buff movement"),ACEPluginCastMotion::FastBuff(1,25,0,0)||ACEPluginCastMotion::FastBuff(5,25,0,0));
-    const FString Root=FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/TEXT("Automation")/(TEXT("PluginTest-")+FGuid::NewGuid().ToString(EGuidFormats::Digits)));
-    H->StorageRoot=Root;H->Settings=MakeShared<FJsonObject>();H->Discover();
     TestTrue(TEXT("UCM Micro has its own opt-in policy"),H->Find(TEXT("ucmmicro"))&&H->Find(TEXT("ucmmicro"))->UsesCompactControls()&&!H->Find(TEXT("ucmmicro"))->Enabled);
     {
         auto Queue=[&](){auto E=Json(TEXT(R"({"target":100,"spell":42,"category":42,"power":100,"duration":120,"confirmation":"You cast Magic Yield Other I on Target","resist":"Target resists your spell"})"));E->SetNumberField(TEXT("sent"),FPlatformTime::Seconds());H->PendingDebuffCasts.Add(MakeShared<FJsonValueObject>(E));};
@@ -370,7 +376,6 @@ bool FACEPluginHostTest::RunTest(const FString&)
         H->ObserveMetaChat(TEXT("You cast Magic Yield Other I on Target"),TEXT(""),ACEChatMessageType::Magic);TestTrue(TEXT("Stale confirmation cannot mark a new target"),H->Debuffs.IsEmpty());
         Queue();H->PendingSpell=42;H->PendingSpellTarget=100;H->ObserveUseDone(0x400);TestTrue(TEXT("Rejected cast clears confirmation candidate"),H->PendingDebuffCasts.IsEmpty());
     }
-    ON_SCOPE_EXIT {GI->Shutdown(); IFileManager::Get().DeleteDirectory(*Root,false,true);};
     TestTrue(TEXT("Built-in UCM discovered"),H->Find(TEXT("ucm")).IsValid());
     auto P=H->Find(TEXT("ucm")); if(!P)return false;
     TestFalse(TEXT("Plugins default to disabled"),P->Enabled);
@@ -569,10 +574,12 @@ bool FACEPluginHostTest::RunTest(const FString&)
             // process the same attribute/layout update the next UI frame performs.
             Browse->UpdateAllAttributes();Panel->SlatePrepass(1.f);
         };
-        TestTrue(TEXT("XML Browse is enabled before importing"),PathBox->GetText().IsEmpty()&&IsControlEnabled(Panel,Browse));
+        const FString DetectedAtlas=ACEDecalInstallation::Detect().ArrowAtlas;
+        TestEqual(TEXT("Waypoint suggests the detected XML when available"),PathBox->GetText().ToString(),DetectedAtlas);
+        TestTrue(TEXT("XML Browse is enabled before importing"),IsControlEnabled(Panel,Browse));
         Click(TEXT("Browse XML file"));
         TestEqual(TEXT("Browse requests one XML chooser"),PickerRequests,1);
-        TestTrue(TEXT("Chooser starts without a typed path"),PickerInitialPath.IsEmpty());
+        TestEqual(TEXT("Chooser uses the initial XML path"),PickerInitialPath,DetectedAtlas);
         TestTrue(TEXT("An open chooser disables another Browse request"),ACEWaypointFilePicker::IsOpen()&&!IsControlEnabled(Panel,Browse));
         TestFalse(TEXT("Concurrent chooser requests are rejected"),ACEWaypointFilePicker::Open(Atlas,[](const FString&,const FString&,bool){}));
         if(!TestTrue(TEXT("XML chooser supplies an asynchronous completion"),bool(PickerComplete)))return false;
@@ -720,6 +727,8 @@ bool FACEPluginHostTest::RunTest(const FString&)
             H->bWaypointLocationsLoaded=SavedLoaded;H->bWaypointAtlasHasRoutingData=SavedRouting;
         };
         FString LongRoot=FPaths::ConvertRelativePathToFull(Root/TEXT("long-atlas-root"));
+        // Exercise the legacy directory limit even when the checkout path changes.
+        if(LongRoot.Len()<248)LongRoot/=FString::ChrN(251-LongRoot.Len(),TEXT('p'));
         while(LongRoot.Len()<=300)LongRoot/=TEXT("nested-atlas-storage-for-windows-long-path-validation");
         H->StorageRoot=LongRoot;H->bWaypointLocationsLoaded=false;H->WaypointLocations.Reset();H->bWaypointAtlasHasRoutingData=false;
         const FString LongFile=LongRoot/TEXT("Waypoint/locations.json"),Source=Root/TEXT("long-path-source.xml");
@@ -1053,7 +1062,13 @@ bool FACEPluginHostTest::RunTest(const FString&)
                 TestTrue(TEXT("Generic plugin Open succeeds repeatedly"),TestDock->Open(TEXT("monitor")));
                 TestTrue(TEXT("Generic plugin Open retains one visible widget"),TestDock->IsOpen(TEXT("monitor"))&&TestDock->Windows[TEXT("monitor")].Widget==MonitorWidget&&TestDock->Windows.Num()==WindowCount);
             }
-            TestDock->Toggle(TEXT("monitor"));TestFalse(TEXT("Generic launcher toggle still hides the plugin"),TestDock->IsOpen(TEXT("monitor")));
+            auto MonitorButton=StaticCastSharedPtr<SButton>(FindControl(TestDock->Buttons.ToSharedRef(),TEXT("PluginBarButton.monitor")));
+            if(!TestTrue(TEXT("Monitor has a plugin bar icon"),MonitorButton.IsValid()))return false;
+            MonitorButton->SimulateClick();
+            TestFalse(TEXT("Clicking the bar icon hides the plugin"),TestDock->IsOpen(TEXT("monitor")));
+            MonitorButton->SimulateClick();
+            TestTrue(TEXT("A second click restores the same plugin window"),TestDock->IsOpen(TEXT("monitor"))&&TestDock->Windows[TEXT("monitor")].Widget==MonitorWidget);
+            MonitorButton->SimulateClick();
             TestTrue(TEXT("Generic explicit Open restores the hidden widget"),TestDock->Open(TEXT("monitor"))&&TestDock->Windows[TEXT("monitor")].Widget==MonitorWidget);
             const float OtherOrder=TestDock->Windows[TEXT("monitor")].Slot->GetZOrder();
             H->SetPluginWindowPinned(First,true);
@@ -1206,14 +1221,14 @@ bool FACEPluginHostTest::RunTest(const FString&)
         TestEqual(TEXT("Minimizing retains expanded size"),Bar.Size,Expanded);
         TestTrue(TEXT("Minimizing leaves automation and other windows untouched"),P->Running&&Dock->IsOpen(TEXT("monitor")));
         Dock->Move(TEXT("__bar"),FVector2D(4000,4000),false);
-        TestEqual(TEXT("Compact handle can reach the bottom right without its hidden body blocking movement"),Bar.Position,Dock->ViewSize-FVector2D(38,18));
+        TestEqual(TEXT("Compact handle can reach the bottom right without its hidden body blocking movement"),Bar.Position,Dock->ViewSize-FVector2D(24,18));
         Dock->SaveOverlayLayout(); // Logout during a drag also persists the bar.
         FString Saved;FFileHelper::LoadFileToString(Saved,*(Root/TEXT("settings.json")));
         H->Settings=Json(*Saved);auto Restored=SNew(SACEPluginDesktop).Host(H);
         TestTrue(TEXT("Collapsed state survives settings reload"),H->IsPluginBarMinimized());
         TestEqual(TEXT("Collapsed position survives dock recreation"),Restored->Windows[TEXT("__bar")].Position,Bar.Position);
         H->SetPluginBarMinimized(false);
-        TestEqual(TEXT("Expanding keeps saved position even when layout fits above the bottom edge"),Bar.Position,Dock->ViewSize-FVector2D(38,18));
+        TestEqual(TEXT("Expanding keeps saved position even when layout fits above the bottom edge"),Bar.Position,Dock->ViewSize-FVector2D(24,18));
         TestTrue(TEXT("Expanded body fits onscreen"),Bar.Slot->GetOffset().Top+Bar.Slot->GetOffset().Bottom<=Dock->ViewSize.Y);
         Bar.Position=Initial;Dock->Layout(Bar);Dock->Move(TEXT("__bar"),FVector2D::ZeroVector,true);
         Ui->SetUiLocked(true);
@@ -1225,7 +1240,7 @@ bool FACEPluginHostTest::RunTest(const FString&)
         H->SetPluginBarHorizontal(true);
         TestTrue(TEXT("Orientation updates the existing icon row and scroll direction"),Dock->Buttons->GetOrientation()==Orient_Horizontal&&Dock->BarScroll->GetOrientation()==Orient_Horizontal);
         TestEqual(TEXT("Horizontal orientation preserves every icon"),Dock->Buttons->NumSlots(),Count);
-        TestEqual(TEXT("Horizontal bar keeps square icon cells"),Bar.Size,FVector2D(4+34*Count,52));
+        TestEqual(TEXT("Horizontal bar keeps square icon cells"),Bar.Size,FVector2D(24*Count,42));
         TestEqual(TEXT("Rotating the bar keeps its saved position"),Bar.Position,Position);
         TestTrue(TEXT("Rotating the bar keeps automation and other windows active"),P->Running&&Dock->IsOpen(TEXT("monitor")));
         FString Saved;TestTrue(TEXT("Orientation saves to disk"),FFileHelper::LoadFileToString(Saved,*(Root/TEXT("settings.json"))));
@@ -1234,9 +1249,9 @@ bool FACEPluginHostTest::RunTest(const FString&)
         H->SetPluginBarMinimized(true);
         TestEqual(TEXT("Horizontal bar minimizes to a short handle"),Dock->DisplaySize(Bar),FVector2D(70,18));
         H->SetPluginBarHorizontal(false);
-        TestEqual(TEXT("Changing orientation while minimized updates the handle"),Dock->DisplaySize(Bar),FVector2D(38,18));
+        TestEqual(TEXT("Changing orientation while minimized updates the handle"),Dock->DisplaySize(Bar),FVector2D(24,18));
         H->SetPluginBarMinimized(false);
-        TestEqual(TEXT("Returning to vertical restores one column"),Bar.Size,FVector2D(38,18+34*Count));
+        TestEqual(TEXT("Returning to vertical restores one column"),Bar.Size,FVector2D(24,18+24*Count));
     }
     P->Running=false;Dock->Toggle(TEXT("ucm"));
     TestTrue(TEXT("Second click reopens its existing window"),Dock->IsOpen(TEXT("ucm")));
@@ -1407,7 +1422,16 @@ bool FACEPluginHostTest::RunTest(const FString&)
         FFileHelper::SaveArrayToFile(Png,*(FPaths::ProjectSavedDir()/TEXT("Automation/Plugins.png")));
         Target->ReleaseResource();
         auto* DockTarget=FWidgetRenderer::CreateTargetFor(FVector2D(1280,720),TF_Bilinear,true);
-        for(int Pass=0;Pass<3;++Pass){Renderer.DrawWidget(DockTarget,Dock,FVector2D(1280,720),0);FlushRenderingCommands();}
+        auto DrawDock=[&]{
+            for(int Pass=0;Pass<3;++Pass){Renderer.DrawWidget(DockTarget,Dock,FVector2D(1280,720),0);FlushRenderingCommands();}
+            auto Button=StaticCastSharedPtr<SButton>(FindControl(Dock->Buttons.ToSharedRef(),TEXT("PluginBarButton.huntledger")));
+            if(TestTrue(TEXT("Enabled Lua plugin has a toolbar button"),Button.IsValid()))
+            {
+                TestEqual(TEXT("Rendered Lua button fits its compact cell"),FVector2D(Button->GetCachedGeometry().GetLocalSize()),FVector2D(20,20));
+                TestEqual(TEXT("Rendered Lua artwork uses the legacy bar size"),FVector2D(Button->GetContent()->GetCachedGeometry().GetLocalSize()),FVector2D(16,16));
+            }
+        };
+        DrawDock();
         for(const auto& Pair:Dock->Windows)
         {
             const auto& G=Pair.Value.Widget->GetCachedGeometry();
@@ -1420,7 +1444,7 @@ bool FACEPluginHostTest::RunTest(const FString&)
         Png.Reset();FImageUtils::PNGCompressImageArray(1280,720,Pixels,Png);
         FFileHelper::SaveArrayToFile(Png,*(FPaths::ProjectSavedDir()/TEXT("Automation/PluginDock.png")));
         H->SetPluginBarHorizontal(true);
-        for(int Pass=0;Pass<3;++Pass){Renderer.DrawWidget(DockTarget,Dock,FVector2D(1280,720),0);FlushRenderingCommands();}
+        DrawDock();
         Pixels.Reset();DockTarget->GameThread_GetRenderTargetResource()->ReadPixels(Pixels,ReadFlags);
         Png.Reset();FImageUtils::PNGCompressImageArray(1280,720,Pixels,Png);
         FFileHelper::SaveArrayToFile(Png,*(FPaths::ProjectSavedDir()/TEXT("Automation/PluginDock-Horizontal.png")));
@@ -1463,21 +1487,31 @@ bool FACEPluginHostTest::RunTest(const FString&)
             TArray<TSharedRef<SCheckBox>> Toggles;
             TFunction<void(TSharedRef<SWidget>)> Visit=[&](TSharedRef<SWidget> Widget)
             {if(Widget->GetTypeAsString()==TEXT("SCheckBox"))Toggles.Add(StaticCastSharedRef<SCheckBox>(Widget));auto* Children=Widget->GetChildren();for(int I=0;I<Children->Num();++I)Visit(Children->GetChildAt(I));};
-            Visit(Micro);TestEqual(TEXT("Micro includes ten activities plus Follow Character and Corners"),Toggles.Num(),12);
+            Visit(Micro);TestEqual(TEXT("Micro includes ten activities, three follow controls and a death setting"),Toggles.Num(),14);
             const auto Labels=VisibleText(Micro);
             for(const TCHAR* Label:{TEXT("F"),TEXT("CF"),TEXT("FC"),TEXT("C"),TEXT("Current status")})
                 TestTrue(FString(TEXT("Micro includes quick control/status: "))+Label,Labels.Contains(Label));
-            const auto* LootToggle=Toggles.FindByPredicate([&](const auto& Toggle){return VisibleText(Toggle).Contains(TEXT("Looting"));});
-            if(TestNotNull(TEXT("Micro has a looting control"),LootToggle))
+            auto CheckToggle=[&](const TCHAR* Label,const TCHAR* Key)
             {
-                auto Loot=*LootToggle;const bool Before=Loot->IsChecked();const auto Geometry=Loot->GetCachedGeometry();const FVector2D At=Geometry.LocalToAbsolute(Geometry.GetLocalSize()*.5);
-                Loot->OnMouseButtonDown(Geometry,FPointerEvent(0,At,At,{EKeys::LeftMouseButton},EKeys::LeftMouseButton,0,FModifierKeysState()));
-                Loot->OnMouseButtonUp(Geometry,FPointerEvent(0,At,At,{},EKeys::LeftMouseButton,0,FModifierKeysState()));
-                bool Enabled=false;P->Profile->TryGetBoolField(TEXT("looting"),Enabled);
-                TestEqual(TEXT("Micro changes the actual active loot setting"),Enabled,!Before);
-                const FString Name=P->ProfileName;TestTrue(TEXT("Micro setting persists across profile reload"),H->LoadProfile(TEXT("ucm"),Name));
-                TestEqual(TEXT("Micro follows reloaded profile instead of retaining a stale copy"),Loot->IsChecked(),!Before);
-            }
+                const auto* Found=Toggles.FindByPredicate([&](const auto& Toggle){return VisibleText(Toggle).Contains(Label);});
+                if(!TestNotNull(FString(TEXT("Micro checkbox: "))+Label,Found))return;
+                auto Box=*Found;
+                const bool Before=Box->IsChecked();
+                if(FString(Key)==TEXT("follow_portals"))TestFalse(TEXT("Following portals is opt-in"),Before);
+                const auto Geometry=Box->GetCachedGeometry();
+                const FVector2D At=Geometry.LocalToAbsolute(Geometry.GetLocalSize()*.5);
+                Box->OnMouseButtonDown(Geometry,FPointerEvent(0,At,At,{EKeys::LeftMouseButton},EKeys::LeftMouseButton,0,FModifierKeysState()));
+                Box->OnMouseButtonUp(Geometry,FPointerEvent(0,At,At,{},EKeys::LeftMouseButton,0,FModifierKeysState()));
+                bool Enabled=false;
+                TestTrue(FString(TEXT("Micro writes "))+Label,P->Profile->TryGetBoolField(Key,Enabled));
+                TestEqual(FString(TEXT("Micro changes the active setting for "))+Label,Enabled,!Before);
+                const FString Name=P->ProfileName;
+                TestTrue(TEXT("Micro setting persists across profile reload"),H->LoadProfile(TEXT("ucm"),Name));
+                TestEqual(FString(TEXT("Micro follows the reloaded profile for "))+Label,Box->IsChecked(),!Before);
+            };
+            CheckToggle(TEXT("Looting"),TEXT("looting"));
+            CheckToggle(TEXT("Follow portals"),TEXT("follow_portals"));
+            CheckToggle(TEXT("Stop on death"),TEXT("stop_on_death"));
             Pixels.Reset();MicroTarget->GameThread_GetRenderTargetResource()->ReadPixels(Pixels,ReadFlags);
             Png.Reset();FImageUtils::PNGCompressImageArray(270,360,Pixels,Png);
             FFileHelper::SaveArrayToFile(Png,*(FPaths::ProjectSavedDir()/TEXT("Automation/UCM-Micro.png")));MicroTarget->ReleaseResource();

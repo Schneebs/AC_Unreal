@@ -6,7 +6,7 @@ local route_join_pending,route_join_scan=true,nil
 local route_trail,route_walking,route_returning={},false,false
 local route_shortcut,route_position_revision=nil,nil
 local route_teleport,route_revision,blocked_serial=nil,nil,nil
-local route_blocks=0
+local route_blocks,route_progress=0,nil
 local navigation_paused,door_attempts=nil,{}
 local retries, until_time, corpses, item_attempts = {}, {}, {}, {}
 -- VT frees this per-item dictionary on both NewCorpse and ClosedCorpse.
@@ -140,17 +140,7 @@ end
 local function failed(reason)
  return {action='activity_failed',activity=activity,status=reason}
 end
-local follow_path,follow_target,follow_teleport={},nil,nil
-local function find_follow_target(objects,profile)
- local name=profile.follow_name or ''
- local id=profile.follow_id or 0
- local named
- for _,obj in ipairs(objects or {}) do
-  if id~=0 and obj.id==id and (name=='' or obj.name==name) then return obj end
-  if not named and name~='' and obj.name==name then named=obj end
- end
- return named
-end
+local follow={path={}}
 local skill_categories = {[17]=45,[19]=47,[21]=3,[23]=46,[25]=5,[27]=9,[29]=10,[31]=44,[33]=12,[35]=13,
  [37]=6,[39]=7,[41]=15,[43]=31,[45]=32,[47]=33,[49]=34,[51]=16,[53]=14,[55]=29,[57]=18,[59]=30,[61]=28,
  [63]=27,[65]=20,[67]=21,[69]=22,[71]=35,[73]=23,[75]=36,[77]=24,[205]=19,[216]=39,[218]=37,[221]=38,
@@ -2219,7 +2209,6 @@ local function meta_work(s,p)
   elseif s.time>meta.turn.deadline then return failed('Unable to face route heading')
   else return {action='face',heading=meta.turn.heading,status='Facing route heading'} end
  end
- if (s.health or 0)<=0 then meta.pending=nil;return result(nil,'Waiting for resurrection') end
  -- A NAV use/portal can wait for confirmation before it can complete.
  -- Respond to its immediately following confirmation command, then skip only
  -- that already executed command when the original server action completes.
@@ -2956,8 +2945,11 @@ local function tick(s,p)
   if attacks then target_candidates[#target_candidates+1]={target=t,rule=rule,rank=rank} end
   if attacks and (rank>priority or (rank==priority and nearer(t,target))) then target=t;target_rule=rule;priority=rank end
  end end
- if not target and s.nearest~=0 and s.targets==nil and (s.distance or 0)<=acquisition and (s.distance or 0)>=option('minimum_range',0) then
-  local candidate={id=s.nearest,name='',distance=s.distance or 0,resists={}}
+ -- Older snapshots expose only the nearest ID. Apply the same acquisition
+ -- limits as the full list, even while a navigation route is active.
+ if not target and s.targets==nil and s.nearest and s.nearest~=0 and not monster_blacklist[s.nearest]
+   and s.distance and s.distance>=option('minimum_range',0) and s.distance<=acquisition then
+  local candidate={id=s.nearest,name='',distance=s.distance,resists={}}
   local rule=monster_rule(candidate,p)
   if eligible(candidate,rule) then target=candidate;target_rule=rule end
  end
@@ -3190,15 +3182,26 @@ local function tick(s,p)
   if route_pending then return end
   local idle=idle_stance();if idle then return idle end
   if (p.follow_name or '')~='' or (p.follow_id or 0)~=0 then
-   local follow=find_follow_target(s.route_objects,p)
-   if not follow then return result(nil,'Waiting for follow target to enter range') end
+   local leader=follow.visible
+   local corners=option('follow_corners',false)
+   local aim=corners and follow.path[1] or leader
+   -- The host offers the departure portal only until Use starts. Retain
+   -- earlier bends, then let the normal use approach handle contact.
+   local portal=option('follow_portals',false) and s.follow_portal
+   if portal and not leader and not s.portal_space
+    and (portal.leader_id==follow.key or portal.leader_name==follow.key)
+    and (not follow.id or portal.leader_id==follow.id)
+    and (not aim or (#follow.path==1 and distance(aim,portal)<=1.5)) then
+    local door=route_door(portal);if door then return door end
+    return {action='use_world',item=portal.id,follow_portal=true,status='Following leader through '..portal.name}
+   end
+   if not aim then return result(nil,'Waiting for follow target to enter range') end
    -- Being close through a wall is not the same as reaching the next footstep.
-   if (not option('follow_corners',false) or #follow_path<=1) and follow.distance<=option('follow_distance',3) then return result(nil,'Following '..follow.name) end
-   local aim=option('follow_corners',false) and follow_path[1] or follow
-   aim=aim or follow
-   if beyond_nav_range(aim) then return result(nil,'Follow target beyond navigation range') end
+   if leader and (not corners or (#follow.path<=1 and leader.line_of_sight~=false)) and leader.distance<=option('follow_distance',3) then return result(nil,'Following '..leader.name) end
    local door=route_door(aim);if door then return door end
-   return {action='move',cell=aim.cell,x=aim.x,y=aim.y,z=aim.z,arrival_radius=option('follow_corners',false) and .15 or nil,status='Following '..follow.name}
+   if corners then follow.aim=aim end
+   return {action='move',cell=aim.cell,x=aim.x,y=aim.y,z=aim.z,arrival_radius=corners and .15 or nil,
+    status=leader and 'Following '..leader.name or 'Following last known footsteps'}
   end
   if meta.route_changed then return result(nil,'Loading route geometry') end
   local route=p.route or {};if #route==0 then return result(nil,'Record a route to begin navigation') end
@@ -4236,22 +4239,42 @@ local function tick(s,p)
   end
  else inventory_salvage_scan={} end
  if not loot_full and option('looting',false) and ((p.classic_rule_count or #(p.loot_rules or {}))>0 or option('read_unknown_scrolls',false) or need_mana_source) then
-  for _,c in ipairs(s.corpses or {}) do if not c.looted and c.line_of_sight~=false and c.distance<=option('loot_range',15) and s.time>=(corpses[c.id] or 0) then
-   if (c.ownership_available or option('loot_only_rare',false)) and not c.identified then return assess(c) end
-   local permitted=true
-   if c.ownership_available then
-    local name=corpse_owner_name((s.char_strings or {})['1']);local killer=corpse_owner_name(c.killer)
-    permitted=killer==name and name~=''
-    if not permitted and not c.rare then
-     local fellow
-     for _,m in ipairs((s.fellowship or {}).members or {}) do if killer~='' and corpse_owner_name(m.name)==killer then fellow=m;break end end
-     if fellow then permitted=option('loot_fellow_corpses',false) and (fellow.share_loot or (c.observed_age or 0)>=100)
-     else permitted=option('loot_all_corpses',false) and (c.observed_age or 0)>=100 end
+  -- vTank fo.a ranks eligible rare corpses first, then distance. An ID
+  -- request in flight must not block another corpse that is ready to open.
+  local best,unknown
+  local rare_only=option('loot_only_rare',false)
+  local range=option('loot_range',15)
+  local name=corpse_owner_name((s.char_strings or {})['1'])
+  local function permitted(c)
+   if rare_only and not c.rare then return false end
+   if not c.ownership_available then return true end
+   local killer=corpse_owner_name(c.killer)
+   if killer==name and name~='' then return true end
+   if c.rare then return false end
+   local expired=(c.observed_age or 0)>=100
+   for _,m in ipairs((s.fellowship or {}).members or {}) do
+    if killer~='' and corpse_owner_name(m.name)==killer then
+     return option('loot_fellow_corpses',false) and (m.share_loot or expired)
     end
    end
-   if permitted and (not option('loot_only_rare',false) or c.rare) then
-   item_attempts['corpse'..c.id]=(item_attempts['corpse'..c.id] or 0)+1
-   corpse_pending={id=c.id,started=s.time,deadline=s.time+20,serial=s.action_serial or 0};return {action='open_corpse',item=c.id,status='Opening '..c.name} end end end
+   return option('loot_all_corpses',false) and expired
+  end
+  for _,c in ipairs(s.corpses or {}) do
+   if not c.looted and c.line_of_sight~=false and c.distance<=range and s.time>=(corpses[c.id] or 0) then
+    if (c.ownership_available or rare_only) and not c.identified then
+     local key='id'..c.id
+     if s.time>=(until_time[key] or 0) and (item_attempts[key] or 0)<3 and (not unknown or c.distance<unknown.distance) then unknown=c end
+    elseif permitted(c) and (not best or (c.rare and not best.rare)
+       or ((not c.rare)==(not best.rare) and c.distance<best.distance)) then best=c end
+   end
+  end
+  if best then
+   local key='corpse'..best.id
+   item_attempts[key]=(item_attempts[key] or 0)+1
+   corpse_pending={id=best.id,started=s.time,deadline=s.time+20,serial=s.action_serial or 0}
+   return {action='open_corpse',item=best.id,status='Opening '..best.name}
+  end
+  if unknown then return assess(unknown) end
  end
  end
  -- VT cLogic puts corpse approach and loot actions before attack only with
@@ -4997,6 +5020,16 @@ local function pause_activity(s,name,reason)
 end
 
 local function run(s,p)
+ -- A death rule can change state or prepare a new route. Leave any commands
+ -- it queues for the first living tick, even if force buff or crafting was busy.
+ if s.health and s.health<=0 then
+  local err=meta_tick(s,p)
+  if err=='Stopped on death' or err=='Stopped by UCM command' then return result('stop',err) end
+  if err then return failed(err) end
+  local waiting=result(nil,'Waiting for resurrection')
+  if p.vt_meta then waiting.meta_state=meta.name;waiting.meta_status=meta_status(s,meta_profile(s,p)) end
+  return waiting
+ end
  if p.ucm_activity_failure then
   local failure=p.ucm_activity_failure
   if failure.inventory_full and failure.activity=='loot' then
@@ -5068,16 +5101,37 @@ local function run(s,p)
  end
  effective=meta_profile(s,p)
  if navigation_paused or s.companion_portal_navigation_hold then effective.navigation=false end
- -- Retain the followed player's observed path even while combat/actions pause walking.
- if effective.follow_corners and effective.navigation then
-  local target=find_follow_target(s.route_objects,effective)
-  if not target or target.id~=follow_target or follow_teleport~=s.teleport_sequence then follow_path={} end
-  follow_target=target and target.id;follow_teleport=s.teleport_sequence
-  if target then
+ -- A player follow and a waypoint route can both be configured. Only the
+ -- former drives navigation until explicitly cleared. Do not accumulate a
+ -- second, unrelated "combat detour" for every step of a follow hunt.
+ local following=effective.navigation and ((effective.follow_name or '')~='' or (effective.follow_id or 0)~=0)
+ if following then
+  local key=(effective.follow_name or '')~='' and effective.follow_name or effective.follow_id
+  if follow.key~=key or follow.teleport~=s.teleport_sequence or follow.revision~=(effective.vt_revision or 0) then
+   follow={path={},key=key,teleport=s.teleport_sequence,revision=effective.vt_revision or 0}
+   route_blocks=0
+  end
+  follow.visible=nil
+  for _,o in ipairs(s.route_objects or {}) do
+   if (not o.object_class or o.object_class==24) and (o.name==key or o.id==key) then follow.visible=o;break end
+  end
+  local target=follow.visible
+  if target and target.id~=follow.id then follow.path={};follow.id=target.id end
+  if effective.follow_corners and follow.id and s.position then
+   local follow_path=follow.path
+   -- Only an actual stall on the current footstep can invalidate it. A
+   -- failed loot or combat approach is not evidence of a bad follow path.
+   if blocked_serial and blocked_serial~=(s.movement_blocked_serial or 0) and follow.aim then
+    follow.obstructed=follow.aim
+   end
+   follow.aim=nil
+   -- Keep ordered observations until actually reached, including a leader's
+   -- final steps before leaving awareness. Never extrapolate a missing player.
+   while #follow_path>0 and distance(s.position,follow_path[1])<=.15 do table.remove(follow_path,1) end
    local function remember(observation)
     local last=follow_path[#follow_path]
-    if last and distance(last,observation)>50 then follow_path={} end
-    if #follow_path>0 and distance(follow_path[#follow_path],observation)<.096 then return end
+    if last and distance(last,observation)<.096 then return end
+    if last and distance(last,observation)>50 then follow_path={};follow.path=follow_path end
     local at={cell=observation.cell,x=observation.x,y=observation.y,z=observation.z}
     -- Compress only collinear observations; preserve turns, stairs and loops.
     local replace=false
@@ -5087,24 +5141,33 @@ local function run(s,p)
      local t=length>0 and ((bx-ax)*dx+(by-ay)*dy+(bz-az)*dz)/length or 0
      replace=length<=36 and t>0 and t<1 and (bx-ax-t*dx)^2+(by-ay-t*dy)^2+(bz-az-t*dz)^2<=.02^2
     end
+    -- At capacity protect the next corner. Backpressure drops excess new
+    -- samples, not the route switch or the already observed path.
     if replace then follow_path[#follow_path]=at
-    else
-     if #follow_path>=512 then return pause_navigation('follow path exceeded 512 points') end
-     follow_path[#follow_path+1]=at
-    end
+    elseif #follow_path<512 then follow_path[#follow_path+1]=at end
    end
    -- Network observations are collected even while the host is waiting for a
    -- cast/equipment acknowledgment and deliberately does not run the policy.
-   if s.follow_motion_target==target.id then
-    if s.follow_motion_overflow then return pause_navigation('follow movement history exceeded its limit') end
-    for _,at in ipairs(s.follow_motion or {}) do local limit=remember(at);if limit then return limit end end
+   if s.follow_motion_target==follow.id then
+    for _,at in ipairs(s.follow_motion or {}) do remember(at) end
    end
-   local limit=remember(target);if limit then return limit end
+   if target then remember(target) end
    -- Never search backwards for a nearby later segment: adjacent hallways and
    -- returning leaders can be close in space but far apart along the path.
-   while #follow_path>1 and distance(s.position,follow_path[1])<=.15 do table.remove(follow_path,1) end
-  end
- else follow_path={};follow_target=nil end
+   while #follow_path>0 and distance(s.position,follow_path[1])<=.15 do table.remove(follow_path,1) end
+   if follow.obstructed and follow.obstructed~=follow_path[1] then follow.obstructed=nil end
+   -- We may have started on opposite sides of a wall without a connecting
+   -- trail. Rejoin on a clear sight line once the leader comes back around.
+   -- vTank rejoins the trail at close passes (.01 map units). Require
+   -- actual contact with the visible leader before discarding an old loop,
+   -- so adjacent hallways and switchbacks cannot shortcut through walls.
+   local together=target and target.distance<=math.min(effective.follow_distance or 3,2.4)
+   if (follow.obstructed or (together and #follow_path>1)) and target and target.line_of_sight==true then
+    follow_path={};follow.path=follow_path;follow.obstructed=nil
+    remember(target)
+   end
+  else follow.path={};follow.aim=nil;follow.obstructed=nil end
+ elseif follow.key then follow={path={}};route_blocks=0 end
  local route=effective.route or {}
  local edit_revision=p.route_position_revision or 0
  if route_position_revision~=edit_revision then
@@ -5115,12 +5178,18 @@ local function run(s,p)
   route_position_revision=edit_revision
  end
  local route_changed=route_teleport~=s.teleport_sequence or route_revision~=(effective.vt_revision or 0)
- if not effective.navigation or route_changed then
+ if not effective.navigation or route_changed or following then
   route_trail={};route_returning=false;route_walking=false;route_shortcut=nil
+  route_blocks=0;route_progress=nil
  end
- if route_teleport~=s.teleport_sequence or route_revision~=(effective.vt_revision or 0) then route_blocks=0 end
  route_teleport=s.teleport_sequence;route_revision=effective.vt_revision or 0
- if effective.navigation and #route>0 and s.position and (not route_pending or route_pending.kind=='pause') then
+ if effective.navigation and not following and #route>0 and s.position and (not route_pending or route_pending.kind=='pause') then
+  -- Count consecutive failures on the same leg. Measure net progress toward
+  -- the goal so collision jitter and sideways motion cannot reset retries.
+  if route_walking and route_progress and route_progress.point==point and route[point] then
+   local remaining=distance(s.position,route[point])
+   if route_progress.remaining-remaining>=.6 then route_blocks=0;route_progress.remaining=remaining end
+  end
   -- Combat may win the very first decision, before any waypoint is selected.
   -- Keep that departure position too; join-pending must not erase a chase.
   if route_walking or (#route_trail==0 and not route_returning) then
@@ -5158,7 +5227,9 @@ local function run(s,p)
  if blocked_serial==nil then blocked_serial=blocked end
  if blocked~=blocked_serial then
   blocked_serial=blocked
-  if effective.navigation then
+  -- The host already waits five seconds without movement before retrying.
+  -- A moving leader must never disable Follow, even on a long obstruction.
+  if effective.navigation and not following then
    route_blocks=route_blocks+1
    if route_blocks>2 then return pause_navigation('route obstructed after two recovery attempts') end
    if route_shortcut and route_shortcut.goal then
@@ -5175,6 +5246,7 @@ local function run(s,p)
  if not intent and meta.route_changed then intent=result(nil,'Navigation route updated') end
  if intent then
   intent.services_profile={}
+  intent.services_profile.stop_on_death=meta.options.stop_on_death
   for _,key in ipairs({'craft_confirm','craft_ammo_minimum','assist_items','buff_items','craft_targets','craft_health_kits','craft_health_food','craft_stamina_kits','craft_stamina_food','craft_mana_kits','craft_mana_food'}) do
    if effective.auto_craft or effective.auto_craft_ammo then intent.services_profile[key]=effective[key] end
   end
@@ -5186,6 +5258,11 @@ local function run(s,p)
   if fellow_manager then intent.fellowship_status=intent.fellowship_status or fellow_manager.status end
   intent.targeting_status=targeting_status
   route_walking=intent.status and (intent.status:sub(1,9)=='Waypoint ' or intent.status=='Route complete') or false
+  if route_walking and intent.action=='move' and s.position and route[point] then
+   if not route_progress or route_progress.point~=point then
+    route_progress={point=point,remaining=distance(s.position,route[point])}
+   end
+  else route_progress=nil end
   if intent.status~='Returning to route' and intent.status~='Rejoining route' and intent.status~='Checking route shortcut' then
    if route_shortcut and route_shortcut.goal then route_shortcut=nil end
    route_returning=false
@@ -5194,8 +5271,8 @@ local function run(s,p)
   if intent.action=='cast' or intent.action=='cast_item' then intent.cast_jiggle=effective.cast_jiggle==true;intent.jump_out_wand=effective.jump_out_wand==true end
   intent.helper_updates=effective.recovery~=false and ((effective.helper_health_threshold or 0)>0 or (effective.helper_stamina_threshold or 0)>0 or (effective.helper_mana_threshold or 0)>0)
   intent.route_point=point
-  intent.route_join_pending=route_join_pending
-  intent.route_track_movement=effective.navigation and #route>0 and not route_walking and not route_returning and (not route_pending or route_pending.kind=='pause') or false
+  intent.route_join_pending=not following and route_join_pending
+  intent.route_track_movement=effective.navigation and not following and #route>0 and not route_walking and not route_returning and (not route_pending or route_pending.kind=='pause') or false
   if p.vt_meta then
    intent.meta_state=meta.name;intent.meta_status=meta_status(s,effective)
    if intent.status=='Record a route to begin navigation' then
@@ -5227,7 +5304,8 @@ return function(s,p)
  confirmed_loot_notice,confirmed_loot_item=nil,nil
  targeting_status=nil
  activity_time=s.time;activity='meta'
- if p.ucm_resume then
+ local dead=s.health and s.health<=0
+ if p.ucm_resume or (dead and not meta.dead) then
   fellow_manager=nil;fellow_last_serial=0
   -- VT resets the ordinary state timer on Start, retaining the persistent timer,
   -- variables, fired rules, call stack and selected route. In-flight requests
@@ -5237,8 +5315,14 @@ return function(s,p)
   route_join_pending=true;route_join_scan=nil
   route_trail={};route_returning=false;route_walking=false;route_shortcut=nil
   local loads={}
-  if meta.profile_load and (p.vt_revision or 0)==meta.profile_revision then loads[#loads+1]=meta.profile_load end
-  for _,command in ipairs(meta.queue) do if command.op=='load' then loads[#loads+1]=command end end
+  if dead then
+   -- Do not replay a pre-death command, delayed turn or half-finished action
+   -- list at the lifestone. Keep variables, fired rules and the call stack.
+   meta.actions=nil;meta.turn=nil;meta.notice=nil;meta.watchdog=nil
+  else
+   if meta.profile_load and (p.vt_revision or 0)==meta.profile_revision then loads[#loads+1]=meta.profile_load end
+   for _,command in ipairs(meta.queue) do if command.op=='load' then loads[#loads+1]=command end end
+  end
   meta.pending=nil;meta.queue=loads;meta.loading=false;meta.awaiting_load=#loads>0;meta.profile_load=nil;meta.forcebuff=false
   if meta.route then meta.route_changed=true end
   route_pending=nil;loot_pending=nil;loot_full=nil;recovery_pending=nil;buff_item_pending=nil
@@ -5246,7 +5330,7 @@ return function(s,p)
   last_cast=nil;unavailable_spells={};forced_buff=nil;buff_skips={};buff_recast_until=0;other_job=nil
   loot_scan={};loot_jobs={};loot_job_pending=nil;mana_sources={};scroll_reads={};combine_pending=nil;stack_pending=nil;combine_blocked={};stack_blocked={};inventory_salvage_scan={};inventory_salvage_blocked={}
   retries={};until_time={};item_attempts={};corpses={};monster_failures={};monster_blacklist={};ghost_attempts={};ghost_hp={};spell_health={}
-  follow_path={};follow_target=nil;follow_teleport=nil
+  follow={path={}};route_progress=nil
   activity_pauses={};activity_pause_reasons={}
   history_cleanup_at=0
  end
@@ -5261,6 +5345,7 @@ return function(s,p)
  end
  buff_plan=nil
  local intent=run(s,p)
+ meta.dead=dead
  if intent then
   intent.activity=intent.activity or activity
   -- Host rejections arrive already formatted; ordinary policy failures are

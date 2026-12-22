@@ -93,7 +93,11 @@ bool FACEUCMLootNotificationTest::RunTest(const FString&)
         if(Location==2){Owned.WielderId=Session.PlayerGuid;Owned.CurrentWieldedLocation=1;}
         Session.WorldObjects.Add(Owned.Guid,Owned);Info.ObjectGuid=Owned.Guid;
         const int32 Before=Client->ChatHistory.Num();
-        Client->RequestBackgroundAppraisal(Owned.Guid);Session.OnAppraisal.Broadcast(Info);Host->TickLootNotifications();
+        Client->RequestBackgroundAppraisal(Owned.Guid);
+        Client->RequestBackgroundAppraisal(Owned.Guid);
+        Session.OnAppraisal.Broadcast(Info);Host->TickLootNotifications();
+        TestEqual(TEXT("One overlapping plugin assessment is still pending"),Client->BackgroundAppraisals.FindRef(Owned.Guid),1);
+        Session.OnAppraisal.Broadcast(Info);Host->TickLootNotifications();
         TestEqual(TEXT("Automatic appraisal of owned gear never announces a match"),Client->ChatHistory.Num(),Before);
         TestTrue(TEXT("Silent assessment remains available to salvage rules"),Host->Appraisals.Contains(Owned.Guid)&&Host->Appraisals[Owned.Guid].bSuccess);
         TestFalse(TEXT("Client consumes background marker after UCM observes it"),Client->BackgroundAppraisals.Contains(Owned.Guid));

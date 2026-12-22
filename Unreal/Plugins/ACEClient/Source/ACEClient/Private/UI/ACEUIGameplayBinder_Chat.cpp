@@ -23,6 +23,7 @@
 #include "Components/ScrollBox.h"
 #include "Components/TextBlock.h"
 #include "Blueprint/WidgetTree.h"
+#include "Blueprint/SlateBlueprintLibrary.h"
 #include "Styling/CoreStyle.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/FileHelper.h"
@@ -258,7 +259,8 @@ bool UACEUIGameplayBinder::PassesChatFilter(int32 ChatType) const
 
 void UACEUIGameplayBinder::AppendLocalChatLine(const FString& Line, int32 ChatType)
 {
-	HandleChatMessage(Line, FString(), ChatType);
+	if (Client) Client->ReceiveChatMessage(Line, FString(), ChatType);
+	else HandleChatMessage(Line, FString(), ChatType);
 }
 
 UEditableTextBox* UACEUIGameplayBinder::GetChatEntryWidget(int32 Window) const
@@ -636,6 +638,59 @@ FString UACEUIGameplayBinder::ChatTypeNames()
 	return Out;
 }
 
+FIntRect UACEUIGameplayBinder::GetDecalRegion(const TCHAR* Name,bool IncludeHidden) const
+{
+	if(!Canvas||!Manager)return {};
+	// The Decal window tool polls all retail regions in succession. Reuse the
+	// layout's name index, which tracks tree changes and resolves visibility live.
+	Manager->BeginNameLookupPass();
+	const auto E=Manager->FindElementByName(Name);
+	Manager->EndNameLookupPass();
+	if(!E)return {};
+	if(!IncludeHidden)for(auto N=E;N;N=N->Parent.Pin())if(!N->IsPaintVisible())return {};
+	auto Pixel=[&](FIntPoint P)
+	{
+		FVector2D PixelPosition,ViewportPosition;
+		USlateBlueprintLibrary::LocalToViewport(Canvas,Canvas->GetCachedGeometry(),Canvas->LayoutToViewport(FVector2D(P)),PixelPosition,ViewportPosition);
+		return PixelPosition.IntPoint();
+	};
+	const auto Origin=E->GetScreenOrigin();
+	return FIntRect(Pixel(Origin),Pixel(Origin+FIntPoint(E->Width,E->Height)));
+}
+void UACEUIGameplayBinder::SetDecalRegion(const TCHAR* Tag,const FIntRect& Pixels)
+{
+	if(!Canvas || !Manager)return;
+	auto ToPixels=[&](FVector2D Layout)
+	{
+		FVector2D Result,Viewport;
+		USlateBlueprintLibrary::LocalToViewport(Canvas,Canvas->GetCachedGeometry(),Canvas->LayoutToViewport(Layout),Result,Viewport);
+		return Result;
+	};
+	const FVector2D Origin=ToPixels(FVector2D::ZeroVector);
+	const FVector2D Scale=(ToPixels(FVector2D(1000,1000))-Origin)/1000;
+	if(Scale.X<=UE_SMALL_NUMBER || Scale.Y<=UE_SMALL_NUMBER)return;
+	const FIntPoint Pos=((FVector2D(Pixels.Min)-Origin)/Scale).IntPoint();
+	const FIntPoint Size=(FVector2D(Pixels.Size())/Scale).IntPoint();
+	FString Error;
+	if(Manager->ImportScreenLayout(FString::Printf(TEXT("<%s> X:%d Y: %d W: %d H: %d"),Tag,Pos.X,Pos.Y,Size.X,Size.Y),Error))
+	{
+		RefreshChatChromeOverlays();
+		RefreshInventoryOverlays();
+	}
+}
+void UACEUIGameplayBinder::SetDecalChatExpanded(bool Expanded)
+{
+	const auto E=Manager?Manager->FindElementByName(TEXT("RootGameplay_FloatyMainChat_Field")):nullptr;
+	if(E&&E->ChatPeekRestore.IsSet()!=Expanded)ToggleMainChatExpanded();
+}
+bool UACEUIGameplayBinder::AnswerDecalDialog(int32 Choice)
+{
+	if(Choice==0&&ServerPopupRoot&&ServerPopupRoot->bVisible){FinishServerPopup(ServerPopupId);return true;}
+	if(Choice!=1&&Choice!=2)return false;
+	if(ServerConfirmRoot&&ServerConfirmRoot->bVisible){FinishServerConfirmation(Choice==1);return true;}
+	if(ManaStoneConfirmSource){FinishManaStoneConfirmation(Choice==1);return true;}
+	return false;
+}
 void UACEUIGameplayBinder::ToggleMainChatExpanded()
 {
 	if (!Manager) return;
@@ -734,7 +789,7 @@ void UACEUIGameplayBinder::RefreshChatRowLayout(int32 Window)
 }
 
 void UACEUIGameplayBinder::AppendChatLineToLog(int32 Window, const FString& Line,
-	const FLinearColor& Color, const FString& ClickSender)
+	const FLinearColor& Color, const FString& ClickSender,const TArray<FACETellLink>* TellLinks)
 {
 	if (Window >= 0 && Window < 5)
 	{
@@ -783,9 +838,9 @@ void UACEUIGameplayBinder::AppendChatLineToLog(int32 Window, const FString& Line
 				FocusChatEntryWindow(Window);
 			}
 		});
+	auto* GI = Client ? Client->GetGameInstance() : (GetWorld() ? GetWorld()->GetGameInstance() : nullptr);
 	{
-		auto* GI = Client ? Client->GetGameInstance() : nullptr;
-		const TWeakObjectPtr<UACEPluginSubsystem> Host = GI ? GI->GetSubsystem<UACEPluginSubsystem>() : nullptr;
+		const TWeakObjectPtr<UACEPluginSubsystem> Host=GI?GI->GetSubsystem<UACEPluginSubsystem>():nullptr;
 		const auto Links=ACEWaypoint::FindCoordinates(Line);
 		for(const auto& Link:Links)Row->TextLinks.Add(FIntPoint(Link.Begin,Link.End));
         const auto ItemLink=Client?Client->CurrentChatItemLink:TOptional<FACEPluginChatItemLink>();
@@ -800,10 +855,12 @@ void UACEUIGameplayBinder::AppendChatLineToLog(int32 Window, const FString& Line
                 Row->TextLinks.Add(ItemRange);
             }
         }
-        const TWeakObjectPtr<UACEUIGameplayBinder> WeakThis(this);
         Row->AreLinksEnabled=[Host,ItemLink]{return ItemLink.IsSet() || (Host.IsValid() && Host->IsWaypointEnabled());};
-        Row->OnLinkClicked=[Host,Links,WeakThis,ItemLink,ItemRange](int32 Index)
-        {
+		TArray<FACETellLink> Tags;
+		if(TellLinks)Tags=*TellLinks;
+		for(const auto& Tag:Tags)Row->TellLinks.Add(Tag.Range);
+		Row->OnLinkClicked=[Host,Links,Tags=MoveTemp(Tags),WeakThis=TWeakObjectPtr<UACEUIGameplayBinder>(this),Window,ItemLink,ItemRange](int32 Index)
+		{
             if(ItemLink.IsSet() && Index>=ItemRange.X && Index<ItemRange.Y)
             {
                 auto* Self=WeakThis.Get();
@@ -813,6 +870,28 @@ void UACEUIGameplayBinder::AppendChatLineToLog(int32 Window, const FString& Line
                 else Self->Client->SelectObject(ItemLink->Guid);
                 return true;
             }
+			for(const auto& Tag:Tags)
+			{
+				if(Index<Tag.Range.X || Index>=Tag.Range.Y)continue;
+				auto StartTell=[WeakThis,Window,Name=Tag.Payload]()
+				{
+					auto* Binder=WeakThis.Get();
+					if(!Binder || Binder->IsChatTextEntryFocused())return;
+					if(auto* Entry=Binder->GetChatEntryWidget(Window))
+					{
+						const FString Prefix=FString::Printf(TEXT("@tell %s, "),*Name);
+						if(auto* Chat=Cast<UACEChatEntry>(Entry))Chat->SetChatText(Prefix);
+						else Entry->SetText(FText::FromString(Prefix));
+						Binder->FocusChatEntryWindow(Window);
+					}
+				};
+#if PLATFORM_WINDOWS
+				if(Host.IsValid())Host->ClickDecalChatLink(Tag.Id,Tag.Payload,MoveTemp(StartTell));
+				else
+#endif
+				StartTell();
+				return true;
+			}
 			if(!Host.IsValid() || !Host->IsWaypointEnabled())return false;
 			for(const auto& Link:Links)if(Index>=Link.Begin && Index<Link.End){Host->SetWaypoint(Link.Coordinates);return true;}
 			return false;
@@ -1256,6 +1335,14 @@ bool UACEUIGameplayBinder::TryDispatchChatCommand(const FString& Message, UEdita
 	const FString AliasedPlugin=ACEClientChatCommands::AliasedPlugin(Cmd);
 	if (!AliasedPlugin.IsEmpty()) { Args = Args.IsEmpty() ? AliasedPlugin : AliasedPlugin + TEXT(" ") + Args; Cmd = TEXT("acueplugin"); }
 	Cmd=ACEClientChatCommands::CanonicalName(Cmd);
+    if (auto* Host = Client->GetGameInstance() ? Client->GetGameInstance()->GetSubsystem<UACEPluginSubsystem>() : nullptr)
+    {
+        if (Host->DispatchLegacyCommand(Cmd, Args))
+        {
+            if (!Host->Notice.IsEmpty()) AppendLocalChatLine(Host->Notice, ACEChatMessageType::System);
+            return true;
+        }
+    }
 	if (Cmd == TEXT("acueplugins") || Cmd == TEXT("acueplugin") || Cmd == TEXT("acueucm") || Cmd == TEXT("acueitems"))
     {
         if (auto* Host=Client->GetGameInstance()->GetSubsystem<UACEPluginSubsystem>())
@@ -1613,7 +1700,7 @@ bool UACEUIGameplayBinder::TryDispatchChatCommand(const FString& Message, UEdita
 			return true;
 		}
 		Client->SendChatMessage(Args);
-		HandleChatMessage(Args, TEXT("You"), ACEChatMessageType::Speech);
+		Client->ReceiveChatMessage(Args, TEXT("You"), ACEChatMessageType::Speech);
 		return true;
 	}
 
@@ -1637,7 +1724,7 @@ bool UACEUIGameplayBinder::TryDispatchChatCommand(const FString& Message, UEdita
 		FACEWorldObject Self;
 		Client->GetWorldObject(Client->GetPlayerGuid(), Self);
 		// Unlike DAT poses, raw @sm has no separate first-person phrase.
-		HandleChatMessage(Args, Self.Name.IsEmpty() ? TEXT("You") : Self.Name, ACEChatMessageType::Emote);
+		Client->ReceiveChatMessage(Args, Self.Name.IsEmpty() ? TEXT("You") : Self.Name, ACEChatMessageType::Emote);
 		return true;
 	}
 

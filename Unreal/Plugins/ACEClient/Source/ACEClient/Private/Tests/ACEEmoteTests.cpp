@@ -51,6 +51,8 @@ bool FACEEmoteTest::RunTest(const FString&)
  Binder->Canvas->WidgetTree=NewObject<UWidgetTree>(Binder->Canvas);Binder->ChatLog=NewObject<UScrollBox>();
  Binder->ChatRowScales[0]=FVector2D(1,1);Binder->ChatRowWidths[0]=500;
  Binder->LastVitals.bValid=true;Binder->LastVitals.Gender=2;
+ Client->OnRoutedChatMessage.AddDynamic(Binder,&UACEUIGameplayBinder::HandleChatMessage);
+ ON_SCOPE_EXIT {Client->OnRoutedChatMessage.RemoveDynamic(Binder,&UACEUIGameplayBinder::HandleChatMessage);};
  auto LocalLine=[&]() {auto* Row=Cast<UTextBlock>(Binder->ChatLog->GetChildAt(Binder->ChatLog->GetChildrenCount()-1));return Row?Row->GetText().ToString():FString();};
  auto PacketTexts=[&]()
  {

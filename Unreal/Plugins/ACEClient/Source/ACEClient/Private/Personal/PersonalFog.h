@@ -60,7 +60,6 @@ namespace PersonalFog
 
 	/** Rings of landblocks around the texture center the shell draws with the detail texture: Max + 1, at most MeshRings. */
 	int32 TextureRings(int32 MaxLandblocks);
-	inline int32 TextureRings() { return TextureRings(MaxLandblocks()); }
 
 	/** The detail texture's mesh cells (PersonalFarTerrainDetail::MeshCells) cut down to Rings rings. */
 	FIntRect TextureCells(FIntPoint TextureCenter, int32 Rings);

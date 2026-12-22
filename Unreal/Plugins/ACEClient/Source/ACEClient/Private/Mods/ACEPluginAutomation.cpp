@@ -259,16 +259,15 @@ void UACEPluginSubsystem::ObserveAppraisal(const FACEAppraisalInfo& Info)
     // marker. Inventory maintenance (including salvage scans) is not a manual
     // TestItem request. Keep caching the assessment, but do not announce it.
     auto* Client=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
-    FACEWorldObject Item;
-    const bool InventoryScan=Client&&Client->BackgroundAppraisals.Contains(Info.ObjectGuid)
-        &&Client->GetWorldObject(Info.ObjectGuid,Item)&&IsOwnedPluginItem(Item);
+    const auto* Item=Client?Client->FindWorldObject(Info.ObjectGuid):nullptr;
+    const bool InventoryScan=Item&&Client->BackgroundAppraisals.Contains(Info.ObjectGuid)&&IsOwnedPluginItem(*Item);
     if(Info.bSuccess&&!InventoryScan)QueueLootMatch(Info.ObjectGuid);
     TargetAppraisalTimes.Add(Info.ObjectGuid,FPlatformTime::Seconds());
     Appraisals.Add(Info.ObjectGuid,Info);DirtyInventoryAppraisals.Add(Info.ObjectGuid);++DataRevision;
-    if(Client&&Client->GetWorldObject(Info.ObjectGuid,Item))RememberEquipmentAppraisal(Item,Info);
+    if(Item)RememberEquipmentAppraisal(*Item,Info);
     for(const auto& P:Plugins)if(P->WaitAction==TEXT("identify")&&P->WaitItem==Info.ObjectGuid)
     {
-        const bool CorpseAssessment=P->IsPolicy()&&Client&&Client->GetWorldObject(Info.ObjectGuid,Item)&&Item.IsCorpse();
+        const bool CorpseAssessment=P->IsPolicy()&&Item&&Item->IsCorpse();
         P->NextAction=FMath::Min(P->NextAction,CorpseAssessment?FPlatformTime::Seconds():P->ActionSentAt+.25);
         P->NextDecision=0;P->WaitAction.Empty();
         if(P->IsPolicy()&&P->Running&&(Info.ObjectGuid==CombatTarget||CorpseAssessment))
@@ -282,8 +281,7 @@ void UACEPluginSubsystem::ObserveAppraisal(const FACEAppraisalInfo& Info)
     {P->NextDecision=0;ScheduleDecisionWake(FPlatformTime::Seconds());}
     // A pipelined appraisal has no WaitAction. New data can be used on the
     // next frame; retain any newer cast or inventory action gate.
-    if(Client&&Client->GetOpenExternalContainerGuid()&&Client->GetWorldObject(Info.ObjectGuid,Item)
-        &&Item.ContainerId==Client->GetOpenExternalContainerGuid())
+    if(Item&&Item->ContainerId&&Item->ContainerId==Client->GetOpenExternalContainerGuid())
         if(auto P=PolicyPlugin();P&&P->Running)
         {
             P->NextDecision=0;
@@ -292,12 +290,15 @@ void UACEPluginSubsystem::ObserveAppraisal(const FACEAppraisalInfo& Info)
 }
 void UACEPluginSubsystem::UnbindCombatEvents()
 {
+    FollowPortal={};
     if(auto S=ObservedSession.Pin())
     {
         S->OnObjectHealth.Remove(TargetHealthHandle);S->OnMotionUpdate.Remove(TargetMotionHandle);
         S->OnObjectDeleted.Remove(TargetDeletedHandle);S->OnObjectCreated.Remove(TargetCreatedHandle);
         S->OnVitalsUpdated.Remove(CombatVitalsHandle);
         S->OnPositionUpdate.Remove(FollowPositionHandle);
+        S->OnPhysicsStateUpdate.Remove(FollowStateHandle);
+        S->OnRemotePlayerTeleport.Remove(FollowDepartureHandle);
         S->OnAttackDone.Remove(AttackDoneHandle);
         S->OnInventoryStateChanged.Remove(InventoryStateHandle);
     }
@@ -397,12 +398,29 @@ void UACEPluginSubsystem::ObserveTargetHealth(int32 Guid,float Fraction)
 }
 void UACEPluginSubsystem::ObserveTargetMotion(int32 Guid,const FACEObjectMotionState& Motion)
 {
+    if(Motion.MovementType==6 && Motion.MoveToTargetGuid)
+    {
+        const auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
+        const auto* Leader=C->FindWorldObject(Guid);
+        if(Leader && Leader->bIsPlayer && FollowsThroughPortals(Guid,Leader->Name))
+        {
+            FollowPortal.ApproachLeader=Guid;
+            const auto* Target=C->FindWorldObject(Motion.MoveToTargetGuid);
+            FollowPortal.Approach=Target && ((Target->ItemType & ACEItemType::Portal) ||
+                (Target->ObjectDescriptionFlags & ACEObjectDescFlag::Portal)) ? Target->Guid : 0;
+            FollowPortal.ApproachExpires=FPlatformTime::Seconds()+10.;
+        }
+    }
     FACEWorldObject Object;
     if(Motion.IsDeathMotion()&&GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->GetWorldObject(Guid,Object)&&Object.bDying)
         {RecordCombatDeath(Guid);ReleaseCombatTarget(Guid);}
 }
 void UACEPluginSubsystem::ObserveTargetDeleted(int32 Guid)
 {
+    // The leader normally leaves awareness during transit. The source portal
+    // itself must remain live, even if its ID is subsequently reused.
+    if(Guid==FollowPortal.Id) ResetFollowPortal();
+    if(Guid==FollowPortal.Approach || Guid==FollowPortal.ApproachLeader) FollowPortal.Approach=0;
     // PickupEvent also removes a held visual on every missile shot and on
     // unequip. The retained owned stack/item has not been deleted or changed.
     FACEWorldObject Item;
@@ -451,6 +469,8 @@ void UACEPluginSubsystem::ObserveCombatVitals(const FACEPlayerVitals& Vitals)
     if(auto P=PolicyPlugin();P&&P->Running&&P->CombatTransitionIntent)WakeCombatDecision();
     const FIntVector Current(Vitals.Health,Vitals.Stamina,Vitals.Mana);
     if(Current==LastCombatVitals)return;
+    if(Vitals.bValid && LastCombatVitals.X>=0 && (Current.X<=0)!=(LastCombatVitals.X<=0))
+        WakeCombatDecision(); // Death and resurrection also matter with recovery disabled.
     LastCombatVitals=Current;
     if(auto P=PolicyPlugin();P&&P->Running&&B(P->Profile,TEXT("recovery"),true))
     {
@@ -782,6 +802,8 @@ void UACEPluginSubsystem::RefreshAutomationData()
         TargetHealthHandle=Session->OnObjectHealth.AddUObject(this,&UACEPluginSubsystem::ObserveTargetHealth);
         TargetMotionHandle=Session->OnMotionUpdate.AddUObject(this,&UACEPluginSubsystem::ObserveTargetMotion);
         FollowPositionHandle=Session->OnPositionUpdate.AddUObject(this,&UACEPluginSubsystem::ObserveFollowPosition);
+        FollowStateHandle=Session->OnPhysicsStateUpdate.AddUObject(this,&UACEPluginSubsystem::ObserveFollowState);
+        FollowDepartureHandle=Session->OnRemotePlayerTeleport.AddUObject(this,&UACEPluginSubsystem::ObserveFollowDeparture);
         TargetDeletedHandle=Session->OnObjectDeleted.AddUObject(this,&UACEPluginSubsystem::ObserveTargetDeleted);
         TargetCreatedHandle=Session->OnObjectCreated.AddUObject(this,&UACEPluginSubsystem::ObserveTargetCreated);
         CombatVitalsHandle=Session->OnVitalsUpdated.AddUObject(this,&UACEPluginSubsystem::ObserveCombatVitals);
@@ -1181,8 +1203,20 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     const auto& V=C->GetPlayerVitalsView();const double Now=FPlatformTime::Seconds();
     const bool* ComponentsRequired=V.QualityBools.Find(68); // SpellComponentsRequired, absent means true.
     Out->SetBoolField(TEXT("components_required"),!ComponentsRequired||*ComponentsRequired);
-    
-    if(auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController()))Out->SetBoolField(TEXT("jumping"),PC->IsPluginJumpPending());
+    // Standalone Item Tools and policy snapshots can start with an empty object.
+    // Use the same pose for both coordinate systems and every distance in this snapshot.
+    FACEPosition P=C->GetPlayerPosition();
+    if(auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController()))
+    {
+        PC->TryGetLocallyPredictedPosition(P);
+        Out->SetBoolField(TEXT("jumping"),PC->IsPluginJumpPending());
+    }
+    const FVector PlayerWorld=P.ToUnrealLocation();
+    auto Position=Pos(P);
+    Position->SetNumberField(TEXT("gx"),PlayerWorld.X/100.);
+    Position->SetNumberField(TEXT("gy"),PlayerWorld.Y/100.);
+    Position->SetNumberField(TEXT("gz"),PlayerWorld.Z/100.);
+    Out->SetObjectField(TEXT("position"),Position);
     Out->SetNumberField(TEXT("player"),uint32(C->GetPlayerGuid()));Out->SetNumberField(TEXT("action_serial"),ActionSerial);
     Out->SetNumberField(TEXT("action_error"),LastActionError);Out->SetNumberField(TEXT("container"),uint32(C->GetOpenExternalContainerGuid()));
     Out->SetNumberField(TEXT("teleport_sequence"),C->GetTeleportSeq());
@@ -1377,7 +1411,7 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
         const int32 Recipient=int32(uint32(N(Request,TEXT("player"))));FACEWorldObject Person;
         const bool Present=C->GetWorldObject(Recipient,Person)&&Person.bIsPlayer;
         Request->SetBoolField(TEXT("present"),Present);
-        Request->SetNumberField(TEXT("distance"),Present?FVector::Distance(Person.Position.ToUnrealLocation(),C->GetPlayerPosition().ToUnrealLocation())/100:1.e9);
+        Request->SetNumberField(TEXT("distance"),Present?FVector::Distance(Person.Position.ToUnrealLocation(),PlayerWorld)/100:1.e9);
         TArray<TSharedPtr<FJsonValue>> Gear;
         if(Present)for(const auto& Pair:Session->GetWorldObjects())
             if(Pair.Value.WielderId==Recipient || (Pair.Value.CurrentWieldedLocation && Pair.Value.ParentGuid==Recipient))
@@ -1385,9 +1419,6 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
         Request->SetArrayField(TEXT("equipment"),Gear);Out->SetObjectField(TEXT("buff_request"),Request);
     }
     else Out->RemoveField(TEXT("buff_request"));
-    FACEPosition P=C->GetPlayerPosition();if(auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController()))PC->TryGetLocallyPredictedPosition(P);
-    auto Position=Out->GetObjectField(TEXT("position"));const FVector Global=P.ToUnrealLocation()/100;
-    Position->SetNumberField(TEXT("gx"),Global.X);Position->SetNumberField(TEXT("gy"),Global.Y);Position->SetNumberField(TEXT("gz"),Global.Z);
     FACEWorldObject Container;
     
     if(!CachedSpeciesNames||CachedSpeciesNames->Values.IsEmpty())
@@ -1400,6 +1431,11 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
     Out->SetBoolField(TEXT("container_is_corpse"),C->GetWorldObject(C->GetOpenExternalContainerGuid(),Container)&&Container.IsCorpse());
     double NearestUnknownDoorDistance=TNumericLimits<double>::Max();int32 NearestUnknownDoor=0;
     TArray<TSharedPtr<FJsonValue>> Targets,Corpses,Contents,RouteObjects;bool OwnedPet=false;TSet<int32> ArmoredParents;
+    const auto ActivePolicy=PolicyPlugin();
+    const bool Following=ActivePolicy && ActivePolicy->Running && IsUCMFollowEnabled(ActivePolicy->Id);
+    const FString FollowName=Following?S(ActivePolicy->Profile,TEXT("follow_name")):FString();
+    const uint32 FollowId=Following?uint32(N(ActivePolicy->Profile,TEXT("follow_id"))):0;
+    TSharedPtr<FJsonValue> FollowLeader;
     const int32 OpenContainer = Session->GetOpenExternalContainerGuid();
     const auto* ExpectedContents = Session->GetContainerContents(OpenContainer);
     TSet<int32> ListedItems;
@@ -1420,7 +1456,7 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
         if(Obj.PetOwnerId==C->GetPlayerGuid() && Obj.IsSelectableWorldObject()
             && (Obj.ItemType&ACEItemType::Creature) && !Obj.IsCorpse() && !Obj.bPhysicsDescriptionPending
             && !DefeatedTargets.Contains(Obj.Guid)
-            && FVector::DistSquared(Obj.Position.ToUnrealLocation(),P.ToUnrealLocation())<=FMath::Square(24000.))OwnedPet=true;
+            && FVector::DistSquared(Obj.Position.ToUnrealLocation(),PlayerWorld)<=FMath::Square(24000.))OwnedPet=true;
         if(Obj.IsCorpse()&&!CorpseFirstSeen.Contains(Obj.Guid))CorpseFirstSeen.Add(Obj.Guid,Now);
         if(OpenContainer && Obj.ContainerId==OpenContainer)
         {
@@ -1429,12 +1465,12 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
             if (Obj.ItemsCapacity != 0) StoragePacks.Add(Obj.Guid);
             continue;
         }
-        if(!Obj.IsSelectableWorldObject() || FVector::DistSquared(Obj.Position.ToUnrealLocation(),P.ToUnrealLocation())>FMath::Square(24000.))continue;
+        if(!Obj.IsSelectableWorldObject() || FVector::DistSquared(Obj.Position.ToUnrealLocation(),PlayerWorld)>FMath::Square(24000.))continue;
         // VT considers closed doors even when they are off-route or outside the route object list.
         if(Obj.IsDoor()&&!Obj.IsEthereal()&&!Obj.bPhysicsDescriptionPending&&!Obj.ContainerId&&!Obj.WielderId)
         {
             const auto* CachedDoor=Appraisals.Find(Obj.Guid);
-            const double Meters=FVector::Distance(Obj.Position.ToUnrealLocation(),P.ToUnrealLocation())/100.;
+            const double Meters=FVector::Distance(Obj.Position.ToUnrealLocation(),PlayerWorld)/100.;
             if((!CachedDoor||!CachedDoor->bSuccess)&&Meters<NearestUnknownDoorDistance
                 &&(!AppraisalRequests.Contains(Obj.Guid)||Now-AppraisalRequests.FindRef(Obj.Guid)>=5.))
             {NearestUnknownDoorDistance=Meters;NearestUnknownDoor=Obj.Guid;}
@@ -1442,6 +1478,9 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
         const bool Monster=Obj.IsAttackable()&&!Obj.bIsPlayer&&!Obj.PetOwnerId&&(Obj.ItemType&ACEItemType::Creature);
         if(!Monster&&!Obj.IsCorpse())
         {
+            // A traveling player may remain in awareness at the departure point.
+            if(Obj.bIsPlayer && ((Obj.PhysicsState & ACEPhysicsState::Hidden)
+                || (Following && Obj.Guid==FollowPortal.Leader && FollowPortal.Teleport==C->GetTeleportSeq()))) continue;
             if(Obj.bIsPlayer || ACEInventoryRules::IsUsable(Obj.ItemUseable))
             {auto R=Pos(Obj.Position);R->SetNumberField(TEXT("id"),uint32(Obj.Guid));R->SetNumberField(TEXT("wcid"),Obj.WeenieClassId);R->SetStringField(TEXT("name"),Obj.Name);R->SetNumberField(TEXT("object_class"),ACEVTObjectClass::Classify(Obj));
                 // The physics update is authoritative for passage. Motion can
@@ -1454,16 +1493,20 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
                     if(Door&&Door->bSuccess)
                     {R->SetBoolField(TEXT("door_locked"),Door->BoolProperties.FindRef(3));R->SetNumberField(TEXT("lock_difficulty"),Door->IntProperties.FindRef(38));}
                 }
-                R->SetNumberField(TEXT("distance"),FVector::Distance(Obj.Position.ToUnrealLocation(),P.ToUnrealLocation())/100);RouteObjects.Add(MakeShared<FJsonValueObject>(R));}
+                R->SetNumberField(TEXT("distance"),FVector::Distance(Obj.Position.ToUnrealLocation(),PlayerWorld)/100);
+                RouteObjects.Add(MakeShared<FJsonValueObject>(R));
+                if(Following && Obj.bIsPlayer && (FollowName.IsEmpty()?uint32(Obj.Guid)==FollowId:Obj.Name==FollowName))
+                    FollowLeader=RouteObjects.Last();
+            }
             continue;
         }
         auto J=Pos(Obj.Position);J->SetNumberField(TEXT("id"),uint32(Obj.Guid));J->SetStringField(TEXT("name"),Obj.Name);
-        J->SetNumberField(TEXT("distance"),FVector::Distance(Obj.Position.ToUnrealLocation(),P.ToUnrealLocation())/100);
+        J->SetNumberField(TEXT("distance"),FVector::Distance(Obj.Position.ToUnrealLocation(),PlayerWorld)/100);
         J->SetNumberField(TEXT("object_class"),ACEVTObjectClass::Classify(Obj));J->SetNumberField(TEXT("wcid"),Obj.WeenieClassId);
         if(Monster)
         {
             if(DefeatedTargets.Contains(Obj.Guid))continue;
-            const FVector Delta=Obj.Position.ToUnrealLocation()-P.ToUnrealLocation();
+            const FVector Delta=Obj.Position.ToUnrealLocation()-PlayerWorld;
             J->SetNumberField(TEXT("attack_height"),ACEPluginCombat::AttackHeight(*Dat,Obj,P));
             J->SetArrayField(TEXT("preferred_elements"),ACEPluginCombat::PreferredElements(Obj.Name));
             J->SetNumberField(TEXT("angle"),FMath::Abs(FMath::FindDeltaAngleDegrees(N(Out,TEXT("heading")),double(Delta.Rotation().Yaw))));
@@ -1512,7 +1555,8 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
                     const FString PlayerName=S(CharStrings,TEXT("1"));
                     if(Matches(PlayerName)||Matches(PlayerObject.Name))Killer=PlayerName.IsEmpty()?PlayerObject.Name:PlayerName;
                     else for(const auto& M:Fellowship.Members)if(Matches(M.Name)){Killer=M.Name;break;}
-                    J->SetStringField(TEXT("killer"),Killer);J->SetBoolField(TEXT("rare"),Description.Contains(TEXT("generated"),ESearchCase::IgnoreCase));
+                    // vTank matches the generation notice after the killer's name.
+                    J->SetStringField(TEXT("killer"),Killer);J->SetBoolField(TEXT("rare"),Description.Find(TEXT("generated"),ESearchCase::IgnoreCase,ESearchDir::FromStart,End+1)!=INDEX_NONE);
                 }
                 else {J->SetStringField(TEXT("killer"),TEXT(""));J->SetBoolField(TEXT("rare"),true);}
             }
@@ -1548,18 +1592,30 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
                 PackContents.Add(ItemJson(*Item));
     }
     Out->SetArrayField(TEXT("external_pack_contents"),MoveTemp(PackContents));
-    
-    if(Targets.Num()>128)Targets.SetNum(128);if(Corpses.Num()>64)Corpses.SetNum(64);if(RouteObjects.Num()>256)RouteObjects.SetNum(256);
-    
+    if(Targets.Num()>128)Targets.SetNum(128);
+    if(Corpses.Num()>64)Corpses.SetNum(64);
+    if(RouteObjects.Num()>256)
+    {
+        // Keep the leader alongside the nearest 255 objects in crowded rooms.
+        RouteObjects.SetNum(256);
+        if(FollowLeader && !RouteObjects.Contains(FollowLeader))RouteObjects.Last()=FollowLeader;
+    }
     for(const auto& Value:Targets)Value->AsObject()->SetBoolField(TEXT("has_shield"),ArmoredParents.Contains(int32(uint32(N(Value->AsObject(),TEXT("id"))))));
     
     if(UWorld* World=GetWorld())
     {
         auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
         FACEPluginSightQuery Sight(*World,PC?PC->GetPawn():nullptr);
-        const FVector Eye=P.ToUnrealLocation()+FVector(0,0,120);
-        // Only the optional idle helper needs nearby player rays. Bound this
-        // independently of crowd size; RouteObjects is already distance sorted.
+        const FVector Eye=PlayerWorld+FVector(0,0,120);
+        // A known player can be on the other side of a wall. Trace only the
+        // follow target, and share the result with the optional buff helper.
+        if(FollowLeader && B(ActivePolicy->Profile,TEXT("follow_corners")))
+        {
+            const auto Candidate=FollowLeader->AsObject();
+            const auto* Leader=C->FindWorldObject(int32(uint32(N(Candidate,TEXT("id")))));
+            Candidate->SetBoolField(TEXT("line_of_sight"),Leader && Sight.Clear(Eye,SightPoint(Dat,*Leader,Sight)));
+        }
+        // Other nearby player rays are only needed by the idle helper.
         if(auto UCM=PolicyPlugin();UCM&&UCM->Running&&B(UCMServicesProfile?UCMServicesProfile:UCM->Profile,TEXT("random_helper_buffs")))
         {
             int32 Checked=0;
@@ -1567,7 +1623,10 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
             {
                 auto J=Value->AsObject();if(N(J,TEXT("distance"))>18)break;
                 if(N(J,TEXT("object_class"))!=24||N(J,TEXT("id"))==uint32(C->GetPlayerGuid()))continue;
-                FACEWorldObject Obj;J->SetBoolField(TEXT("line_of_sight"),C->GetWorldObject(int32(uint32(N(J,TEXT("id")))),Obj)&&Sight.Clear(Eye,SightPoint(Dat,Obj,Sight)));
+                if(!J->HasField(TEXT("line_of_sight")))
+                {
+                    FACEWorldObject Obj;J->SetBoolField(TEXT("line_of_sight"),C->GetWorldObject(int32(uint32(N(J,TEXT("id")))),Obj)&&Sight.Clear(Eye,SightPoint(Dat,Obj,Sight)));
+                }
                 if(++Checked>=32)break;
             }
         }
@@ -1610,7 +1669,7 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
             const auto J=Value->AsObject();FACEWorldObject Obj;
             if(C->bPluginFellowshipUpdates && N(J,TEXT("vitals_age"))<10 && N(J,TEXT("id"))!=uint32(C->GetPlayerGuid()) && C->GetWorldObject(int32(uint32(N(J,TEXT("id")))),Obj) && Obj.IsSelectableWorldObject())
             {
-                J->SetNumberField(TEXT("distance"),FVector::Distance(P.ToUnrealLocation(),Obj.Position.ToUnrealLocation())/100.);
+                J->SetNumberField(TEXT("distance"),FVector::Distance(PlayerWorld,Obj.Position.ToUnrealLocation())/100.);
                 J->SetBoolField(TEXT("line_of_sight"),Sight.Clear(Eye,SightPoint(Dat,Obj,Sight)));
             }
         }
@@ -1668,6 +1727,56 @@ TFunction<bool(uint32,int32,int32,double,double)> UACEPluginSubsystem::MakeProje
         return true;
     };
 }
+#if PLATFORM_WINDOWS
+bool UACEPluginSubsystem::CheckDecalGeometry(int32 Kind,int32 Target,int32 Height,float Radius,float Step) const
+{
+    auto* World=GetWorld();
+    auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
+    if(!World||!C||!C->GetPlayerPosition().CellId)return false;
+    auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
+    FACEPosition Player=C->GetPlayerPosition();
+    if(PC)PC->TryGetLocallyPredictedPosition(Player);
+    const FVector Feet=Player.ToUnrealLocation();
+    FACEPluginSightQuery Sight(*World,PC?PC->GetPawn():nullptr);
+    if(Kind==0)
+    {
+        const FVector Forward=FACEPosition::UnrealDirFromAceHeadingDegrees(Player.GetAceHeadingDegrees())*300.;
+        // vTank probes two 0.6 m spheres three metres ahead, with a 0.1 m lift.
+        for(double Z:{58.8,140.4})
+        {
+            const FVector Start=Feet+FVector(0,0,Z+10.);
+            if(!Sight.Clear(Start,Start+Forward,60.f))return false;
+        }
+        return true;
+    }
+    const auto* Obj=C->FindWorldObject(Target);
+    const auto* Self=C->FindWorldObject(C->GetPlayerGuid());
+    if(!Obj||!Obj->bHasPosition||!Self||!Obj->Position.CellId)return false;
+    auto* Dat=GetGameInstance()->GetSubsystem<UACEDatSubsystem>();
+    const FVector TargetFeet=Sight.Location(*Obj);
+    const FVector Direction=(TargetFeet-Feet).GetSafeNormal2D();
+    const bool Arc=Kind==2, Arrow=Kind==3;
+    const float SourceHeight=BodyHeight(Dat,*Self);
+    const FVector Start=Feet+Direction*(Arc?44.:Arrow?61.:66.)+FVector(0,0,SourceHeight*(Arc?1.:2./3.));
+    const float AimHeight=Arc?5.f/6.f:!Arrow?.5f:Height==1?5.f/6.f:Height==2?.5f:1.f/6.f;
+    const FVector End=TargetFeet+FVector(0,0,BodyHeight(Dat,*Obj)*AimHeight);
+    const float Clearance=Radius*100.f;
+    if(!Arc&&!Arrow)return Sight.Clear(Start,End,Clearance,true);
+    const double Speed=Arc?3751.85:(C->GetCharacterOptions1()&65536)?4600.:2300.;
+    const double Flight=FVector::Dist2D(Start,End)/Speed;
+    const int32 Segments=FMath::Clamp(FMath::CeilToInt(FVector::Dist(Start,End)/(Step*100.)),1,96);
+    FVector Last=Start;
+    for(int32 Index=1;Index<=Segments;++Index)
+    {
+        const double T=double(Index)/Segments;
+        const FVector Next=FMath::Lerp(Start,End,T)+FVector(0,0,490.*Flight*Flight*T*(1.-T));
+        if(!Sight.Clear(Last,Next,Clearance,true))return false;
+        Last=Next;
+    }
+    return true;
+}
+#endif
+
 bool UACEPluginSubsystem::HasClearCombatSight(const FACEWorldObject& Target) const
 {
     auto* World=GetWorld();if(!World)return false;
@@ -2086,6 +2195,10 @@ bool UACEPluginSubsystem::ExecuteInventory(FACEClientPlugin& P,const TSharedPtr<
     }
     if(Action==TEXT("use_world")||Action==TEXT("open_corpse"))
     {
+        // Recheck after any deferred switch to peace mode. The player can
+        // disable follow or the source can vanish while the server responds.
+        const bool FollowingPortal=B(I,TEXT("follow_portal"));
+        if(FollowingPortal && (!PendingFollowPortal() || FollowPortal.Id!=Id)) return true;
         if(Found&&Item.IsSelectableWorldObject() && (Action!=TEXT("open_corpse")||Item.IsCorpse()))
         {
             if(auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController()))
@@ -2093,6 +2206,7 @@ bool UACEPluginSubsystem::ExecuteInventory(FACEClientPlugin& P,const TSharedPtr<
                 // Corpse Use/loot is valid while armed. Preserve the player's
                 // stance for both the loot action and a recorded corpse Use.
                 if(!Item.IsCorpse()&&!PrepareCombatAction(P,I,1))return true;
+                if(FollowingPortal) FollowPortal.Submitted=true;
                 PC->BeginUseApproach(Id,Item.UseRadius);UseApproachOwner=P.Id;
                 TrackActionWait(P,Item.IsCorpse()?TEXT("open_corpse"):TEXT("use"),Id);
                 P.NextAction=Now+2;
@@ -2188,7 +2302,7 @@ void UACEPluginSubsystem::DrawRoute()
     TRACE_CPUPROFILER_EVENT_SCOPE(ACEPluginRoute);
     auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();auto P=PolicyPlugin();bool Show=true;
     if(P)P->Profile->TryGetBoolField(TEXT("route_preview"),Show);
-    if(!P||!P->Enabled||!Show||C->GetSessionState()!=EACESessionState::InWorld)
+    if(IsWorldViewHidden()||!P||!P->Enabled||!Show||C->GetSessionState()!=EACESessionState::InWorld)
     {if(RouteMesh&&RouteMesh->GetNumSections())RouteMesh->ClearAllMeshSections();RouteSegments.Reset();RouteRebuiltAt=0;return;}
     const TArray<TSharedPtr<FJsonValue>>* Points=nullptr;
     if(!(RuntimeRoute?RuntimeRoute:P->Profile)->TryGetArrayField(TEXT("route"),Points)||Points->IsEmpty())
@@ -2486,11 +2600,8 @@ void UACEPluginSubsystem::ObserveMetaChat(const FString& Text,const FString& Sen
     FString Line=Text;
     // Decal chat conditions see the rendered line, including the speaker.
     // Channel messages are already formatted by the session decoder.
-    if(Type==ACEChatMessageType::Tell)
-    {
-        if(const auto Session=ObservedSession.Pin())Line=Session->FormatMetaTell(Text,Sender);
-        else Line=FString::Printf(TEXT("%s tells you, \"%s\""),Sender.IsEmpty()?TEXT("Someone"):*Sender,*Text);
-    }
+    if((Type==ACEChatMessageType::Tell || Type==ACEChatMessageType::AdminTell) && !Sender.IsEmpty())
+        Line=FString::Printf(TEXT("%s tells you, \"%s\""),*Sender,*Text);
     else if(Type==ACEChatMessageType::Speech&&!Sender.IsEmpty())Line=Sender.Equals(TEXT("You"),ESearchCase::IgnoreCase)?FString::Printf(TEXT("You say, \"%s\""),*Text):FString::Printf(TEXT("%s says, \"%s\""),*Sender,*Text);
     else if(Type==ACEChatMessageType::Emote&&!Sender.IsEmpty())Line=Sender+TEXT(" ")+Text;
     auto E=MakeShared<FJsonObject>();E->SetNumberField(TEXT("serial"),++MetaChatSerial);E->SetStringField(TEXT("text"),Line.Left(4096));E->SetNumberField(TEXT("color"),Type);E->SetStringField(TEXT("sender"),Sender);

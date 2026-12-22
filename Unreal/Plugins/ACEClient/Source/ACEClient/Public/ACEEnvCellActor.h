@@ -22,6 +22,7 @@ class ACECLIENT_API AACEEnvCellActor : public AActor
 	friend class FACERetailInteriorStreamingTest;
 	friend class FACEBridgeEntryCollisionTest;
 	friend class FACERetailRuntimeRegressionTest;
+	friend class FACEClassicMarketplaceTest;
 	friend class FACEStaticCellVisibilityTest;
 	friend class FACEDungeonFixtureLightTest;
 	friend class FACEDungeonLightPerformanceTest;

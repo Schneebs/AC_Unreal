@@ -48,6 +48,95 @@ bool FACERemoteMovementReplayTest::RunTest(const FString&)
   O.PhysicsState=ACEPhysicsState::Gravity;O.bHasPosition=true;O.Position=P;
   auto* A=World->SpawnActor<AACEWorldEntityActor>();A->InitializeFromObject(O,100,false);return A;
  };
+ // Two observers can be at different predicted frames on entering a room.
+ // A grounded F748's sampled velocity must not carry either runner past the stop.
+ for (bool StopFirst : {false,true})
+ {
+  auto* Observer=Spawn();
+  FACEObjectMotionState Run;Run.bMoving=Run.bRunning=true;Run.Forward=1;Run.ForwardCommand=7;
+  Run.AnimPlayRate=1;Run.ForwardUnitsPerSecond=4;Observer->ApplyMotionState(Run);
+  for (int32 I=0;I<(StopFirst?30:12);++I) Observer->Tick(1.f/60.f);
+  FACEObjectMotionState Idle;Idle.ForwardCommand=3;
+  if (StopFirst) Observer->ApplyMotionState(Idle);
+  FACEPosition Stop=P;Stop.Location.Y+=4;Stop.bHasVelocity=true;Stop.Velocity=FVector(0,5,.25);
+  Observer->ApplyACEPosition(Stop);
+  TestFalse(TEXT("Grounded position sample does not start ballistic movement"),Observer->bHavePhysicsVelocity);
+  if (!StopFirst) Observer->ApplyMotionState(Idle);
+  for(int32 I=0;I<180;++I) Observer->Tick(1.f/60.f);
+  TestTrue(TEXT("Both delivery orders settle at the same indoor stop"),
+   FVector::Dist2D(Observer->GetActorLocation(),Stop.ToUnrealLocation(100))<=5.1);
+  Observer->Destroy();
+ }
+ // A follow route can alternate Run and Ready faster than the body can play
+ // a single stride. Reproduce an observer receiving those autonomous commands
+ // before its next ground position, then watching the idle player in the hall.
+ for (int32 FPS : {30, 144})
+ {
+  auto* Follower = Spawn();
+  FACEWorldObject Object;
+  Object.Guid = 0x70004201;
+  Object.SetupId = 0x02000001;
+  Object.MotionTableId = 0x09000001;
+  Object.ItemType = ACEItemType::Creature;
+  Object.bIsPlayer = Object.bHasPosition = true;
+  Object.Position = P;
+  Follower->MotionTableId = Object.MotionTableId;
+  TestTrue(TEXT("Follower builds the retail player body"), Follower->ApplyDatAppearanceFromObject(Object));
+  Follower->Appearance->SetPreviewCapture(true);
+  FACESession Observer;
+  Observer.WorldObjects.Add(Object.Guid, Object);
+  Observer.OnMotionUpdate.AddLambda([&](int32, const FACEObjectMotionState& Motion) { Follower->ApplyMotionState(Motion); });
+  Observer.OnPositionUpdate.AddLambda([&](int32, const FACEPosition& Position) { Follower->ApplyACEPosition(Position); });
+  uint16 MovementSequence = 0;
+  auto SendMotion = [&](uint16 ForwardCommand)
+  {
+   FACEBinaryWriter W;
+   W.WriteUInt32(Object.Guid); W.WriteUInt16(0); W.WriteUInt16(++MovementSequence);
+   W.WriteUInt16(0); W.WriteUInt8(1); W.Align();
+   W.WriteUInt8(0); W.WriteUInt8(0); W.WriteUInt16(0x3d);
+   W.WriteUInt32(3); W.WriteUInt16(0x3d); W.WriteUInt16(ForwardCommand);
+   FACEBinaryReader Reader(W.GetData());
+   Observer.HandleUpdateMotion(Reader);
+  };
+  for (int32 Edge = 0; Edge < 16; ++Edge)
+  {
+   SendMotion(Edge % 2 == 0 ? 7 : 3);
+   Follower->Tick(1.f / FPS);
+  }
+  TestTrue(TEXT("Follow input retains at most the unfinished run entry and exit"), Follower->RemoteWalkingMotion.Pending.Num() <= 2);
+  FACEPosition Stop = P;
+  Stop.Location.Y += 2;
+  FACEBinaryWriter W;
+  W.WriteUInt32(Object.Guid); W.WriteUInt32(0x74); W.WriteUInt32(Stop.CellId);
+  W.WriteFloat(Stop.Location.X); W.WriteFloat(Stop.Location.Y); W.WriteFloat(Stop.Location.Z); W.WriteFloat(1);
+  W.WriteUInt16(0); W.WriteUInt16(1); W.WriteUInt16(0); W.WriteUInt16(0);
+  FACEBinaryReader Reader(W.GetData());
+  Observer.HandleUpdatePosition(Reader);
+  const FVector Destination = Stop.ToUnrealLocation(100);
+  const double FurthestAllowedY = FMath::Max(Follower->GetActorLocation().Y, Destination.Y) + 5.1;
+  bool PlayedTransition = false;
+  double FurthestY = Follower->GetActorLocation().Y;
+  for (int32 Frame = 0; Frame < 5 * FPS; ++Frame)
+  {
+   Follower->Tick(1.f / FPS);
+   Follower->Appearance->TickComponent(1.f / FPS, LEVELTICK_All, nullptr);
+   const auto& Link = Follower->RemoteWalkingMotion.Display;
+   PlayedTransition |= !Link.Clips.IsEmpty() && Link.Root.Time > Link.PreviousTime;
+   FurthestY = FMath::Max(FurthestY, Follower->GetActorLocation().Y);
+  }
+  TestTrue(TEXT("Stop transition still plays on the rendered body"), PlayedTransition);
+  TestTrue(TEXT("The follower never runs past the confirmed stop"), FurthestY <= FurthestAllowedY);
+  const double DriftCm = FVector::Dist2D(Follower->GetActorLocation(), Destination);
+  AddInfo(FString::Printf(TEXT("Hallway follow stop at %d FPS: %.2f cm from final server position"), FPS, DriftCm));
+  TestTrue(TEXT("Idle follower settles at the final server position"), DriftCm <= 5.1);
+  const FVector Rest = Follower->GetActorLocation();
+  for (int32 Frame = 0; Frame < FPS; ++Frame) Follower->Tick(1.f / FPS);
+  TestTrue(TEXT("Idle follower stays at rest"), Follower->GetActorLocation().Equals(Rest, .01));
+  SendMotion(7);
+  for (int32 Frame = 0; Frame < FPS / 8; ++Frame) Follower->Tick(1.f / FPS);
+  TestTrue(TEXT("The next run moves the feet during its entry animation"), Follower->GetActorLocation().Y > Rest.Y + 1.);
+  Follower->Destroy();
+ }
   auto ReadRoot=[&](uint32 Id,float Speed,float FrameRate=30.f,bool Loop=false)
   {
    TArray<uint8> Bytes;Dat->GetPortalDat()->ReadFile(Id,Bytes);

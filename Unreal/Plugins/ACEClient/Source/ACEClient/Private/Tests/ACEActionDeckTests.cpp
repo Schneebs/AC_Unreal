@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Misc/App.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/Paths.h"
 #include "Misc/CommandLine.h"
@@ -14,6 +15,7 @@
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/Texture2D.h"
 #include "GameFramework/PlayerInput.h"
+#include "GameFramework/InputSettings.h"
 #include "Mods/ACEActionDeckSubsystem.h"
 #include "Mods/ACEPluginSubsystem.h"
 #include "Mods/ACEPluginDesktop.h"
@@ -23,6 +25,8 @@
 #include "ACEDatSubsystem.h"
 #include "ACESession.h"
 #include "ACEInputBindings.h"
+#include "ACEGameEngine.h"
+#include "ACEWorldEntityActor.h"
 #include "ACEOpcodes.h"
 #include "Protocol/ACEIsaac.h"
 #include "Protocol/ACEBinaryReader.h"
@@ -48,6 +52,7 @@
 #include "Widgets/Input/SInputKeySelector.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/SOverlay.h"
+#include "Widgets/Text/STextBlock.h"
 #include "Slate/WidgetRenderer.h"
 #include "Input/HittestGrid.h"
 #include "RenderingThread.h"
@@ -90,10 +95,10 @@ bool FACEActionDeckTest::RunTest(const FString&)
     C->Session=MakeShared<FACESession>();auto& S=*C->Session;
     S.State=EACESessionState::InWorld;S.PlayerGuid=1234;S.PlayerVitals.Health=100;
     auto* Deck=GI->GetSubsystem<UACEActionDeckSubsystem>();
-    auto* PC=W->SpawnActor<AACEPlayerController>();PC->Client=C;PC->PlayerInput=NewObject<UPlayerInput>(PC);
-    // This isolated controller deliberately uses the same raw input path as
-    // the client, without an Enhanced Input settings fixture.
-    AddExpectedMessagePlain(TEXT("does not have a valid PlayerInput object"),ELogVerbosity::Warning);
+    // Match APlayerController::InitInputSystem so UE 5.9 can transition
+    // between gameplay and UI input modes on the test local player.
+    auto* PC=W->SpawnActor<AACEPlayerController>();PC->Client=C;
+    PC->PlayerInput=NewObject<UPlayerInput>(PC,UInputSettings::GetDefaultPlayerInputClass());
     auto* LP=NewObject<ULocalPlayer>(GEngine);LP->PlayerController=PC;GI->AddLocalPlayer(LP,FPlatformUserId::CreateFromInternalId(0));PC->SetPlayer(LP);
     W->AddController(PC); // This fixture world has not run actor initialization.
     auto* Canvas=NewObject<UACEUICanvasWidget>();Canvas->Initialize();
@@ -279,6 +284,102 @@ bool FACEActionDeckTest::RunTest(const FString&)
     PRAGMA_DISABLE_DEPRECATION_WARNINGS
     Viewport->SetViewportOverlayWidget(Window,ViewportContent);
     PRAGMA_ENABLE_DEPRECATION_WARNINGS
+    {
+        const FKey WorldView=ACEInputBindings::Action(TEXT("ToggleWorldView"));
+        if(auto UCM=Host->Find(TEXT("ucm")))
+        {
+            TGuardValue<bool> Enabled(UCM->Enabled,true), Running(UCM->Running,true);
+            TGuardValue<TSharedPtr<FJsonObject>> Profile(UCM->Profile,MakeShared<FJsonObject>());
+            UCM->Profile->SetBoolField(TEXT("suspend_world_rendering"),true);
+            Host->UpdateWorldRendering();
+            TestFalse(TEXT("A legacy UCM profile cannot hide the world"),Host->IsWorldViewHidden()||Viewport->bDisableWorldRendering);
+        }
+        const FInputChord Original=ACEInputBindings::Get(WorldView,0);
+        TestTrue(TEXT("Alt+H is the default world view binding"),Original==FInputChord(EKeys::H,false,false,true,false));
+        ACEInputBindings::BeginEdit();ACEInputBindings::Set(WorldView,0,FInputChord(EKeys::Pause));ACEInputBindings::Commit();
+        auto PressToggle=[&]{PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Pause,IE_Pressed,1.f));};
+        PressToggle();
+        TestTrue(TEXT("Remapped hotkey hides the world with UCM disabled"),Host->IsWorldViewHidden()&&Viewport->bDisableWorldRendering);
+        TestTrue(TEXT("Restore notice displays the committed key"),Host->HiddenWorldLabel&&Host->HiddenWorldLabel->GetText().ToString().Contains(EKeys::Pause.GetDisplayName().ToString()));
+        TestTrue(TEXT("Visual subsystems see the local world's hidden state"),ACEBackgroundActivity::IsWorldViewHidden(W));
+        PC->UpdateHiddenPresentation(true,true);
+        TestTrue(TEXT("Background hidden play suspends desktop presentation"),PC->IsDesktopInterfaceHidden());
+        TestFalse(TEXT("Alt-tabbing does not change the player's interface setting"),PC->bDesktopInterfaceHidden);
+        {
+            // A suspended view is no evidence that a plugin's target has left the camera.
+            // The ground container still has a physical range limit in the same tick.
+            TGuardValue<FACEPosition> Position(S.PlayerPosition, FACEPosition());
+            S.PlayerPosition.CellId=0x12340100;
+            FACEWorldObject Distant=Monster;
+            Distant.Guid=501;Distant.bHasPosition=true;Distant.Position=S.PlayerPosition;
+            Distant.Position.Location.X=35.;
+            S.WorldObjects.Add(Distant.Guid,Distant);
+            auto* Actor=W->SpawnActor<AACEWorldEntityActor>();
+            Actor->InitializeFromObject(Distant,PC->WorldScale,false);
+            Actor->SetCellVisible(false);
+            TGuardValue<FACESelectedObject> Selected(S.SelectedObject,FACESelectedObject());
+            S.SelectedObject.Guid=Distant.Guid;S.SelectedObject.bValid=true;
+            TGuardValue<FACESelectedObject> Last(Binder->LastSelection,S.SelectedObject);
+            Binder->SelectionRange.Register(Distant.Guid,25.f);
+            FACEWorldObject Chest=Distant;
+            Chest.Guid=502;Chest.ItemType=ACEItemType::Container;Chest.UseRadius=.5f;
+            S.WorldObjects.Add(Chest.Guid,Chest);
+            S.OpenExternalContainerGuid=Chest.Guid;
+            Binder->ShowExternalContainer(Chest.Guid);
+            Binder->TickObjectRangeChecks(FPlatformTime::Seconds()+2.);
+            TestEqual(TEXT("Hidden rendering preserves the selected monster"),S.GetSelectedObject().Guid,Distant.Guid);
+            TestEqual(TEXT("Hidden gameplay still closes distant loot"),S.GetOpenExternalContainerGuid(),0);
+            Binder->SelectionRange={};
+            Actor->Destroy();
+            S.WorldObjects.Remove(Chest.Guid);S.WorldObjects.Remove(Distant.Guid);
+        }
+#if PLATFORM_WINDOWS
+        if(FParse::Param(FCommandLine::Get(),TEXT("TestDecalTransport")))
+        {
+            TGuardValue<FString> PlayerName(S.WorldObjects.FindChecked(S.PlayerGuid).Name,TEXT("World view fixture"));
+            const FString Id=TEXT("chatfixture");
+            const FString Dll=FPaths::ConvertRelativePathToFull(FPaths::ProjectDir()/TEXT("../TestOutput/Decal/ChatFixture.dll"));
+            Host->ToggleDecalHost(Id,Dll);
+            ON_SCOPE_EXIT{if(Host->HasDecalHost(Id))Host->ToggleDecalHost(Id,Dll);};
+            const double Deadline=FPlatformTime::Seconds()+10.;
+            bool Sent=false,Received=false;
+            while(Host->HasDecalHost(Id)&&FPlatformTime::Seconds()<Deadline&&!Received)
+            {
+                Host->TickDecalHost(0);
+                if(!Sent&&Host->Notice==TEXT("Managed Decal plugin running."))
+                {
+                    Host->ForwardDecalChat(TEXT("Hidden world fixture"),3);
+                    Sent=true;
+                }
+                Received=C->GetChatHistory().ContainsByPredicate([](const auto& Msg){return Msg.Text.Contains(TEXT("3:Hidden world fixture"));});
+                if(!Received)FPlatformProcess::Sleep(.01f);
+            }
+            TestTrue(TEXT("The SDK plugin receives and answers a chat event with the world hidden"),Received&&Host->IsWorldViewHidden());
+        }
+#endif
+        PC->UpdateHiddenPresentation(true,false);
+        TestFalse(TEXT("Refocusing shows the controls without showing the world"),PC->IsDesktopInterfaceHidden()||!Host->IsWorldViewHidden());
+        PC->SetDesktopInterfaceHidden(true);
+        PC->UpdateHiddenPresentation(true,true);
+        PC->UpdateHiddenPresentation(false,true);
+        TestTrue(TEXT("Restore respects an independently hidden interface"),PC->IsDesktopInterfaceHidden());
+        PC->SetDesktopInterfaceHidden(false);
+        if(!GEngine->IsStereoscopic3D()&&FApp::CanEverRender())
+        {
+            TestEqual(TEXT("Hidden play has a 20 FPS ceiling"),ACEFrontendFrameRate::GetLimit(*GEngine,144,true),20.f);
+            TestEqual(TEXT("A lower user limit survives hidden play"),ACEFrontendFrameRate::GetLimit(*GEngine,12,true),12.f);
+        }
+        ACEInputBindings::BeginEdit();ACEInputBindings::Set(WorldView,0,FInputChord());ACEInputBindings::Commit();
+        Host->UpdateWorldRendering();
+        TestTrue(TEXT("Clearing the key offers mouse recovery"),Host->HiddenWorldLabel&&Host->HiddenWorldLabel->GetText().ToString()==TEXT("World hidden. Click to show it."));
+        if(Host->HiddenWorldNotice)
+        {
+            auto Button=StaticCastSharedRef<SButton>(Host->HiddenWorldNotice->GetChildren()->GetChildAt(0));
+            Button->SimulateClick();
+        }
+        TestFalse(TEXT("Clicking the notice restores the world"),Host->IsWorldViewHidden()||Viewport->bDisableWorldRendering);
+        ACEInputBindings::BeginEdit();ACEInputBindings::Set(WorldView,0,Original);ACEInputBindings::Commit();
+    }
     Canvas->SetOwningPlayer(PC);Canvas->SetResourceResolver(Resources);
     TestTrue(TEXT("Native canvas belongs to the fixture's local controller"),Canvas->GetOwningPlayer()==PC);
     TestTrue(TEXT("Controller resolves the fixture viewport"),PC->GetGameInstance()->GetGameViewportClient()==Viewport);
@@ -657,6 +758,11 @@ bool FACEActionDeckTest::RunTest(const FString&)
     TestTrue(TEXT("Native spell-bar drop copies to deck"),Binder->TryFinishSpellDrag(Canvas->GetCachedGeometry().AbsoluteToLocal(Point(32))));
     TestTrue(TEXT("Copying restores the native spell bar order"),S.SpellBars[0]==TArray<int32>{7,1,13});
     Binder->CombatMode=int32(ACECombatMode::Melee);
+    C->SelectObject(Self.Guid);
+    Deck->Activate(25);
+    TestFalse(TEXT("A deck attack cannot queue against the player"),Binder->bCombatAttackRequestPending);
+    S.WorldObjects[Monster.Guid].ObjectDescriptionFlags|=ACEObjectDescFlag::Attackable;
+    C->SelectObject(Monster.Guid);
     TestTrue(TEXT("Melee slot requests the native charge/attack flow"),Deck->Activate(25));
     TestEqual(TEXT("Melee slot preserves high attack height"),Binder->CombatAttackHeight,uint32(3));
     TestTrue(TEXT("Native attack is queued once"),Binder->bCombatAttackRequestPending);

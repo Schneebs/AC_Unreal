@@ -9,6 +9,7 @@
 #include "Personal/PersonalFarTerrainMesh.h"
 #include "Personal/PersonalFarTerrainSubsystem.h"
 #include "ACESkyDomeActor.h"
+#include "ACEScriptComponent.h"
 #include "ACECameraRetail.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Engine/Engine.h"
@@ -19,6 +20,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
 #include "UI/ACEVideoSettingsWidget.h"
 #include "Components/EditableTextBox.h"
 #include "Components/PanelWidget.h"
@@ -28,6 +30,7 @@
 #include "ImageUtils.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/CommandLine.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
@@ -43,6 +46,17 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACELegionsSkyTest, "ACE.Graphics.LegionsSkyImp
                                      EAutomationTestFlags::EngineFilter)
 bool FACELegionsSkyTest::RunTest(const FString&)
 {
+	const FString PreviousIni = GGameUserSettingsIni;
+	GGameUserSettingsIni = FPaths::ProjectSavedDir() / TEXT("Automation/LegionsSkyPreferences.ini");
+	FConfigFile SettingsFixture;
+	GConfig->SetFile(GGameUserSettingsIni,&SettingsFixture);
+	ON_SCOPE_EXIT { GGameUserSettingsIni = PreviousIni; ACERuntimeOptions::Apply(); };
+	auto SetDayColors = [](float Value)
+	{
+		ACERuntimeOptions::Set(TEXT("LegionsAC1DayColors"),Value);
+		ACERuntimeOptions::Apply();
+	};
+	SetDayColors(0.f);
 	const float FogLimitSaved=ACERuntimeOptions::Get(TEXT("PersonalMaxFogDistance")); ACERuntimeOptions::Set(TEXT("PersonalMaxFogDistance"),43.f); ON_SCOPE_EXIT { ACERuntimeOptions::Set(TEXT("PersonalMaxFogDistance"),FogLimitSaved); }; // personal: fog-distance
 	const float SkyHorizonSaved=ACERuntimeOptions::Get(TEXT("PersonalSkyHorizon")); ACERuntimeOptions::Set(TEXT("PersonalSkyHorizon"),0.f); ON_SCOPE_EXIT { ACERuntimeOptions::Set(TEXT("PersonalSkyHorizon"),SkyHorizonSaved); }; // personal: fog-distance
 	const FString Output = FPaths::ProjectSavedDir() / TEXT("Automation/LegionsSky");
@@ -90,6 +104,8 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 		TestTrue(TEXT("Approaching rain still reveals the sky"),Day.Keys[Day.Cloudy].Haze.A < 1.f && Day.Keys[Day.Cloudy].Haze.A > .5f);
 	}
 	TestEqual(TEXT("Outdoor sky layers"), Data.Layers.Num(), 8);
+	TestFalse(TEXT("Legions uses the normal moon for every positive-weight schedule"), Data.bHasMoonVariants);
+	TestEqual(TEXT("Every positive-weight Legions day is accounted for"),Data.Days.Num(),3);
 	TestEqual(TEXT("Native time keys"), Data.Keys.Num(), 13);
 	TestEqual(TEXT("Sky textures and terrain shadow map"), Data.Images.Num(), 10);
 	TestTrue(TEXT("SurfaceDesc supplies the original moving terrain mask"),Data.Images.Contains(0x400003a9) &&
@@ -168,9 +184,14 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 		World->DestroyWorld(false);
 	};
 	auto* Owner = World->SpawnActor<AACESkyDomeActor>();
+	auto UpdateImportedSky = [Owner](float Time, bool Enabled)
+	{
+		return Owner->UpdateImportedSky(Owner->SampleSkySlots(Time), Enabled, false);
+	};
 	auto* Settings=CreateWidget<UACEVideoSettingsWidget>(World,UACEVideoSettingsWidget::StaticClass());
 	if (!TestNotNull(TEXT("Graphics options"),Settings)) return false;
 	const auto SettingsSlate=Settings->TakeWidget();
+	TestNotNull(TEXT("Graphics options offer AC1 daytime colors alongside the imported sky"),Settings->GetWidgetFromName(TEXT("LegionsAC1DayColors")));
 	auto* Path=Cast<UEditableTextBox>(Settings->GetWidgetFromName(TEXT("LegionsDatPath")));
 	if (!TestNotNull(TEXT("Editable DAT path"),Path)) return false;
 #if PLATFORM_WINDOWS || PLATFORM_LINUX
@@ -235,7 +256,7 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 	const auto AuthoredFogKeys = Data.Keys;
 	auto Imported = MakeShared<ACELegionsSky::FBackdrop>(MoveTemp(Data));
 	Owner->PendingSky = MakeFulfilledPromise<TSharedPtr<ACELegionsSky::FBackdrop>>(Imported).GetFuture();
-	if (!TestTrue(TEXT("Build AC2 sky and haze outdoors"), Owner->UpdateImportedSky(0, true)))
+	if (!TestTrue(TEXT("Build AC2 sky and haze outdoors"), UpdateImportedSky(0, true)))
 		return false;
 	auto RenderedCloudOpacity = [](AActor* Actor)
 	{
@@ -373,7 +394,7 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 			{
 				World->Tick(LEVELTICK_TimeOnly,1.f/60.f);
 				const double Begin = FPlatformTime::Seconds();
-				Owner->UpdateImportedSky(Start + I / (60.f * 3600.f), true);
+				UpdateImportedSky(Start + I / (60.f * 3600.f), true);
 				const double Updated = FPlatformTime::Seconds();
 				World->SendAllEndOfFrameUpdates();
 				Camera->CaptureScene();
@@ -472,10 +493,80 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 	};
 	// Compare final pixels at a fixed cloud position. The belt should read at a
 	// normal coastal viewing angle, and the sun when looking toward its AC1 bearing.
+	{
+		// Exercise retail's optional GFX replacement using a real AC1 asset.
+		// This schedule is a fixture, independent of the installed Dereth forecast.
+		Owner->ClearSky(true);
+		auto& Group = Owner->ActiveGroup;
+		Group.Objects.AddDefaulted();
+		Group.TimesOfDay.SetNum(2);
+		Group.TimesOfDay[0].Begin = 0.f;
+		Group.TimesOfDay[1].Begin = .25f;
+		auto& NightArt = Group.TimesOfDay[0].Replaces.AddDefaulted_GetRef();
+		NightArt.ObjectIndex = 0;
+		NightArt.GfxObjId = 0x01001F67u; // AC1's second moon
+		Owner->BuildSkySlots();
+		if (!TestEqual(TEXT("Retain AC1 sky slots with only keyed artwork"),Owner->Slots.Num(),1)) return false;
+		Owner->UpdateSky(.1f,0,true);
+		auto* Artwork = Owner->Slots[0].Mesh;
+		if (!TestTrue(TEXT("AC1 key draws its original mesh over the active AC2 backdrop"),
+			Owner->bImportedVisible && Artwork && Artwork->IsVisible() && Owner->Slots[0].ActiveGfxId == NightArt.GfxObjId)) return false;
+		TestTrue(TEXT("Keyed AC1 moon draws behind the imported sky haze"),
+			Artwork->TranslucencySortPriority < Owner->ColorFillMesh->TranslucencySortPriority);
+		Owner->UpdateSky(.3f,0,true);
+		TestFalse(TEXT("The following empty key hides the previous artwork"),Artwork->IsVisible());
+		Owner->UpdateSky(.1f,0,true);
+		TestTrue(TEXT("Returning to the night key restores the same mesh"),
+			Owner->Slots[0].Mesh == Artwork && Artwork->IsVisible());
+	}
 	// The local ACE clear-weather preview selects the first Clear group (8).
 	SetClock(39762,0);
 	Owner->ClearSky(true);
 	if (!Owner->TryBuild() || !TestEqual(TEXT("Local preview weather"),Owner->ActiveGroup.DayName,FString(TEXT("Clear")))) return false;
+	{
+		Owner->UpdateSky(0.f, 0.f, true);
+		TestEqual(TEXT("The AC2 cloud layer fades out on a clear night"), Owner->ImportedSky->CloudLayerOpacity, 0.f);
+		TestFalse(TEXT("Clear nights leave the sky and moon unobscured"),Owner->Slots.ContainsByPredicate([](const auto& Slot)
+		{
+			return (Slot.ActiveGfxId == 0x01004C39 || Slot.ActiveGfxId == 0x01004C3A) && Slot.Mesh && Slot.Mesh->IsVisible();
+		}));
+		const auto* Glow = Owner->Slots.FindByPredicate([](const auto& Slot){ return Slot.PesScriptId == 0x330007DBu; });
+		if (!TestTrue(TEXT("Imported sky runs the AC1 colored sky emitter"),
+			Owner->bImportedVisible && Glow && Glow->PlayingPesDrawOrder.IsSet())) return false;
+		const int32 Order = Glow->PlayingPesDrawOrder.GetValue();
+		TestTrue(TEXT("Storm haze can cover the AC1 sky particles"), Order < Owner->ColorFillMesh->TranslucencySortPriority);
+		Owner->WeatherScripts->TickComponent(1.f/30.f, LEVELTICK_All, nullptr);
+#if WITH_EDITOR
+		if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+#endif
+		TInlineComponentArray<UProceduralMeshComponent*> Components(Owner);
+		TArray<UProceduralMeshComponent*> Panes;
+		for (auto* Part : Components)
+			if (Part->IsVisible() && Part->TranslucencySortPriority == Order && Part->GetNumSections() > 0)
+				Panes.Add(Part);
+		if (!TestTrue(TEXT("AC1 sky particles have drawable quads"), !Panes.IsEmpty())) return false;
+		int32 Changed = 0;
+		for (auto* Pane : Panes)
+		{
+			Camera->SetWorldRotation((Pane->Bounds.Origin - Viewer).Rotation());
+			TArray<FColor> With, Without;
+			if (!ReadView(With)) return false;
+			for (auto* Part : Panes) Camera->HideComponent(Part);
+			if (!ReadView(Without)) return false;
+			Camera->HiddenComponents.Reset();
+			Changed = 0;
+			for (int32 I = 0; I < With.Num(); ++I)
+				Changed += FMath::Max3(int32(With[I].R)-Without[I].R, int32(With[I].G)-Without[I].G, int32(With[I].B)-Without[I].B) >= 3;
+			if (Changed > 20)
+			{
+				SaveView(With,TEXT("clear-night-ac1-glow.png"));
+				SaveView(Without,TEXT("clear-night-without-ac1-glow.png"));
+				break;
+			}
+		}
+		AddInfo(FString::Printf(TEXT("AC1 glow over AC2: %d brighter pixels in the sampled view"), Changed));
+		TestTrue(TEXT("Native colored quads contribute to the imported night sky"), Changed > 20);
+	}
 	TInlineComponentArray<UProceduralMeshComponent*> SkyParts(Owner);
 	auto FindArtwork = [&](FVector LocalCenter) -> UProceduralMeshComponent*
 	{
@@ -486,6 +577,7 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 	};
 	auto* ClearBelt = FindArtwork(BeltCenter);
 	auto* ClearSun = FindArtwork(OrbCenters.FindChecked(0x04000023u));
+	FRotator NoonBeltView = Camera->GetComponentRotation();
 	if (!TestNotNull(TEXT("Clear sky belt"),ClearBelt) || !TestNotNull(TEXT("Clear sky sun"),ClearSun)) return false;
 	for (const float Phase : {.5f,.856f})
 	{
@@ -512,6 +604,7 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 						++VisiblePixels;
 				if (VisiblePixels > Strongest)
 				{
+					if (!IsSun && Phase == .5f) NoonBeltView = Camera->GetComponentRotation();
 					Strongest = VisiblePixels;
 					Best = MoveTemp(With);
 				}
@@ -528,6 +621,235 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 	TArray<FColor> LateCoast;
 	if (!ReadView(LateCoast)) return false;
 	SaveView(LateCoast,TEXT("clear-late-coast.png"));
+	// Same coastal camera and synchronized noon in both artwork modes. Include
+	// each stock fair-weather mask and a rainy day during and between showers.
+	struct FNoonForecast { int32 Day; const TCHAR* Name; const TCHAR* Capture; };
+	const FNoonForecast NoonForecasts[] = {
+		{39762,TEXT("Clear"),TEXT("clear-noon-puffs.png")}, {39755,TEXT("Clear"),TEXT("clear-noon-wisps.png")},
+		{39761,TEXT("Sunny"),TEXT("sunny-noon-clouds.png")}, {39788,TEXT("Sunny"),TEXT("sunny-noon-thick.png")},
+		{39781,TEXT("Sunny"),TEXT("sunny-noon-wisps.png")}, {39760,TEXT("Cloudy"),TEXT("cloudy-noon-clouds.png")},
+		{39757,TEXT("Rainy"),TEXT("rainy-noon-shower.png")}, {39756,TEXT("Rainy"),TEXT("rainy-noon-break.png")}};
+	auto SetEnvironment = [&](uint32 Option)
+	{
+		FACEBinaryWriter Message;
+		Message.WriteUInt32(ACEOpcode::AdminEnvirons);
+		Message.WriteUInt32(Option);
+		Session->HandleGameMessage(Message.GetData());
+	};
+	Camera->SetWorldRotation(FRotator(30,110,0));
+	for (const bool WithAC2 : {true,false})
+	for (const FNoonForecast& Forecast : NoonForecasts)
+	{
+		SetClock(Forecast.Day,.5);
+		Owner->ClearSky(true);
+		if (!Owner->TryBuild() || !TestEqual(TEXT("Selected noon forecast"),Owner->ActiveGroup.DayName,FString(Forecast.Name))) return false;
+		Owner->UpdateSky(.5f,0,WithAC2);
+		const bool ClearDay = Owner->ActiveGroup.DayName == TEXT("Clear");
+		const bool DrawsSparseCloud = Owner->Slots.ContainsByPredicate([](const auto& Slot)
+		{
+			return (Slot.ActiveGfxId == 0x01004C39 || Slot.ActiveGfxId == 0x01004C3A) && Slot.Mesh && Slot.Mesh->IsVisible();
+		});
+		TestEqual(TEXT("Only the clear forecast draws AC1's sparse daytime cloud artwork"),DrawsSparseCloud,ClearDay);
+		if (WithAC2)
+		{
+			TestEqual(TEXT("Dereth noon samples the native Legions noon key"),Owner->ImportedPaletteTime(.5f),.5f);
+			if (ClearDay)
+			{
+				TestEqual(TEXT("Dry noon has no native sky fog quad"),Owner->ImportedSky->SkyFogColor.A,0.f);
+				TestTrue(TEXT("Terrain fog ends at eye level in the standard imported sky"),
+					Owner->HorizonMid && Owner->HorizonMid->K2_GetScalarParameterValue(TEXT("HorizonFalloff")) *
+					FMath::Sin(FMath::DegreesToRadians(.01f)) >= 1.f);
+			}
+			const float Drawn = RenderedCloudOpacity(Owner);
+			TestEqual(TEXT("Imported cloud sheet follows the noon forecast"),Drawn>0.f,!ClearDay);
+			TestEqual(TEXT("Terrain cloud shadows follow the visible sheet"),Owner->ImportedSky->CloudShadowOpacity,Drawn);
+			if (Owner->ActiveGroup.DayName == TEXT("Sunny"))
+			{
+				const float Mask = Forecast.Day == 39788 ? .726f : Forecast.Day == 39781 ? .146f : .165f;
+				TestTrue(TEXT("Sunny cloud strength follows the scheduled AC1 texture mask"),
+					FMath::IsNearlyEqual(Drawn,Owner->ImportedSky->CloudLayerOpacity * Mask,.01f));
+			}
+		}
+		TArray<FColor> Noon;
+		if (!ReadView(Noon)) return false;
+		SaveView(Noon,*(WithAC2 ? FString(Forecast.Capture) : FString(TEXT("ac1-")) + Forecast.Capture));
+		auto VisibleClouds = [&]()
+		{
+			return Owner->Slots.ContainsByPredicate([](const auto& S)
+			{ return !S.bAfterPass && (S.Def.Properties & 2) && S.Mesh && S.Mesh->IsVisible(); }) ||
+				(WithAC2 && RenderedCloudOpacity(Owner) > 0.f);
+		};
+		TestTrue(TEXT("Ordinary noon has its DAT cloud layer"),VisibleClouds());
+		SetEnvironment(3);
+		Owner->UpdateSky(.5f,0,WithAC2);
+		TestFalse(TEXT("A server fog override hides the flagged clouds and their replacement"),VisibleClouds());
+		{
+			TGuardValue<EACESessionState> InWorld(Session->State, EACESessionState::InWorld);
+			Owner->ClientSubsystem->SendSetSingleCharacterOption(0x30, true);
+			Owner->UpdateSky(.5f,0,WithAC2);
+			TestTrue(TEXT("Disabling distance fog reveals the flagged sky during the same server override"),VisibleClouds());
+			Owner->ClientSubsystem->SendSetSingleCharacterOption(0x30, false);
+			Owner->UpdateSky(.5f,0,WithAC2);
+			TestFalse(TEXT("Restoring distance fog resumes the active server override"),VisibleClouds());
+		}
+		if (Forecast.Day == 39757)
+			TestTrue(TEXT("Rain still falls under a server fog override"),Owner->Slots.ContainsByPredicate([](const auto& S)
+			{ return S.bWeather && S.Mesh && S.Mesh->IsVisible(); }));
+		SetEnvironment(0);
+		Owner->UpdateSky(.5f,0,WithAC2);
+		TestTrue(TEXT("Clearing the override restores the same forecast"),VisibleClouds());
+	}
+	auto NoonBackdrop=MakeShared<ACELegionsSky::FBackdrop>();
+	if (!ACELegionsSky::Load(Cache,*NoonBackdrop,Error)) return false;
+	auto LayerOrder = [&](uint32 Setup)
+	{
+		const int32 Index = NoonBackdrop->Layers.IndexOfByPredicate([Setup](const auto& Layer){ return Layer.Setup == Setup; });
+		return FACELegionsSkyRenderer::BackdropSortPriority + 2 * Index;
+	};
+	const int32 BeltOrder = LayerOrder(0x04000729);
+	const int32 StarsOrder = LayerOrder(0x040000b5);
+	Owner->ImportedRevision=ACELegionsSky::Revision();
+	Owner->PendingSky=MakeFulfilledPromise<TSharedPtr<ACELegionsSky::FBackdrop>>(NoonBackdrop).GetFuture();
+	SetClock(39755,0);
+	Owner->ClearSky(true);
+	if (!Owner->TryBuild()) return false;
+	for (const float Time : {.5f,.90f,.04f})
+	{
+		SetClock(39755,Time);
+		Owner->UpdateSky(Time,0,true);
+		TArray<FColor> Original,Hybrid;
+		if (!ReadView(Original)) return false;
+		SetDayColors(1.f);
+		Owner->UpdateSky(Time,0,true);
+		if (!ReadView(Hybrid)) return false;
+		const bool Noon = Time == .5f;
+		const bool IsNight = Time == .04f;
+		if (Noon) SaveView(Original,TEXT("ac2-clear-noon-reference.png"));
+		SaveView(Hybrid,Noon ? TEXT("hybrid-clear-noon.png") : IsNight ? TEXT("hybrid-clear-night.png") : TEXT("hybrid-sunset.png"));
+		if (Noon || IsNight)
+		{
+			TInlineComponentArray<UProceduralMeshComponent*> Parts(Owner);
+			const int32 EffectOrder = Noon ? BeltOrder : StarsOrder;
+			const auto* Effect = Parts.FindByPredicate([EffectOrder](const auto* Part){ return Part->TranslucencySortPriority == EffectOrder && Part->IsVisible(); });
+			if (!TestNotNull(TEXT("Hybrid celestial artwork is visible"),Effect)) return false;
+			const FRotator BeforeView = Camera->GetComponentRotation();
+			if (Noon) Camera->SetWorldRotation(NoonBeltView);
+			TArray<FColor> With, Without;
+			if (!ReadView(With)) return false;
+			Camera->HideComponent(*Effect);
+			if (!ReadView(Without)) return false;
+			Camera->HiddenComponents.Reset();
+			Camera->SetWorldRotation(BeforeView);
+			int32 VisiblePixels = 0;
+			for (int32 I=0; I<With.Num(); ++I)
+				VisiblePixels += FMath::Max3(FMath::Abs(With[I].R-Without[I].R),FMath::Abs(With[I].G-Without[I].G),FMath::Abs(With[I].B-Without[I].B)) >= (Noon ? 12 : 3);
+			AddInfo(FString::Printf(TEXT("Hybrid %s contributes %d pixels"),Noon ? TEXT("asteroid belt") : TEXT("stars"),VisiblePixels));
+			TestTrue(TEXT("Imported artwork contributes to the final sky"),VisiblePixels > (Noon ? 1500 : 20));
+			if (Noon) SaveView(With,TEXT("hybrid-clear-noon-belt.png"));
+		}
+		if (Noon)
+		{
+			TestTrue(TEXT("Clear hybrid noon draws the imported cloud sheet"),RenderedCloudOpacity(Owner)>0.f);
+			TestFalse(TEXT("Hybrid avoids drawing a second set of sparse clouds"),Owner->Slots.ContainsByPredicate([](const auto& Slot)
+			{ return (Slot.ActiveGfxId == 0x01004C39 || Slot.ActiveGfxId == 0x01004C3A) && Slot.Mesh && Slot.Mesh->IsVisible(); }));
+			int32 BlueGain = 0;
+			for (int32 Y=16; Y<48; ++Y)
+				for (int32 X=544; X<576; ++X)
+				{
+					const int32 I=Y*Target->SizeX+X;
+					BlueGain += (Hybrid[I].B-Hybrid[I].R) - (Original[I].B-Original[I].R);
+				}
+			AddInfo(FString::Printf(TEXT("Clear noon blue-minus-red gain over AC2: %.1f"),BlueGain/1024.f));
+			TestTrue(TEXT("AC1 backdrop restores blue contrast in the clear sky"),BlueGain>20*1024);
+		}
+		else if (IsNight)
+		{
+			TestEqual(TEXT("AC1 daytime backdrop is gone at night"),Owner->ImportedDayBackdropWeight,0.f);
+			int64 SkyDifference = 0;
+			const int32 SkyPixels = Target->SizeX*Target->SizeY/2;
+			for (int32 I=0; I<SkyPixels; ++I)
+				SkyDifference += FMath::Abs(Hybrid[I].R-Original[I].R)+FMath::Abs(Hybrid[I].G-Original[I].G)+FMath::Abs(Hybrid[I].B-Original[I].B);
+			TestTrue(TEXT("Hybrid night retains the original AC2 sky pixels"),SkyDifference < 3*SkyPixels);
+			const auto PreviousState = Session->State;
+			Session->State = EACESessionState::InWorld;
+			const auto NightRotation = Owner->AppliedSunRotation;
+			const auto NightColor = Owner->AppliedDirColor;
+			const float NightFog = Owner->DatSubsystem->GetWorldFogEndCm();
+			const FRotator SkyView = Camera->GetComponentRotation();
+			Camera->SetWorldRotation(FRotator(-5,110,0));
+			TArray<FColor> NormalNight;
+			if (!ReadView(NormalNight)) return false;
+			SaveView(NormalNight,TEXT("daylight-off-night.png"));
+			Owner->ClientSubsystem->SendSetSingleCharacterOption(0x05,true);
+			Owner->UpdateSky(Time,0,true);
+			int32 A, B;
+			float Alpha;
+			const auto& Keys = Owner->ActiveGroup.TimesOfDay;
+			if (!Owner->BracketTimeOfDay(Keys,.5f,A,B,Alpha)) return false;
+			const AACESkyDomeActor::FLandscapeLight NoonLight(Keys[A],Keys[B],Alpha);
+			TestTrue(TEXT("AC2 artwork uses the AC1 region's noon world light for always daylight"),
+				Owner->AppliedDirColor.Equals(NoonLight.DirectColor,.009f) &&
+				Owner->AppliedSunRotation.Equals((-NoonLight.TowardSun).Rotation(),.2f) &&
+				FMath::IsNearlyEqual(Owner->DatSubsystem->GetWorldEmissiveScale(),NoonLight.Ambient,.01f));
+			TestTrue(TEXT("Legions sky, DAY backdrop and fog keep the night phase"),
+				Owner->LastImportedTime == Time && Owner->ImportedDayBackdropWeight == 0.f &&
+				FMath::IsNearlyEqual(Owner->DatSubsystem->GetWorldFogEndCm(),NightFog,1.f));
+			TArray<FColor> FixedNight;
+			if (!ReadView(FixedNight)) return false;
+			SaveView(FixedNight,TEXT("always-daylight-night.png"));
+			if (!Coast.IsEmpty())
+			{
+				int32 ChangedGroundPixels = 0;
+				for (int32 I=NormalNight.Num()*3/4; I<NormalNight.Num(); ++I)
+					if (FMath::Abs(int32(FixedNight[I].G)-int32(NormalNight[I].G)) > 4)
+						++ChangedGroundPixels;
+				TestTrue(TEXT("The same nighttime coastal terrain responds to the lighting toggle"),
+					ChangedGroundPixels > NormalNight.Num()/100);
+			}
+			Camera->SetWorldRotation(SkyView);
+			Owner->ClientSubsystem->SendSetSingleCharacterOption(0x05,false);
+			Owner->UpdateSky(Time,0,true);
+			TestTrue(TEXT("Clearing always daylight restores Legions night lighting"),
+				Owner->AppliedDirColor.Equals(NightColor,.009f) && Owner->AppliedSunRotation.Equals(NightRotation,.2f));
+			Session->State = PreviousState;
+		}
+		else TestTrue(TEXT("Sunset blends both backdrops"),Owner->ImportedDayBackdropWeight>0.f && Owner->ImportedDayBackdropWeight<1.f);
+		SetDayColors(0.f);
+	}
+	SetDayColors(1.f);
+	SetClock(39757,.5f);
+	Owner->ClearSky(true);
+	if (!Owner->TryBuild()) return false;
+	Owner->UpdateSky(.5f,0,true);
+	TestTrue(TEXT("Hybrid rain keeps the imported storm clouds"),RenderedCloudOpacity(Owner)>0.f);
+	{
+		TGuardValue<EACESessionState> InWorld(Session->State, EACESessionState::InWorld);
+		const auto StormFog = Owner->ImportedSky->FogColor;
+		const auto StormHaze = Owner->ImportedSky->SkyFogColor;
+		const auto StormRange = Owner->ImportedSky->FogMax;
+		if (!TestNotNull(TEXT("Enhanced sky owns a horizon mesh"), Owner->HorizonMesh.Get())) return false;
+		auto HasRain = [&]() { return Owner->Slots.ContainsByPredicate([](const auto& Slot)
+			{ return Slot.bWeather && Slot.Mesh && Slot.Mesh->IsVisible(); }); };
+		TestTrue(TEXT("Imported sky starts with visible DAT precipitation"), HasRain());
+		Owner->ClientSubsystem->SendSetSingleCharacterOption(0x04, true);
+		Owner->UpdateSky(.5f, 0, true);
+		TestFalse(TEXT("Weather checkbox removes precipitation from the imported sky"), HasRain());
+		TestTrue(TEXT("The imported storm retains its fog, sky palette and cloud deck"),
+			Owner->ImportedSky->FogColor.Equals(StormFog) && Owner->ImportedSky->SkyFogColor.Equals(StormHaze)
+			&& Owner->ImportedSky->FogMax == StormRange && RenderedCloudOpacity(Owner) > 0.f);
+		Owner->ClientSubsystem->SendSetSingleCharacterOption(0x30, true);
+		Owner->UpdateSky(.5f, 0, true);
+		TestFalse(TEXT("Distance fog checkbox hides the enhanced fog horizon"), Owner->HorizonMesh->IsVisible());
+		TestTrue(TEXT("The imported sky retains its authored haze when world fog is off"), Owner->ImportedSky->SkyFogColor.Equals(StormHaze));
+		Owner->ClientSubsystem->SendSetSingleCharacterOption(0x30, false);
+		Owner->ClientSubsystem->SendSetSingleCharacterOption(0x04, false);
+		Owner->UpdateSky(.5f, 0, true);
+		TestTrue(TEXT("Restoring both options brings back precipitation and horizon"), HasRain() && Owner->HorizonMesh->IsVisible());
+	}
+	TArray<FColor> HybridStorm;
+	if (!ReadView(HybridStorm)) return false;
+	SaveView(HybridStorm,TEXT("hybrid-storm.png"));
+	SetDayColors(0.f);
 	SetClock(39755,0);
 	Owner->ClearSky(true);
 	if (!Owner->TryBuild()) return false;
@@ -536,7 +858,7 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 		const bool bSun=Time>.2f;
 		Owner->UpdateSky(Time,0,true);
 		Retail->UpdateSky(Time,0,false);
-		Owner->UpdateWorldLighting(Stock,Stock,0,Time);
+		Owner->UpdateWorldLighting({Stock,Stock,0},Time,false);
 		Owner->UpdateFog(Stock,Stock,0);
 		const FVector Center=OrbCenters.FindChecked(bSun ? 0x04000023u : 0x040000b6u);
 		TInlineComponentArray<UProceduralMeshComponent*> Parts(Owner);
@@ -710,6 +1032,7 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 			ON_SCOPE_EXIT
 			{
 				Camera->FOVAngle=PreviousFOV;
+				Camera->HiddenComponents.Reset();
 				Camera->PrimitiveRenderMode=ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList;
 				Moon->SetMeshSectionVisible(1,GlowVisible);
 			};
@@ -919,6 +1242,41 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 		for (int32 I=0; I<Wet.Num()/2; ++I)
 			if (FMath::Abs(Dry[I].R-Wet[I].R)+FMath::Abs(Dry[I].B-Wet[I].B)>10) ++Changed;
 		TestTrue(TEXT("Rain changes the rendered Legions sky"),Changed>Wet.Num()/5);
+		// Advance the actual Rainy group's night window, including its native
+		// particle clock. Compare each brief flash with the same frame underneath.
+		Owner->UpdateSky(.1f,0,true);
+		const auto* Storm=Owner->Slots.FindByPredicate([](const auto& Slot)
+		{ return Slot.bAfterPass && Slot.PlayingPesDrawOrder.IsSet() && Slot.PesScriptId==0x33000453u; });
+		if (!TestNotNull(TEXT("Imported storm starts the native lightning script"),Storm)) return false;
+		Owner->WeatherScripts->TickComponent(0.f,LEVELTICK_All,nullptr);
+		int32 MostLit=0;
+		for (int32 Pulse=0; Pulse<2; ++Pulse)
+		{
+			Owner->WeatherScripts->TickComponent(.12f,LEVELTICK_All,nullptr);
+			TInlineComponentArray<UProceduralMeshComponent*> Meshes(Owner);
+			auto* Flash=Meshes.FindByPredicate([&](auto* Mesh)
+			{ return Mesh!=Storm->Mesh && Mesh->IsVisible() && Mesh->TranslucencySortPriority==Owner->SlotDrawOrder(*Storm); });
+			if (!TestNotNull(TEXT("Imported storm emits each DAT flash"),Flash)) return false;
+#if WITH_EDITOR
+			if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+#endif
+			FlushRenderingCommands();
+			TArray<FColor> Lit,Unlit;
+			if (!ReadView(Lit)) return false;
+			(*Flash)->SetVisibility(false);
+			if (!ReadView(Unlit)) return false;
+			(*Flash)->SetVisibility(true);
+			int32 Brighter=0;
+			for (int32 I=0; I<Lit.Num(); ++I) Brighter+=int32(Lit[I].B)>int32(Unlit[I].B)+2;
+			AddInfo(FString::Printf(TEXT("Legions coast lightning pulse %d brightened %d of %d pixels"),Pulse+1,Brighter,Lit.Num()));
+			if (Brighter>MostLit)
+			{
+				MostLit=Brighter;
+				SaveView(Lit,TEXT("coast-legions-lightning.png"));
+				SaveView(Unlit,TEXT("coast-legions-between-flashes.png"));
+			}
+		}
+		TestTrue(TEXT("DAT lightning visibly illuminates the imported storm"),MostLit>Wet.Num()/2);
 		Owner->UpdateSky(.5f,0,false);
 		if (!ReadView(StockWet)) return false;
 		SaveView(StockWet,TEXT("coast-stock-storm.png"));
@@ -973,6 +1331,12 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 		const int32 SceneryRings = FParse::Param(FCommandLine::Get(),TEXT("CompareFarScenery")) ? PersonalFarScenery::LastRing : 0;
 		PersonalFarTerrainMesh::Build(*Far->Bake,Center,FarRadius,Holes,LocalRadius,100,*Landscape,nullptr,SceneryRings);
 		Far->ApplyMesh(Landscape,FarRadius,MoveTemp(Holes),100,{});
+#if WITH_EDITOR
+		// The summit introduces the far terrain's material permutation. Compare
+		// the actual terrain shader even when it was absent from the shader cache.
+		if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+#endif
+		FlushRenderingCommands();
 		const auto* Region = Owner->DatSubsystem->GetRegionSkyInfo();
 		int32 Storm = 39755;
 		while (Storm < 40255 && Owner->PickDayGroup(*Region,Storm*7620.0-3600.0+3810.0) != 3) ++Storm;
@@ -1038,11 +1402,9 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 						SkySum += .2126 * View[I].R + .7152 * View[I].G + .0722 * View[I].B;
 					AddInfo(FString::Printf(TEXT("Clear noon summit upper sky: %.2f / 255"), SkySum / SkyPixels));
 					TestTrue(TEXT("Clear noon retains the brightness of the imported daytime sky"), SkySum / SkyPixels >= 133.);
-					TestTrue(TEXT("Far terrain receives the imported shadow texture"),
-						Far->ShellMaterial->K2_GetTextureParameterValue(TEXT("CloudMask")) == Owner->ImportedSky->CloudMask.Get());
 					if (!TestTrue(TEXT("Far detail atlas material exists"),Far->EnsureDetailTexture())) return false;
 					TestTrue(TEXT("Newly streamed far detail receives the same shadow mask and ambient light"),
-						Far->DetailMaterial->K2_GetTextureParameterValue(TEXT("CloudMask")) == Owner->ImportedSky->CloudMask.Get() &&
+						Far->DetailMaterial->K2_GetTextureParameterValue(TEXT("CloudMask")) == Far->ShellMaterial->K2_GetTextureParameterValue(TEXT("CloudMask")) &&
 						Far->DetailMaterial->K2_GetVectorParameterValue(TEXT("LandSkyTint")) == Far->ShellMaterial->K2_GetVectorParameterValue(TEXT("LandSkyTint")) &&
 						Far->DetailMaterial->K2_GetScalarParameterValue(TEXT("EmissiveStrength")) == Far->ShellMaterial->K2_GetScalarParameterValue(TEXT("EmissiveStrength")));
 					const FLinearColor Motion = Far->ShellMaterial->K2_GetVectorParameterValue(TEXT("CloudMotion"));
@@ -1188,8 +1550,8 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 	FVector MorningDirection;
 	for (const float Time : {.30f,.8f})
 	{
-		Owner->UpdateImportedSky(Time,true);
-		Owner->UpdateWorldLighting(Stock,Stock,0,Time);
+		UpdateImportedSky(Time,true);
+		Owner->UpdateWorldLighting({Stock,Stock,0},Time,false);
 		if (!TestNotNull(TEXT("Directional world light"),Owner->SunLightActor.Get())) return false;
 		const auto Direction=Owner->SunLightActor->GetActorForwardVector();
 		TestTrue(TEXT("World shadows follow the imported light"),Direction.Equals(Owner->ImportedSky->Current.Direction,.003));
@@ -1254,6 +1616,22 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 	// Use an explicit opaque cloud mask for this material probe; the native
 	// cloud sheet may legitimately be asleep at the last orbit-test phase.
 	Owner->DatSubsystem->SetLandSky(Owner->ImportedSky->CloudMask.Get(),ShadowMotion,Owner->ImportedSky->Current.AmbientColor);
+	// A wind-only change must update the shared offset without rewriting
+	// the per-tile parameters. Use a known timestamp to check both axes.
+	auto* LandMid = CastChecked<UMaterialInstanceDynamic>(Land);
+	const FLinearColor LandParameters = LandMid->K2_GetVectorParameterValue(TEXT("CloudMotion"));
+	FLinearColor ChangedWind = ShadowMotion;
+	ChangedWind.G = -.25f;
+	ChangedWind.B = .125f;
+	Owner->DatSubsystem->SetLandSky(Owner->ImportedSky->CloudMask.Get(),ChangedWind,Owner->ImportedSky->Current.AmbientColor);
+	Owner->DatSubsystem->SetSkyAnimationTime(1.);
+	FLinearColor Offset;
+	auto* Atmosphere = World->GetParameterCollectionInstance(Owner->DatSubsystem->GetRuntimeFogCollection());
+	TestTrue(TEXT("Wind changes only the shared terrain shadow offset"),
+		Atmosphere && Atmosphere->GetVectorParameterValue(TEXT("CloudOffset"), Offset) &&
+		Offset == FLinearColor(.75f,.125f,0,0) &&
+		LandMid->K2_GetVectorParameterValue(TEXT("CloudMotion")) == LandParameters);
+	Owner->DatSubsystem->SetLandSky(Owner->ImportedSky->CloudMask.Get(),ShadowMotion,Owner->ImportedSky->Current.AmbientColor);
 	Owner->DatSubsystem->SetSkyAnimationTime(Session->GetPortalYearTicks());
 	if (!TestTrue(TEXT("Capture terrain under imported clouds"),CaptureLand(Clouded))) return false;
 	// Advance the sky clock while engine time is unchanged. Real time alone
@@ -1300,8 +1678,12 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 		Intermediate>Clear.Num()/10 && FadedDarkening>FullDarkening/20 && FadedDarkening<FullDarkening/2);
 	// Under the strongly colored sunset key, the bounded fog should change
 	// distant terrain while leaving surface contrast visible.
-	Owner->UpdateImportedSky(.90f,true);
-	Owner->UpdateWorldLighting(Stock,Stock,0,.90f);
+	// Use the dense Sunny mask for this shadow-contrast fixture.
+	SetClock(39788,.90);
+	Owner->ClearSky(true);
+	if (!Owner->TryBuild()) return false;
+	UpdateImportedSky(.90f,true);
+	Owner->UpdateWorldLighting({Stock,Stock,0},.90f,false);
 	Owner->UpdateFog(Stock,Stock,0);
 	const float SunsetEnd = Owner->DatSubsystem->GetWorldFogEndCm();
 	TestTrue(TEXT("The imported weather sets a world-space visibility distance"),SunsetEnd > 1000.f);
@@ -1335,8 +1717,8 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 	FVector2D FirstCenter;
 	for (const float Time : {.30f,.8f})
 	{
-		Owner->UpdateImportedSky(Time,true);
-		Owner->UpdateWorldLighting(Stock,Stock,0,Time);
+		UpdateImportedSky(Time,true);
+		Owner->UpdateWorldLighting({Stock,Stock,0},Time,false);
 		Caster->SetCastShadow(true);
 		TArray<FColor> With,Without;
 		if (!CaptureLand(With)) return false;
@@ -1355,15 +1737,15 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 		else TestTrue(TEXT("Rendered shadow moves across the ground"),(Center-FirstCenter).Size()>8);
 	}
 	Owner->DatSubsystem->SetIndoorEnvironment(true);
-	TestFalse(TEXT("Enclosed interiors keep their AC1 sky handling"), Owner->UpdateImportedSky(.5f, true));
+	TestFalse(TEXT("Enclosed interiors keep their AC1 sky handling"), UpdateImportedSky(.5f, true));
 	Owner->UpdateFog(Stock,Stock,0);
 	TestEqual(TEXT("Indoor switch restores AC1 visibility"),Owner->DatSubsystem->GetWorldFogEndCm(),1.f);
 	Owner->DatSubsystem->SetIndoorEnvironment(false);
-	TestTrue(TEXT("Returning outdoors restores the AC2 sky"), Owner->UpdateImportedSky(.5f, true));
+	TestTrue(TEXT("Returning outdoors restores the AC2 sky"), UpdateImportedSky(.5f, true));
 	Owner->UpdateFog(Stock,Stock,0);
 	TestTrue(TEXT("Legions world fog resumes outdoors"),Owner->DatSubsystem->GetWorldFogEndCm() > 1000.f);
 	// Verify both imported texture stages travel in AC1's world direction.
-	SetClock(39762,.5);
+	SetClock(39761,.5);
 	Owner->ClearSky(true); Owner->TryBuild();
 	Retail->ClearSky(); Retail->TryBuild();
 	Owner->UpdateSky(.5f,0,true); Retail->UpdateSky(.5f,0,false);
@@ -1403,7 +1785,7 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 	for (uint32 Index : Section->ProcIndexBuffer) Indices.Add(Index);
 	Basis.Consider(Positions,Coordinates,Indices);
 	const auto StartOffset = CloudMid->K2_GetVectorParameterValue(TEXT("UVOffset"));
-	SetClock(39762,.5+1./7620.); Owner->UpdateSky(.5f,0,true);
+	SetClock(39761,.5+1./7620.); Owner->UpdateSky(.5f,0,true);
 	const auto EndOffset = CloudMid->K2_GetVectorParameterValue(TEXT("UVOffset"));
 	auto Delta = [](float A,float B) { double D=B-A; return D-FMath::RoundToDouble(D); };
 	for (const FVector2D Motion : {FVector2D(Delta(StartOffset.R,EndOffset.R),Delta(StartOffset.G,EndOffset.G)),
@@ -1426,7 +1808,7 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 	Camera->SetWorldRotation(FRotator(65,0,0));
 	TArray<FColor> MotionBefore,MotionAfter;
 	ReadView(MotionBefore);
-	SetClock(39762,.5+64./7620.); Owner->UpdateSky(.5f,0,true);
+	SetClock(39761,.5+64./7620.); Owner->UpdateSky(.5f,0,true);
 	ReadView(MotionAfter);
 	int32 MotionPixels=0;
 	for (int32 I=0; I<MotionBefore.Num(); ++I)
@@ -1476,7 +1858,9 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 					if (!Slot.bWeather && !Slot.bAfterPass && (Slot.Def.TexVelocityX!=0.f || Slot.Def.TexVelocityY!=0.f))
 					{
 						const auto& Actual=Owner->Slots[Slot.ObjectIndex];
-						TestFalse(TEXT("Stock cloud deck is replaced by Legions weather"),Actual.Mesh && Actual.Mesh->IsVisible());
+							const bool Sparse = Slot.ActiveGfxId == 0x01004C39 || Slot.ActiveGfxId == 0x01004C3A;
+							TestEqual(TEXT("Sparse clouds follow the AC1 forecast and AC2 layer lifetime"),
+								Actual.Mesh && Actual.Mesh->IsVisible(),Sparse && Slot.Mesh->IsVisible() && Owner->ImportedSky->CloudLayerOpacity>KINDA_SMALL_NUMBER);
 					}
 					if (Gfx==0x01001348 || Gfx==0x01001F6A)
 					{
@@ -1509,9 +1893,9 @@ bool FACELegionsSkyTest::RunTest(const FString&)
 			}
 		}
 	}
-	TestFalse(TEXT("Turning the option off restores AC1"), Owner->UpdateImportedSky(.5f, false));
+	TestFalse(TEXT("Turning the option off restores AC1"), UpdateImportedSky(.5f, false));
 	TestNull(TEXT("Switching to AC1 removes the imported fog"),Owner->FindComponentByClass<UExponentialHeightFogComponent>());
-	Owner->UpdateWorldLighting(Stock,Stock,0,.5f);
+	Owner->UpdateWorldLighting({Stock,Stock,0},.5f,false);
 	TestTrue(TEXT("Stock light direction is restored"),Owner->SunLightActor->GetActorForwardVector().Equals(FVector::DownVector,.003));
 	TInlineComponentArray<UProceduralMeshComponent*> Remaining(Owner);
 	TestTrue(TEXT("Stock sky backdrop survives the switch"),Remaining.Contains(Owner->ColorFillMesh.Get()));

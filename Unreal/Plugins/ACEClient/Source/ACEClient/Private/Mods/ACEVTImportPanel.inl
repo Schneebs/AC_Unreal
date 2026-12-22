@@ -43,6 +43,12 @@ void RefreshLibrary(){for(const TCHAR* Ext:{TEXT("nav"),TEXT("met"),TEXT("utl"),
 void ImportHome()
 {
     Heading(TEXT("Import"),TEXT("Choose a vTank file to create reusable profiles. Meta imports include referenced files and embedded routes. Keep dependency files together in the import folder."));
+    Add(Host->MakeLegacyCommandControl(true));
+    const FString Detected=ACEDecalInstallation::Detect().TankProfiles;
+    if(!Detected.IsEmpty()&&!FPaths::IsSamePath(Detected,Host->GetProfileFolder()))
+        Add(Button(TEXT("Use detected vTank folder"),[this,Detected]{
+            if(Host->SetProfileFolder(Detected)){LegacyFolder=Detected;RefreshLibrary();Rebuild();}
+        }));
     Add(SNew(SBox).IsEnabled_Lambda([this](){return ImportQueue.IsEmpty();})[Button(TEXT("Import all files"),[this](){BeginImport();})]);
     Add(Text(Host->GetProfileFolder(),14,Muted));
     for(const auto& Entry:TArray<TPair<FString,FString>>{

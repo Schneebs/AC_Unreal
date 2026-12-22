@@ -7,6 +7,7 @@
 #include "Engine/World.h"
 #include "Engine/Texture2D.h"
 #include "GameFramework/PlayerInput.h"
+#include "GameFramework/InputSettings.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/Image.h"
 #include "Components/CanvasPanelSlot.h"
@@ -40,8 +41,8 @@ bool FACERetailCursorTest::RunTest(const FString&)
     S.State=EACESessionState::InWorld;S.PlayerGuid=1234;S.PlayerVitals.CombatMode=1;
     auto* Dat=GI->GetSubsystem<UACEDatSubsystem>();
     if (!TestTrue(TEXT("Retail DAT opens"),Dat->LoadDatDirectory(TEXT("C:/Turbine/Asheron's Call")))) return false;
-    auto* PC=W->SpawnActor<AACEPlayerController>();PC->Client=C;PC->PlayerInput=NewObject<UPlayerInput>(PC);
-    AddExpectedMessagePlain(TEXT("does not have a valid PlayerInput object"),ELogVerbosity::Warning);
+    auto* PC=W->SpawnActor<AACEPlayerController>();PC->Client=C;
+    PC->PlayerInput=NewObject<UPlayerInput>(PC,UInputSettings::GetDefaultPlayerInputClass());
     auto* LP=NewObject<ULocalPlayer>(GEngine);LP->PlayerController=PC;
     GI->AddLocalPlayer(LP,FPlatformUserId::CreateFromInternalId(0));PC->SetPlayer(LP);W->AddController(PC);
     auto* Canvas=NewObject<UACEUICanvasWidget>();Canvas->Initialize();

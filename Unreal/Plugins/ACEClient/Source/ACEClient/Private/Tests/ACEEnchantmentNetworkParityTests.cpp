@@ -82,6 +82,12 @@ bool FACEEnchantmentNetworkParityTest::RunTest(const FString&)
     TestTrue(TEXT("Complete mixed-format batch commits and notifies once"),Notices==2 && Session.ActiveEnchantments.Num()==2
         && Session.ActiveEnchantments[0].Duration==2400.f && Session.ActiveEnchantments[1].StartTime==-60.f);
     FACEBinaryWriter Deletes; Deletes.WriteUInt32(2); Deletes.WriteBytes(Remove(20,1).GetData()); Deletes.WriteBytes(Remove(21,1).GetData());
+    TArray<FString> Expiry;
+    Session.SpellNameResolver=[](uint16 Id) -> FString
+    {
+        switch(Id){case 20:return TEXT("Armor Self");case 21:return TEXT("Brilliance");case 666:return TEXT("Vitae");default:return {};}
+    };
+    Session.OnChatMessage.AddLambda([&](const FString& Text,const FString&,int32 Type){if(Type==ACEChatMessageType::Magic)Expiry.Add(Text);});
     for(uint32 Opcode:{ACEGameEvent::MagicRemoveMultipleEnchantments,ACEGameEvent::MagicDispelMultipleEnchantments})
     {
         for(int32 Size=0;Size<Deletes.Num();++Size)
@@ -92,6 +98,14 @@ bool FACEEnchantmentNetworkParityTest::RunTest(const FString&)
     }
     Event(ACEGameEvent::MagicDispelMultipleEnchantments,Deletes);
     TestTrue(TEXT("Complete dispel removes both effects and notifies once"),Session.ActiveEnchantments.IsEmpty() && Notices==3);
+    Event(ACEGameEvent::MagicDispelEnchantment,Remove(20,1));
+    Event(ACEGameEvent::MagicRemoveEnchantment,Remove(0x8020,1));
+    Event(ACEGameEvent::MagicRemoveEnchantment,Remove(999,1));
+    TestTrue(TEXT("Dispels, cooldowns, unknown spells and incomplete batches produce no expiry chat"),Expiry.IsEmpty());
+    Event(ACEGameEvent::MagicRemoveMultipleEnchantments,Deletes);
+    Event(ACEGameEvent::MagicRemoveEnchantment,Remove(666,0));
+    TestTrue(TEXT("Normal removal emits each retail spell name once in wire order"),Expiry==TArray<FString>{
+        TEXT("Armor Self has expired."),TEXT("Brilliance has expired."),TEXT("Vitae penalty has expired.")});
 
     Event(ACEGameEvent::MagicUpdateEnchantment,Record(666,0,100,-1,0x00804000,0.,false,.8f));
     Event(ACEGameEvent::MagicUpdateEnchantment,Record(666,1,200,-1,0x00804000,0.,false,.95f));
@@ -124,7 +138,9 @@ bool FACEEnchantmentNetworkParityTest::RunTest(const FString&)
             && Session.ActiveEnchantments[0].StatModValue==.95f))return false;
     }
     Session.PlayerGuid=100;
+    TestFalse(TEXT("An incomplete login registry cannot start the plugin character session"),Session.HasPlayerDescription());
     Event(ACEGameEvent::PlayerDescription,Login);
+    TestTrue(TEXT("Plugins may enter once the login registry and character data are ready"),Session.HasPlayerDescription());
     if(!TestEqual(TEXT("Full registry preserves all received list entries"),Session.ActiveEnchantments.Num(),5))return false;
     TestTrue(TEXT("Full registry retains snapshot layers rather than applying incremental recast rules"),
         Session.ActiveEnchantments[1].SpellId==31 && Session.ActiveEnchantments[2].SpellId==31);
@@ -132,6 +148,8 @@ bool FACEEnchantmentNetworkParityTest::RunTest(const FString&)
     TestTrue(TEXT("Optional enchantment set ID leaves the following module and inventory aligned"),Session.GetSpellBar(0).Contains(27)
         && Session.GetCharacterOptions1()==123 && Session.ContainerContents.FindRef(100).Num()==1
         && Session.ContainerContents.FindRef(100)[0].ItemGuid==999);
+    Session.ClearWorldState();
+    TestFalse(TEXT("The next character must receive its own login data"),Session.HasPlayerDescription());
     return true;
 }
 #endif

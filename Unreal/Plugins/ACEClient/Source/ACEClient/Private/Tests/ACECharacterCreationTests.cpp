@@ -366,6 +366,24 @@ bool FACERetailCharacterCreationScreenTest::RunTest(const FString& Parameters)
                 if(Field.Value==1)Click(Manager->FindElementByName(Last?TEXT("ColorSpot6"):TEXT("ColorSpot1")));
                 else DragShade(Last?1.:0.);
             };
+            // The ranged Olthoi's eyes are on the sides of its head. At the
+            // retail 180-degree heading the brow completely occludes both.
+            const bool RangedEyes=Heritage==13 && Field.Value==1;
+            const auto TurnPreview=[&](int Direction,float Degrees)
+            {
+                auto Button=Manager->FindElementByName(Direction>0?TEXT("RotateClockwise"):TEXT("RotateCounterClockwise"));
+                const float Start=Binder->PreviewYaw;
+                Click(Button);
+                TestEqual(TEXT("Rotation continues after button release"),Binder->RotateDirection,Direction);
+                // Click ticks the canvas once on each side of the input event.
+                Binder->RefreshPreview(Degrees/120.f-2.f/30.f);
+                Click(Button);
+                TestEqual(TEXT("Second click stops rotation"),Binder->RotateDirection,0);
+                TestTrue(TEXT("Appearance rotates one turn in three seconds"),
+                    FMath::IsNearlyEqual(Binder->PreviewYaw,Start+Direction*Degrees,.01f));
+            };
+            if(RangedEyes) TurnPreview(1,45.f);
+            const float FixedHeading=Binder->PreviewYaw;
             SetEndpoint(false);const auto Before=PreviewPixels();const uint64 BeforeHash=Appearance->GetAppliedAppearanceHash();
             SetEndpoint(true);const auto After=PreviewPixels();
             TestNotEqual(TEXT("Every Olthoi color channel reaches the rendered appearance"),BeforeHash,Appearance->GetAppliedAppearanceHash());
@@ -377,6 +395,27 @@ bool FACERetailCharacterCreationScreenTest::RunTest(const FString& Parameters)
             // range and serializes its shade; do not recolor its body instead.
             if(Heritage!=12||Field.Value!=4)
                 TestTrue(*FString::Printf(TEXT("Olthoi %u %s visibly changes its rendered palette"),Heritage,*Field.Key),ChangedPixels>20);
+            if(RangedEyes)
+            {
+                TestEqual(TEXT("Picking an eye swatch preserves the viewing angle"),Binder->PreviewYaw,FixedHeading);
+                TestTrue(TEXT("Eye swatches leave the body and scene unchanged"),ChangedPixels<Before.Num()/100);
+                const auto SaveEyeView=[&](TArray<FColor> Pixels,int32 Swatch)
+                {
+                    for(auto& Pixel:Pixels) Pixel.A=255;
+                    TArray64<uint8> PNG;
+                    FImageUtils::PNGCompressImageArray(Binder->Target->SizeX,Binder->Target->SizeY,Pixels,PNG);
+                    FFileHelper::SaveArrayToFile(PNG,*(FPaths::ProjectSavedDir()/FString::Printf(TEXT("Automation/RetailParity/Olthoi13Eye%d.png"),Swatch)));
+                };
+                SaveEyeView(Before,1); SaveEyeView(After,6);
+                TurnPreview(-1,90.f);
+                SetEndpoint(false); const auto Left=PreviewPixels();
+                SetEndpoint(true); const auto Right=PreviewPixels();
+                int32 OppositePixels=0;
+                for(int32 I=0;I<FMath::Min(Left.Num(),Right.Num());++I)if(Left[I]!=Right[I])++OppositePixels;
+                AddInfo(FString::Printf(TEXT("Ranged Olthoi opposite eye: %d changed preview pixels"),OppositePixels));
+                TestTrue(TEXT("Opposite eye also changes in isolation"),OppositePixels>20 && OppositePixels<Left.Num()/100);
+                TurnPreview(1,45.f);
+            }
         }
     }
     Binder->Model.SelectHeritage(1);Binder->bDirty=Binder->bPreviewDirty=true;

@@ -13,6 +13,7 @@ class UACEScriptComponent;
 class AACELandblockActor;
 class AACEEnvCellActor;
 class AACETerrainChunkActor;
+struct FACEDatAmbientSTBDesc;
 class UProceduralMeshComponent;
 
 /**
@@ -199,7 +200,7 @@ public:
 	/** Re-enable procedural landblock streaming after login hold (non-WC maps only). */
 	void RestoreProceduralStreamingAfterLogin(int32 InLoadRadius = 5, int32 InUnloadRadius = 6);
 	/** Change residency through the existing staged loader; keep mobile memory limits. */
-	void ApplyLandscapeDrawRadius(int32 Radius);
+	void ApplyLandscapeDrawRadius(int32 Radius, bool bRefreshScenery = false);
 
 	/** Retail get_block_orient full-res radius, clamped to the current LoadRadius. */
 	int32 GetFullDetailRadius() const { return FMath::Clamp(FullDetailRadius, 0, FMath::Max(0, LoadRadius)); }
@@ -268,12 +269,9 @@ protected:
 	void RefreshEntityShadowCasters(const FVector& CameraWorld);
 	void UpdateSkyWeatherState();
 	void TickDegradeController(float DeltaTime);
-	void ApplyOutdoorDoorwayClipsFromApertures();
-	void SyncOutdoorPortalDepthApertures(const TArray<ACEOutdoorPortalPlan::FAdmittedAperture>& Apertures);
-	void ClearOutdoorPortalDepthApertures();
 	void EnsureAmbientScripts();
 	void TickAmbientSounds(float DeltaTime);
-	void RebuildAmbientSchedule(uint32 CellId);
+	void RebuildAmbientSchedule(uint32 CellId, const FACEDatAmbientSTBDesc& Stb);
 
 	UPROPERTY()
 	TObjectPtr<UACEClientSubsystem> Client;
@@ -295,7 +293,7 @@ protected:
 		double NextPlaySeconds = 0.0;
 	};
 	TArray<FAmbientSlot> AmbientSlots;
-	uint32 AmbientStbKey = 0;
+	int32 AmbientStbIndex = INDEX_NONE;
 	uint32 AmbientListenerCell = 0;
 	uint32 AmbientOutdoorCell = 0;
 	FVector AmbientSourcePosition = FVector::ZeroVector;
@@ -316,13 +314,6 @@ protected:
 	UPROPERTY()
 	TMap<int32, TObjectPtr<AACEEnvCellActor>> SpawnedEnvCells;
 
-	/** Depth-only doorway apertures for outdoor look-in (portal depth before EnvCell/exterior). */
-	UPROPERTY()
-	TObjectPtr<UProceduralMeshComponent> OutdoorPortalDepthMesh;
-
-	/** Fingerprint of last SyncOutdoorPortalDepthApertures input — skip PMC rebuild when unchanged. */
-	uint32 OutdoorPortalDepthFingerprint = 0;
-
 	/** EnvCells that failed to build (empty/missing) — skip so we don't retry forever. */
 	TSet<int32> FailedEnvCells;
 
@@ -336,13 +327,11 @@ protected:
 	/** Outdoor doorway EnvCells kept after the camera looks away (no spawn/despawn pop). */
 	TMap<int32, double> OutdoorPeekKeepUntil;
 	double LastOutdoorEnvSyncSec = 0.0;
-	/** Last outdoor PView apertures — depth-only doorway holes (retail DrawPortalPoly). */
+	/** Last outdoor PView apertures for streaming and terrain coverage. */
 	TArray<ACEOutdoorPortalPlan::FAdmittedAperture> LastOutdoorApertures;
 	TArray<uint32> OutdoorAdmitKeys;
 	uint32 OutdoorAdmitLandblock=0;
 	int32 OutdoorAdmitRadius=-1;
-	uint32 LastDoorwayClipFingerprint = 0;
-	int32 LastDoorwayClipLandblock = 0;
 	uint32 EnvStreamCellId = 0;
 	double IndoorStreamHoldUntil = 0.0;
 	/** Indoor EnvCells that have been shown this occupancy — do not hide stairs/halls on PVS hop. */
@@ -390,6 +379,8 @@ protected:
 	 *  retries when some (but not all) landblocks in the area failed to build (e.g. DAT was
 	 *  still being opened / AV-scanned). */
 	bool bLastSyncComplete = false;
+	float HiddenViewSeconds = 0.f;
+	bool bTrimDistantTerrain = false;
     FIntPoint LastTerrainProgressCenter = FIntPoint(INDEX_NONE, INDEX_NONE);
     int32 LastTerrainProgressRemaining = INDEX_NONE;
     double LastTerrainProgressAt = 0.0;

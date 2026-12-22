@@ -124,20 +124,30 @@ bool FACECreatureSpawnCacheTest::RunTest(const FString&)
  auto* A=World->SpawnActor<AACEWorldEntityActor>();A->InitializeFromObject(Object,100,true);
  ++Object.Guid;auto* B=World->SpawnActor<AACEWorldEntityActor>();B->InitializeFromObject(Object,100,true);
  TestTrue(TEXT("World creature has lighting materials"),A->Appearance->WorldLightingInstances.Num()>0);
- for (const auto& Mid : A->Appearance->WorldLightingInstances)
-  TestFalse(TEXT("Separate creatures never share mutable lighting"),B->Appearance->WorldLightingInstances.Contains(Mid));
- UProceduralMeshComponent* First=nullptr;UProceduralMeshComponent* Other=nullptr;UMaterialInterface* Shared=nullptr;int32 FirstSlot=0,OtherSlot=0;
+ for (const auto& Pair : A->Appearance->WorldLightingInstances)
+  TestTrue(TEXT("Identical outdoor bodies share the same surface"),Pair.Value==Pair.Key && B->Appearance->WorldLightingInstances.FindRef(Pair.Key)==Pair.Value);
+ UProceduralMeshComponent* First=nullptr;UProceduralMeshComponent* Other=nullptr;UMaterialInterface* Shared=nullptr;int32 FirstPart=0,FirstSlot=0,OtherSlot=0;
  for (int32 P=0; P<A->Appearance->GetPartCount() && !Other; ++P)
   if (auto* Part=Cast<UProceduralMeshComponent>(A->Appearance->GetPartMesh(P)))
    for (int32 I=0; I<Part->GetNumMaterials(); ++I)
    {
     auto* Mat=Part->GetMaterial(I);
-    if (!Mat) continue;
-    if (!First){First=Part;FirstSlot=I;Shared=Mat;}
+    if (!A->Appearance->WorldLightingInstances.Contains(Cast<UMaterialInstanceDynamic>(Mat))) continue;
+    if (!First){First=Part;FirstPart=P;FirstSlot=I;Shared=Mat;}
     else if (Part!=First && Mat==Shared){Other=Part;OtherSlot=I;break;}
    }
- if (TestNotNull(TEXT("Repeated multipart surface shares one actor lighting MID"),Other))
+ if (TestNotNull(TEXT("Repeated parts use the same outdoor surface"),Other))
  {
+  auto* Peer=CastChecked<UProceduralMeshComponent>(B->Appearance->GetPartMesh(FirstPart));
+  A->ScriptComponent->EnsureDissolveTranslucentMaterials(FirstPart);
+  auto* Fade=First->GetMaterial(FirstSlot);
+  A->Appearance->UpdateCellLighting(0x12340100);
+  TestTrue(TEXT("Room entry preserves the active dissolve"),Fade!=Shared && First->GetMaterial(FirstSlot)==Fade);
+  A->ScriptComponent->RestoreDissolveMaterials(FirstPart);
+  TestTrue(TEXT("Dissolve restores the room-lit surface"),First->GetMaterial(FirstSlot)!=Shared && First->GetMaterial(FirstSlot)==Other->GetMaterial(OtherSlot));
+  TestTrue(TEXT("An outdoor peer retains its original surface"),Peer->GetMaterial(FirstSlot)==Shared);
+  A->Appearance->UpdateCellLighting(0x12340001);
+  TestTrue(TEXT("Leaving the room restores the shared outdoor surface"),First->GetMaterial(FirstSlot)==Shared);
   auto* Private=A->ScriptComponent->EnsurePrivateMaterialInstance(First,FirstSlot);
   if (TestNotNull(TEXT("Part hook obtains its own material"),Private))
   {

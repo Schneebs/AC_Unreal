@@ -1,0 +1,11 @@
+<view title="Classic" width="300" height="210">
+  <control progid="DecalControls.FixedLayout" name="layout">
+    <control progid="DecalControls.PushButton" name="push" id="12" text="Click" />
+    <control progid="DecalControls.Button" name="image" id="13" top="26" />
+    <control progid="DecalControls.Edit" name="input" id="14" top="52" />
+    <control progid="DecalControls.Choice" name="choice" id="15" top="78"><option text="first" /></control>
+    <control progid="DecalControls.StaticText" name="left" id="16" top="104" />
+    <control progid="DecalControls.StaticText" name="right" id="17" top="130" />
+    <control progid="DecalControls.StaticText" name="temporary" id="18" top="156" />
+  </control>
+</view>

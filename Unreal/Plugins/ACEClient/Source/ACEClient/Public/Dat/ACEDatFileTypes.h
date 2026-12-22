@@ -388,6 +388,7 @@ struct FACEDatContractInfo
 struct FACESpellComponentInfo
 {
 	uint32 ComponentId = 0;
+	FString SpellWord;
 	/** Weenie class id from DualDidMapper 0x27000002; 0 when the mapper has no entry. */
 	uint32 Wcid = 0;
 	FString Name;
@@ -399,6 +400,9 @@ struct FACESpellComponentInfo
 	float BurnRate = 0;
 	uint32 Category = 0;
 	uint32 IconDid = 0;
+	uint32 GestureId = 0;
+	float GestureSpeed = 0;
+	float BurnRate = 0;
 };
 
 struct FACEDatTexture
@@ -458,6 +462,7 @@ struct FACEDatMotionData
 	FVector3f Velocity = FVector3f::ZeroVector;
 	FVector3f Omega = FVector3f::ZeroVector;
 	bool bHasVelocity = false;
+	bool bBlocksModifiers = false;
 	TArray<FACEDatAnimData> Anims;
 };
 
@@ -658,6 +663,8 @@ struct FACEDatLandblockInfo
 	uint32 NumCells = 0;
 	TArray<FACEDatLandblockStab> Objects;
 	TArray<FACEDatLandblockBuilding> Buildings;
+	/** Outdoor land cell ID to the live object holding its entry permissions. */
+	TMap<uint32, int32> RestrictionObjects;
 };
 
 /** RegionDesc LandSurfaces.TexMerge — terrain type → SurfaceTexture + blend alpha maps. */

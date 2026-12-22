@@ -26,7 +26,7 @@ if ($model -notmatch '^Quest 3(S)?$') { throw "Expected Quest 3, found '$model'.
 $apks = @(Get-ChildItem (Join-Path $PSScriptRoot 'Packaged') -Recurse -Filter '*.apk' | Where-Object Name -NotLike 'AFS*')
 if ($apks.Count -ne 1) { throw 'Expected one packaged AC:VR APK. Run Build-Quest.ps1 first.' }
 $apk = $apks[0].FullName
-$aapt = Join-Path $PSScriptRoot 'AndroidSDK\build-tools\35.0.1\aapt.exe'
+$aapt = & (Join-Path $PSScriptRoot 'Get-AndroidAapt.ps1') (Join-Path $PSScriptRoot 'AndroidSDK')
 $metadata = & $aapt dump badging $apk
 if ($LASTEXITCODE -ne 0 -or !($metadata | Select-String "^package: name='$package'")) {
     throw 'APK does not identify itself as the isolated AC:VR.'

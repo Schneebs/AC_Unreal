@@ -130,6 +130,7 @@ bool AACEEnvCellActor::EnsureCollisionCooked(bool bWalkableDrawMesh, bool bAllow
 	int32 CollSection = 0;
 	if (CellCollisionMesh)
 	{
+		UProceduralMeshComponent::FScopedSectionUpdate SectionUpdate(*CellCollisionMesh);
 		CellCollisionMesh->ClearAllMeshSections();
 		CellCollisionMesh->bUseComplexAsSimpleCollision = true;
 		// Async cook used to set bCollisionCooked before PhysicsBSP existed, so the
@@ -167,8 +168,7 @@ bool AACEEnvCellActor::EnsureCollisionCooked(bool bWalkableDrawMesh, bool bAllow
 			// collision filters gate participation; the cooked body survives visits.
 			CellCollisionMesh->bAlwaysCreatePhysicsState = true;
 			CellCollisionMesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-			CellCollisionMesh->CreateMeshSection_LinearColor(CollSection++,
-				Combined.Vertices, Combined.Triangles, {}, {}, {}, {}, true);
+			CellCollisionMesh->CreateCollisionSection(CollSection++, Combined.Vertices, Combined.Triangles, {});
 		}
 		if (CellMesh)
 		{
@@ -270,22 +270,24 @@ void AACEEnvCellActor::RefreshStaticVisibility(TFunctionRef<bool(const FBox&)> I
 {
 	// Retail adds scenery to every intersected cell. Room polygons retain their
 	// portal visibility; the object's origin alone must not hide a long stair.
+	const bool RoomVisible = !IsHidden();
 	bool Any=false;
 	auto Show=[&](UPrimitiveComponent* Part)
 	{
 		if (!Part) return;
-		const bool Visible=!IsHidden() || IsVisible(Part->Bounds.GetBox());
-		Part->SetVisibility(Visible); Any|=Visible;
+		const bool Visible=RoomVisible || IsVisible(Part->Bounds.GetBox());
+		if (Part->GetVisibleFlag()!=Visible) Part->SetVisibility(Visible);
+		Any|=Visible;
 	};
 	for (const auto& Pair:StaticObjectHisms) Show(Pair.Value);
 	for (UProceduralMeshComponent* Part:StaticObjectMeshes) Show(Part);
-	if (StaticSceneryActor) StaticSceneryActor->SetActorHiddenInGame(!Any);
+	if (StaticSceneryActor && StaticSceneryActor->IsHidden()==Any) StaticSceneryActor->SetActorHiddenInGame(!Any);
 	for (AACERegionSceneryActor* Scenery:AnimatedStabs)
 	{
 		if (!Scenery) continue;
 		FBox Bounds(ForceInit);
-		if (Scenery->Appearance) Scenery->Appearance->GetVisualWorldBounds(Bounds);
-		const bool Visible=!IsHidden() || (Bounds.IsValid && IsVisible(Bounds));
+		if (!RoomVisible && Scenery->Appearance) Scenery->Appearance->GetVisualWorldBounds(Bounds);
+		const bool Visible=RoomVisible || (Bounds.IsValid && IsVisible(Bounds));
 		if (Scenery->IsHidden()==Visible)
 		{
 			Scenery->SetActorHiddenInGame(!Visible);
@@ -326,6 +328,12 @@ void AACEEnvCellActor::SetSunCastShadow(bool bCast)
 
 void AACEEnvCellActor::RefreshLightingOptions()
 {
+	// Doorway materials carry per-room aperture parameters copied from the shared surface.
+	if (!DoorwayLights.IsEmpty() && GetGameInstance())
+		if (auto* Dat = GetGameInstance()->GetSubsystem<UACEDatSubsystem>())
+			for (int32 I = 0; I < CellMesh->GetNumMaterials(); ++I)
+				if (auto* Mid = Cast<UMaterialInstanceDynamic>(CellMesh->GetMaterial(I)); Mid && Mid->GetOuter() == this)
+					Dat->ApplyRoomDetail(Mid);
 	for (UPointLightComponent* Light : DoorwayLights)
 		if (IsValid(Light)) Light->SetVisibility(ACERuntimeOptions::DynamicLightingQuality() == 2);
 	SetSunCastShadow(bRequestedSunCastShadow);
@@ -916,6 +924,7 @@ bool AACEEnvCellActor::LoadEnvCell(int32 InEnvCellId, const FVector& LandblockOr
 		return false;
 	}
 
+	UProceduralMeshComponent::FScopedSectionUpdate SectionUpdate(*CellMesh);
 	CellMesh->ClearAllMeshSections();
 	CellMesh->bUseAsyncCooking = true;
 	CellMesh->bUseComplexAsSimpleCollision = true;
@@ -1003,6 +1012,7 @@ bool AACEEnvCellActor::LoadEnvCell(int32 InEnvCellId, const FVector& LandblockOr
 	{
 		CellMesh->SetMaterial(i, SectionMaterials[i]);
 	}
+	SectionUpdate.Finish();
 	CellMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	// Actor sits at the landblock corner. A 120m cap culled shops on the far side
 	// of the same 192m landblock — pop-out while standing in the doorway.

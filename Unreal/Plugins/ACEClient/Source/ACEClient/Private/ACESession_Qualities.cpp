@@ -8,6 +8,20 @@ void FACESession::HandleRemoveProperty(FACEBinaryReader& Reader, uint32 Family, 
 	Reader.ReadUInt8();
 	const int32 Guid = bPublic ? Reader.ReadInt32() : PlayerGuid;
 	const int32 Key = Reader.ReadInt32();
+	if (bPublic && Guid != PlayerGuid && Family == ACEOpcode::PrivateUpdatePropertyString)
+	{
+		if (WorldObjects.Contains(Guid)) OnObjectStringQuality.Broadcast(Guid, Key, nullptr);
+		return;
+	}
+	if (Family == ACEOpcode::PrivateUpdatePropertyInt && (Key == 95 || Key == 133))
+	{
+		if (auto* Object = WorldObjects.Find(Guid))
+		{
+			if (Key == 95) Object->RadarBlipColor = 0;
+			else Object->RadarBehavior = ACERadarBehavior::Undefined;
+			if (HasPlayerInventoryState(*Object)) ++InventoryDataRevision;
+		}
+	}
 	if (bPublic && Guid != PlayerGuid && Family == ACEOpcode::PrivateUpdatePropertyInt && (Key == 107 || Key == 108))
 	{
 		if (auto* Object = WorldObjects.Find(Guid))
@@ -73,6 +87,15 @@ void FACESession::HandleRemoveProperty(FACEBinaryReader& Reader, uint32 Family, 
 		break;
 	case ACEOpcode::PrivateUpdatePropertyBool:
 		bChanged = PlayerVitals.QualityBools.Remove(Key) != 0;
+		break;
+	case ACEOpcode::PrivateUpdatePropertyDataID:
+		bChanged = PlayerVitals.QualityDataIds.Remove(Key) != 0;
+		break;
+	case ACEOpcode::PrivateUpdateInstanceId:
+		bChanged = PlayerVitals.QualityInstanceIds.Remove(Key) != 0;
+		break;
+	case ACEOpcode::PrivateUpdatePosition:
+		bChanged = PlayerPositionQualities.Remove(Key) != 0;
 		break;
 	case ACEOpcode::PrivateUpdatePropertyFloat:
 		bChanged = PlayerVitals.QualityDoubles.Remove(Key) != 0;
