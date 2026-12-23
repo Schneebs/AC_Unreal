@@ -1,4 +1,5 @@
 #include "ACEVTProfile.h"
+#include "ACEClientModule.h"
 #include "XmlFile.h"
 #include "ACEVTRegex.h"
 #include "ACEUCMLootPresentation.h"

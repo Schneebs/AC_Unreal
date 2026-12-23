@@ -86,6 +86,7 @@ namespace ACEPluginVTOptions
         {TEXT("autosalvage"),TEXT("salvage_combine"),EType::Bool,false,1},
         {TEXT("combinesalvage"),TEXT("salvage_combine"),EType::Bool,false,1},
         {TEXT("followaroundcorners"),TEXT("follow_corners"),EType::Bool,false,1},
+        {TEXT("dohelp"),TEXT("do_help"),EType::Bool,true,1},
         {TEXT("summonpets"),TEXT("summon_pets"),EType::Bool,false,1},
         {TEXT("petrangemode"),TEXT("pet_range_mode"),EType::Number,0,1},
         {TEXT("petcustomrange"),TEXT("pet_range"),EType::Number,5,240},
