@@ -38,12 +38,6 @@ void FACESession::HandleRemoveProperty(FACEBinaryReader& Reader, uint32 Family, 
 	bool bChanged = false, bVitaeChanged = false;
 	switch (Family)
 	{
-	case ACEOpcode::PrivateUpdatePropertyDataID:
-		PlayerDataIds.Remove(Key);
-		return;
-	case ACEOpcode::PrivateUpdateInstanceId:
-		PlayerInstanceIds.Remove(Key);
-		return;
 	case ACEOpcode::PrivateUpdatePropertyInt:
 		bChanged = PlayerVitals.StatQualityInts.Remove(Key) != 0;
 		if (!bChanged) break;
@@ -89,9 +83,11 @@ void FACESession::HandleRemoveProperty(FACEBinaryReader& Reader, uint32 Family, 
 		bChanged = PlayerVitals.QualityBools.Remove(Key) != 0;
 		break;
 	case ACEOpcode::PrivateUpdatePropertyDataID:
+		PlayerDataIds.Remove(Key);
 		bChanged = PlayerVitals.QualityDataIds.Remove(Key) != 0;
 		break;
 	case ACEOpcode::PrivateUpdateInstanceId:
+		PlayerInstanceIds.Remove(Key);
 		bChanged = PlayerVitals.QualityInstanceIds.Remove(Key) != 0;
 		break;
 	case ACEOpcode::PrivateUpdatePosition:

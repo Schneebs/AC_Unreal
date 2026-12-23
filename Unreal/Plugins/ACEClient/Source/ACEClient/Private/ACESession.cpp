@@ -2068,14 +2068,6 @@ void FACESession::HandleGameMessage(const TArray<uint8>& MessageBytes, double Re
 	case ACEOpcode::PrivateUpdatePropertyInt:
 		HandlePrivateUpdatePropertyInt(Reader);
 		break;
-	case ACEOpcode::PrivateRemoveDataID:
-		HandleRemoveProperty(Reader, ACEOpcode::PrivateUpdatePropertyDataID, false); break;
-	case ACEOpcode::PublicRemoveDataID:
-		HandleRemoveProperty(Reader, ACEOpcode::PrivateUpdatePropertyDataID, true); break;
-	case ACEOpcode::PrivateRemoveInstanceId:
-		HandleRemoveProperty(Reader, ACEOpcode::PrivateUpdateInstanceId, false); break;
-	case ACEOpcode::PublicRemoveInstanceId:
-		HandleRemoveProperty(Reader, ACEOpcode::PrivateUpdateInstanceId, true); break;
 	case ACEOpcode::PrivateRemovePropertyInt:
 		HandleRemoveProperty(Reader, ACEOpcode::PrivateUpdatePropertyInt, false); break;
 	case ACEOpcode::PublicRemovePropertyInt:

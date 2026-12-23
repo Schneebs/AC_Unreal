@@ -379,7 +379,7 @@ namespace
             Number("GestureSpeed", Component->GestureSpeed);
             Number("BurnRate", Component->BurnRate);
             Text("Name", Component->Name);
-            Text("Word", Component->Word);
+            Text("Word", Component->SpellWord);
             static const TCHAR* Types[] = {TEXT("Scarab"), TEXT("Herb"), TEXT("Powder"), TEXT("Potion"), TEXT("Talisman"), TEXT("Taper"), TEXT("Pea")};
             Text("Type", Component->Category < UE_ARRAY_COUNT(Types) ? Types[Component->Category] : TEXT("Unknown"));
         }

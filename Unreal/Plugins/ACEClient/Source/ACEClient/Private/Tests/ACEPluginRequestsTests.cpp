@@ -187,7 +187,7 @@ bool FACEPluginRequestsTest::RunTest(const FString&)
             const uint32 Key=IsData?8:11;
             const auto& Ids=IsData?Session.GetPlayerDataIds():Session.GetPlayerInstanceIds();
             const uint32 Update=IsData?ACEOpcode::PrivateUpdatePropertyDataID:ACEOpcode::PrivateUpdateInstanceId;
-            const uint32 Remove=IsData?ACEOpcode::PublicRemoveDataID:ACEOpcode::PublicRemoveInstanceId;
+            const uint32 Remove=IsData?ACEOpcode::PublicRemovePropertyDataID:ACEOpcode::PublicRemoveInstanceId;
             auto UpdateId=[&](uint8 Stamp)
             {
                 FACEBinaryWriter W;W.WriteUInt32(Update);W.WriteUInt8(Stamp);W.WriteUInt32(Key);W.WriteUInt32(0x80000001u);

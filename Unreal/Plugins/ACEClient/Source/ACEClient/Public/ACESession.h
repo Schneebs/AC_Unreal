@@ -367,7 +367,6 @@ public:
 	/** Server position qualities, including retail LastOutsideDeath (14). */
 	const TMap<uint32,uint32>& GetPlayerDataIds() const { return PlayerDataIds; }
 	const TMap<uint32,uint32>& GetPlayerInstanceIds() const { return PlayerInstanceIds; }
-	const TMap<uint32, FACEPosition>& GetPlayerPositionQualities() const { return PlayerPositionQualities; }
 	const FACEPosition* GetPlayerPositionQuality(uint32 Key) const { return PlayerPositionQualities.Find(Key); }
 	uint16 GetTeleportSeq() const { return TeleportSeq; }
 	uint16 GetForcePositionSeq() const { return ForcePositionSeq; }

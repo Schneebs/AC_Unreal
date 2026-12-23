@@ -67,7 +67,7 @@ bool FACERetailSpellComponentsTest::RunTest(const FString&)
             return false;
         }
         TestEqual(TEXT("Lua component name"), Result->GetStringField(TEXT("name")), Component->Name);
-        TestEqual(TEXT("Lua incantation word"), Result->GetStringField(TEXT("word")), Component->Word);
+        TestEqual(TEXT("Lua incantation word"), Result->GetStringField(TEXT("word")), Component->SpellWord);
         TestEqual(TEXT("Lua burn rate"), Result->GetNumberField(TEXT("rate")), double(Component->BurnRate));
         TestEqual(TEXT("Lua gesture speed"), Result->GetNumberField(TEXT("speed")), double(Component->GestureSpeed));
         TestEqual(TEXT("Lua exposes Decal's signed gesture ID"), Result->GetNumberField(TEXT("gesture")), -2147483648.0);
