@@ -824,6 +824,7 @@ namespace ACEUCMPanelPrivate
                 Add(Toggle(TEXT("dispel_self"),TEXT("Cast Life Magic dispel"),TEXT("Requires a learned self dispel, sufficient magic skill and Chorizite.")));
                 Add(Toggle(TEXT("dispel_items"),TEXT("Use dispel supplies"),TEXT("Uses eligible runes, gems, chocolate or potions from inventory.")));
                 Heading(TEXT("Fellowship recovery"),TEXT("Restore nearby members using fresh server vitals. Set a threshold to zero to disable that vital."));
+                Add(Toggle(TEXT("do_help"),TEXT("Help fellows"),TEXT("Heal, restore stamina and give mana to fellows below the thresholds. vTank's DoHelp."),true));
                 Slider(TEXT("helper_health_threshold"),TEXT("Fellow health"),0,100,0,FLinearColor(.95f,.25f,.3f));
                 Slider(TEXT("helper_stamina_threshold"),TEXT("Fellow stamina"),0,100,0,FLinearColor(.95f,.7f,.15f));
                 Slider(TEXT("helper_mana_threshold"),TEXT("Fellow mana"),0,100,0,FLinearColor(.2f,.55f,1));
