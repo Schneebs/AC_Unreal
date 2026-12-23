@@ -2502,7 +2502,7 @@ local function tick(s,p)
    helper_pending=nil;until_time[q.key]=s.time+15
   end
  end
- if not helper_pending and activity_ready('helper') and not forced_buff and option('recovery',true) and fellows.valid then
+ if not helper_pending and activity_ready('helper') and not forced_buff and option('recovery',true) and option('do_help',true) and fellows.valid then
   for index,vital in ipairs({'health','stamina','mana'}) do
    local threshold=option('helper_'..vital..'_threshold',0)
    local recipient,lowest=nil,threshold
@@ -4050,7 +4050,7 @@ local function run(s,p)
   end
   if intent.action=='cast' then intent.fast_cast=effective.fast_cast_buffs~=false end
   if intent.action=='cast' or intent.action=='cast_item' then intent.cast_jiggle=effective.cast_jiggle==true;intent.jump_out_wand=effective.jump_out_wand==true end
-  intent.helper_updates=effective.recovery~=false and ((effective.helper_health_threshold or 0)>0 or (effective.helper_stamina_threshold or 0)>0 or (effective.helper_mana_threshold or 0)>0)
+  intent.helper_updates=effective.recovery~=false and effective.do_help~=false and ((effective.helper_health_threshold or 0)>0 or (effective.helper_stamina_threshold or 0)>0 or (effective.helper_mana_threshold or 0)>0)
   intent.route_point=point
   intent.route_join_pending=not following and route_join_pending
   intent.route_track_movement=effective.navigation and not following and #route>0 and not route_walking and not route_returning and (not route_pending or route_pending.kind=='pause') or false
