@@ -12,7 +12,7 @@ namespace ACE.Server.Tests
         [TestMethod]
         public void CapabilityDiscoveryRequiresTheExactOptInPingTrailer()
         {
-            bool Recognized(byte[] bytes) => Network.GameAction.Actions.GameActionPingRequest.IsExtensionDiscovery(
+            bool Recognized(byte[] bytes) => ACE.Server.Network.GameAction.Actions.GameActionPingRequest.IsExtensionDiscovery(
                 new BinaryReader(new MemoryStream(bytes)));
             byte[] Request(uint marker, uint version)
             {

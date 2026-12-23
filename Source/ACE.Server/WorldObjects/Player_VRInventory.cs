@@ -16,6 +16,7 @@ namespace ACE.Server.WorldObjects
             item.Placement = ACE.Entity.Enum.Placement.Resting;
             if (item.PhysicsObj == null) item.InitPhysicsObj();
             var ethereal = item.Ethereal;
+            Physics.Animation.Transition transition = null;
             item.Ethereal = true; // do not snag on the releasing player's cylinder
             try
             {
@@ -23,12 +24,16 @@ namespace ACE.Server.WorldObjects
                 item.PhysicsObj.TransientState &= ~(TransientStateFlags.Contact | TransientStateFlags.OnWalkable);
                 var destination = new Physics.Common.Position(Location);
                 destination.Frame.Origin += hand;
-                var transition = item.PhysicsObj.transition(item.PhysicsObj.Position, destination, false);
+                transition = item.PhysicsObj.transition(item.PhysicsObj.Position, destination, false);
                 if (transition?.SpherePath.CurCell != null)
                     item.PhysicsObj.SetPositionInternal(transition);
                 item.SyncLocation();
             }
-            finally { item.Ethereal = ethereal; }
+            finally
+            {
+                item.Ethereal = ethereal;
+                Physics.Animation.Transition.Release(transition);
+            }
 
             // A gentle outward release from the actual (wall-constrained) hand
             // position, in world axes. Do not add running speed or trust a client

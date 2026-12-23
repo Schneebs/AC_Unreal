@@ -350,6 +350,7 @@ namespace ACE.Server.WorldObjects
 
             // check if target object was reached
             var isVisible = transition.CollisionInfo.CollideObject.FirstOrDefault(c => c.ID == wo.PhysicsObj.ID) != null;
+            Physics.Animation.Transition.Release(transition);
             return isVisible;
         }
 
@@ -388,6 +389,7 @@ namespace ACE.Server.WorldObjects
 
             // check if target object was reached
             var isVisible = transition.CollisionInfo.CollideObject.FirstOrDefault(c => c.ID == PhysicsObj.ID) != null;
+            Physics.Animation.Transition.Release(transition);
             return isVisible;
         }
 
@@ -410,6 +412,7 @@ namespace ACE.Server.WorldObjects
 
             // check if target object was reached
             var isVisible = transition.CollisionInfo.CollideObject.FirstOrDefault(c => c.ID == wo.PhysicsObj.ID) != null;
+            Physics.Animation.Transition.Release(transition);
             return isVisible;
         }
 
@@ -439,6 +442,7 @@ namespace ACE.Server.WorldObjects
 
             // check if target object was reached
             var isVisible = transition.CollisionInfo.CollideObject.FirstOrDefault(c => c.ID == PhysicsObj.ID) != null;
+            Physics.Animation.Transition.Release(transition);
             return isVisible;
         }
 
@@ -954,7 +958,7 @@ namespace ACE.Server.WorldObjects
                 var rawState = new Physics.Animation.RawMotionState();
                 rawState.ForwardCommand = 0;    // always 0? must be this for monster sleep animations (skeletons, golems)
                                                 // else the monster will immediately wake back up..
-                rawState.CurrentHoldKey = HoldKey.Run;
+                rawState.CurrentHoldKey = motionInterp.RawState.CurrentHoldKey;
                 rawState.CurrentStyle = (uint)motionCommand;
 
                 if (!PhysicsObj.IsMovingOrAnimating)

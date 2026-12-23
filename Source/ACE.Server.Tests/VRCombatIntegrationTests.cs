@@ -587,7 +587,7 @@ namespace ACE.Server.Tests
             ammo.UnlimitedUse = false;
             f.Mode(CombatMode.Missile);
             player.CurrentMotionState = new Motion(MotionStance.BowCombat, MotionCommand.Ready);
-            var raw = new Network.Structure.RawMotionState { ForwardCommand = MotionCommand.WalkForward };
+            var raw = new ACE.Server.Network.Structure.RawMotionState { ForwardCommand = MotionCommand.WalkForward };
             player.CurrentMoveToState.RawMotionState = raw;
             const string property = "missile_block_while_moving";
             var previous = PropertyManager.GetBool(property).Item;

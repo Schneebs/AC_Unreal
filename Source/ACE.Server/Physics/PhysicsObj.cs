@@ -53,7 +53,22 @@ namespace ACE.Server.Physics
         public int NumShadowObjects;
         public Dictionary<uint, ShadowObj> ShadowObjects;
         public PhysicsState State;
-        public TransientStateFlags TransientState;
+
+        public TransientStateFlags TransientState
+        {
+            get => transientState;
+            set
+            {
+                var activated = (value & ~transientState & TransientStateFlags.Active) != 0;
+
+                transientState = value;
+
+                if (activated)
+                    WakeWorldObject();
+            }
+        }
+        private TransientStateFlags transientState;
+
         public float Elasticity;
         public float Translucency;
         public float TranslucencyOriginal;
@@ -91,7 +106,35 @@ namespace ACE.Server.Physics
         /// <summary>
         /// This is managed by MovementManager.MotionInterpreter, and should not be updated anywhere else.
         /// </summary>
-        public bool IsAnimating;
+        public bool IsAnimating
+        {
+            get => isAnimating;
+            set
+            {
+                var started = value && !isAnimating;
+
+                isAnimating = value;
+
+                if (started)
+                    WakeWorldObject();
+            }
+        }
+        private bool isAnimating;
+
+        /// <summary>
+        /// Landblock.TickPhysics() updates an object that is not a Creature only while it can need an update.<para />
+        /// Becoming active and starting to animate are two of the ways such an object comes to need one again.
+        /// </summary>
+        private void WakeWorldObject()
+        {
+            var weenieObj = WeenieObj;
+
+            // A Creature is updated on every tick
+            if (weenieObj == null || weenieObj.IsCreature)
+                return;
+
+            weenieObj.WorldObject?.QueuePhysicsWakeUp();
+        }
 
         // this is used by the 1991 branch to determine when physics updates need to be run
         public bool IsMovingOrAnimating => IsAnimating || !PartArray.Sequence.is_first_cyclic() || CachedVelocity != Vector3.Zero || Velocity != Vector3.Zero ||
@@ -1169,7 +1212,7 @@ namespace ACE.Server.Physics
                 transition.InitSphere(1, PhysicsGlobals.DummySphere, 1.0f);
 
             var result = SetPositionInternal(setPos, transition);
-            transition.CleanupTransition();
+            Transition.Release(transition);
 
             return result;
         }
@@ -1662,6 +1705,8 @@ namespace ACE.Server.Physics
             && WeenieObj?.WorldObject?.IsVRFreeAimProjectile == true;
         private bool vrProjectileSweep;
 
+        private Position scratchNewPos;
+
         public void UpdateObjectInternal(double quantum)
         {
             if ((TransientState & TransientStateFlags.Active) == 0 || CurCell == null)
@@ -1671,7 +1716,8 @@ namespace ACE.Server.Physics
                 set_ethereal(false, false);
 
             JumpedThisFrame = false;
-            var newPos = new Position(Position.ObjCellID);
+            var newPos = scratchNewPos ??= new Position();
+            newPos.ObjCellID = Position.ObjCellID;
             UpdatePositionInternal(quantum, ref newPos.Frame);
 
             if (PartArray != null && (PartArray.GetNumSphere() != 0 || WeenieObj?.WorldObject?.IsVRFallingDrop == true))
@@ -1737,6 +1783,8 @@ namespace ACE.Server.Physics
                         set_initial_frame(newPos.Frame);
                         CachedVelocity = Vector3.Zero;
                     }
+
+                    Transition.Release(transit);
                 }
             }
             else
@@ -1808,6 +1856,7 @@ namespace ACE.Server.Physics
             {
                 CachedVelocity = Position.GetOffset(transit.SpherePath.CurPos) / (float)quantum;
                 SetPositionInternal(transit);
+                Transition.Release(transit);
             }
             else
                 log.LogDebug("{Name}.UpdateObjectInternalServer({Quantum}) - failed transition from {Position} to {RequestPos}", Name, quantum, Position, RequestPos);
@@ -1901,7 +1950,7 @@ namespace ACE.Server.Physics
                     offsetFrame.Origin *= 0.0f;     // OnWalkable getting reset?
             }
             if (PositionManager != null)
-                PositionManager.AdjustOffset(offsetFrame, quantum);
+                PositionManager.AdjustOffset(ref offsetFrame, quantum);
 
             newFrame = AFrame.Combine(Position.Frame, offsetFrame);
 
@@ -2058,7 +2107,7 @@ namespace ACE.Server.Physics
             }
             if (State.HasFlag(PhysicsState.HasDefaultAnim))
             {
-                AFrame empty = null;
+                AFrame empty = default;
                 PartArray.Update(deltaTime, ref empty);
                 Position.Frame.Rotate(Omega);
                 UpdatePartsInternal();
@@ -2239,7 +2288,9 @@ namespace ACE.Server.Physics
                 trans.InitSphere(1, PhysicsGlobals.DummySphere, Scale);
 
             trans.InitPath(CurCell, Position, Position);
-            return trans.CheckCollisions(obj);
+            var result = trans.CheckCollisions(obj);
+            Transition.Release(trans);
+            return result;
         }
 
         public bool check_contact(bool contact)
@@ -2522,7 +2573,7 @@ namespace ACE.Server.Physics
             for (var i = 0; i < cellArray.Cells.Count; i++)
             //foreach (var cell in checkCells)
             {
-                var cell = cellArray.Cells.Values.ElementAt(i);
+                var cell = cellArray.GetCellAt(i);
                 if (cell == null) continue;
 
                 PartArray.calc_cross_cells_static(cell, cellArray);
@@ -2781,7 +2832,7 @@ namespace ACE.Server.Physics
 
             // get the difference between current and previous visible
             //var newlyVisible = visibleObjects.Except(ObjMaint.VisibleObjects.Values).ToList();
-            var newlyOccluded = ObjMaint.GetVisibleObjectsValues().Except(visibleObjects).ToList();
+            var newlyOccluded = ObjMaint.GetVisibleObjectsValuesExcept(visibleObjects);
             //Console.WriteLine("Newly visible objects: " + newlyVisible.Count);
             //Console.WriteLine("Newly occluded objects: " + newlyOccluded.Count);
             //foreach (var obj in newlyOccluded)
@@ -3272,6 +3323,7 @@ namespace ACE.Server.Physics
                     PartArray.RemoveParts(cell);
             }
             NumShadowObjects = 0;   // should be ShadowObjects.Count
+            ShadowObjects.Clear();
             var i = 0;
             while (true)
             {
@@ -3315,9 +3367,10 @@ namespace ACE.Server.Physics
 
         public void report_collision_end(bool forceEnd)
         {
-            if (CollisionTable == null) return;
+            if (CollisionTable == null || CollisionTable.Count == 0) return;
 
-            var ends = new List<uint>();
+            // most calls end no collision
+            List<uint> ends = null;
 
             foreach (var kvp in CollisionTable)
             {
@@ -3327,8 +3380,13 @@ namespace ACE.Server.Physics
                 var deltaTime = PhysicsTimer.CurrentTime - collision.TouchedTime;
 
                 if (deltaTime > 1.0f || collision.Ethereal && deltaTime > 0.0f || forceEnd)
+                {
+                    ends ??= new List<uint>();
                     ends.Add(collision_id);
+                }
             }
+
+            if (ends == null) return;
 
             foreach (var end in ends)
             {
@@ -4105,7 +4163,16 @@ namespace ACE.Server.Physics
             if (CollisionTable == null)
                 CollisionTable = new Dictionary<uint, CollisionRecord>();
 
-            CollisionTable[obj.ID] = new CollisionRecord(PhysicsTimer.CurrentTime, obj.State.HasFlag(PhysicsState.Ethereal));
+            var ethereal = obj.State.HasFlag(PhysicsState.Ethereal);
+
+            // an object that is touched again keeps its record
+            if (CollisionTable.TryGetValue(obj.ID, out var record))
+            {
+                record.TouchedTime = PhysicsTimer.CurrentTime;
+                record.Ethereal = ethereal;
+            }
+            else
+                CollisionTable.Add(obj.ID, new CollisionRecord(PhysicsTimer.CurrentTime, ethereal));
 
             return report_object_collision(obj, prev_has_contact);
         }
@@ -4139,8 +4206,11 @@ namespace ACE.Server.Physics
                 trans.CollisionInfo.FramesStationaryFall = 1;
 
             var validPos = trans.FindValidPosition();
-            trans.CleanupTransition();
-            if (!validPos) return null;
+            if (!validPos)
+            {
+                Transition.Release(trans);
+                return null;
+            }
             return trans;
         }
 
@@ -4403,6 +4473,8 @@ namespace ACE.Server.Physics
 
                     foreach (var collideObject in transit.CollisionInfo.CollideObject)
                         track_object_collision(collideObject, prevContact);
+
+                    Transition.Release(transit);
                 }
 
                 set_current_pos(RequestPos);
@@ -4437,13 +4509,21 @@ namespace ACE.Server.Physics
             var probe = new Position(Position);
             probe.Frame.Origin.Z -= probeDepth;
             var transit = transition(Position, probe, false);
-            if (transit == null || transit.SpherePath.CurCell?.ID != CurCell.ID
-                || !transit.CollisionInfo.ContactPlaneValid
-                || transit.CollisionInfo.ContactPlane.Normal.Z < PhysicsGlobals.FloorZ
-                || Vector3.DistanceSquared(Position.Frame.Origin, transit.SpherePath.CurPos.Frame.Origin)
-                    > (probeDepth + PhysicsGlobals.EPSILON) * (probeDepth + PhysicsGlobals.EPSILON)) return false;
-            SetPositionInternal(transit);
-            return TransientState.HasFlag(TransientStateFlags.OnWalkable);
+            if (transit == null) return false;
+            try
+            {
+                if (transit.SpherePath.CurCell?.ID != CurCell.ID
+                    || !transit.CollisionInfo.ContactPlaneValid
+                    || transit.CollisionInfo.ContactPlane.Normal.Z < PhysicsGlobals.FloorZ
+                    || Vector3.DistanceSquared(Position.Frame.Origin, transit.SpherePath.CurPos.Frame.Origin)
+                        > (probeDepth + PhysicsGlobals.EPSILON) * (probeDepth + PhysicsGlobals.EPSILON)) return false;
+                SetPositionInternal(transit);
+                return TransientState.HasFlag(TransientStateFlags.OnWalkable);
+            }
+            finally
+            {
+                Transition.Release(transit);
+            }
         }
 
         public void update_position()
