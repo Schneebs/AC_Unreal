@@ -944,7 +944,7 @@ local function meta_action(a,s,p)
   local defaults={auto_craft=false,auto_fellowship=false,craft_health_kits=0,craft_health_food=0,craft_stamina_kits=0,craft_stamina_food=0,craft_mana_kits=0,craft_mana_food=0,combat='off',buffing=true,navigation=false,looting=false,autostack=false,meta_enabled=true,idle_peace=false,open_doors=false,stop_on_death=false,autocram=false,nav_priority=false,radius=30,approach_range=60,waypoint_radius=.8,refresh_seconds=300,height=2,mana_threshold=45,health_threshold=65,stamina_threshold=50,door_range=2,
    item_mana=true,item_mana_threshold=20,read_unknown_scrolls=false,buff_skill_margin=p.skill_margin or 30,skill_margin=30,
    loot_fellow_corpses=false,loot_all_corpses=false,auto_attack_power=false,use_recklessness=false,idle_buff_topoff=false,idle_buff_seconds=1200,
-   idle_health_threshold=0,idle_stamina_threshold=0,idle_mana_threshold=0,loot_range=15,loot_priority=false,loot_only_rare=false,salvage_combine=false,follow_corners=false,target_lock=true,
+   idle_health_threshold=0,idle_stamina_threshold=0,idle_mana_threshold=0,loot_range=15,loot_priority=false,loot_only_rare=false,salvage_combine=false,follow_corners=false,do_help=true,target_lock=true,
    kit_min_success=0,kits_in_magic=true,kit_peace=false,random_helper_buffs=false,random_helper_interval=5,helper_health_threshold=0,helper_stamina_threshold=0,helper_mana_threshold=0,
    helper_health_range=74.5,helper_stamina_range=74.5,helper_mana_range=40,ring_range=5,ring_min_targets=4,debuff_refresh=5,debuff_fallback=false,debuff_selection=2,
    split_peas=true,component_critical=4,component_normal=20,component_idle=20,fast_cast_buffs=true,cast_jiggle=false,jump_out_wand=false,switch_debuff_wand=true,

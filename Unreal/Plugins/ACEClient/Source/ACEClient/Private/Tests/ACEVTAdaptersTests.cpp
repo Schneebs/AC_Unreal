@@ -307,6 +307,16 @@ bool FACEVTAdaptersTest::RunTest(const FString&)
         auto Jump=ACEVTProfile::CompileCommand(TEXT("/mt sjumpw 750"),Problems);TestEqual(TEXT("Jump hold milliseconds becomes charge"),Jump->GetNumberField(TEXT("charge")),.75);TestTrue(TEXT("Shift jump walks"),Jump->GetBoolField(TEXT("walk_jump")));
         auto UseWorld=ACEVTProfile::CompileCommand(TEXT("/mt uselp Chest"),Problems);TestEqual(TEXT("Landscape use cannot resolve an inventory item"),UseWorld->GetStringField(TEXT("scope")),FString(TEXT("world")));TestEqual(TEXT("Native action commands compile"),Problems.Num(),0);
     }
+    {
+        // Meta option reads of DoHelp must match the runtime default (on) when a profile omits do_help.
+        for(const bool bExplicitOff:{false,true})
+        {
+            auto Profile=AdapterJSON(*FString::Printf(TEXT(R"({"buffing":false,"recovery":false,"combat":"off"%s,"vt_meta":[{"state":"Default","condition":{"type":1},"action":{"type":11,"key":"do_help","boolean":true,"scale":1,"properties":{"v":"helping"}}},{"state":"Default","condition":{"type":26,"expression":{"op":"==","left":{"op":"call","name":"getvar","args":[{"op":"literal","value":"helping"}]},"right":{"op":"literal","value":1}}},"action":{"type":2,"command":{"op":"say","text":"helping on"}}}]})"),bExplicitOff?TEXT(",\"do_help\":false"):TEXT("")));
+            FACEPluginVM Options;Options.Load(Script,Error);TestTrue(TEXT("DoHelp option read executes"),Options.Step(S,Profile,Intent,Error));
+            const bool bSaid=Intent&&Intent->HasField(TEXT("text"))&&Intent->GetStringField(TEXT("text"))==TEXT("helping on");
+            TestEqual(bExplicitOff?TEXT("Explicit do_help=false reads as off"):TEXT("Omitted do_help reads as on"),bSaid,!bExplicitOff);
+        }
+    }
     // Assert decisions as well as compilation: operator semantics control whole routes.
     const TArray<TPair<FString,FString>> Expressions={
         {TEXT("setvar[flag,0];0&&setvar[flag,1]"),TEXT("getvar[flag]==1")},
