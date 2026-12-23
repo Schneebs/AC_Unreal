@@ -28,7 +28,7 @@
 #endif
 
 static TAutoConsoleVariable<int32> CVarACEFrameHitches(TEXT("ace.Performance.Hitches"),1,
-	TEXT("Log up to 20 slow gameplay frames per session, at least 10 seconds apart. No capture or GPU readback."));
+	TEXT("Log up to 20 slow focused frames and 20 brief reports of gameplay stalls >=250 ms per session. No capture or GPU readback."));
 
 void UACEClientSubsystem::ReceiveChatMessage(const FString& Text, const FString& Sender, int32 Type, int32 FilterType, uint8 ForcedWindows, TOptional<FLinearColor> Color, const FString* RetailLine)
 {
@@ -408,10 +408,13 @@ void UACEClientSubsystem::Tick(float DeltaTime)
 	LastFrameReportTime=Now;
 	UWorld* World=GetWorld();
 	const auto* PC=World?Cast<AACEPlayerController>(World->GetFirstPlayerController()):nullptr;
-	const bool bGameplay=CVarACEFrameHitches.GetValueOnGameThread()!=0 && FApp::HasFocus()
+	const bool bFocused=FApp::HasFocus();
+	const bool bGameplay=CVarACEFrameHitches.GetValueOnGameThread()!=0
 		&& Session && Session->GetState()==EACESessionState::InWorld && PC && !PC->IsWorldTransitionActive()
 		&& !ACEBackgroundActivity::IsWorldViewHidden(World);
-	if(FrameReportGate.Update(Now,FrameMs,bGameplay))
+	if(FrameReportGate.RecordStall(Now,FrameMs,bGameplay))
+		ACEFrameDiagnostics::LogStall(Now,FrameMs,bFocused);
+	if(FrameReportGate.Update(Now,FrameMs,bGameplay && bFocused))
 		for(const FString& Line:ACEFrameDiagnostics::Describe(World,FrameMs))
 			UE_LOG(LogTemp,Display,TEXT("ACE slow frame: %s"),*Line);
 	if (Session)
@@ -477,8 +480,7 @@ bool UACEClientSubsystem::IsOwnedInventoryItem(const FACEWorldObject& Object) co
 {
 	if (!Object.ContainerId || Object.WielderId || Object.ParentGuid || Object.CurrentWieldedLocation) return false;
 	if (Object.ContainerId==GetPlayerGuid()) return true;
-	for (const auto& Pack:GetPlayerPacks()) if (Pack.Guid==Object.ContainerId) return true;
-	return false;
+	return Session && Session->IsPlayerPack(Object.ContainerId);
 }
 
 int32 UACEClientSubsystem::ResolvePickupContainer(int32 ItemGuid, int32 OpenPackGuid, int32 Amount) const

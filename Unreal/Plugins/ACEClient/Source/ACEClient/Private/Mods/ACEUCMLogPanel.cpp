@@ -37,20 +37,36 @@ namespace
                     FPlatformApplicationMisc::ClipboardCopy(*Text);return FReply::Handled();
                 })];
             Controls->AddSlot().AutoWidth().Padding(6,0,0,0)[SNew(SACEPluginButton).ContentPadding(FMargin(FACEPluginStyle::ButtonPadding)).ButtonStyle(&FACEPluginStyle::Current()->Button).IsFocusable(false)
-                .Text(FText::FromString(TEXT("Clear history"))).OnClicked_Lambda([this]{if(Host.IsValid())Host->ClearUCMLog();Refresh();return FReply::Handled();})];
+                .Text(FText::FromString(TEXT("Clear history"))).OnClicked_Lambda([this]{ConfirmClear=true;return FReply::Handled();})];
             ChildSlot[SNew(SBorder).Padding(12).BorderImage(&FACEPluginStyle::Current()->Background)
                 [SNew(SVerticalBox)
                 +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,8)[Controls]
+                +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,8)
+                [SNew(SHorizontalBox).Visibility_Lambda([this]{return ConfirmClear?EVisibility::Visible:EVisibility::Collapsed;})
+                    +SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
+                    [SNew(SACEPluginText).AutoWrapText(true).Text(FText::FromString(TEXT("Clear all UCM history, including recent and saved entries?")))]
+                    +SHorizontalBox::Slot().AutoWidth().Padding(6,0)
+                    [SNew(SACEPluginButton).ButtonStyle(&FACEPluginStyle::Current()->Button).Text(FText::FromString(TEXT("Cancel")))
+                        .OnClicked_Lambda([this]{ConfirmClear=false;return FReply::Handled();})]
+                    +SHorizontalBox::Slot().AutoWidth()
+                    [SNew(SACEPluginButton).ButtonStyle(&FACEPluginStyle::Current()->Button).Text(FText::FromString(TEXT("Clear all")))
+                        .OnClicked_Lambda([this]{ConfirmClear=false;if(Host.IsValid())Host->ClearUCMLog();Refresh();return FReply::Handled();})]]
                 +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,8)[SNew(SHorizontalBox)
                     +SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[SNew(SCheckBox).Style(&FACEPluginStyle::Current()->Check)
-                    .ToolTipText(FText::FromString(TEXT("Keep new warnings and errors in memory and pause automatic UCM log saves.")))
-                    .IsChecked_Lambda([this]{return Host.IsValid() && Host->IsUCMLoggingReduced() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;})
-                    .OnCheckStateChanged_Lambda([this](ECheckBoxState Value){if (Host.IsValid()) Host->SetUCMLoggingReduced(Value == ECheckBoxState::Checked);})
-                    [SNew(SACEPluginText).Text(FText::FromString(TEXT("Reduce logging")))]]
+                    .ToolTipText(FText::FromString(TEXT("Save UCM history to disk. When off, new warnings and errors stay in memory for this session.")))
+                    .IsChecked_Lambda([this]{return Host.IsValid() && !Host->IsUCMLoggingReduced() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;})
+                    .OnCheckStateChanged_Lambda([this](ECheckBoxState Value){if (Host.IsValid()) Host->SetUCMLoggingReduced(Value != ECheckBoxState::Checked);})
+                    [SNew(SACEPluginText).Text(FText::FromString(TEXT("Save UCM log")))]]
                     +SHorizontalBox::Slot().FillWidth(1).HAlign(HAlign_Right)
                     [SNew(SACEPluginButton).ContentPadding(FMargin(FACEPluginStyle::ButtonPadding)).ButtonStyle(&FACEPluginStyle::Current()->Button).IsFocusable(false)
-                    .Text(FText::FromString(TEXT("Clean log files")))
-                    .ToolTipText(FText::FromString(TEXT("Delete archived client logs and UCM temporary log files older than one day.")))
+                    .Text(FText::FromString(TEXT("Reset cleanup choice")))
+                    .ToolTipText(FText::FromString(TEXT("Forget your saved answer and ask before cleaning old logs.")))
+                    .IsEnabled_Lambda([this]{return Host.IsValid() && !Host->bCleaningLogFiles;})
+                    .OnClicked_Lambda([this]{if (Host.IsValid()) Host->ResetLogCleanupChoice(); return FReply::Handled();})]
+                    +SHorizontalBox::Slot().AutoWidth().Padding(6,0,0,0)
+                    [SNew(SACEPluginButton).ContentPadding(FMargin(FACEPluginStyle::ButtonPadding)).ButtonStyle(&FACEPluginStyle::Current()->Button).IsFocusable(false)
+                    .Text(FText::FromString(TEXT("Review old logs")))
+                    .ToolTipText(FText::FromString(TEXT("Ask before deleting AC:Unreal and UCM log files at least two days old.")))
                     .IsEnabled_Lambda([this]{return Host.IsValid() && !Host->bCleaningLogFiles;})
                     .OnClicked_Lambda([this]{if (Host.IsValid()) Host->CleanLogFiles(); return FReply::Handled();})]]
                 +SVerticalBox::Slot().AutoHeight()
@@ -100,7 +116,7 @@ namespace
         TArray<TSharedPtr<FACEUCMLogEntry>> Rows;
         TSharedPtr<SListView<TSharedPtr<FACEUCMLogEntry>>> List;
         uint64 SeenRevision=MAX_uint64;
-        bool ProblemsOnly=false,Follow=true;
+        bool ProblemsOnly=false,Follow=true,ConfirmClear=false;
         int32 FollowLayoutPasses=0;
         void Refresh()
         {

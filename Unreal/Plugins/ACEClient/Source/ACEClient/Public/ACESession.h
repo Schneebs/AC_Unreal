@@ -428,6 +428,8 @@ public:
 	void GetPlayerPacks(TArray<FACEWorldObject>& Out) const;
 	/** Same ordered pack IDs as GetPlayerPacks; query afresh after session changes. */
 	void GetPlayerPackGuids(TArray<int32>& Out) const;
+	/** Membership in GetPlayerPacks without constructing or sorting the whole list. */
+	bool IsPlayerPack(int32 Guid) const;
 	void GetContainerPackGuids(int32 ContainerGuid, TArray<int32>& Out) const;
 	int32 CountContainerSlots(int32 ContainerGuid, bool bPackSlots, int32 Exclude = 0) const;
 	bool HasRoomForInventoryMove(const FACEWorldObject& Item, const FACEWorldObject& Destination, int32 Amount) const;
@@ -664,6 +666,9 @@ public:
 	void CancelWorldUseApproach();
 	uint32 GetCombatEventRevision() const { return CombatEventRevision; }
 	uint64 GetInventoryDataRevision() const { return InventoryDataRevision; }
+	// Known transfers require a new ownership/slot scan. A missing journal
+	// entry means even rows with unchanged slots must be rebuilt.
+	bool CollectInventoryRowChanges(uint64 Since, TSet<int32>& Changed, bool& bRescanOwnership) const;
 	bool IsServerAttackInProgress() const { return bServerAttackInProgress; }
 	uint32 GetLastAttackError() const { return LastAttackError; }
 	/** Automation waits for ACE's mode quality; GDLE accepts ordered player requests
@@ -1399,6 +1404,9 @@ private:
 	void CheckPendingUseTimeout(double Now);
 	uint32 CombatEventRevision = 0;
 	uint64 InventoryDataRevision = 0;
+	void MarkInventoryRowChanged(int32 Guid, bool bRescanOwnership = false);
+	struct FInventoryRowChange { uint64 Revision = 0; int32 Guid = 0; bool bRescanOwnership = false; };
+	FInventoryRowChange InventoryRowChanges[64];
 	bool bServerAttackInProgress = false;
 	uint32 LastAttackError = 0;
 	int32 LastTellSenderGuid = 0;

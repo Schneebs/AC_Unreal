@@ -18,6 +18,29 @@
 #include "RHI.h"
 #include "HAL/IConsoleManager.h"
 #include "Scalability.h"
+#include "UObject/GarbageCollection.h"
+#if PLATFORM_WINDOWS
+#include "Windows/WindowsHWrapper.h"
+#endif
+
+void ACEFrameDiagnostics::LogStall(double Now,double FrameMs,bool bFocused)
+{
+ // No actor enumeration, synchronous render queries or process memory walks.
+ double AvailableMiB=-1.,CommitMiB=-1.;
+#if PLATFORM_WINDOWS
+ MEMORYSTATUSEX Memory{};
+ Memory.dwLength=sizeof(Memory);
+ if (::GlobalMemoryStatusEx(&Memory))
+ {
+  AvailableMiB=Memory.ullAvailPhys/1048576.;
+  CommitMiB=Memory.ullAvailPageFile/1048576.;
+ }
+#endif
+ UE_LOG(LogTemp,Display,TEXT("ACE stall: frame=%llu wallMs=%.2f focused=%d gcObserved=%d availableMiB=%.0f commitFreeMiB=%.0f recentMs game=%.2f render=%.2f rhi=%.2f %s"),
+  GFrameCounter,FrameMs,int32(bFocused),int32(GetLastGCTime()>Now-FrameMs*.001),
+  AvailableMiB,CommitMiB,FPlatformTime::ToMilliseconds(GGameThreadTime),FPlatformTime::ToMilliseconds(GRenderThreadTime),
+  FPlatformTime::ToMilliseconds(GRHIThreadTime),*ACEProfiling::DescribeLastFrame());
+}
 
 TArray<FString> ACEFrameDiagnostics::Describe(UWorld* World,double FrameMs)
 {

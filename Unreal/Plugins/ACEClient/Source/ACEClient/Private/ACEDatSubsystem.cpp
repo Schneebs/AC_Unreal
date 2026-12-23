@@ -16,6 +16,9 @@
 #include "VR/ACEVRWidgetComponent.h"
 #include "VR/ACEVRPointerVisuals.h"
 #include "Personal/PersonalFarScenery.h"
+#if PLATFORM_WINDOWS
+#include "Windows/WindowsHWrapper.h"
+#endif
 
 UACEUIResourceResolver* UACEDatSubsystem::GetUiResources()
 {
@@ -76,6 +79,8 @@ UACEUIResourceResolver* UACEDatSubsystem::GetUiResources()
 #include "Materials/MaterialExpressionTextureObjectParameter.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2DArray.h"
 #include "Materials/MaterialExpressionCustom.h"
+#include "Materials/MaterialExpressionDepthFade.h"
+#include "Materials/MaterialExpressionFeatureLevelSwitch.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionMultiply.h"
@@ -140,6 +145,7 @@ namespace
 		WorldObjectMasked,
 		Translucent,
 		Additive,
+		GroundGlow,
 		// Solid-color sky/celestial surfaces: no texture; emissive + opacity come from the
 		// mesh vertex color the setup builder baked from the DAT surface color.
 		VertexColorTranslucent,
@@ -538,6 +544,13 @@ namespace
 		if (bWorldObject) Kind = Kind == EACEAceMaterialKind::WorldObjectOpaque ? EACEAceMaterialKind::Opaque : EACEAceMaterialKind::Masked;
 		const bool bLegionsGrass = Kind == EACEAceMaterialKind::LegionsGrass;
 		if (bLegionsGrass) Kind=EACEAceMaterialKind::Masked;
+		const bool bGroundGlow = Kind == EACEAceMaterialKind::GroundGlow;
+		if (bGroundGlow)
+		{
+			Kind = EACEAceMaterialKind::Additive;
+			bTwoSided = false;
+			bOpacityTexAlphaOnly = bRetailParticle = bBatchedOpacity = true;
+		}
 		const bool bLegionsSky=Kind==EACEAceMaterialKind::LegionsSkyAlpha || Kind==EACEAceMaterialKind::LegionsSkyAdd;
 		if (bLegionsSky)
 		{
@@ -713,6 +726,27 @@ namespace
 			for (UMaterialExpression* E : TArray<UMaterialExpression*>{Data, Fade})
 				EditorOnly->ExpressionCollection.AddExpression(E);
 			EffectiveOpacity = Fade;
+		}
+		if (bGroundGlow)
+		{
+			// The expanding, tilted DAT planes cut through the ground. Fade
+			// their contribution on the visible side only. The particle pass
+			// writes its weight into emissive, so fade before the blend math.
+			auto* Contact = NewObject<UMaterialExpressionDepthFade>(Mat);
+			Contact->InOpacity.Connect(0, EffectiveOpacity);
+			Contact->FadeDistanceDefault = 60.f; // cm along the view ray
+			auto* Mode = NewObject<UMaterialExpressionLinearInterpolate>(Mat);
+			Mode->A.Connect(0, Contact);
+			Mode->B.Connect(0, EffectiveOpacity);
+			Mode->Alpha.Connect(0, WorldParameter(Mat, TEXT("ClassicOverworld")));
+			// Mobile LDR has no readable scene depth in the particle pass.
+			auto* Platform = NewObject<UMaterialExpressionFeatureLevelSwitch>(Mat);
+			Platform->Default.Connect(0, Mode);
+			Platform->Inputs[ERHIFeatureLevel::ES3_1].Connect(0, EffectiveOpacity);
+			EditorOnly->ExpressionCollection.AddExpression(Contact);
+			EditorOnly->ExpressionCollection.AddExpression(Mode);
+			EditorOnly->ExpressionCollection.AddExpression(Platform);
+			EffectiveOpacity = Platform;
 		}
 
 
@@ -1525,6 +1559,7 @@ TArray<UMaterialInterface*> UACEDatSubsystem::GetRuntimeMaterialParents()
 		EnsureFarSceneryMaterialBase(3), EnsureFarSceneryMaterialBase(4), EnsureFarSceneryMaterialBase(5),
 		EnsureAceParticleTranslucentMaterialBase(), EnsureAceParticleAdditiveMaterialBase(),
 		EnsureAceBatchedParticleMaterialBase(false), EnsureAceBatchedParticleMaterialBase(true),
+		EnsureAceGroundGlowMaterialBase(),
 		EnsureAceSkyTranslucentMaterialBase(), EnsureAceSkyTranslucentWrapMaterialBase(), EnsureAceSkyOpaqueMaterialBase(),
 		EnsureAceSkyAdditiveMaterialBase(), EnsureAceSkyVertexColorMaterialBase(), EnsureAceSkyColorFillMaterialBase(),
 		FACELegionsSkyRenderer::MaterialParent(false), FACELegionsSkyRenderer::MaterialParent(true), LegionsGrassMaterialParent(), LegionsLeafMaterialParent(),
@@ -1553,9 +1588,10 @@ bool UACEDatSubsystem::PrepareRuntimeMaterials()
 {
 #if WITH_EDITORONLY_DATA
 	// Editor -game builds construct transient parents on first use. Spread the
-	// four graphs across loading ticks so the first combat effect doesn't have
+	// graphs across loading ticks so the first combat effect doesn't have
 	// to build both its source and its batch parent while playing the script.
-	if (ParticlePreloadStep < 4 && IsRunningGame() && !IsRunningCommandlet() && FApp::CanEverRender())
+	constexpr uint8 ParticleParentCount = 5;
+	if (ParticlePreloadStep < ParticleParentCount && IsRunningGame() && !IsRunningCommandlet() && FApp::CanEverRender())
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(ACE_PrepareParticleParent);
 		switch (ParticlePreloadStep++)
@@ -1564,8 +1600,9 @@ bool UACEDatSubsystem::PrepareRuntimeMaterials()
 		case 1: EnsureAceBatchedParticleMaterialBase(true); break;
 		case 2: EnsureAceParticleTranslucentMaterialBase(); break;
 		case 3: EnsureAceBatchedParticleMaterialBase(false); break;
+		case 4: EnsureAceGroundGlowMaterialBase(); break;
 		}
-		return ParticlePreloadStep == 4;
+		return ParticlePreloadStep == ParticleParentCount;
 	}
 	return true;
 #else
@@ -1688,20 +1725,34 @@ void UACEDatSubsystem::Tick(float DeltaTime)
 FString UACEDatSubsystem::DescribeResourceUsage() const
 {
     const int32 Materials=TexturedMaterialCache.Num()+BuildingShellMaterialCache.Num()+OutdoorLitMaterialCache.Num()+EnvCellMaterialCache.Num()+ParticleMaterialCache.Num();
-    return FString::Printf(TEXT("DAT resources: terrain=%d cells=%d setupMeshes=%d staticMeshes=%d surfaceMaterials=%d liveSurfaceKeys=%d appearanceMaterials=%d appearanceTextures=%d"),
-        LandblockCache.Num(),EnvCellMeshCache.Num(),SetupMeshCache.Num(),SetupStaticMeshCache.Num(),Materials,SurfaceMaterials.Num(),ResolvedMaterialCache.Num(),ResolvedTextureCache.Num());
+    int64 AppearanceBytes=0;
+    for(const auto& Pair:ResolvedTextureCache)AppearanceBytes+=FACEDatTextureResolver::EstimateTextureGpuBytes(Pair.Value.Get());
+    return FString::Printf(TEXT("DAT resources: terrain=%d cells=%d setupMeshes=%d staticMeshes=%d surfaceMaterials=%d liveSurfaceKeys=%d appearanceMaterials=%d appearanceTextures=%d appearanceMiB=%.2f decodedMiB=%.2f"),
+        LandblockCache.Num(),EnvCellMeshCache.Num(),SetupMeshCache.Num(),SetupStaticMeshCache.Num(),Materials,SurfaceMaterials.Num(),ResolvedMaterialCache.Num(),ResolvedTextureCache.Num(),
+        AppearanceBytes/1048576.,TextureResolver?TextureResolver->GetDecodedPixelBytes()/1048576.:0.);
 }
 
 void UACEDatSubsystem::TrimMemoryCaches()
 {
 	ACE_PROFILE_SCOPE(DatMaintenance);
-    if (ACEBackgroundActivity::IsWorldViewHidden(GetWorld()))
+	const bool bHidden = ACEBackgroundActivity::IsWorldViewHidden(GetWorld());
+#if PLATFORM_WINDOWS
+	// Query only global counters. Full process stats are expensive on the game thread.
+	MEMORYSTATUSEX Status{};
+	Status.dwLength = sizeof(Status);
+	if (::GlobalMemoryStatusEx(&Status))
+		TexturePressure.Sample(Status.ullTotalPhys, Status.ullAvailPhys, Status.ullAvailPageFile, FPlatformTime::Seconds());
+	if (LandBuilder)
+		LandBuilder->GetBlendCache()->TrySetRetentionBudget(
+			bHidden || TexturePressure.bConstrained ? 32ull << 20 : FACETerrainBlendCache::DefaultBudget);
+#endif
+    if (bHidden)
     {
         // Retire cache-owned references through the same eviction paths used while touring.
         TrimTextureResolverCaches(256, 96, 96ll << 20);
         TrimSetupMeshCache(128);
         TrimSetupStaticMeshCache(128);
-        TrimResolvedTextureCache(128);
+        TrimResolvedTextureCache(128, 16ll << 20);
         if (Builder) Builder->TrimGfxCache(64);
         return;
     }
@@ -1709,12 +1760,17 @@ void UACEDatSubsystem::TrimMemoryCaches()
 	TrimTextureResolverCaches(512, 256, 192ll << 20);
 	TrimSetupMeshCache(512);
 	TrimSetupStaticMeshCache(256);
-	TrimResolvedTextureCache(384);
+	TrimResolvedTextureCache(384, 32ll << 20);
 #else
-	TrimTextureResolverCaches(1024, 512, 768ll << 20);
+	// Keep cheap classification data and geometry warm. The pixel budget
+	// scales with the texture budget and can discard the expensive buffers.
+	TrimTextureResolverCaches(TexturePressure.TextureCount(), 512, TexturePressure.TextureBytes());
 	TrimSetupMeshCache(2048);
 	TrimSetupStaticMeshCache(1024);
-	TrimResolvedTextureCache(1024);
+	// Retain a recent set of outfits, not every dye variant seen during a
+	// long hunt. Visible actors still own their sources through GC and the
+	// weak indices below continue to find those even outside this budget.
+	TrimResolvedTextureCache(TexturePressure.AppearanceCount(), TexturePressure.AppearanceBytes());
 #endif
 	if (Builder)
 	{
@@ -2236,6 +2292,7 @@ bool UACEDatSubsystem::EnsureLoaded()
 			ParticleTranslucentMaterialBase = nullptr;
 			BatchedParticleAdditiveBase = nullptr;
 			BatchedParticleTranslucentBase = nullptr;
+			GroundGlowMaterialBase = nullptr;
 #if WITH_EDITORONLY_DATA
 			ParticlePreloadStep = 0;
 #endif
@@ -3762,6 +3819,13 @@ UMaterialInterface* UACEDatSubsystem::EnsureAceUnlitAdditiveMaterialBase()
 	return nullptr;
 }
 
+UMaterialInterface* UACEDatSubsystem::EnsureAceGroundGlowMaterialBase()
+{
+	if (!GroundGlowMaterialBase)
+		GroundGlowMaterialBase = CreateAceOverlayMaterial(TEXT("M_ACEGroundGlow_v1"), EACEAceMaterialKind::GroundGlow);
+	return GroundGlowMaterialBase;
+}
+
 UMaterialInterface* UACEDatSubsystem::EnsureAceBatchedParticleMaterialBase(bool bAdditive)
 {
 	auto& Parent = bAdditive ? BatchedParticleAdditiveBase : BatchedParticleTranslucentBase;
@@ -4599,30 +4663,38 @@ UMaterialInterface* UACEDatSubsystem::GetOrCreateResolvedMaterial(
 
 	// Mirrored limbs can use exactly the same dyed image. PartIndex selects
 	// the remaps below; neither the limb number nor the mesh DID changes the pixels.
-	uint64 Key = GetTypeHash(SurfaceId);
-	Key = HashCombine(Key, GetTypeHash(PartPaletteId));
-	Key = HashCombine(Key, GetTypeHash(WrapAxes));
-	Key = HashCombine(Key, GetTypeHash(Appearance.PaletteBaseId));
-	Key = HashCombine(Key, GetTypeHash(FMath::RoundToInt(ObjectOpacity * 255.f)));
-	// v2: honor DAT SurfaceType.Translucent (Virindi) — bust stale opaque MIDs from v1 sign fix.
-	Key = HashCombine(Key, GetTypeHash(2u));
+	uint32 ImageHash = GetTypeHash(SurfaceId);
+	ImageHash = HashCombine(ImageHash, GetTypeHash(PartPaletteId));
+	ImageHash = HashCombine(ImageHash, GetTypeHash(WrapAxes));
+	ImageHash = HashCombine(ImageHash, GetTypeHash(bSurfaceOverrides));
 	for (const FACEObjDescTextureChange& Change : Appearance.TextureChanges)
 	{
 		if (static_cast<int32>(Change.PartIndex) != PartIndex)
 		{
 			continue;
 		}
-		Key = HashCombine(Key, GetTypeHash(Change.OldTexture));
-		Key = HashCombine(Key, GetTypeHash(Change.NewTexture));
+		ImageHash = HashCombine(ImageHash, GetTypeHash(Change.OldTexture));
+		ImageHash = HashCombine(ImageHash, GetTypeHash(Change.NewTexture));
 	}
-	for (const FACEObjDescSubPalette& Sp : Appearance.SubPalettes)
+	// ResolveSurfaceWithAppearance never applies a dye to a part with a
+	// different explicit palette. With no explicit palette it consults the DAT.
+	if (!PartPaletteId || PartPaletteId == uint32(Appearance.PaletteBaseId))
 	{
-		Key = HashCombine(Key, GetTypeHash(Sp.SubPaletteId));
-		Key = HashCombine(Key, GetTypeHash(Sp.Offset));
-		Key = HashCombine(Key, GetTypeHash(Sp.NumColors));
+		ImageHash = HashCombine(ImageHash, GetTypeHash(Appearance.PaletteBaseId));
+		for (const FACEObjDescSubPalette& Sp : Appearance.SubPalettes)
+		{
+			ImageHash = HashCombine(ImageHash, GetTypeHash(Sp.SubPaletteId));
+			ImageHash = HashCombine(ImageHash, GetTypeHash(Sp.Offset));
+			ImageHash = HashCombine(ImageHash, GetTypeHash(Sp.NumColors));
+		}
 	}
 
+	// Alpha handling changes mip generation. The exact opacity is a scalar
+	// on the material, so all fades in the same alpha mode can share one image.
+	const uint64 TextureKey = uint64(ImageHash) | (uint64(bObjectUsesAlpha) << 32);
+	const uint64 Key = TextureKey | (uint64(1 + FMath::RoundToInt(ObjectOpacity * 255.f)) << 33);
 	ResolvedCacheLastUse.Add(Key, ++ResolvedCacheClock);
+	if (uint64* Last = ResolvedCacheLastUse.Find(TextureKey)) *Last = ResolvedCacheClock;
 	if (const TObjectPtr<UMaterialInstanceDynamic>* Found = ResolvedMaterialCache.Find(Key))
 	{
 		if (*Found)
@@ -4632,6 +4704,12 @@ UMaterialInterface* UACEDatSubsystem::GetOrCreateResolvedMaterial(
 	}
 	if (auto* Material = LiveResolvedMaterials.FindRef(Key).Get())
 	{
+		// Count the image again when promoting an actor-owned material.
+		if (auto* Image = LiveResolvedTextures.FindRef(TextureKey).Get())
+		{
+			ResolvedTextureCache.Add(TextureKey, Image);
+			ResolvedCacheLastUse.Add(TextureKey, ResolvedCacheClock);
+		}
 		ResolvedMaterialCache.Add(Key, Material);
 		return Material;
 	}
@@ -4683,11 +4761,11 @@ UMaterialInterface* UACEDatSubsystem::GetOrCreateResolvedMaterial(
 	// the texture so subsequent Transparent hooks do not multiply it a second time.
 
 	UTexture2D* Tex = nullptr;
-	if (const TObjectPtr<UTexture2D>* TexFound = ResolvedTextureCache.Find(Key))
+	if (const TObjectPtr<UTexture2D>* TexFound = ResolvedTextureCache.Find(TextureKey))
 	{
 		Tex = TexFound->Get();
 	}
-	if (!Tex) Tex = LiveResolvedTextures.FindRef(Key).Get();
+	if (!Tex) Tex = LiveResolvedTextures.FindRef(TextureKey).Get();
 	if (!Tex)
 	{
 		Tex = FACEDatTextureResolver::CreateTransientRgbaWithMips(
@@ -4700,8 +4778,9 @@ UMaterialInterface* UACEDatSubsystem::GetOrCreateResolvedMaterial(
 		Tex->Rename(nullptr, this);
 		TextureResolver->BindWorldTextureSource(*Tex, Decoded, Decoded.bUsesAlpha || bObjectUsesAlpha, PartIndex, AppearancePtr, PartPaletteId);
 	}
-	ResolvedTextureCache.Add(Key, Tex);
-	LiveResolvedTextures.Add(Key, Tex);
+	ResolvedTextureCache.Add(TextureKey, Tex);
+	LiveResolvedTextures.Add(TextureKey, Tex);
+	ResolvedCacheLastUse.Add(TextureKey, ResolvedCacheClock);
 
 	UMaterialInterface* Base = EnsureAceUnlitTexturedMaterialBase();
 	if (Decoded.bAdditive && !bObjectUsesAlpha)
@@ -5836,15 +5915,12 @@ namespace
  }
 }
 
-TSharedPtr<const FACEBuiltSetupMesh> UACEDatSubsystem::GetOrBuildSetupAppearanceShared(uint32 SetupId,
+static constexpr uint64 DistanceLevelKeyMask = 0x9E3779B97F4A7C15ull;
+
+TSharedPtr<const FACEBuiltSetupMesh> UACEDatSubsystem::FindAppearanceMesh(uint64 Key, uint32 SetupId,
  const FACEObjDesc& Appearance, float WorldScale, int32 PlacementId, bool bDistanceLevels)
 {
- TRACE_CPUPROFILER_EVENT_SCOPE(ACE_BuildSetupAppearance);
- if (!EnsureLoaded() || !Builder || SetupId == 0) return nullptr;
- if (!bDistanceLevels && !Appearance.HasVisualOverrides()) return GetOrBuildSetupMeshShared(SetupId, WorldScale, PlacementId);
  // ObjDesc hashes are accelerators, not identity: compare every field on a hit.
- const uint64 Key=MakeSetupCacheKey(SetupId, WorldScale, PlacementId) ^ Appearance.GetContentHash()
-  ^ (bDistanceLevels ? 0x9E3779B97F4A7C15ull : 0ull);
  if (auto* Entry=AppearanceMeshCache.Find(Key))
  {
   if (Entry->SetupId==SetupId && Entry->WorldScale==WorldScale && Entry->PlacementId==PlacementId
@@ -5853,7 +5929,32 @@ TSharedPtr<const FACEBuiltSetupMesh> UACEDatSubsystem::GetOrBuildSetupAppearance
    Entry->LastUse=++AppearanceMeshUse;
    return Entry->Mesh;
   }
-  AppearanceMeshCacheBytes-=Entry->Bytes;
+ }
+ return nullptr;
+}
+
+TSharedPtr<const FACEBuiltSetupMesh> UACEDatSubsystem::GetOrBuildCorpseAppearance(uint32 SetupId,
+ const FACEObjDesc& Appearance, float WorldScale, int32 PlacementId)
+{
+ // Distance levels are appended after the base sections and collision are built.
+ // A miss (including changed clothing or placement) needs only the close mesh.
+ const uint64 Key=MakeSetupCacheKey(SetupId,WorldScale,PlacementId)^Appearance.GetContentHash()^DistanceLevelKeyMask;
+ if (auto Mesh=FindAppearanceMesh(Key,SetupId,Appearance,WorldScale,PlacementId,true)) return Mesh;
+ return GetOrBuildSetupAppearanceShared(SetupId,Appearance,WorldScale,PlacementId);
+}
+
+TSharedPtr<const FACEBuiltSetupMesh> UACEDatSubsystem::GetOrBuildSetupAppearanceShared(uint32 SetupId,
+ const FACEObjDesc& Appearance, float WorldScale, int32 PlacementId, bool bDistanceLevels)
+{
+ TRACE_CPUPROFILER_EVENT_SCOPE(ACE_BuildSetupAppearance);
+ if (!EnsureLoaded() || !Builder || SetupId == 0) return nullptr;
+ if (!bDistanceLevels && !Appearance.HasVisualOverrides()) return GetOrBuildSetupMeshShared(SetupId, WorldScale, PlacementId);
+ const uint64 Key=MakeSetupCacheKey(SetupId, WorldScale, PlacementId) ^ Appearance.GetContentHash()
+  ^ (bDistanceLevels ? DistanceLevelKeyMask : 0ull);
+ if (auto Hit=FindAppearanceMesh(Key,SetupId,Appearance,WorldScale,PlacementId,bDistanceLevels)) return Hit;
+ if (auto* Collision=AppearanceMeshCache.Find(Key))
+ {
+  AppearanceMeshCacheBytes-=Collision->Bytes;
   AppearanceMeshCache.Remove(Key);
  }
  FACEBuiltSetupMesh Built;
@@ -6232,7 +6333,7 @@ bool UACEDatSubsystem::ApplySetupToProceduralMeshInternal(UProceduralMeshCompone
 	return SectionIndex > 0;
 }
 
-bool UACEDatSubsystem::ApplySetupParts(const TArray<UProceduralMeshComponent*>& PartMeshes, int32 SetupId, const FACEObjDesc& Appearance, float WorldScale, TArray<FTransform>& OutBindTransforms, uint32& OutDefaultMotionTableId, int32 PlacementId, bool bEnableCollision, float ObjectTranslucency, const FACEBuiltSetupMesh* Prebuilt)
+bool UACEDatSubsystem::ApplySetupParts(const TArray<UProceduralMeshComponent*>& PartMeshes, int32 SetupId, const FACEObjDesc& Appearance, float WorldScale, TArray<FTransform>& OutBindTransforms, uint32& OutDefaultMotionTableId, int32 PlacementId, bool bEnableCollision, float ObjectTranslucency, const FACEBuiltSetupMesh* Prebuilt, bool bUseDistanceLevels)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(ACE_ApplySetupParts);
 	OutBindTransforms.Reset();
@@ -6277,7 +6378,8 @@ bool UACEDatSubsystem::ApplySetupParts(const TArray<UProceduralMeshComponent*>& 
 		TArray<UMaterialInterface*> SectionMaterials;
 		TArray<FProcMeshDistanceLevel> DistanceLevels;
 
-		for (int32 LevelIndex = 0; LevelIndex < FMath::Max(1, Part.DistanceLevels.Num()); ++LevelIndex)
+		const int32 LevelCount = bUseDistanceLevels ? FMath::Max(1, Part.DistanceLevels.Num()) : 1;
+		for (int32 LevelIndex = 0; LevelIndex < LevelCount; ++LevelIndex)
 		{
 		const int32 FirstSection = SectionIndex;
 		const auto& Sections = LevelIndex == 0 ? Part.Sections : Part.DistanceLevels[LevelIndex].Sections;
@@ -6354,7 +6456,7 @@ bool UACEDatSubsystem::ApplySetupParts(const TArray<UProceduralMeshComponent*>& 
 			SectionMaterials.Add(Mat);
 			++SectionIndex;
 		}
-		if (Part.DistanceLevels.IsValidIndex(LevelIndex))
+		if (bUseDistanceLevels && Part.DistanceLevels.IsValidIndex(LevelIndex))
 		{
 			const auto& L = Part.DistanceLevels[LevelIndex];
 			DistanceLevels.Add({L.MinDistance, L.IdealDistance, L.MaxDistance, L.DrawMode, FirstSection, SectionIndex-FirstSection});
@@ -9051,28 +9153,48 @@ void UACEDatSubsystem::TrimSetupStaticMeshCache(int32 MaxEntries)
 		RemoveCount, SetupStaticMeshCache.Num());
 }
 
-void UACEDatSubsystem::TrimResolvedTextureCache(int32 MaxEntries)
+void UACEDatSubsystem::TrimResolvedTextureCache(int32 MaxEntries, int64 MaxBytes)
 {
 	MaxEntries = FMath::Max(64, MaxEntries);
+	MaxBytes = FMath::Max<int64>(0, MaxBytes);
 	auto OldestKeys = [&](const auto& Cache)
 	{
 		TArray<uint64> Keys;
-		if (Cache.Num() > MaxEntries)
-		{
-			Cache.GetKeys(Keys);
-			Keys.Sort([&](uint64 A, uint64 B) { return ResolvedCacheLastUse.FindRef(A) < ResolvedCacheLastUse.FindRef(B); });
-			Keys.SetNum(Cache.Num() - MaxEntries);
-		}
+		Cache.GetKeys(Keys);
+		Keys.Sort([&](uint64 A, uint64 B) { return ResolvedCacheLastUse.FindRef(A) < ResolvedCacheLastUse.FindRef(B); });
 		return Keys;
 	};
-	for (uint64 Key : OldestKeys(ResolvedTextureCache))
+	int64 ImageBytes = 0;
+	for (const auto& Pair : ResolvedTextureCache)
+		ImageBytes += FACEDatTextureResolver::EstimateTextureGpuBytes(Pair.Value.Get());
+	if (ResolvedTextureCache.Num() > MaxEntries || ImageBytes > MaxBytes)
 	{
-		if (auto* Texture = ResolvedTextureCache.FindRef(Key).Get()) Texture->RemoveFromRoot();
-		ResolvedTextureCache.Remove(Key);
+		TSet<uint64> Evicted;
+		for (uint64 Key : OldestKeys(ResolvedTextureCache))
+		{
+			if (ResolvedTextureCache.Num() <= MaxEntries && ImageBytes <= MaxBytes) break;
+			if (auto* Texture = ResolvedTextureCache.FindRef(Key).Get())
+			{
+				ImageBytes -= FACEDatTextureResolver::EstimateTextureGpuBytes(Texture);
+				Texture->RemoveFromRoot();
+			}
+			ResolvedTextureCache.Remove(Key);
+			Evicted.Add(Key);
+		}
+		// All opacity variants hold a strong reference to the same image.
+		// Release their cache ownership together, preserving actor ownership.
+		constexpr uint64 ImageMask = (uint64(1) << 33) - 1;
+		for (auto It = ResolvedMaterialCache.CreateIterator(); It; ++It)
+			if (Evicted.Contains(It.Key() & ImageMask)) It.RemoveCurrent();
 	}
 	// Material-only classifications need their own bound, even when the texture
 	// cache is below its limit. Eviction must not forget live crowd resources.
-	for (uint64 Key : OldestKeys(ResolvedMaterialCache)) ResolvedMaterialCache.Remove(Key);
+	if (ResolvedMaterialCache.Num() > MaxEntries)
+		for (uint64 Key : OldestKeys(ResolvedMaterialCache))
+		{
+			if (ResolvedMaterialCache.Num() <= MaxEntries) break;
+			ResolvedMaterialCache.Remove(Key);
+		}
 	for (auto It=LiveResolvedTextures.CreateIterator(); It; ++It) if (!It.Value().IsValid()) It.RemoveCurrent();
 	for (auto It=LiveResolvedMaterials.CreateIterator(); It; ++It) if (!It.Value().IsValid()) It.RemoveCurrent();
 	for (auto It=ResolvedCacheLastUse.CreateIterator(); It; ++It)

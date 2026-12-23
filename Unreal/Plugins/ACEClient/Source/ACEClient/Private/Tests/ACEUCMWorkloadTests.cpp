@@ -8,6 +8,7 @@
 #include "Engine/GameInstance.h"
 #include "ACEClientSubsystem.h"
 #include "ACESession.h"
+#include "Protocol/ACEBinaryWriter.h"
 #include "ACEDatSubsystem.h"
 #include "Mods/ACEPluginSubsystem.h"
 #include "Mods/ACEPluginVM.h"
@@ -46,7 +47,7 @@ bool FACEUCMIdleWorkloadTest::RunTest(const FString&)
     for(int32 I=0;I<512;++I)
     {
         FACEWorldObject O;O.Guid=3000+I;O.Name=TEXT("Stored armor");O.ItemType=ACEItemType::Armor;O.ContainerId=Player.Guid;
-        O.StackSize=O.MaxStackSize=1;O.WeenieClassId=100+I;S->WorldObjects.Add(O.Guid,O);
+        O.PlacementPosition=511-I;O.StackSize=O.MaxStackSize=1;O.WeenieClassId=100+I;S->WorldObjects.Add(O.Guid,O);
         FACEAppraisalInfo A;A.ObjectGuid=O.Guid;A.bSuccess=true;
         for(int32 K=1;K<=40;++K)A.IntProperties.Add(K,K);
         for(int32 K=1;K<=8;++K)A.FloatProperties.Add(K,.5);
@@ -118,15 +119,54 @@ bool FACEUCMIdleWorkloadTest::RunTest(const FString&)
     TestTrue(TEXT("Eligibility changes refresh cached rows without an appraisal"),FindRow(H->Snapshot(),3000)->AsObject()->GetBoolField(TEXT("can_wield")));
     S->WorldObjects.Remove(3001);++S->InventoryDataRevision;
     TestFalse(TEXT("Removed equipment disappears from the next decision"),FindRow(H->Snapshot(),3001).IsValid());
-    FACEWorldObject Replacement=S->WorldObjects.FindChecked(3002);Replacement.Guid=3001;S->WorldObjects.Add(3001,Replacement);++S->InventoryDataRevision;
+    FACEWorldObject Replacement=S->WorldObjects.FindChecked(3002);Replacement.Guid=3001;Replacement.PlacementPosition=510;S->WorldObjects.Add(3001,Replacement);++S->InventoryDataRevision;
     TestTrue(TEXT("New inventory is included on the next decision"),FindRow(H->Snapshot(),3001).IsValid());
-    for(bool Appraise:{false,true})
+    auto StackUpdate=[&](int32 Id, int32 Count)
+    {
+        FACEBinaryWriter W;
+        W.WriteUInt8(1); W.WriteUInt32(Id); W.WriteUInt32(Count); W.WriteUInt32(Count*10);
+        FACEBinaryReader Reader(W.GetData());
+        S->HandleSetStackSize(Reader);
+    };
+    S->WorldObjects[3000].MaxStackSize=100;
+    const auto BeforeStack=H->Snapshot();
+    if(!Probe.Step(BeforeStack,P->Profile,Output,Error,true)){AddError(Error);return false;}
+    StackUpdate(3000,77);
+    StackUpdate(3000,76);
+    FACEBinaryWriter Mana; Mana.WriteUInt8(1); Mana.WriteUInt32(3002); Mana.WriteUInt32(107); Mana.WriteUInt32(45);
+    FACEBinaryReader ManaReader(Mana.GetData()); S->HandlePublicUpdatePropertyInt(ManaReader);
+    V.StatQualityInts.Add(125,12345); // Character age is unrelated to this loadout.
+    const auto AfterStack=H->Snapshot();
+    TestEqual(TEXT("Coalesced stack changes publish the latest count"),FindRow(AfterStack,3000)->AsObject()->GetNumberField(TEXT("count")),76.);
+    TestEqual(TEXT("The previous stack snapshot stays immutable"),FindRow(BeforeStack,3000)->AsObject()->GetNumberField(TEXT("count")),1.);
+    TestEqual(TEXT("A second dirty item publishes its new mana"),FindRow(AfterStack,3002)->AsObject()->GetNumberField(TEXT("mana")),45.);
+    TestTrue(TEXT("A stack and mana change reuse unrelated JSON rows"),FindRow(AfterStack,3001)==FindRow(BeforeStack,3001));
+    if(!Probe.Step(AfterStack,P->Profile,Output,Error,true)){AddError(Error);return false;}
+    TestTrue(TEXT("Updated pack retains unchanged Lua rows"),!Output->GetBoolField(TEXT("same_pack")) && Output->GetBoolField(TEXT("same_item")));
+    StackUpdate(3000,75);
+    ++S->InventoryDataRevision;
+    StackUpdate(3000,74);
+    const auto Structural=H->Snapshot();
+    TestTrue(TEXT("A structural change between two row updates forces a rebuild"),FindRow(Structural,3001)!=FindRow(AfterStack,3001));
+    for(int32 I=0;I<70;++I)StackUpdate(3000,100-I);
+    const auto Overflow=H->Snapshot();
+    TestTrue(TEXT("Falling behind the inventory journal refreshes everything"),FindRow(Overflow,3001)!=FindRow(Structural,3001));
+    TestEqual(TEXT("Overflow retains the latest count"),FindRow(Overflow,3000)->AsObject()->GetNumberField(TEXT("count")),31.);
+    auto Requirement=H->Appraisals.FindChecked(3000);
+    Requirement.IntProperties.Add(158,9);Requirement.IntProperties.Add(159,125);Requirement.IntProperties.Add(160,12346);
+    H->ObserveAppraisal(Requirement);
+    TestFalse(TEXT("An actual age requirement still blocks wielding"),FindRow(H->Snapshot(),3000)->AsObject()->GetBoolField(TEXT("can_wield")));
+    V.StatQualityInts.Add(125,12346);
+    TestTrue(TEXT("A required quality invalidates eligibility"),FindRow(H->Snapshot(),3000)->AsObject()->GetBoolField(TEXT("can_wield")));
+    H->ObserveAppraisal(Appraisal);
+    for(int32 Workload:{0,1,2})
     {
         TArray<double> Samples;double SnapshotMs=0,LuaMs=0;
         for(int32 I=0;I<66;++I)
         {
             // The background scanner receives a reply about once per second.
-            if(Appraise&&I%2==0)H->ObserveAppraisal(H->Appraisals.FindChecked(3000+I));
+            if(Workload==1&&I%2==0)H->ObserveAppraisal(H->Appraisals.FindChecked(3000+I));
+            if(Workload==2)StackUpdate(3000,100-I);
             const double Start=FPlatformTime::Seconds();const auto Input=H->Snapshot();const double Marshalled=FPlatformTime::Seconds();
             if(!VM.Step(Input,P->Profile,Output,Error,true)){AddError(Error);return false;}
             const double End=FPlatformTime::Seconds();
@@ -135,8 +175,58 @@ bool FACEUCMIdleWorkloadTest::RunTest(const FString&)
         }
         Samples.Sort();
         AddInfo(FString::Printf(TEXT("Idle UCM %s (512 items / 2048 spells / 8 monsters): snapshot avg %.3f ms; Lua avg %.3f ms; total p95 %.3f ms; peak %.3f ms; heap peak %.2f MiB"),
-            Appraise?TEXT("with appraisal replies"):TEXT("unchanged"),SnapshotMs/Samples.Num(),LuaMs/Samples.Num(),Samples[60],Samples.Last(),VM.GetPeakMemoryUsage()/1048576.));
+            Workload==2?TEXT("with stack changes"):Workload==1?TEXT("with appraisal replies"):TEXT("unchanged"),SnapshotMs/Samples.Num(),LuaMs/Samples.Num(),Samples[60],Samples.Last(),VM.GetPeakMemoryUsage()/1048576.));
     }
+    // Replay the two kinds of churn in an open corpse without sending game actions.
+    FACEWorldObject Body;Body.Guid=7000;Body.ObjectDescriptionFlags=ACEObjectDescFlag::Corpse;
+    S->WorldObjects.Add(Body.Guid,Body);S->OpenExternalContainerGuid=Body.Guid;
+    for(int32 I=0;I<12;++I)
+    {
+        FACEWorldObject Loot=S->WorldObjects.FindChecked(3000+I);
+        Loot.Guid=7100+I;Loot.ContainerId=Body.Guid;Loot.PlacementPosition=I;
+        S->WorldObjects.Add(Loot.Guid,Loot);
+        auto A=H->Appraisals.FindChecked(3000+I);A.ObjectGuid=Loot.Guid;H->ObserveAppraisal(A);
+    }
+    const auto BeforeLoot=H->Snapshot();
+    for(bool bTransfer:{false,true})
+    {
+        double SnapshotMs=0,LuaMs=0;TArray<double> Samples;
+        for(int32 I=0;I<34;++I)
+        {
+            const bool bPickup=bTransfer && I%2==0;
+            if(bTransfer)S->ApplyInventoryContainment(7111,bPickup?Player.Guid:Body.Guid,bPickup?512:11,0);
+            else H->ObserveAppraisal(H->Appraisals.FindChecked(7100+I%12));
+            const double Start=FPlatformTime::Seconds();const auto Input=H->Snapshot();const double Marshalled=FPlatformTime::Seconds();
+            if(!VM.Step(Input,P->Profile,Output,Error,true)){AddError(Error);return false;}
+            const double End=FPlatformTime::Seconds();
+            if(I>=2){Samples.Add((End-Start)*1000);SnapshotMs+=(Marshalled-Start)*1000;LuaMs+=(End-Marshalled)*1000;}
+            TestEqual(TEXT("Corpse contents reflect the transfer"),Input->GetArrayField(TEXT("contents")).Num(),bPickup?11:12);
+            TestEqual(TEXT("Only carried loot is published in inventory"),FindRow(Input,7111).IsValid(),bPickup);
+            TestTrue(TEXT("Loot changes preserve a stationary pack row"),FindRow(Input,3001)==FindRow(BeforeLoot,3001));
+        }
+        Samples.Sort();
+        AddInfo(FString::Printf(TEXT("Loot UCM %s (512 items / 12 drops): snapshot avg %.3f ms; Lua avg %.3f ms; total p95 %.3f ms; peak %.3f ms"),
+            bTransfer?TEXT("transfer"):TEXT("appraisal"),SnapshotMs/Samples.Num(),LuaMs/Samples.Num(),Samples[30],Samples.Last()));
+    }
+    S->ApplyInventoryContainment(7111,Player.Guid,511,0);
+    const auto Inserted=H->Snapshot();
+    TestEqual(TEXT("Inserting loot shifts an existing slot"),FindRow(Inserted,3000)->AsObject()->GetNumberField(TEXT("placement")),512.);
+    TestEqual(TEXT("An older snapshot retains its original slot"),FindRow(BeforeLoot,3000)->AsObject()->GetNumberField(TEXT("placement")),511.);
+    TestTrue(TEXT("Earlier slots remain shared"),FindRow(Inserted,3001)==FindRow(BeforeLoot,3001));
+    S->RemoveInventoryObject(7111);
+    const auto Removed=H->Snapshot();
+    TestFalse(TEXT("Removing the drop clears its row"),FindRow(Removed,7111).IsValid());
+    TestEqual(TEXT("Removal closes the slot gap"),FindRow(Removed,3000)->AsObject()->GetNumberField(TEXT("placement")),511.);
+    if(!Probe.Step(Removed,P->Profile,Output,Error,true)){AddError(Error);return false;}
+    // The first object in snapshot order occupies the last placement slot.
+    // Moving it changes all following array indices without changing their slots.
+    S->ApplyInventoryContainment(3000,Body.Guid,11,0);
+    if(!Probe.Step(H->Snapshot(),P->Profile,Output,Error,true)){AddError(Error);return false;}
+    TestTrue(TEXT("Bundled Lua keeps the same row across an index shift"),Output->GetBoolField(TEXT("same_item"))&&!Output->GetBoolField(TEXT("same_pack")));
+    S->ApplyInventoryContainment(3000,Player.Guid,511,0);
+    S->OpenExternalContainerGuid=0;S->WorldObjects.Remove(Body.Guid);
+    for(int32 I=0;I<12;++I)S->WorldObjects.Remove(7100+I);
+    ++S->InventoryDataRevision;
     // A full learned book, assessed packs and a Classic-sized loot profile must
     // fit together, not just pass separate spellbook/profile stress tests.
     for(int32 Id=1;Id<7000&&S->KnownSpells.Num()<4000;++Id)
@@ -152,6 +242,27 @@ bool FACEUCMIdleWorkloadTest::RunTest(const FString&)
         Rules.Add(MakeShared<FJsonValueObject>(Rule));
     }
     LargeProfile->SetArrayField(TEXT("loot_rules"),Rules);
+    // Isolate the input cost of continuing an item notification across Lua
+    // callbacks. Use the same VM entry point and vary only the reuse policy.
+    for(bool bReuse:{false,true})
+    {
+        FACEPluginVM Scanner;
+        if(!Scanner.Load(TEXT("local previous; return function(s,p) local same=previous==p.loot_rules; previous=p.loot_rules; return {count=#previous, same=same} end"),Error)){AddError(Error);return false;}
+        auto Message=MakeShared<FJsonObject>();
+        double Total=0;
+        for(int32 I=0;I<18;++I)
+        {
+            const double Start=FPlatformTime::Seconds();
+            auto Profile=MakeShared<FJsonObject>();
+            Profile->SetField(TEXT("loot_rules"),LargeProfile->TryGetField(TEXT("loot_rules")));
+            if(!Scanner.Step(Message,Profile,Output,Error,bReuse)){AddError(Error);return false;}
+            if(I>=2)Total+=FPlatformTime::Seconds()-Start;
+            TestEqual(TEXT("Notification input preserves the whole profile"),int32(Output->GetNumberField(TEXT("count"))),Rules.Num());
+            TestEqual(TEXT("Only bundled readers reuse the Lua rule table"),Output->GetBoolField(TEXT("same")),bReuse&&I>0);
+        }
+        AddInfo(FString::Printf(TEXT("Loot rule input %s (%d rules): %.3f ms per warm callback, %.2f MiB peak heap"),
+            bReuse?TEXT("shared"):TEXT("fresh"),Rules.Num(),Total*1000/16,Scanner.GetPeakMemoryUsage()/1048576.));
+    }
     const auto LargeInput=H->Snapshot();FACEPluginVM LargeVM;
     if(!Probe.Step(LargeInput,P->Profile,Output,Error,true)){AddError(Error);return false;}
     TestFalse(TEXT("Learning spells replaces the VM's book on the next decision"),Output->GetBoolField(TEXT("same_book")));

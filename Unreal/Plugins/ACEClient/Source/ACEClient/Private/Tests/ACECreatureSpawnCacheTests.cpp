@@ -159,6 +159,41 @@ bool FACECreatureSpawnCacheTest::RunTest(const FString&)
  }
  AddInfo(FString::Printf(TEXT("Snow Tusker lighting instances=%d parts=%d"),A->Appearance->WorldLightingInstances.Num(),A->Appearance->GetPartCount()));
  A->Destroy();B->Destroy();
+ // Match the hunt's 34-part creature -> container transition. Borrowing the
+ // close geometry must not give corpses living creatures' distance levels.
+ Dat->ClearAppearanceMeshCache();
+ FACEWorldObject Corpse;
+ Corpse.Guid=0x7100B002;Corpse.SetupId=0x02000001;Corpse.ItemType=ACEItemType::Container;
+ Corpse.ObjectDescriptionFlags=ACEObjectDescFlag::Corpse;
+ Corpse.Name=TEXT("Corpse of Void Knight");
+ Corpse.Appearance.PaletteBaseId=0x0400007E;
+ auto& Dye=Corpse.Appearance.SubPalettes.AddDefaulted_GetRef();
+ Dye.SubPaletteId=0x0400008E;Dye.NumColors=256;
+ const auto Living=Dat->GetOrBuildSetupAppearanceShared(Corpse.SetupId,Corpse.Appearance,100,0,true);
+ if (!TestTrue(TEXT("Detailed creature builds"),Living.IsValid())) return false;
+ const SIZE_T LivingBytes=Dat->AppearanceMeshCacheBytes;
+ FACEBuiltSetupMesh Close;
+ if (!TestTrue(TEXT("Independent corpse reference builds"),Dat->Builder->BuildSetupWithAppearance(Corpse.SetupId,Corpse.Appearance,100,Close,0,false))) return false;
+ TestTrue(TEXT("All close sections, collision, dyes and binds match"),SameMesh(*Living,Close));
+ const auto Match=Dat->GetOrBuildCorpseAppearance(Corpse.SetupId,Corpse.Appearance,100,0);
+ TestTrue(TEXT("Corpse borrows a matching creature setup"),Match==Living);
+ auto* Body=World->SpawnActor<AACEWorldEntityActor>();Body->InitializeFromObject(Corpse,100,true);
+ TestEqual(TEXT("Corpse parts present"),Body->Appearance->GetPartCount(),Close.Parts.Num());
+ TestEqual(TEXT("No additional retained setup for this death"),Dat->AppearanceMeshCacheBytes,LivingBytes);
+ for(int32 P=0;P<Body->Appearance->GetPartCount();++P)
+ {
+  auto* Part=Cast<UProceduralMeshComponent>(Body->Appearance->GetPartMesh(P));
+  TestTrue(TEXT("Corpse shares immutable buffers without importing distance draws"),
+   Part && Part->bShareRigidPartGeometry && Part->GetDistanceLevels().IsEmpty());
+ }
+ Body->Destroy();
+ const auto Placed=Dat->GetOrBuildCorpseAppearance(Corpse.SetupId,Corpse.Appearance,100,1);
+ TestTrue(TEXT("Placement mismatch takes the normal path"),Placed && Placed!=Living);
+ Dye.SubPaletteId=0x0400007E;
+ const auto Recolored=Dat->GetOrBuildCorpseAppearance(Corpse.SetupId,Corpse.Appearance,100,0);
+ TestTrue(TEXT("Changed dye cannot borrow the creature setup"),Recolored && Recolored!=Living);
+ AddInfo(FString::Printf(TEXT("Close-only fallback retained %.1f KiB for two mismatches"),
+  (double(Dat->AppearanceMeshCacheBytes)-double(LivingBytes))/1024.));
  Dat->ClearLoadedState();
  TestEqual(TEXT("DAT unload drops appearance entries"),Dat->AppearanceMeshCache.Num(),0);
  TestEqual(TEXT("DAT unload clears retained-byte accounting"),Dat->AppearanceMeshCacheBytes,SIZE_T(0));

@@ -176,11 +176,15 @@ void UACEPluginSubsystem::FlushPluginState(FACEClientPlugin& P)
 {
     using namespace ACEPluginCompanionPrivate; using ACEPluginCompanionPrivate::S; using ACEPluginCompanionPrivate::N;
     if(!P.StateDirty||!P.SavedState||P.StatePath.IsEmpty())return;
-    IFileManager::Get().MakeDirectory(*FPaths::GetPath(P.StatePath),true);
-    const FString Temp=P.StatePath+TEXT(".tmp");
-    if(FFileHelper::SaveStringToFile(Encode(P.SavedState),*Temp,FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM)
-        &&IFileManager::Get().Move(*P.StatePath,*Temp,true,true))P.StateDirty=false;
-    else P.CompanionError=TEXT("Could not save plugin state; will retry");
+    // FileManager::Move deletes first and retries in 500 ms sleeps. Leave
+    // the previous file intact on contention and retry at the next save tick.
+    const TCHAR* SaveError = TEXT("Could not save plugin state; will retry");
+    if (ACEPluginFiles::SaveUtf8(P.StatePath, Encode(P.SavedState)))
+    {
+        P.StateDirty = false;
+        if (P.CompanionError == SaveError) P.CompanionError.Reset();
+    }
+    else P.CompanionError = SaveError;
 }
 
 void UACEPluginSubsystem::StopCompanion(FACEClientPlugin& P,const FString& Reason)

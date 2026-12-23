@@ -19,7 +19,7 @@ void FACESession::HandleRemoveProperty(FACEBinaryReader& Reader, uint32 Family, 
 		{
 			if (Key == 95) Object->RadarBlipColor = 0;
 			else Object->RadarBehavior = ACERadarBehavior::Undefined;
-			if (HasPlayerInventoryState(*Object)) ++InventoryDataRevision;
+			if (HasPlayerInventoryState(*Object)) MarkInventoryRowChanged(Guid);
 		}
 	}
 	if (bPublic && Guid != PlayerGuid && Family == ACEOpcode::PrivateUpdatePropertyInt && (Key == 107 || Key == 108))
@@ -29,7 +29,7 @@ void FACESession::HandleRemoveProperty(FACEBinaryReader& Reader, uint32 Family, 
 			// Missing ItemCurMana represents an empty stone, not its previous
 			// filled reading. Remove and update share the transport stamp gate.
 			if (Key == 107) Object->ItemCurrentMana = -2; else Object->ItemMaximumMana = -2;
-			if (HasPlayerInventoryState(*Object)) ++InventoryDataRevision;
+			if (HasPlayerInventoryState(*Object)) MarkInventoryRowChanged(Guid);
 		}
 		return;
 	}

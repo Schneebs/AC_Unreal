@@ -1,9 +1,56 @@
 #include "ACUnreal.h"
 #include "Modules/ModuleManager.h"
 #include "Misc/CoreDelegates.h"
+#include "Misc/CommandLine.h"
+#include "Misc/DelayedAutoRegister.h"
+#include "Misc/Parse.h"
+
+#if (UE_GAME && !UE_SERVER && !WITH_EDITOR) || WITH_DEV_AUTOMATION_TESTS
+static bool ShouldSuppressClientLog(const TCHAR* Args)
+{
+    FString ExplicitFile;
+    return !FParse::Param(Args, TEXT("NoDefaultLog")) && !FParse::Param(Args, TEXT("log"))
+        && !FParse::Value(Args, TEXT("abslog="), ExplicitFile)
+        && !FParse::Value(Args, TEXT("log="), ExplicitFile)
+        && !FParse::Value(Args, TEXT("LogFileName="), ExplicitFile);
+}
+#endif
+
+#if UE_GAME && !UE_SERVER && !WITH_EDITOR
+// Distributed packages also use Development builds. The game's StartupModule
+// runs after Unreal has already opened (and rotated) its default log.
+static FDelayedAutoRegisterHelper GConfigureClientLogs(EDelayedRegisterRunPhase::StartOfEnginePreInit, []
+{
+    FCoreDelegates::OnOutputDevicesInit.AddLambda([]
+    {
+        if (ShouldSuppressClientLog(FCommandLine::Get()))
+            FCommandLine::Append(TEXT(" -NoDefaultLog"));
+    });
+});
+#endif
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#include "Misc/ConfigCacheIni.h"
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEClientLogDefaultsTest,"ACE.Plugins.UCMLogDefaults",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
+bool FACEClientLogDefaultsTest::RunTest(const FString&)
+{
+    for (const TCHAR* Args : {TEXT(""), TEXT("-nohmd"), TEXT("-vr -ACEVRLaunchId=abc"), TEXT("-vulkan")})
+        TestTrue(TEXT("Normal package launches suppress the engine file"), ShouldSuppressClientLog(Args));
+    for (const TCHAR* Args : {TEXT("-log"), TEXT("-log=report.log"), TEXT("-abslog=\"C:/test folder/run.log\""),
+        TEXT("-LogFileName=report.log"), TEXT("-NoDefaultLog")})
+        TestFalse(TEXT("Preserve explicit logging switches"), ShouldSuppressClientLog(Args));
+    for (const TCHAR* Option : {TEXT("MaxLogFilesOnDisk"), TEXT("PurgeLogsDays")})
+    {
+        int32 Value = 0;
+        TestTrue(TEXT("Unreal cannot purge logs without consent"), GConfig->GetInt(TEXT("LogFiles"), Option, Value, GEngineIni) && Value == -1);
+    }
+    return true;
+}
+#endif
 
 #if PLATFORM_LINUX && UE_GAME && !UE_SERVER
-#include "Misc/DelayedAutoRegister.h"
 void ACESelectLinuxVulkanRenderer();
 static FDelayedAutoRegisterHelper GSelectLinuxRenderer(
     EDelayedRegisterRunPhase::PreRHIInit, &ACESelectLinuxVulkanRenderer);

@@ -1,6 +1,7 @@
 #include "Dat/ACETerrainBlendCache.h"
 #include "Dat/ACEDatTextureResolver.h"
 #include "Misc/Compression.h"
+#include "Misc/ScopeTryLock.h"
 #include "Compression/lz4.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 
@@ -135,6 +136,27 @@ FACETerrainBlendCache::FBlendPtr FACETerrainBlendCache::GetOrBuild(uint32 PCode,
         for (auto It = Entries.CreateIterator(); It; ++It)
             if (!It.Value().Live.IsValid()) It.RemoveCurrent();
     return Built;
+}
+
+void FACETerrainBlendCache::TrySetRetentionBudget(uint64 Bytes)
+{
+    // Release potentially large buffers outside the lock. A single sort avoids
+    // repeatedly scanning the whole map when the budget falls by many entries.
+    TArray<FBlendPtr> Released;
+    FScopeTryLock Lock(&Mutex);
+    if (!Lock.IsLocked()) return;
+    BudgetBytes = Bytes;
+    if (RetainedBytes <= Bytes) return;
+    TArray<FEntry*> Candidates;
+    for (auto& Pair : Entries)
+        if (Pair.Value.Retained) Candidates.Add(&Pair.Value);
+    Candidates.Sort([](const FEntry& A, const FEntry& B) { return A.LastUse < B.LastUse; });
+    for (FEntry* Entry : Candidates)
+    {
+        RetainedBytes -= Entry->Retained->GetAllocatedSize();
+        Released.Add(MoveTemp(Entry->Retained));
+        if (RetainedBytes <= Bytes) break;
+    }
 }
 
 uint64 FACETerrainBlendCache::GetRetainedBytes() const

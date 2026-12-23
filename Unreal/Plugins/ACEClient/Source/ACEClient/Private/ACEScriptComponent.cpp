@@ -60,6 +60,13 @@ namespace
 	constexpr int32 MaxEmitters = 128;
 	constexpr int32 MaxPooledParticleMeshes = 96;
 
+	bool IsGroundGlow(uint32 GfxObjId)
+	{
+		// Five colour variants of the same sloping 2 m quad. Select by
+		// geometry, since upright volcanic wisps share the red texture.
+		return GfxObjId >= 0x0100192D && GfxObjId <= 0x01001931;
+	}
+
 	bool IsFixtureHalo(const FACEDatParticleEmitterInfo& Info)
 	{
 		// These sprites also appear in animated effects. Only a stationary,
@@ -2506,6 +2513,19 @@ UProceduralMeshComponent* UACEScriptComponent::AcquireParticleMesh(uint32 GfxObj
 					return nullptr;
 				}
 			}
+			if (!bEnvironmentWeather && IsGroundGlow(GfxObjId))
+			{
+				auto* Source = Mesh->GetMaterial(MaterialIndex);
+				if (Source && Source->GetBlendMode() == BLEND_Additive)
+				{
+					// The original quad's opaque vertex alpha is the single-particle
+					// equivalent of a full-strength batch slot. OpacityMul animates it.
+					auto* Glow = UMaterialInstanceDynamic::Create(Dat->EnsureAceGroundGlowMaterialBase(), Mesh);
+					if (!Glow) { ReleaseParticleMesh(Mesh); return nullptr; }
+					Glow->CopyMaterialUniformParameters(Source);
+					Mesh->SetMaterial(MaterialIndex, Glow);
+				}
+			}
 			if (UMaterialInstanceDynamic* Mid = EnsurePrivateMaterialInstance(Mesh, MaterialIndex))
 			{
 				Mid->SetScalarParameterValue(TEXT("OpacityMul"), 1.f);
@@ -2565,7 +2585,9 @@ bool UACEScriptComponent::EnsureParticleBatch(FActiveEmitter& Emitter)
 	{
 		auto* Source = Batch->GetMaterial(I);
 		if (!Source) { Batch->DestroyComponent(); return false; }
-		auto* Base = Dat->EnsureAceBatchedParticleMaterialBase(Source->GetBlendMode() == BLEND_Additive);
+		const bool bAdditive = Source->GetBlendMode() == BLEND_Additive;
+		auto* Base = bAdditive && IsGroundGlow(Emitter.Info.GfxObjId)
+			? Dat->EnsureAceGroundGlowMaterialBase() : Dat->EnsureAceBatchedParticleMaterialBase(bAdditive);
 		if (!Base) { Batch->DestroyComponent(); return false; }
 		auto* Mid = UMaterialInstanceDynamic::Create(Base, Batch);
 		Mid->CopyMaterialUniformParameters(Source);

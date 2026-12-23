@@ -16,6 +16,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
 #include "ProceduralMeshComponent.h"
 #include "RenderingThread.h"
 #include "ShaderCompiler.h"
@@ -87,6 +88,22 @@ bool FACEParticleBlendTest::RunTest(const FString&)
     Capture->PrimitiveRenderMode=ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList;
     Capture->ShowFlags.SetAtmosphere(false); Capture->ShowFlags.SetFog(false);
     Capture->ShowFlags.SetBloom(false); Capture->ShowFlags.SetEyeAdaptation(false); Capture->ShowFlags.SetAntiAliasing(false);
+    // A first material assignment can defer proxy creation until the PSO is
+    // ready. Reading a black frame here corrupts every later blend comparison.
+    auto Ready=[&](UPrimitiveComponent* Component) {
+        if(GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+        const double Deadline=FPlatformTime::Seconds()+30.;
+        do
+        {
+            FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+            World->SendAllEndOfFrameUpdates();
+            FlushRenderingCommands();
+            if(Component->GetSceneProxy() && !Component->IsPSOPrecaching()) return true;
+            FPlatformProcess::SleepNoStats(.001f);
+        } while (FPlatformTime::Seconds()<Deadline);
+        AddError(FString::Printf(TEXT("Timed out preparing particle test mesh %s"), *Component->GetName()));
+        return false;
+    };
     auto Read=[&]() {
         if(GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
         World->SendAllEndOfFrameUpdates(); Capture->CaptureScene(); FlushRenderingCommands();
@@ -134,6 +151,7 @@ bool FACEParticleBlendTest::RunTest(const FString&)
         Mid->SetTextureParameterValue(TEXT("ACETexture"),FACEDatTextureResolver::CreateTransientRgbaUi(1,1,{FColor::White}));
         Mid->SetScalarParameterValue(TEXT("EmissiveStrength"),1.f); Mid->SetScalarParameterValue(TEXT("DiffuseStrength"),1.f);
         Mid->SetScalarParameterValue(TEXT("OpacityMul"),.5f); Mid->SetScalarParameterValue(TEXT("FogAmount"),0.f); Card->SetMaterial(0,Mid);
+        if(!Ready(Card)) return false;
         const auto Pixels=Read();
         TestTrue(TEXT("World surface opacity attenuates white once"),FMath::Abs(Pixels[128*256+128].R.GetFloat()-.5f)<.02f);
     }
@@ -176,7 +194,9 @@ bool FACEParticleBlendTest::RunTest(const FString&)
     BackMaterial->SetScalarParameterValue(TEXT("EmissiveStrength"),1.f);
     BackMaterial->SetScalarParameterValue(TEXT("FogAmount"),0.f); Backdrop->SetMaterial(0,BackMaterial);
     Capture->ClearShowOnlyComponents(); Capture->ShowOnlyComponent(Backdrop);
+    if(!Ready(Backdrop)) return false;
     const FLinearColor Background(Read()[128*256+128]);
+    if(!TestTrue(TEXT("Opaque blue backdrop is visible before measuring blends"), Background.B > .05f && Background.B > Background.R)) return false;
     for(bool Batched:{false,true}) for(FColor Color:{FColor::White,FColor(128,32,224),FColor(16,128,255)})
     {
         auto* Mid=UMaterialInstanceDynamic::Create(Batched?Dat->EnsureAceBatchedParticleMaterialBase(true):Dat->EnsureAceParticleAdditiveMaterialBase(),Owner);
@@ -286,6 +306,59 @@ bool FACEParticleBlendTest::RunTest(const FString&)
         FFileHelper::SaveArrayToFile(PNG,*(Out/FString::Printf(TEXT("Guardian-Selected%d.png"),Selected)));
     }
     Body->Destroy();
+
+    // Intersect the expanding red skeleton aura with dark terrain. Its DAT
+    // mesh rises 28 cm per metre across the ground, unlike a vertical sprite.
+    if (World->GetFeatureLevel() >= ERHIFeatureLevel::SM5)
+    {
+        auto* Floor = NewObject<UProceduralMeshComponent>(Owner);
+        Floor->CreateMeshSection(0, {{0,-2000,0},{2000,-2000,0},{2000,2000,0},{0,2000,0}},
+            {0,2,1,0,3,2,0,1,2,0,2,3}, {}, {}, {}, {}, false);
+        BackMaterial->SetTextureParameterValue(TEXT("ACETexture"),FACEDatTextureResolver::CreateTransientRgbaUi(1,1,{FColor::Black}));
+        Floor->SetMaterial(0, BackMaterial);
+        Floor->RegisterComponent();
+        auto* Glow = NewObject<UACEParticleBatchComponent>(Owner);
+        if (!TestTrue(TEXT("Red aura DAT mesh"), Dat->ApplyParticleGfxToProceduralMesh(Glow,0x0100192D,100.f,false)))
+            return false;
+        auto* Mid = UMaterialInstanceDynamic::Create(Dat->EnsureAceGroundGlowMaterialBase(),Glow);
+        Mid->CopyMaterialUniformParameters(Glow->GetMaterial(0));
+        Glow->SetMaterial(0,Mid);
+        Glow->InitializeParticles(25);
+        Glow->RegisterComponent();
+        // View the intersection obliquely, as in the reported diagonal cut.
+        Glow->AddParticle(FTransform(FRotator(0,152,0),FVector(780,0,3),FVector(3)),.5f);
+        Glow->FlushParticles();
+        Capture->ClearShowOnlyComponents();
+        Capture->ShowOnlyComponent(Floor);
+        Capture->ShowOnlyComponent(Glow);
+        if(!Ready(Floor) || !Ready(Glow)) return false;
+        Capture->SetWorldLocationAndRotation(FVector(0,0,490), FVector(780,0,-490).Rotation());
+        auto* Lighting=World->GetParameterCollectionInstance(Dat->GetRuntimeFogCollection());
+        auto Measure = [&](bool Classic)
+        {
+            Lighting->SetScalarParameterValue(TEXT("ClassicOverworld"),Classic ? 1.f : 0.f);
+            World->FlushDeferredParameterCollectionInstanceUpdates();
+            const auto Pixels=Read();
+            TArray<FColor> Image;
+            // The separate particle pass has already produced display values.
+            for (const auto& P:Pixels) { auto C=FLinearColor(P).ToFColor(false); C.A=255; Image.Add(C); }
+            if (!TestEqual(TEXT("Complete ground glow capture"),Image.Num(),256*256)) return FIntVector::ZeroValue;
+            TArray64<uint8> PNG; FImageUtils::PNGCompressImageArray(256,256,Image,PNG);
+            FFileHelper::SaveArrayToFile(PNG,*(Out/(Classic ? TEXT("GroundGlowClassic.png") : TEXT("GroundGlowEnhanced.png"))));
+            const auto Red = [&](int32 X) { return int32(Image[128*256+X].R); };
+            int32 Jump=0;
+            for (int32 X=96; X<160; ++X) Jump=FMath::Max(Jump,FMath::Abs(Red(X+1)-Red(X)));
+            return FIntVector(Jump,Red(174),Red(82));
+        };
+        const auto Classic=Measure(true);
+        const auto Enhanced=Measure(false);
+        AddInfo(FString::Printf(TEXT("Ground glow edge/hidden/clear red levels: Classic %s, Enhanced %s"),
+            *Classic.ToString(), *Enhanced.ToString()));
+        TestTrue(TEXT("Classic reproduces the sharp contact"), Classic.X>15);
+        TestTrue(TEXT("Enhanced softens the visible edge"), Enhanced.X*3 < Classic.X);
+        TestTrue(TEXT("Terrain still occludes the buried half"), Enhanced.Y<=1 && Classic.Y<=1);
+        TestTrue(TEXT("Above-ground glow retains its brightness"), Classic.Z>5 && FMath::Abs(Enhanced.Z-Classic.Z)<=1);
+    }
     return !HasAnyErrors();
 }
 #endif

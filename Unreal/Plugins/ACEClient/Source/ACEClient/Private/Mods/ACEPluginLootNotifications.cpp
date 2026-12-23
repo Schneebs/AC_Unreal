@@ -65,19 +65,20 @@ void UACEPluginSubsystem::TickLootNotifications()
 {
     auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
     auto P=PolicyPlugin();
-    if(!C||C->GetSessionState()!=EACESessionState::InWorld||!NotifyMatches(P))
+    const auto Rules=NotifyMatches(P)?P->Profile->TryGetField(TEXT("loot_rules")):nullptr;
+    if(!C||C->GetSessionState()!=EACESessionState::InWorld||!Rules||Rules->Type!=EJson::Array||Rules->AsArray().IsEmpty())
     {
         LootMatchVM.Reset();LootMatchSnapshot.Reset();LootMatchQueue.Reset();LootMatchReported.Reset();
-        LootMatchProfile.Reset();LootMatchSession.Reset();LootMatchSelection=LootMatchPlayer=0;
+        LootMatchProfile.Reset();LootMatchRules.Reset();LootMatchSession.Reset();LootMatchSelection=LootMatchPlayer=0;
         return;
     }
     double Revision=0;P->Profile->TryGetNumberField(TEXT("loot_revision"),Revision);
-    if(LootMatchProfile.Pin()!=P->Profile||LootMatchSession.Pin()!=C->GetSession()
+    if(LootMatchProfile.Pin()!=P->Profile||LootMatchRules.Pin()!=Rules||LootMatchSession.Pin()!=C->GetSession()
         ||LootMatchPlayer!=C->GetPlayerGuid()||LootMatchRevision!=Revision)
     {
         LootMatchVM.Reset();LootMatchSnapshot.Reset();LootMatchReported.Reset();
         if(LootMatchPlayer&&(LootMatchSession.Pin()!=C->GetSession()||LootMatchPlayer!=C->GetPlayerGuid()))LootMatchQueue.Reset();
-        LootMatchProfile=P->Profile;LootMatchSession=C->GetSession();LootMatchPlayer=C->GetPlayerGuid();
+        LootMatchProfile=P->Profile;LootMatchRules=Rules;LootMatchSession=C->GetSession();LootMatchPlayer=C->GetPlayerGuid();
         LootMatchRevision=Revision;LootMatchSelection=0;
     }
     const int32 Selection=C->GetSelectedObject().Guid;
@@ -88,9 +89,6 @@ void UACEPluginSubsystem::TickLootNotifications()
         // or idle frames for the same item/rule must not flood the chat window.
         LootMatchReported.Remove(Selection);QueueLootMatch(Selection);
     }
-    const TArray<TSharedPtr<FJsonValue>>* Rules=nullptr;
-    if(!P->Profile->TryGetArrayField(TEXT("loot_rules"),Rules)||Rules->IsEmpty())
-    {LootMatchQueue.Reset();LootMatchSnapshot.Reset();return;}
     if(!LootMatchSnapshot)
     {
         FACEWorldObject Item;bool Found=false;
@@ -125,11 +123,11 @@ void UACEPluginSubsystem::TickLootNotifications()
         if(!LootMatchVM->Load(MatchSource,Error))
         {LogUCMEvent(*P,TEXT("Loot notification check: ")+Error,EACEUCMLogLevel::Warning);LootMatchSnapshot.Reset();LootMatchVM.Reset();return;}
     }
-    // Marshal only the selected loot rules, not routes, catalogs, inventory or
-    // meta libraries. No snapshot work is done on unchanged idle frames.
-    auto Profile=MakeShared<FJsonObject>();Profile->SetArrayField(TEXT("loot_rules"),*Rules);
+    // MatchSource is a bundled, read-only evaluator. Preserve array identity
+    // so each continuation and appraisal uses the same Lua rule table.
+    auto Profile=MakeShared<FJsonObject>();Profile->SetField(TEXT("loot_rules"),Rules);
     TSharedPtr<FJsonObject> Result;
-    if(!LootMatchVM->Step(LootMatchSnapshot,Profile,Result,Error))
+    if(!LootMatchVM->Step(LootMatchSnapshot,Profile,Result,Error,true))
     {LogUCMEvent(*P,TEXT("Loot notification check: ")+Error,EACEUCMLogLevel::Warning);LootMatchSnapshot.Reset();LootMatchVM.Reset();return;}
     bool Pending=false;if(Result&&Result->TryGetBoolField(TEXT("pending"),Pending)&&Pending)return;
     double Rule=0;

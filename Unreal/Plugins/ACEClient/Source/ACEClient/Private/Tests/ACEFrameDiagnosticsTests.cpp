@@ -40,6 +40,17 @@ bool FACEFrameDiagnosticsTest::RunTest(const FString&)
  TestEqual(TEXT("Even sustained 2 FPS cannot fill the log indefinitely"),FurtherReports,18);
  Gate.Update(12000,0,false);Gate.Update(12001,0,true);
  TestFalse(TEXT("Loading does not reset the per-session report limit"),Gate.Update(12020,486,true));
+ TestFalse(TEXT("Exclude loading from the independent stall log"),Gate.RecordStall(12021,1004,false));
+ TestFalse(TEXT("Settle after entering the world"),Gate.RecordStall(12022,1004,true));
+ TestFalse(TEXT("Ordinary hitches leave room for larger stalls"),Gate.RecordStall(12024,88,true));
+ TestTrue(TEXT("A 992 ms stall survives ordinary report exhaustion"),Gate.RecordStall(12027,992,true));
+ TestTrue(TEXT("The second 494 ms gap is captured separately"),Gate.RecordStall(12027.534,494,true));
+ TestFalse(TEXT("A burst is rate limited"),Gate.RecordStall(12027.8,265,true));
+ Gate.Update(12028,16,false);
+ TestTrue(TEXT("Losing focus does not suppress an in-world stall"),Gate.RecordStall(12029,1004,true));
+ int32 MoreStalls=0;
+ for(int32 I=0;I<100;++I)MoreStalls+=Gate.RecordStall(12030+I,1004,true);
+ TestEqual(TEXT("Severe reports are independently bounded"),MoreStalls,17);
 
  const auto Values=UWorld::InitializationValues().AllowAudioPlayback(false).RequiresHitProxies(false)
   .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);

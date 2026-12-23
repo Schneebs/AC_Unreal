@@ -391,15 +391,30 @@ void FACEPluginVM::PushInventory(lua_State* L,const TArray<TSharedPtr<FJsonValue
     const int NewTable=lua_gettop(L);
     if(InventoryTable.Ref!=LUA_NOREF)
     {
-        // Keep the old outer table intact for in-flight decisions. Carry forward
-        // only immutable rows that still occupy the same slot in the new snapshot.
+        // A transfer can shift every following row in the snapshot. Reuse only
+        // the identical immutable JSON value, never just the same item ID.
         lua_rawgeti(L,LUA_REGISTRYINDEX,InventoryTable.Ref);
-        for(int32 I=0;I<FMath::Min(Rows.Num(),InventoryRows.Num());++I)
-            if(Rows[I] && InventoryRows[I].Pin()==Rows[I])
+        TMap<const FJsonValue*,int32> Moved;
+        for(int32 I=0;I<InventoryRows.Num();++I)
+        {
+            const auto Old=InventoryRows[I].Pin();
+            if(Old && (!Rows.IsValidIndex(I) || Old!=Rows[I]))Moved.Add(Old.Get(),I);
+        }
+        InventoryRows.SetNum(Rows.Num());
+        for(int32 I=0;I<Rows.Num();++I)
+        {
+            if(!Rows[I])continue;
+            int32 Source=I;
+            if(InventoryRows[I].Pin()!=Rows[I])
             {
-                lua_rawgeti(L,-1,I+1);
-                lua_rawseti(L,NewTable,I+1);
+                const int32* Previous=Moved.Find(Rows[I].Get());
+                if(!Previous)continue;
+                Source=*Previous;
+                InventoryRows[I]=Rows[I];
             }
+            lua_rawgeti(L,-1,Source+1);
+            lua_rawseti(L,NewTable,I+1);
+        }
         lua_pop(L,1);
         luaL_unref(L,LUA_REGISTRYINDEX,InventoryTable.Ref);
         InventoryTable.Ref=LUA_NOREF;

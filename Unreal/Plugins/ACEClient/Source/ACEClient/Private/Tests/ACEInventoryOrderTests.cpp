@@ -37,6 +37,25 @@ bool FACERetailInventoryOrderTest::RunTest(const FString& Parameters)
         O.ItemType=Pack ? ACEItemType::Container : ACEItemType::Misc;
         O.ItemsCapacity=Pack ? 24 : 0; return O;
     };
+    {
+        // The contents list may arrive before the item description or be
+        // the only evidence of a side pack. Parent-only packs are also valid.
+        auto& Listed=Session.ContainerContents.FindOrAdd(100);
+        for(int32 Id:{31,32,33,33})
+        {
+            auto& Ref=Listed.AddDefaulted_GetRef();Ref.ItemGuid=Id;
+            Ref.ContainerType=Listed.Num()==3?0:1;
+        }
+        Session.WorldObjects.Add(32,Item(32,0,0));
+        Session.WorldObjects.Add(33,Item(33,0,0));
+        Session.WorldObjects.Add(34,Item(34,0,0,true)).ParentGuid=100;
+        Session.WorldObjects.Add(35,Item(35,900,0,true));
+        TArray<FACEWorldObject> Packs;Session.GetPlayerPacks(Packs);
+        for(int32 Id=31;Id<=35;++Id)
+            TestEqual(TEXT("Partial and duplicate pack receipts match ordered inventory"),
+                Session.IsPlayerPack(Id),Packs.ContainsByPredicate([Id](const auto& Pack){return Pack.Guid==Id;}));
+        Session.ContainerContents.Reset();Session.WorldObjects.Reset();
+    }
     for (const auto& O : {Item(1,100,0),Item(2,100,1),Item(3,100,2),Item(10,100,0,true),Item(20,100,1,true)})
         Session.UpsertWorldObject(O);
     auto Contains=[&](int32 Id,int32 Container,int32 Place,bool Pack=false)
@@ -63,6 +82,10 @@ bool FACERetailInventoryOrderTest::RunTest(const FString& Parameters)
     {
         TArray<FACEWorldObject> Actual;
         if (Packs) Session.GetPlayerPacks(Actual); else Session.GetPackItems(Container,Actual);
+        if (Packs)
+            for (const auto& Pair : Session.WorldObjects)
+                TestEqual(TEXT("Direct ownership lookup matches ordered pack membership"),
+                    Session.IsPlayerPack(Pair.Key),Expected.Contains(Pair.Key));
         TestEqual(TEXT("Server inventory count"),Actual.Num(),Expected.Num());
         for(int32 I=0;I<FMath::Min(Actual.Num(),Expected.Num());++I)
             TestEqual(FString::Printf(TEXT("Server inventory position %d"),I),Actual[I].Guid,Expected[I]);

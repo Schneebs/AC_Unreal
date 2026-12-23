@@ -1,4 +1,8 @@
 #include "VR/ACEVRComponent.h"
+#include "HAL/PlatformProcess.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+#include "Engine/Engine.h"
 #include "ACERuntimeOptions.h"
 #include "VR/ACEVRWidgetComponent.h"
 #include "VR/ACEVRPointerVisuals.h"
@@ -48,6 +52,23 @@ bool AACEPlayerController::IsVRActive() const
 	return VR && VR->IsActive();
 }
 
+#if PLATFORM_WINDOWS
+// Launch-VR checks the rig without enabling a permanent engine log.
+static void NotifyVRLauncher(const TCHAR* Result)
+{
+	FString Id;
+	FGuid Parsed;
+	if (!FParse::Value(FCommandLine::Get(), TEXT("ACEVRLaunchId="), Id)
+		|| !FGuid::ParseExact(Id, EGuidFormats::Digits, Parsed)) return;
+	const FString Name = TEXT("Local\\ACUnrealVR-") + Id + Result;
+	if (auto* Signal = FPlatformProcess::NewInterprocessSynchObject(Name, false))
+	{
+		Signal->Unlock();
+		FPlatformProcess::DeleteInterprocessSynchObject(Signal);
+	}
+}
+#endif
+
 UACEVRComponent::UACEVRComponent()
 {
 	PrimaryComponentTick.bCanEverTick = true;
@@ -60,6 +81,9 @@ void UACEVRComponent::BeginPlay()
 	Super::BeginPlay();
 	Settings = GetMutableDefault<UACEVRSettings>(); Settings->Sanitize();
 	Client = GetWorld()->GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
+#if PLATFORM_WINDOWS
+	if (GEngine && !GEngine->XRSystem.IsValid()) NotifyVRLauncher(TEXT("-Failed"));
+#endif
 }
 
 void UACEVRComponent::ActivateRig()
@@ -252,6 +276,9 @@ void UACEVRComponent::ActivateRig()
 	PC->bShowMouseCursor = false;
 	Settings->ApplyRenderScale();
 	Settings->ApplyEdgeSmoothing();
+#if PLATFORM_WINDOWS
+	NotifyVRLauncher(TEXT("-Ready"));
+#endif
 	UE_LOG(LogTemp, Log, TEXT("ACE VR: OpenXR rig active; left-stick movement, %s turning"), Settings->bSnapTurn ? TEXT("snap") : TEXT("smooth"));
 }
 

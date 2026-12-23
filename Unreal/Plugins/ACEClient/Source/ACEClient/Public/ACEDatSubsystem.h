@@ -7,6 +7,7 @@
 #include "Dat/ACEDatDatabase.h"
 #include "Dat/ACESetupMeshBuilder.h"
 #include "Dat/ACEDatTextureResolver.h"
+#include "Dat/ACEStreamingBudget.h"
 #include "Dat/ACELandblockMeshBuilder.h"
 #include "Dat/ACEEnvCellMeshBuilder.h"
 #include "Dat/ACELandSurfaceAtlas.h"
@@ -178,6 +179,8 @@ public:
 	bool BuildSetupAppearance(uint32 SetupId, const FACEObjDesc& Appearance, float WorldScale, FACEBuiltSetupMesh& OutMesh, int32 PlacementId = 0);
 	/** Immutable geometry shared across identical creatures/corpses; materials and animation remain per actor. */
 	TSharedPtr<const FACEBuiltSetupMesh> GetOrBuildSetupAppearanceShared(uint32 SetupId, const FACEObjDesc& Appearance, float WorldScale, int32 PlacementId = 0, bool bDistanceLevels = false);
+	// A matching living creature already contains the exact close mesh needed by a corpse.
+	TSharedPtr<const FACEBuiltSetupMesh> GetOrBuildCorpseAppearance(uint32 SetupId, const FACEObjDesc& Appearance, float WorldScale, int32 PlacementId);
 
 	UFUNCTION(BlueprintCallable, Category = "ACE|DAT")
 	bool ApplySetupToProceduralMesh(UProceduralMeshComponent* ProcMesh, int32 SetupId, float WorldScale = 1.f, bool bEnableCollision = false, int32 PlacementId = 0, bool bForceDrawCollision = false, bool bIndoorStairCollision = false, bool bOutdoorLit = false, bool bReverseFaces = false);
@@ -194,7 +197,7 @@ public:
 	 */
 	static void HideNonOpaqueProcMeshSections(UProceduralMeshComponent* ProcMesh);
 
-	bool ApplySetupParts(const TArray<UProceduralMeshComponent*>& PartMeshes, int32 SetupId, const FACEObjDesc& Appearance, float WorldScale, TArray<FTransform>& OutBindTransforms, uint32& OutDefaultMotionTableId, int32 PlacementId = 0, bool bEnableCollision = false, float ObjectTranslucency = 0.f, const FACEBuiltSetupMesh* Prebuilt = nullptr);
+	bool ApplySetupParts(const TArray<UProceduralMeshComponent*>& PartMeshes, int32 SetupId, const FACEObjDesc& Appearance, float WorldScale, TArray<FTransform>& OutBindTransforms, uint32& OutDefaultMotionTableId, int32 PlacementId = 0, bool bEnableCollision = false, float ObjectTranslucency = 0.f, const FACEBuiltSetupMesh* Prebuilt = nullptr, bool bUseDistanceLevels = true);
 
 	/** Parent Setup HoldingLocations[ParentLocation] → part index + AC-space frame. */
 	bool GetHoldingLocation(uint32 ParentSetupId, int32 ParentLocation, int32& OutPartIndex, FTransform& OutUnrealRelative, float WorldScale);
@@ -375,7 +378,7 @@ public:
 	/** Soft cap scenery HISM static meshes built while traveling. */
 	void TrimSetupStaticMeshCache(int32 MaxEntries = 512);
 	/** Soft cap ObjDesc / resolved RGBA textures (signs, clothing) that grow with travel. */
-	void TrimResolvedTextureCache(int32 MaxEntries = 256);
+	void TrimResolvedTextureCache(int32 MaxEntries = 256, int64 MaxBytes = 64ll << 20);
 	/** Soft cap DAT surface decode + UTexture maps in the texture resolver (largest RAM leak). */
 	void TrimTextureResolverCaches(int32 MaxTextures = 384, int32 MaxDecodedSurfaces = 256, int64 MaxBytes = 384ll << 20);
 
@@ -635,6 +638,7 @@ public:
 	UMaterialInterface* EnsureAceParticleAdditiveMaterialBase();
 	UMaterialInterface* EnsureAceParticleTranslucentMaterialBase();
 	UMaterialInterface* EnsureAceBatchedParticleMaterialBase(bool bAdditive);
+	UMaterialInterface* EnsureAceGroundGlowMaterialBase();
 	/** Bumped when sky overlay UMaterials are flushed so AACESkyDomeActor rebuilds. */
 	int32 GetSkyMaterialGeneration() const { return SkyMaterialGeneration; }
 	/** Sky cloud / star layers — Translucent unlit, height fog disabled. */
@@ -803,6 +807,7 @@ private:
 		SIZE_T Bytes = 0;
 	};
 	TMap<uint64, FAppearanceMeshEntry> AppearanceMeshCache;
+	TSharedPtr<const FACEBuiltSetupMesh> FindAppearanceMesh(uint64 Key, uint32 SetupId, const FACEObjDesc& Appearance, float WorldScale, int32 PlacementId, bool bDistanceLevels);
 	SIZE_T AppearanceMeshCacheBytes = 0;
 	uint64 AppearanceMeshUse = 0;
 	void ClearAppearanceMeshCache() { AppearanceMeshCache.Reset(); AppearanceMeshCacheBytes = 0; AppearanceMeshUse = 0; }
@@ -845,6 +850,7 @@ private:
 	TSet<TObjectPtr<UTexture2D>> RuntimeTextureKeep;
 
 	double MemoryTrimAccum = 0.0;
+	ACEStreamingBudget::FTexturePressure TexturePressure;
 	FACEDatRegionSceneTables RegionSceneTables;
 	FACEDatRegionSky RegionSky;
 	FACEDatRegionSoundInfo RegionSoundInfo;
@@ -1010,6 +1016,9 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInterface> BatchedParticleTranslucentBase;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> GroundGlowMaterialBase;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInterface> SkyTranslucentMaterialBase;

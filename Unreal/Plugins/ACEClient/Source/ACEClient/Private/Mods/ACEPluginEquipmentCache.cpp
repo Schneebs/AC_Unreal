@@ -1,4 +1,5 @@
 #include "Mods/ACEPluginSubsystem.h"
+#include "Mods/ACEPluginFiles.h"
 #include "ACEClientSubsystem.h"
 #include "ACEPluginEquipment.h"
 #include "Dom/JsonObject.h"
@@ -84,9 +85,8 @@ void UACEPluginSubsystem::SaveEquipmentAppraisals()
     }
     Root->SetArrayField(TEXT("items"),Entries);FString Text;
     if(!FJsonSerializer::Serialize(Root,TJsonWriterFactory<>::Create(&Text)))return;
-    const FString Path=ACEEquipmentCache::CachePath(UserDirectory(),DataServer,DataPlayer),Temp=Path+TEXT(".tmp");
-    IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path),true);
-    if(FFileHelper::SaveStringToFile(Text,*Temp)&&IFileManager::Get().Move(*Path,*Temp,true,true))EquipmentAssessmentsDirty=false;
+    const FString Path=ACEEquipmentCache::CachePath(UserDirectory(),DataServer,DataPlayer);
+    if(ACEPluginFiles::SaveUtf8(Path,Text))EquipmentAssessmentsDirty=false;
     NextEquipmentAssessmentSave=FPlatformTime::Seconds()+5;
 }
 

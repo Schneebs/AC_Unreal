@@ -44,9 +44,9 @@ bool FACEColdTerrainLoadTest::RunTest(const FString& Parameters)
         || !Cell.Open(TEXT("C:/Turbine/Asheron's Call/client_cell_1.dat"))
         || !HighRes.Open(TEXT("C:/Turbine/Asheron's Call/client_highres.dat"))) return false;
     AddInfo(FString::Printf(TEXT("DAT indexing: %.3fs"), FPlatformTime::Seconds()-OpenStart));
-    // Both destinations are from the user's >1 minute first-login logs. Build all
-    // 121 blocks with the runtime's two-worker limit, without a warm disk cache.
-    for (uint32 Center : {0x2B120000u, 0x7E650000u})
+    // Two cold login destinations and the volcanic hunt. Build all 121 blocks
+    // with the two-worker limit, without a warm disk cache.
+    for (uint32 Center : {0x2B120000u, 0x7E650000u, 0x09080000u})
     {
         TArray<uint32> Blocks;
         for (int32 X=-5; X<=5; ++X) for (int32 Y=-5; Y<=5; ++Y)
@@ -56,6 +56,7 @@ bool FACEColdTerrainLoadTest::RunTest(const FString& Parameters)
         uint64 Pixels=0;
         const double Start=FPlatformTime::Seconds();
         auto Blends = MakeShared<FACETerrainBlendCache, ESPMode::ThreadSafe>();
+        TArray<FACETerrainBlendCache::FBlendPtr> CenterImages;
         ParallelFor(2,[&](int32 Lane)
         {
             for (int32 I=Lane; I<Blocks.Num(); I+=2)
@@ -69,6 +70,7 @@ bool FACEColdTerrainLoadTest::RunTest(const FString& Parameters)
                 for (const auto& Section : Mesh.Sections)
                 {
                     ++Sections; Codes.Add(Section.PCode);
+                    if (Blocks[I]==Center && Section.SharedBake) CenterImages.Add(Section.SharedBake);
                     Pixels+=Section.GetBakedPixels().Num();
                     if (!Section.HasBakedTexture()) ++Errors;
                 }
@@ -79,6 +81,17 @@ bool FACEColdTerrainLoadTest::RunTest(const FString& Parameters)
         AddInfo(FString::Printf(TEXT("ColdTerrain %08X: %.3fs, %d blocks, %d sections, %d unique blends, %.1f MiB pixel output, %.1f MiB process memory"),
             Center,FPlatformTime::Seconds()-Start,Blocks.Num(),Sections,Codes.Num(),Pixels*4.0/(1024*1024),
             FPlatformMemory::GetStats().UsedPhysical/(1024.0*1024.0)));
+        const uint64 Initial=Blends->GetRetainedBytes();
+        const double TrimStart=FPlatformTime::Seconds();
+        Blends->TrySetRetentionBudget(32ull<<20);
+        const double TrimMs=(FPlatformTime::Seconds()-TrimStart)*1000.;
+        const uint64 Trimmed=Blends->GetRetainedBytes();
+        TestTrue(TEXT("Pressure limits retained terrain blends"),Trimmed<=(32ull<<20) && Trimmed<=Initial);
+        TestTrue(TEXT("Center block has visible terrain"),!CenterImages.IsEmpty());
+        for (const auto& Image : CenterImages)
+            TestTrue(TEXT("Visible mip source survives trim"),Image->IsValid() && !Image->CopyBasePixels().IsEmpty());
+        AddInfo(FString::Printf(TEXT("Terrain pressure %08X: %.2f to %.2f MiB retained, %d live center sections, %.3f ms trim"),
+            Center,Initial/1048576.,Trimmed/1048576.,CenterImages.Num(),TrimMs));
     }
     // Independent raw TexMerge output is the oracle: sharing cannot change pixels,
     // including a road transition, nor the terrain's height/geometry at that blend.
@@ -112,6 +125,23 @@ bool FACEColdTerrainLoadTest::RunTest(const FString& Parameters)
     Held.Empty();
     auto Rebuilt=Cache.GetOrBuild(7,11,Build);
     TestEqual(TEXT("Unreferenced evicted data is rebuilt safely"),Builds.GetValue(),3);
+    FACETerrainBlendCache Dynamic;
+    const auto Visible=Dynamic.GetOrBuild(1,1,Build);
+    const uint64 One=Dynamic.GetRetainedBytes();
+    TestTrue(TEXT("Fixture retains nonempty blend data"),One>0);
+    Dynamic.GetOrBuild(2,1,Build);
+    Dynamic.TrySetRetentionBudget(One);
+    TestEqual(TEXT("Pressure trims cached terrain immediately"),Dynamic.GetRetainedBytes(),One);
+    TestTrue(TEXT("Evicted but visible terrain is reused"),Visible==Dynamic.GetOrBuild(1,1,Build));
+    const int32 Before=Builds.GetValue();
+    Dynamic.GetOrBuild(2,1,Build);
+    TestEqual(TEXT("Most recent terrain stays warm"),Builds.GetValue(),Before);
+    Dynamic.GetOrBuild(3,1,Build);
+    TestEqual(TEXT("Pressure also limits new terrain"),Dynamic.GetRetainedBytes(),One);
+    Dynamic.TrySetRetentionBudget(FACETerrainBlendCache::DefaultBudget);
+    TestEqual(TEXT("Recovery does not eagerly refill"),Dynamic.GetRetainedBytes(),One);
+    Dynamic.GetOrBuild(4,1,Build);
+    TestEqual(TEXT("Recovered cache retains new blends"),Dynamic.GetRetainedBytes(),One*2);
     return !HasAnyErrors();
 }
 #endif

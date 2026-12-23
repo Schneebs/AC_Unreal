@@ -13,6 +13,7 @@
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/App.h"
+#include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/CoreDelegates.h"
@@ -74,19 +75,71 @@ namespace ACEHuntProfile
         ACEProfiling::FFrameCosts Costs;
         FPhases Times;
     };
-    struct FRun
+    // Wall time is measured between core ticker callbacks. World work has
+    // already happened on this frame, but some plugin tickers run later.
+    struct FTickCosts
+    {
+        ACEProfiling::FFrameCosts AtLastTick;
+
+        ACEProfiling::FFrameCosts Take(uint64 Frame, const ACEProfiling::FFrameCosts* CurrentCosts,
+            const ACEProfiling::FFrameCosts* Previous)
+        {
+            auto Measured = CurrentCosts ? *CurrentCosts : ACEProfiling::FFrameCosts{};
+            Measured.Frame = Frame;
+            const auto ThroughTick = Measured;
+            if (Previous && Previous->Frame == AtLastTick.Frame && Previous->Frame + 1 == Frame)
+            {
+                for (int32 I=0; I<UE_ARRAY_COUNT(Measured.Cycles); ++I)
+                    if (Previous->Cycles[I] > AtLastTick.Cycles[I])
+                        Measured.Cycles[I] += Previous->Cycles[I] - AtLastTick.Cycles[I];
+            }
+            AtLastTick = ThroughTick;
+            return Measured;
+        }
+
+        ACEProfiling::FFrameCosts Take()
+        {
+            return Take(GFrameCounter, ACEProfiling::HuntFrameCosts(), ACEProfiling::LastFrameCosts());
+        }
+    };
+
+    IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEHuntTickCostsTest,"ACE.Performance.HuntTickCosts",
+        EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
+    bool FACEHuntTickCostsTest::RunTest(const FString&)
+    {
+        using namespace ACEProfiling;
+        FTickCosts Costs;
+        FFrameCosts First,Second;
+        First.Frame=10;
+        First.Add(EScope::Decal,20);
+        First.Add(EScope::Network,200);
+        Costs.Take(10,&First,nullptr);
+        First.Add(EScope::Decal,30);
+        First.Add(EScope::PluginLua,40);
+        Second.Frame=11;
+        Second.Add(EScope::Network,500);
+        Second.Add(EScope::Decal,10);
+        auto Measured=Costs.Take(11,&Second,&First);
+        TestEqual(TEXT("Network cost matches current world tick"),Measured.Cycles[uint8(EScope::Network)],uint64(500));
+        TestEqual(TEXT("Late plugin ticker included"),Measured.Cycles[uint8(EScope::PluginLua)],uint64(40));
+        TestEqual(TEXT("Only include Decal work since last callback"),Measured.Cycles[uint8(EScope::Decal)],uint64(40));
+        Second.Add(EScope::Decal,25);
+        Measured=Costs.Take(12,nullptr,&Second);
+        TestEqual(TEXT("Late tail survives empty current frame exactly once"),Measured.Cycles[uint8(EScope::Decal)],uint64(25));
+        TestEqual(TEXT("No stale costs after gap"),Costs.Take(15,nullptr,&Second).Cycles[uint8(EScope::Decal)],uint64(0));
+        return true;
+    }
+
+    struct FPhaseWatch
     {
         TWeakObjectPtr<UWorld> World;
-        uint32 Landblock=0;
-        int32 Player=0, Block=-1;
-        double Since=0, NextStatus=0, Last=0, Ready=0;
-        bool Stopped=false, Fixed=false, Lighting=false;
-        UE::Tasks::FTask LastWrite;
         FPhases Phase;
-        FDelegateHandle Begin,StartWorld,EndWorld,StartSlate,EndSlate;
+        double FrameEnd=0;
+        FDelegateHandle Begin,End,StartWorld,EndWorld,StartSlate,EndSlate;
         void WatchPhases()
         {
             Begin=FCoreDelegates::OnBeginFrame.AddLambda([this](){ Phase.Begin=FPlatformTime::Seconds(); });
+            End=FCoreDelegates::OnEndFrame.AddLambda([this](){ FrameEnd=FPlatformTime::Seconds(); });
             StartWorld=FWorldDelegates::OnWorldTickStart.AddLambda([this](UWorld* W,ELevelTick,float){
                 if(W==World.Get()) Phase.WorldStart=FPlatformTime::Seconds();
             });
@@ -99,6 +152,26 @@ namespace ACEHuntProfile
                 EndSlate=FSlateApplication::Get().OnPostTick().AddLambda([this](float){ Phase.SlateEnd=FPlatformTime::Seconds(); });
             }
         }
+        ~FPhaseWatch()
+        {
+            FCoreDelegates::OnBeginFrame.Remove(Begin);
+            FCoreDelegates::OnEndFrame.Remove(End);
+            FWorldDelegates::OnWorldTickStart.Remove(StartWorld);
+            FWorldDelegates::OnWorldTickEnd.Remove(EndWorld);
+            if(FSlateApplication::IsInitialized())
+            {
+                FSlateApplication::Get().OnPreTick().Remove(StartSlate);
+                FSlateApplication::Get().OnPostTick().Remove(EndSlate);
+            }
+        }
+    };
+    struct FRun : FPhaseWatch
+    {
+        uint32 Landblock=0;
+        int32 Player=0, Block=-1;
+        double Since=0, NextStatus=0, Last=0, Ready=0;
+        bool Stopped=false, Fixed=false, Lighting=false;
+        UE::Tasks::FTask LastWrite;
         int32 Mode() const { return Fixed ? -1 : Schedule[Block%UE_ARRAY_COUNT(Schedule)]; }
         FString Output;
         TArray<FSample> Frames;
@@ -117,14 +190,6 @@ namespace ACEHuntProfile
 
         ~FRun()
         {
-            FCoreDelegates::OnBeginFrame.Remove(Begin);
-            FWorldDelegates::OnWorldTickStart.Remove(StartWorld);
-            FWorldDelegates::OnWorldTickEnd.Remove(EndWorld);
-            if(FSlateApplication::IsInitialized())
-            {
-                FSlateApplication::Get().OnPreTick().Remove(StartSlate);
-                FSlateApplication::Get().OnPostTick().Remove(EndSlate);
-            }
             if(FACEHuntHostTiming::Active==&Timing) FACEHuntHostTiming::Active=nullptr;
             if(Block<0) return;
             const bool Refresh=!Fixed && !Lighting && Vars[2]->GetInt()!=Saved[2];
@@ -301,19 +366,7 @@ namespace ACEHuntProfile
                 if(Now-Since<1.) return true;
                 StartCpu=FCpuSample::Read();
             }
-            const auto* Costs=ACEProfiling::HuntFrameCosts();
-            ACEProfiling::FFrameCosts Measured = Costs ? *Costs : ACEProfiling::FFrameCosts{};
-            // A host ticker registered after this capture can still run later
-            // in this frame. Include its work since the previous sample once.
-            constexpr auto Decal=uint8(ACEProfiling::EScope::Decal);
-            if (LastSampleFrame+1==GFrameCounter)
-            {
-                if (const auto* Previous=ACEProfiling::LastFrameCosts())
-                    if (Previous->Cycles[Decal]>LastDecal)
-                        Measured.Cycles[Decal]+=Previous->Cycles[Decal]-LastDecal;
-            }
-            LastDecal=Costs?Costs->Cycles[Decal]:0;
-            LastSampleFrame=GFrameCounter;
+            const auto Measured=TickCosts.Take();
             const auto Session=Client->GetSession();
             Frames.Add(FSample{uint32(P.CellId),float(P.Location.X),float(P.Location.Y),float(P.GetAceHeadingDegrees()),
                 FApp::HasFocus(),Session && Session->GetOpenExternalContainerGuid()!=0,Moving,
@@ -321,8 +374,111 @@ namespace ACEHuntProfile
                 uint32(GNumDrawCallsRHI[0]),uint32(GNumPrimitivesDrawnRHI[0]),Wall,Measured,Times});
             return true;
         }
-        uint64 LastDecal=0, LastSampleFrame=0;
+        FTickCosts TickCosts;
     };
+
+    // Passive measurements for long sessions. Keep only running totals and
+    // continue across cell changes without requiring any particular plugin.
+    struct FObservation
+    {
+        double Since=0, Last=0, PeakMs=0, SnapshotMs=0, LuaMs=0, PeakPluginMs=0;
+        uint64 LastThreadTicks=0;
+        FTickCosts TickCosts;
+        int32 Frames=0, Focused=0, Hitches=0, Decisions=0, SlowPlugins=0;
+
+        // The 15 s maxima can belong to different frames. On long stalls,
+        // record the actual interval and coarse scheduled game-thread CPU time
+        // alongside the matching scopes. Only active in observe mode.
+        void RecordStall(double Wall, const FPhaseWatch& Watch)
+        {
+            FILETIME Created, Exited, Kernel, User;
+            auto Ticks=[](FILETIME T){return (uint64(T.dwHighDateTime)<<32)|T.dwLowDateTime;};
+            const uint64 CurrentTicks=::GetThreadTimes(::GetCurrentThread(),&Created,&Exited,&Kernel,&User)
+                ? Ticks(Kernel)+Ticks(User) : 0;
+            const double CpuMs=LastThreadTicks && CurrentTicks>=LastThreadTicks
+                ? double(CurrentTicks-LastThreadTicks)/10000. : -1.;
+            LastThreadTicks=CurrentTicks;
+            const auto Costs=TickCosts.Take();
+            if(Wall<100.) return;
+            MEMORYSTATUSEX Memory{};
+            Memory.dwLength=sizeof(Memory);
+            const bool Valid=::GlobalMemoryStatusEx(&Memory)!=0;
+            using ACEProfiling::EScope;
+            auto Ms=[&Costs](EScope Scope){return FPlatformTime::ToMilliseconds64(Costs.Cycles[uint8(Scope)]);};
+            // The ticker can straddle two engine frames. Report offsets from
+            // the previous tick, excluding stale marks from outside the gap.
+            const auto Offset=[this,Wall](double T){return T>=Last && (T-Last)*1000.<=Wall ? (T-Last)*1000. : -1.;};
+            const auto& P=Watch.Phase;
+            UE_LOG(LogTemp,Display,TEXT("HuntStall frame=%llu wallMs=%.2f gameThreadCpuMs=%.2f focused=%d gc=%d availableMiB=%.0f commitFreeMiB=%.0f intervalMs network=%.2f appearance=%.2f cache=%.2f plugins=%.2f snapshot=%.2f lua=%.2f decal=%.2f offsetMs begin=%.2f worldStart=%.2f worldEnd=%.2f slateStart=%.2f slateEnd=%.2f end=%.2f"),
+                GFrameCounter,Wall,CpuMs,int32(FApp::HasFocus()),int32(GetLastGCTime()>Last),
+                Valid?Memory.ullAvailPhys/1048576.:-1.,Valid?Memory.ullAvailPageFile/1048576.:-1.,
+                Ms(EScope::Network),Ms(EScope::Appearance),Ms(EScope::DatMaintenance),
+                Ms(EScope::Plugins),Ms(EScope::PluginSnapshot),Ms(EScope::PluginLua),Ms(EScope::Decal),
+                Offset(P.Begin),Offset(P.WorldStart),Offset(P.WorldEnd),Offset(P.SlateStart),Offset(P.SlateEnd),Offset(Watch.FrameEnd));
+        }
+
+        bool Tick(UWorld* World, const FPhaseWatch& Watch)
+        {
+            if(!World || IsEngineExitRequested()) return false;
+            auto* GI=World->GetGameInstance();
+            const auto* Client=GI?GI->GetSubsystem<UACEClientSubsystem>():nullptr;
+            if(!Client || Client->GetSessionState()!=EACESessionState::InWorld || Client->IsInPortalSpace())
+            {
+                *this={};
+                return true;
+            }
+            const double Now=FPlatformTime::Seconds();
+            if(!Since){Since=Last=Now;RecordStall(0.,Watch);return true;}
+            const double Wall=(Now-Last)*1000.;
+            RecordStall(Wall,Watch);
+            Last=Now;
+            ++Frames;
+            Focused+=FApp::HasFocus();
+            Hitches+=Wall>=50.;
+            PeakMs=FMath::Max(PeakMs,Wall);
+            // Use the complete previous frame regardless of host ticker order.
+            if(const auto* Costs=ACEProfiling::LastFrameCosts())
+            {
+                using ACEProfiling::EScope;
+                const double Snap=FPlatformTime::ToMilliseconds64(Costs->Cycles[uint8(EScope::PluginSnapshot)]);
+                const double Lua=FPlatformTime::ToMilliseconds64(Costs->Cycles[uint8(EScope::PluginLua)]);
+                Decisions+=Lua>0.;
+                SnapshotMs+=Snap;
+                LuaMs+=Lua;
+                PeakPluginMs=FMath::Max(PeakPluginMs,Snap+Lua);
+                SlowPlugins+=(Snap+Lua)>=20.;
+            }
+            if(Now-Since>=15.)
+            {
+                UE_LOG(LogTemp,Display,TEXT("HuntObservation seconds=%.4f frames=%d focused=%d hitches50=%d peakMs=%.3f luaFrames=%d snapshotMs=%.3f luaMs=%.3f slow20=%d peakCombinedMs=%.3f"),
+                    Now-Since,Frames,Focused,Hitches,PeakMs,Decisions,SnapshotMs,LuaMs,SlowPlugins,PeakPluginMs);
+                for(const auto& Line:ACEFrameDiagnostics::Describe(World,Wall))
+                    UE_LOG(LogTemp,Display,TEXT("HuntObservation %s"),*Line);
+                const uint64 Ticks=LastThreadTicks;
+                const auto Carry=TickCosts;
+                *this={};
+                LastThreadTicks=Ticks;
+                TickCosts=Carry;
+                Since=Last=Now;
+            }
+            return true;
+        }
+    };
+    static FTSTicker::FDelegateHandle Observer;
+    static FAutoConsoleCommandWithWorldAndArgs Observe(TEXT("ace.ObserveHunt"),
+        TEXT("Log passive 15-second frame, plugin and resource summaries until world exit or ace.ObserveHunt stop."),
+        FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args,UWorld* World)
+        {
+            if(Observer.IsValid()) FTSTicker::GetCoreTicker().RemoveTicker(Observer);
+            Observer.Reset();
+            if(!World || !World->IsGameWorld() || !Args.IsEmpty()) return;
+            auto Watch=MakeShared<FPhaseWatch>();
+            Watch->World=World;
+            Watch->WatchPhases();
+            Observer=FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
+                [Run=MakeShared<FObservation>(),Watch](float){return Run->Tick(Watch->World.Get(),*Watch);}));
+            UE_LOG(LogTemp,Display,TEXT("HuntObservation armed"));
+        }));
 
     static FAutoConsoleCommandWithWorldAndArgs Compare(TEXT("ace.CompareHunt"),
         TEXT("ace.CompareHunt <hex landblock> [fixed|lights]. Seven-second blocks: fixed leaves settings alone (24), lights compares legacy (0) with enhanced (1) (48). Use stop to cancel."),

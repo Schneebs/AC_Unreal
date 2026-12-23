@@ -75,6 +75,16 @@ bool FACEUCMLootNotificationTest::RunTest(const FString&)
     TestFalse(TEXT("Cooperative scan completes"),Host->LootMatchSnapshot.IsValid());
     if(TestEqual(TEXT("Cooperative scan prints once"),Client->ChatHistory.Num(),5))
         TestTrue(TEXT("Cooperative scan reaches the final rule"),Client->ChatHistory.Last().Text.Contains(TEXT("Last rule")));
+    Host->QueueLootMatch(Ring.Guid);Host->TickLootNotifications();
+    TestTrue(TEXT("Second scan yields with the shared profile"),Host->LootMatchSnapshot.IsValid());
+    P->Profile->SetArrayField(TEXT("loot_rules"),{MakeShared<FJsonValueObject>(Parse(TEXT(R"({"label":"Replacement","action":"keep"})")))});
+    Host->TickLootNotifications();
+    TestTrue(TEXT("Replacing the rules resets a pending scan at the first rule"),
+        !Host->LootMatchSnapshot && Client->ChatHistory.Last().Text.Contains(TEXT("Replacement")));
+    P->Profile->SetArrayField(TEXT("loot_rules"),{});
+    Host->TickLootNotifications();
+    TestFalse(TEXT("Clearing the rules releases the cached Lua profile"),Host->LootMatchVM.IsValid());
+    P->Profile->SetArrayField(TEXT("loot_rules"),Rules);
     for(int32 I=1000;I<2000;++I)Host->QueueLootMatch(I);
     TestTrue(TEXT("Assessment burst queue is bounded"),Host->LootMatchQueue.Num()<=32);
     Session.State=EACESessionState::Disconnected;Host->TickLootNotifications();

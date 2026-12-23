@@ -89,6 +89,36 @@ bool FACEEquipmentAssessmentCacheTest::RunTest(const FString&)
     TestTrue(TEXT("A changed permanent base unlocks cached equipment without reappraisal"),InventoryRow()->GetBoolField(TEXT("can_wield")));
     Session.WorldObjects.Remove(W.Guid);H->ObserveTargetDeleted(W.Guid);
     TestEqual(TEXT("Actual deletion removes combat record"),H->EquipmentAssessments.Num(),0);
+
+    // A cold inventory should be scanned without taking the foreground action slot.
+    auto Policy=H->Find(TEXT("ucm"));
+    if(!TestTrue(TEXT("UCM available"),Policy.IsValid())) return false;
+    Policy->Enabled=true;Policy->Running=true;Policy->Profile=MakeShared<FJsonObject>();
+    Policy->Profile->SetBoolField(TEXT("fill_mana_stones"),true);
+    ON_SCOPE_EXIT {Policy->Running=false;};
+    FACEWorldObject Enemy;Enemy.Guid=9503;Enemy.ItemType=ACEItemType::Creature;
+    Enemy.ObjectDescriptionFlags=ACEObjectDescFlag::Attackable;Session.WorldObjects.Add(Enemy.Guid,Enemy);
+    Session.SelectedObject.Guid=Enemy.Guid;
+    FACEWorldObject Charge;Charge.Guid=9502;Charge.ItemType=ACEItemType::ManaStone;Charge.ContainerId=Session.PlayerGuid;
+    Session.WorldObjects.Add(Charge.Guid,Charge);
+    auto Scan=[&](){H->NextAppraisalScan=0;H->LastAppraisalRequest=FPlatformTime::Seconds()-2;H->RefreshAutomationData();};
+    Scan();
+    TestTrue(TEXT("A stock of unknown supplies cannot delay the selected enemy"),
+        H->AppraisalRequests.Contains(Enemy.Guid)&&!H->AppraisalRequests.Contains(Charge.Guid));
+    Policy->Profile->SetBoolField(TEXT("item_mana"),false);
+    FACEWorldObject Other=Charge;Other.Guid=9504;Session.WorldObjects.Add(Other.Guid,Other);
+    FACEWorldObject Unrelated;Unrelated.Guid=9301;Unrelated.ItemType=ACEItemType::Armor;Unrelated.ContainerId=Session.PlayerGuid;
+    Session.WorldObjects.Add(Unrelated.Guid,Unrelated);
+    const FString Wait=Policy->WaitAction;
+    const double Next=Policy->NextAction;
+    Scan();
+    TestTrue(TEXT("Fill-only maintenance prioritizes unknown stones over general inventory"),
+        H->AppraisalRequests.Contains(Charge.Guid)&&!H->AppraisalRequests.Contains(Other.Guid)&&!H->AppraisalRequests.Contains(Unrelated.Guid));
+    H->RefreshAutomationData();
+    TestFalse(TEXT("No second supply request on the same tick"),H->AppraisalRequests.Contains(Other.Guid));
+    Scan();
+    TestTrue(TEXT("An unanswered supply request does not block the next stone"),H->AppraisalRequests.Contains(Other.Guid));
+    TestTrue(TEXT("Background supply scans do not take the action gate"),Policy->WaitAction==Wait&&Policy->NextAction==Next);
     return true;
 }
 #endif

@@ -2290,8 +2290,11 @@ local function tick(s,p)
   end
   local function assess_supply(handlers)
    for _,v in ipairs(inventory) do
+    -- A charge on the shared consumables list restores equipment mana.
+    -- Vital recovery must not start a second foreground scan of those items.
     local candidate=not v.identified and v.usable and not v.equipped and allowed(p.consumables,v.wcid)
-     and ((v.healing_kit and trained[21] and (v.structure or 0)>0) or band(v.type,32)~=0 or contains(p.consumables,v.wcid))
+     and ((v.healing_kit and trained[21] and (v.structure or 0)>0) or band(v.type,32)~=0
+      or (band(v.type,0x80000)==0 and contains(p.consumables,v.wcid)))
     if candidate and handlers then
      candidate=false
      for _,h in ipairs(handlers) do
@@ -2526,12 +2529,9 @@ local function tick(s,p)
    end
   end
  end
- if option('fill_mana_stones',false) then
-  for _,v in ipairs(inventory) do
-   if not v.identified and v.usable and band(v.type,0x80000)~=0 and (item_attempts['id'..v.id] or 0)<3
-    and s.time>=(until_time['id'..v.id] or 0) then activity='item_mana';return assess(v) end
-  end
- end
+ -- The host assesses carried stones and charges in the background. Waiting
+ -- for each one here would serialize startup ahead of buffs and combat.
+ -- equipment_mana still requires a known supply and verifies any donor.
  local mana_action=equipment_mana(s,p,inventory,option,assess);if mana_action then return mana_action end
  local function buffs(refresh)
  if health_critical or not activity_ready('buffs') then return end
@@ -4026,6 +4026,8 @@ local function run(s,p)
  if intent then
   intent.services_profile={}
   intent.services_profile.stop_on_death=meta.options.stop_on_death
+  intent.services_profile.item_mana=effective.item_mana
+  intent.services_profile.fill_mana_stones=effective.fill_mana_stones
   for _,key in ipairs({'craft_confirm','craft_ammo_minimum','assist_items','buff_items','craft_targets','craft_health_kits','craft_health_food','craft_stamina_kits','craft_stamina_food','craft_mana_kits','craft_mana_food'}) do
    if effective.auto_craft or effective.auto_craft_ammo then intent.services_profile[key]=effective[key] end
   end

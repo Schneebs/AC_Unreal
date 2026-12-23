@@ -163,15 +163,19 @@ bool FACEQualityRemovalTest::RunTest(const FString&)
 	TestEqual(TEXT("Missing combat quality does not arbitrate a new stance"), Session.CombatModeRevision, ModeRevision);
 	TestEqual(TEXT("Removal preserves public icon"), Session.WorldObjects[Player.Guid].IconId, 0x06001234);
 	TestTrue(TEXT("Removal does not manufacture outbound actions"), Session.CachedC2SPackets.IsEmpty());
+	const auto* PublishedSkills = Published.Skills.GetData();
 	{
 		FACESession Early; Early.PlayerGuid = Session.PlayerGuid;
 		Early.ReceiveGameMessage(QualityMessage(Quad, true, false, 1, Early.PlayerGuid, 6));
 		TestTrue(TEXT("Early luminance removal establishes an authoritative zero without a prior value"), Early.PlayerVitals.bHasLuminanceBalance);
 	}
 	Session.Disconnect();
+	TestTrue(TEXT("Disconnect leaves the last independently published skill snapshot intact"),
+		Published.Skills.GetData() == PublishedSkills && Published.Skills.Num() == 1 && Published.Skills[0].SkillId == 24);
 	Session.PlayerGuid = 0x50001235;
 	Session.ReceiveGameMessage(QualityMessage(Int, false, false, 1, Session.PlayerGuid, 9999));
 	TestTrue(TEXT("A previous character's removal stamp cannot suppress login values"), Session.PlayerVitals.StatQualityInts.Contains(9999));
+	TestTrue(TEXT("Fresh character quality reaches the vitals listener after disconnect"), Published.StatQualityInts.Contains(9999));
 	return true;
 }
 #endif

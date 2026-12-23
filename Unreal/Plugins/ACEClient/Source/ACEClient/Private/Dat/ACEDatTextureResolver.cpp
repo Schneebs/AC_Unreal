@@ -38,7 +38,7 @@ namespace
 		return Levels;
 	}
 
-	void BoxFilterMip(const TArray<FColor>& Src, int32 SrcW, int32 SrcH, TArray<FColor>& Dst, int32 DstW, int32 DstH,
+	void BoxFilterMip(TConstArrayView<FColor> Src, int32 SrcW, int32 SrcH, TArray<FColor>& Dst, int32 DstW, int32 DstH,
 		bool bWrapX = false, bool bWrapY = false, bool bAlphaWeighted = false)
 	{
 		Dst.SetNumUninitialized(DstW * DstH);
@@ -155,7 +155,8 @@ UTexture2D* FACEDatTextureResolver::CreateTransientRgbaWithMips(
 	bool bDilateRgbIntoTransparent, int32 MaxMipLevels, TextureFilter Filter, bool bApplyWorldSizeLimit, UTexture2D* Existing)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(ACE_CreateWorldTexture);
-	if (Width <= 0 || Height <= 0 || Pixels.Num() < Width * Height)
+	const int64 PixelCount = int64(Width) * Height;
+	if (Width <= 0 || Height <= 0 || Pixels.Num() < PixelCount || PixelCount > MAX_int32 / int64(sizeof(FColor)))
 	{
 		return nullptr;
 	}
@@ -169,12 +170,11 @@ UTexture2D* FACEDatTextureResolver::CreateTransientRgbaWithMips(
 			bPremultiplyAlpha, bDilateRgbIntoTransparent, MaxMipLevels, Filter, bApplyWorldSizeLimit, Existing);
 	}
 
-	UTexture2D* Tex = Existing ? Existing : UTexture2D::CreateTransient(Width, Height, PF_B8G8R8A8);
-	if (Existing) Existing->SetPlatformData(new FTexturePlatformData());
-	if (!Tex || !Tex->GetPlatformData())
-	{
-		return nullptr;
-	}
+	// Match CreateTransient's uncompressed platform layout without allocating
+	// a full bulk-data mip just to discard it before installing our own chain.
+	UTexture2D* Tex = Existing ? Existing : NewObject<UTexture2D>(GetTransientPackage(), NAME_None, RF_Transient);
+	Tex->SetPlatformData(new FTexturePlatformData());
+	Tex->bNotOfflineProcessed = true;
 
 	Tex->CompressionSettings = bUsesAlpha ? TC_EditorIcon : TC_Default;
 	Tex->SRGB = true;
@@ -190,6 +190,7 @@ UTexture2D* FACEDatTextureResolver::CreateTransientRgbaWithMips(
 	const int32 MipCount = MaxMipLevels > 0 ? FMath::Min(FullMipCount, MaxMipLevels) : FullMipCount;
 	PlatformData->SizeX = Width;
 	PlatformData->SizeY = Height;
+	PlatformData->SetNumSlices(1);
 	PlatformData->PixelFormat = PF_B8G8R8A8;
 	PlatformData->Mips.Empty(MipCount);
 	UACEWorldTextureMipProvider* Provider=nullptr;
@@ -204,9 +205,12 @@ UTexture2D* FACEDatTextureResolver::CreateTransientRgbaWithMips(
         Provider->BeginMipChain(*Tex, Filter);
 	}
 
-	TArray<FColor> Current = Pixels;
-	// Ensure exact size (callers may pass larger scratch buffers).
-	Current.SetNum(Width * Height, EAllowShrinking::No);
+	// Most images are read-only. Borrow just the authored pixels (callers can
+	// supply larger scratch buffers) until a filter actually needs to write.
+	TConstArrayView<FColor> Source(Pixels.GetData(), int32(PixelCount));
+	TArray<FColor> Current;
+	if ((bUsesAlpha && bDilateRgbIntoTransparent) || bPremultiplyAlpha)
+		Current.Append(Source.GetData(), Source.Num());
 	if (bUsesAlpha && bDilateRgbIntoTransparent)
 	{
 		// Smooth cutout edges: fill transparent texels with neighboring RGB so bilinear
@@ -225,6 +229,7 @@ UTexture2D* FACEDatTextureResolver::CreateTransientRgbaWithMips(
 			P.B = static_cast<uint8>(FMath::RoundToInt(static_cast<float>(P.B) * A));
 		}
 	}
+	if (!Current.IsEmpty()) Source = Current;
 	int32 CurW = Width;
 	int32 CurH = Height;
 	for (int32 Level = 0; Level < MipCount; ++Level)
@@ -232,12 +237,12 @@ UTexture2D* FACEDatTextureResolver::CreateTransientRgbaWithMips(
 		FTexture2DMipMap* Mip = new FTexture2DMipMap();
 		Mip->SizeX = CurW;
 		Mip->SizeY = CurH;
-		if(Provider)Provider->AddMip(Current);
+		if(Provider)Provider->AddMip(Source);
 		else
 		{
 			Mip->BulkData.Lock(LOCK_READ_WRITE);
 			void* Data = Mip->BulkData.Realloc(CurW * CurH * sizeof(FColor));
-			FMemory::Memcpy(Data, Current.GetData(), CurW * CurH * sizeof(FColor));
+			FMemory::Memcpy(Data, Source.GetData(), CurW * CurH * sizeof(FColor));
 			Mip->BulkData.Unlock();
 		}
 		PlatformData->Mips.Add(Mip);
@@ -249,9 +254,10 @@ UTexture2D* FACEDatTextureResolver::CreateTransientRgbaWithMips(
 		const int32 NextW = FMath::Max(1, CurW / 2);
 		const int32 NextH = FMath::Max(1, CurH / 2);
 		TArray<FColor> Next;
-		BoxFilterMip(Current, CurW, CurH, Next, NextW, NextH,
+		BoxFilterMip(Source, CurW, CurH, Next, NextW, NextH,
 			AddressX == TA_Wrap, AddressY == TA_Wrap, bUsesAlpha);
 		Current = MoveTemp(Next);
+		Source = Current;
 		CurW = NextW;
 		CurH = NextH;
 	}
@@ -337,6 +343,13 @@ void FACEDatTextureResolver::TouchSkyTexture(uint64 Key)
 void FACEDatTextureResolver::TouchCompositeTexture(uint64 Key)
 {
 	CompositeLastUsed.Add(Key, FPlatformTime::Seconds());
+}
+
+int64 FACEDatTextureResolver::GetDecodedPixelBytes() const
+{
+	int64 Bytes = 0;
+	for (const auto& Pair : SurfaceCache) Bytes += Pair.Value.Pixels.GetAllocatedSize();
+	return Bytes;
 }
 
 int64 FACEDatTextureResolver::EstimateResidentTextureBytes() const
@@ -935,10 +948,12 @@ bool FACEDatTextureResolver::ResolveSurfaceWithAppearance(uint32 SurfaceId, int3
 	const bool bUseCache = !bClassicSource && (!Appearance || !Appearance->HasSurfaceOverrides(PartIndex));
 	if (bUseCache)
 	{
-		if (const FACEDatDecodedSurface* Cached = SurfaceCache.Find(SurfaceId))
+		// Classification can outlive the pixel buffer. Every pixel consumer,
+		// including a new wrap mode or outfit, must be able to decode it again.
+		if (const auto* Cached = SurfaceCache.Find(SurfaceId); Cached && (Cached->bHasPixels || Cached->bIsSolid))
 		{
 			Out = *Cached;
-			return Out.bHasPixels || Out.bIsSolid;
+			return true;
 		}
 	}
 
@@ -1227,7 +1242,16 @@ void FACEDatTextureResolver::BindWorldTextureSource(UTexture2D& Texture, const F
     auto* Dat = Cast<UACEDatSubsystem>(GcOwner);
     if (!Provider || !Dat) return;
     TOptional<FACEObjDesc> Overrides;
-    if (Appearance) Overrides.Emplace(*Appearance);
+    if (Appearance)
+    {
+        // Reloading one texture never uses mesh replacements or changes to
+        // another limb. Preserve order for repeated changes on this limb.
+        auto& Part = Overrides.Emplace();
+        Part.PaletteBaseId = Appearance->PaletteBaseId;
+        Part.SubPalettes = Appearance->SubPalettes;
+        for (const auto& Change : Appearance->TextureChanges)
+            if (int32(Change.PartIndex) == PartIndex) Part.TextureChanges.Add(Change);
+    }
     Provider->ReloadSource = [WeakDat=TWeakObjectPtr<UACEDatSubsystem>(Dat), Id=Surface.SurfaceId, UseAlpha,
         PartIndex, Overrides=MoveTemp(Overrides), PartPaletteId, Particle](UTexture2D& Target, bool Classic)
     {
@@ -1267,9 +1291,6 @@ UTexture2D* FACEDatTextureResolver::GetOrCreateUTexture(uint32 SurfaceId, UObjec
 	}
 
     FACEDatDecodedSurface Decoded;
-    // Cached classification can outlive its CPU pixels while the other sampler owns the texture.
-    if (const auto* Cached = SurfaceCache.Find(SurfaceId); Cached && !Cached->bHasPixels && !Cached->bIsSolid)
-        SurfaceCache.Remove(SurfaceId);
     if (!ResolveSurfaceWithAppearance(SurfaceId, INDEX_NONE, nullptr, Decoded, 0, ACERuntimeOptions::ClassicRendering())
         || !Decoded.bHasPixels || Decoded.Width <= 0) return nullptr;
 
@@ -1717,7 +1738,9 @@ void FACEDatTextureResolver::TrimCaches(int32 MaxTextures, int32 MaxDecodedSurfa
 			}
 			Map.Remove(C.Key);
 			Used.Remove(C.Key);
-			SurfaceCache.Remove(C.Key);
+			// Icons use another ID space. Both world sampler variants share one
+			// surface, so retain its classification when either variant is evicted.
+			if (&Map == &TextureObjects) DiscardSurfacePixels(C.Key & ~WorldTextureKey(0, true));
 			--LiveCount;
 			LiveBytes -= C.Bytes;
 		}
@@ -1746,21 +1769,32 @@ void FACEDatTextureResolver::TrimCaches(int32 MaxTextures, int32 MaxDecodedSurfa
 	int32 LiveCount = TextureObjects.Num() + IconTextureObjects.Num()
 		+ SkyTextureObjects.Num() + CompositeUiTextures.Num();
 	int64 LiveBytes = EstimateResidentTextureBytes();
-	TArray<FCandU32> WorldCands;
-	TArray<FCandU32> IconCands;
-	TArray<FCandU64> CompCands;
-	CollectU32(TextureObjects, TextureLastUsed, WorldCands);
-	CollectU32(IconTextureObjects, IconLastUsed, IconCands);
-	CollectU64(CompositeUiTextures, CompositeLastUsed, CompCands);
-	EvictU32(TextureObjects, RetainedWorldTextures, TextureLastUsed, WorldCands, LiveCount, LiveBytes);
-	EvictU32(IconTextureObjects, RetainedIconTextures, IconLastUsed, IconCands, LiveCount, LiveBytes);
-	// Day-dome / cloud / star textures are created once at GameSky build and never
-	// touched again. LRU treated them as the oldest candidates and evicted the
-	// cube faces first (black sky, clouds still showing). Always keep them.
-	EvictU64(CompositeUiTextures, CompositeLastUsed, CompCands, LiveCount, LiveBytes);
+	// Avoid touching cold textures and sorting candidates once within budget.
+	// Sky images count toward residency but stay pinned for the life of GameSky.
+	auto OverBudget = [&]() { return LiveCount > MaxTextures || LiveBytes > MaxBytes; };
+	if (OverBudget())
+	{
+		TArray<FCandU32> Candidates;
+		CollectU32(TextureObjects, TextureLastUsed, Candidates);
+		EvictU32(TextureObjects, RetainedWorldTextures, TextureLastUsed, Candidates, LiveCount, LiveBytes);
+	}
+	if (OverBudget())
+	{
+		TArray<FCandU32> Candidates;
+		CollectU32(IconTextureObjects, IconLastUsed, Candidates);
+		EvictU32(IconTextureObjects, RetainedIconTextures, IconLastUsed, Candidates, LiveCount, LiveBytes);
+	}
+	if (OverBudget())
+	{
+		TArray<FCandU64> Candidates;
+		CollectU64(CompositeUiTextures, CompositeLastUsed, Candidates);
+		EvictU64(CompositeUiTextures, CompositeLastUsed, Candidates, LiveCount, LiveBytes);
+	}
 
-	const int32 SurfOver = SurfaceCache.Num() - MaxDecodedSurfaces;
-	if (SurfOver > 0)
+	const int32 SurfOver = FMath::Max(0, SurfaceCache.Num() - MaxDecodedSurfaces);
+	const int64 PixelBudget = MaxBytes / 8;
+	int64 PixelBytes = GetDecodedPixelBytes();
+	if (SurfOver > 0 || PixelBytes > PixelBudget)
 	{
 		TArray<uint32> Keys;
 		SurfaceCache.GetKeys(Keys);
@@ -1773,10 +1807,12 @@ void FACEDatTextureResolver::TrimCaches(int32 MaxTextures, int32 MaxDecodedSurfa
 		{
 			return LastSurfaceUse(A) < LastSurfaceUse(B);
 		});
-		const int32 RemoveCount = FMath::Min(SurfOver, Keys.Num());
-		for (int32 i = 0; i < RemoveCount; ++i)
+		for (int32 i = 0; i < SurfOver || PixelBytes > PixelBudget; ++i)
 		{
-			SurfaceCache.Remove(Keys[i]);
+			const uint32 Id = Keys[i];
+			PixelBytes -= SurfaceCache.FindChecked(Id).Pixels.GetAllocatedSize();
+			if (i < SurfOver) SurfaceCache.Remove(Id);
+			else DiscardSurfacePixels(Id);
 		}
 	}
 }

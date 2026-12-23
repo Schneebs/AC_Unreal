@@ -13,6 +13,13 @@
 #include "ACEClientSubsystem.h"
 #include "ACESession.h"
 #include "Engine/GameInstance.h"
+#include "Engine/Engine.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/World.h"
+#include "Slate/SceneViewport.h"
+#include "Widgets/SViewport.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SCheckBox.h"
 #include "Slate/WidgetRenderer.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "ImageUtils.h"
@@ -33,35 +40,217 @@ bool FACEUCMLogCleanupTest::RunTest(const FString&)
         TestTrue(*FString::Printf(TEXT("Create fixture %s"), Name), ACEPluginFiles::SaveUtf8(Path, TEXT("12345")));
         return Path;
     };
+    using namespace ACEPluginFiles;
     const FString Archive = Write(Logs, TEXT("ACUnreal-backup-2026.12.04-01.02.03.log"));
     const FString OtherArchive = Write(Logs, TEXT("ACUnreal_2-backup-2026.12.04-01.02.03.log"));
-    const FString Active = Write(Logs, TEXT("ACUnreal-backup-2026.12.04-02.02.03.log"));
+    const FString Active = Write(Logs, TEXT("ACUnreal.log"));
+    const FString Closed = Write(Logs, TEXT("ACUnreal_3.log"));
     const FString Locked = Write(Logs, TEXT("ACUnreal-backup-2026.12.04-03.02.03.log"));
+    const FString VR = Write(Logs, TEXT("VR-launch-20261204-010203-345.log"));
+    const FString VRDir = Root / TEXT("LegacyVR"), Updates = Root / TEXT("Updates");
+    const FString ExtraVR = Write(VRDir, TEXT("VR-launch-20261204-010204-345.log"));
+    const FString Installer = Write(Updates, TEXT("installer.log"));
     const FString LegacyTemp = Write(Plugins, TEXT("ucm-log.json.tmp"));
     const FString Orphan = Write(Plugins, TEXT("ucm-log.json.0123456789abcdef0123456789abcdef.tmp"));
+    const FString History = Write(Plugins, TEXT("ucm-log.json"));
+    const FString Changed = Write(Logs, TEXT("ACUnreal_4.log"));
+    const FString Fresh = Write(Logs, TEXT("ACUnreal_5.log"));
     const TArray<FString> Keep = {
-        Active, Locked, Write(Logs, TEXT("ACUnreal.log")), Write(Logs, TEXT("ACUnreal_3.log")),
+        Active, Locked, Changed, Fresh,
+        Write(VRDir, TEXT("ACUnreal.log")), Write(Updates, TEXT("update-result.txt")), Write(Updates, TEXT("other.log")),
         Write(Logs, TEXT("ACUnreal-backup-my-notes.log")), Write(Logs, TEXT("Chat-backup-2026.12.04-01.02.03.log")),
+        Write(Logs, TEXT("VR-launch-personal.log")), Write(Logs, TEXT("ACUnreal_5.txt")),
         Write(Logs / TEXT("Nested"), TEXT("ACUnreal-backup-2026.12.04-01.02.03.log")),
-        Write(Plugins, TEXT("ucm-log.json")), Write(Plugins, TEXT("settings.json")),
-        Write(Plugins, TEXT("ucm-log.json.1123456789abcdef0123456789abcdef.tmp"))
+        Write(Plugins, TEXT("settings.json")), Write(Plugins, TEXT("ucm-log.json.notes.tmp"))
     };
-    const FDateTime Old = FDateTime::UtcNow() - FTimespan::FromDays(2);
-    Files.SetTimeStamp(*LegacyTemp, Old);
-    Files.SetTimeStamp(*Orphan, Old);
+    const FDateTime Now = FDateTime::UtcNow();
+    Files.SetTimeStamp(*LegacyTemp, Now - FTimespan::FromDays(3));
+    FLogCleanup Young;
+    Young.Scan(Logs, Plugins, Active, Now + FTimespan::FromHours(47));
+    TestTrue(TEXT("Even a copied file with an old modification time needs 48 hours"), Young.Files.IsEmpty());
+
+    const FDateTime Later = Now + FTimespan::FromHours(49);
+    Files.SetTimeStamp(*Fresh, Later - FTimespan::FromHours(1));
     IPlatformFile& Platform = FPlatformFileManager::Get().GetPlatformFile();
+    FLogCleanup Plan;
+    Plan.Scan(Logs, Plugins, Active, Later, VRDir, Updates);
+    TestEqual(TEXT("Only app-owned inactive logs are proposed"), Plan.Files.Num(), 11);
+    TestTrue(TEXT("Scan does not delete"), Files.FileExists(*History) && Files.FileExists(*Archive));
     TestTrue(TEXT("Mark old archive read-only"), Platform.SetReadOnly(*Locked, true));
-    const FString Result = ACEPluginFiles::CleanOldLogFiles(Logs, Plugins, Active);
-    TestTrue(TEXT("Count removed files, bytes and skips"), Result.Contains(TEXT("Removed 4 old log files")) &&
-        Result.Contains(FText::AsMemory(20).ToString()) && Result.Contains(TEXT("Skipped 1")));
-    for (const FString& Path : {Archive, OtherArchive, LegacyTemp, Orphan})
+    TestTrue(TEXT("Replace a log while the prompt is open"), ACEPluginFiles::SaveUtf8(Changed, TEXT("new data")));
+    TestTrue(TEXT("Approved old UCM history removed"), Plan.DeleteHistory());
+    const FString Result = Plan.DeleteArchives();
+    TestTrue(TEXT("Counts include history and skip a changed and read-only file"), Result.Contains(TEXT("Removed 9 old log files")) &&
+        Result.Contains(FText::AsMemory(45).ToString()) && Result.Contains(TEXT("Skipped 2")));
+    for (const FString& Path : {Archive, OtherArchive, LegacyTemp, Orphan, History, Closed, VR, ExtraVR, Installer})
         TestFalse(*FString::Printf(TEXT("Removed %s"), *Path), Files.FileExists(*Path));
     for (const FString& Path : Keep)
         TestTrue(*FString::Printf(TEXT("Preserved %s"), *Path), Files.FileExists(*Path));
     TestTrue(TEXT("Protected file kept its read-only flag"), Platform.IsReadOnly(*Locked));
     Platform.SetReadOnly(*Locked, false);
-    TestTrue(TEXT("Unlocked file cleans on next click"), ACEPluginFiles::CleanOldLogFiles(Logs, Plugins, Active).Contains(TEXT("Removed 1 old log file")));
-    TestEqual(TEXT("Repeat cleanup has nothing to delete"), ACEPluginFiles::CleanOldLogFiles(Logs, Plugins, Active), FString(TEXT("No old log files to clean.")));
+
+    FACEUCMLog Session;
+    Session.Add(TEXT("Prior session"), TEXT(""), EACEUCMLogLevel::Error);
+    TestTrue(TEXT("Load saved log"), Session.Save(History) && Session.Load(History));
+    Session.Add(TEXT("New event"), TEXT(""), EACEUCMLogLevel::Info);
+    Session.ForgetLoadedHistory();
+    TestTrue(TEXT("Cleanup preserves current session and cannot re-save old events"),
+        !Session.GetLastProblem() && Session.GetEntries().Num()==1 && Session.GetEntries()[0]->Message==TEXT("New event"));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACELogConsentTest,"ACE.Plugins.UCMLogConsent",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
+bool FACELogConsentTest::RunTest(const FString&)
+{
+    using namespace ACEPluginFiles;
+    const FString Root = FPaths::AutomationTransientDir() / FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Root, false, true); };
+    const FDateTime Now(2026,12,22,23,56,0);
+    const FDateTime Due = Now + FTimespan::FromDays(2);
+    const auto Policy = [&]{ return FLogPolicy::Load(Root); };
+    TestTrue(TEXT("Default asks"), Policy().Due(Now) == ECleanupAction::Ask);
+    TestTrue(TEXT("Decline once saved"), FLogPolicy::Answer(false,false,Now).Save(Root));
+    TestTrue(TEXT("No prompt before 48 hours even across restarts"), Policy().Due(Due-FTimespan::FromSeconds(1))==ECleanupAction::Skip);
+    TestTrue(TEXT("Prompt returns at 48 hours"), Policy().Due(Due)==ECleanupAction::Ask);
+    TestTrue(TEXT("Yes once cannot authorize later deletions"), FLogPolicy::Answer(true,false,Now).Save(Root) && Policy().Due(Now)==ECleanupAction::Ask);
+    TestTrue(TEXT("Save remembered yes"), FLogPolicy::Answer(true,true,Now).Save(Root));
+    TestTrue(TEXT("Remember yes"), Policy().Due(Due)==ECleanupAction::Delete);
+    TestTrue(TEXT("Save remembered no"), FLogPolicy::Answer(false,true,Now).Save(Root));
+    TestTrue(TEXT("Remember no supersedes yes"), Policy().Due(Due+FTimespan::FromDays(365))==ECleanupAction::Skip);
+    TestTrue(TEXT("Save reset"), FLogPolicy().Save(Root));
+    TestTrue(TEXT("Reset asks again"), Policy().Due(Now)==ECleanupAction::Ask);
+    const FString Invalid = Root / TEXT("invalid");
+    TestTrue(TEXT("Create malformed preference"), SaveUtf8(Invalid/TEXT("log-cleanup.txt"),TEXT("always?")));
+    TestTrue(TEXT("Invalid preferences never authorize deletion"), FLogPolicy::Load(Invalid).Due(Now)==ECleanupAction::Ask);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACELogPromptTest,"ACE.Plugins.UCMLogPrompt",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
+bool FACELogPromptTest::RunTest(const FString&)
+{
+    using namespace ACEPluginFiles;
+    const FString Root = FPaths::AutomationTransientDir() / FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    const FString History = Root / TEXT("ucm-log.json");
+    auto* GI = NewObject<UGameInstance>(GEngine);
+    GI->InitializeStandalone();
+    auto* World = GI->GetWorld();
+    auto* Viewport = NewObject<UGameViewportClient>(GEngine);
+    GI->GetWorldContext()->GameViewport = Viewport;
+    const auto Widget = SNew(SViewport);
+    TSharedPtr<FSceneViewport> Scene = Viewport->CreateViewport(Widget);
+    ON_SCOPE_EXIT
+    {
+        GI->Shutdown();
+        Scene.Reset();
+        GEngine->DestroyWorldContext(World);
+        World->DestroyWorld(false);
+        IFileManager::Get().DeleteDirectory(*Root,false,true);
+    };
+    auto* Host = GI->GetSubsystem<UACEPluginSubsystem>();
+    Host->StorageRoot = Root;
+    Host->SetUCMLoggingReduced(true);
+    Host->ClearUCMLog();
+    TestFalse(TEXT("Clearing in-memory warnings creates no log"), IFileManager::Get().FileExists(*History));
+    TestTrue(TEXT("Create old log fixture"), SaveUtf8(History, TEXT("test")));
+    const auto Plan = MakeShared<FLogCleanup>();
+    Plan->Scan(FString(), Root, FString(), FDateTime::UtcNow() + FTimespan::FromDays(3));
+    auto Click = [&](bool bYes, bool bRemember)
+    {
+        if (!TestTrue(TEXT("Confirmation visible before deletion"), Host->LogPrompt.IsValid() && IFileManager::Get().FileExists(*History))) return false;
+        TArray<TSharedRef<SButton>> Buttons;
+        TSharedPtr<SCheckBox> Remember;
+        TFunction<void(TSharedRef<SWidget>)> Visit = [&](TSharedRef<SWidget> W)
+        {
+            if (W->GetType() == FName(TEXT("SCheckBox"))) Remember = StaticCastSharedRef<SCheckBox>(W);
+            else if (W->GetType() == FName(TEXT("SButton"))) Buttons.Add(StaticCastSharedRef<SButton>(W));
+            else if (auto* Children = W->GetChildren())
+                for (int32 I = 0; I < Children->Num(); ++I) Visit(Children->GetChildAt(I));
+        };
+        Visit(Host->LogPrompt.ToSharedRef());
+        if (!TestTrue(TEXT("Two buttons and unchecked remember option"), Buttons.Num() == 2 && Remember && !Remember->IsChecked())) return false;
+        if (bRemember) Remember->SetIsChecked(ECheckBoxState::Checked);
+        Buttons[bYes ? 1 : 0]->SimulateClick();
+        return TestFalse(TEXT("Choice closes prompt"), Host->LogPrompt.IsValid());
+    };
+    Host->OnLogScanReady(Plan, false);
+    if (!Click(false, false)) return false;
+    Host->OnLogScanReady(Plan, false);
+    TestTrue(TEXT("Snoozed scan keeps the file without a prompt"), !Host->LogPrompt && IFileManager::Get().FileExists(*History));
+    Host->OnLogScanReady(Plan, true);
+    if (!Click(false, true)) return false;
+    TestTrue(TEXT("Remembered refusal persists"), FLogPolicy::Load(Root).Action == ECleanupAction::Skip);
+    Host->ResetLogCleanupChoice();
+    Host->OnLogScanReady(Plan, false);
+    if (!Click(true, true)) return false;
+    TestTrue(TEXT("Remembered approval removes only the reviewed log"), !IFileManager::Get().FileExists(*History)
+        && FLogPolicy::Load(Root).Action == ECleanupAction::Delete);
+    TestTrue(TEXT("Create another old history file"), SaveUtf8(History, TEXT("later")));
+    const auto Next = MakeShared<FLogCleanup>();
+    Next->Scan(FString(), Root, FString(), FDateTime::UtcNow() + FTimespan::FromDays(3));
+    Host->OnLogScanReady(Next, false);
+    TestTrue(TEXT("Next cleanup honors saved yes without another prompt"), !Host->LogPrompt && !IFileManager::Get().FileExists(*History));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEUCMLogAutosaveTest,"ACE.Plugins.UCMLogAutosave",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
+bool FACEUCMLogAutosaveTest::RunTest(const FString&)
+{
+    if (!FPlatformProcess::SupportsMultithreading()) return true;
+    const FString Root = FPaths::AutomationTransientDir() / FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    auto* GI = NewObject<UGameInstance>();
+    GI->Init();
+    ON_SCOPE_EXIT { GI->Shutdown(); IFileManager::Get().DeleteDirectory(*Root, false, true); };
+    auto* H = GI->GetSubsystem<UACEPluginSubsystem>();
+    H->StorageRoot = Root;
+    H->UCMLog.Clear();
+    H->bReduceUCMLogging = false;
+    H->NextUCMLogSave = 0.;
+    const FString File = Root / TEXT("ucm-log.json");
+    const FString Context = TEXT("Character | Route | Waypoint 12 | Action: loot");
+    for (int32 I=0; I<FACEUCMLog::Capacity; ++I)
+        H->UCMLog.Add(FString::Printf(TEXT("Event %d"), I), Context, EACEUCMLogLevel::Info);
+
+    auto Reference = H->UCMLog.SnapshotForSave();
+    const double Start = FPlatformTime::Seconds();
+    const bool bSaved = Reference.Save(Root / TEXT("reference.json"));
+    const double Dispatch = FPlatformTime::Seconds();
+    H->TickUCMLogSave();
+    const double Queued = FPlatformTime::Seconds();
+    AddInfo(FString::Printf(TEXT("Full log synchronous save %.3f ms, snapshot and enqueue %.3f ms (excludes worker)"),
+        (Dispatch-Start)*1000., (Queued-Dispatch)*1000.));
+    TestTrue(TEXT("Synchronous reference written"), bSaved);
+    if (!TestTrue(TEXT("Autosave dispatched"), H->UCMLogSave.IsValid())) return false;
+    H->UCMLog.Add(Reference.GetEntries().Last()->Message, Context, EACEUCMLogLevel::Info);
+    H->UCMLogSave.Wait();
+    H->TickUCMLogSave();
+    FACEUCMLog Read;
+    TestTrue(TEXT("Worker saved the original revision"), Read.Load(File) &&
+        Read.GetEntries().Num()==FACEUCMLog::Capacity && Read.GetEntries().Last()->Repeats==1);
+    TestTrue(TEXT("New repeat still pending"), H->UCMLog.Dirty && H->UCMLog.GetEntries().Last()->Repeats==2);
+    H->NextUCMLogSave = 0.;
+    H->TickUCMLogSave();
+    H->ClearUCMLog();
+    TestTrue(TEXT("Clear wins over queued autosave"), !H->UCMLogSave.IsValid() && !H->UCMLog.Dirty &&
+        Read.Load(File) && Read.GetEntries().IsEmpty());
+
+    H->UCMLog.Add(TEXT("Retry"), Context, EACEUCMLogLevel::Warning);
+    IPlatformFile& Platform = FPlatformFileManager::Get().GetPlatformFile();
+    TestTrue(TEXT("Protect log"), Platform.SetReadOnly(*File, true));
+    H->NextUCMLogSave = 0.;
+    H->TickUCMLogSave();
+    if (H->UCMLogSave.IsValid()) H->UCMLogSave.Wait();
+    H->TickUCMLogSave();
+    TestTrue(TEXT("Failure backs off without discarding the change"), H->UCMLog.Dirty &&
+        !H->UCMLogSave.IsValid() && !H->UCMLogSaveError.IsEmpty() && H->NextUCMLogSave > FPlatformTime::Seconds());
+    TestTrue(TEXT("Unprotect log"), Platform.SetReadOnly(*File, false));
+    H->NextUCMLogSave = 0.;
+    H->TickUCMLogSave();
+    H->FlushUCMLog();
+    TestTrue(TEXT("Successful retry clears error and persists warning"), !H->UCMLog.Dirty &&
+        H->UCMLogSaveError.IsEmpty() && Read.Load(File) && Read.GetLastProblem().IsValid());
     return true;
 }
 

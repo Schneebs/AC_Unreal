@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Async/Future.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Containers/Ticker.h"
 #include "Containers/Deque.h"
@@ -15,6 +16,7 @@
 
 class FACEPluginVM;
 namespace ACEPluginCatalog {class FLegacyRestore;}
+namespace ACEPluginFiles {struct FLogCleanup;}
 namespace ACEWaypoint { struct FRoutePoint; }
 namespace ACEUCMPanelPrivate { class FACEUCMImportUITest; }
 class SWidget;
@@ -182,6 +184,8 @@ class ACECLIENT_API UACEPluginSubsystem : public UGameInstanceSubsystem
     friend class FACEPluginRampRouteTest;
     friend class FACEUCMRouteRejoinTest;
     friend class FACEUCMLogTest;
+    friend class FACELogPromptTest;
+    friend class FACEUCMLogAutosaveTest;
     friend class FACEItemToolsTest;
     friend class FACEAutoCraftTest;
     friend class FACEUCMProfileStorageTest;
@@ -375,6 +379,7 @@ public:
     const FACEUCMLog& GetUCMLog() const { return UCMLog; }
     void ClearUCMLog();
     void CleanLogFiles();
+    void ResetLogCleanupChoice();
     bool bCleaningLogFiles = false;
     FString LogCleanupStatus;
     bool IsUCMLoggingReduced() const { return bReduceUCMLogging; }
@@ -435,6 +440,7 @@ public:
     void ShowLootNotification(const FString& Text);
     TSharedPtr<class FACEPluginVM> LootMatchVM;
     TWeakPtr<FJsonObject> LootMatchProfile;
+    TWeakPtr<FJsonValue> LootMatchRules;
     TWeakPtr<class FACESession> LootMatchSession;
     TSharedPtr<FJsonObject> LootMatchSnapshot;
     TArray<int32> LootMatchQueue;
@@ -619,8 +625,18 @@ private:
     uint32 FollowMovementTeleport=0;
     bool bFollowMovementOverflow=false;
     FACEUCMLog UCMLog;
+    double NextLogReview = 0;
+    TSharedPtr<SWidget> LogPrompt;
+    void ReviewLogs(bool bManual);
+    void OnLogScanReady(TSharedRef<ACEPluginFiles::FLogCleanup> Plan, bool bManual);
+    void DeleteReviewedLogs(TSharedRef<ACEPluginFiles::FLogCleanup> Plan);
+    void DismissLogPrompt();
     bool bReduceUCMLogging = false;
     double NextUCMLogSave = 0;
+    TFuture<bool> UCMLogSave;
+    uint64 SavingLogRevision = 0;
+    void TickUCMLogSave();
+    void FinishUCMLogSave();
     void FlushUCMLog(bool bExplicitClear = false);
     void LogUCMEvent(const FACEClientPlugin& Plugin, const FString& Message,
         EACEUCMLogLevel Level = EACEUCMLogLevel::Info, const TSharedPtr<FJsonObject>& Intent = nullptr);
@@ -720,7 +736,7 @@ private:
     TArray<TSharedPtr<FJsonValue>> CachedInventory;
     TSharedPtr<FJsonValue> CachedInventoryArray;
     TMap<int32,int32> CachedInventoryIndices;
-    TSet<int32> InventoryWieldInt64Keys;
+    TSet<int32> InventoryWieldIntKeys, InventoryWieldBoolKeys, InventoryWieldInt64Keys;
     TSet<int32> DirtyInventoryAppraisals;
     uint64 InventoryRevision = MAX_uint64, InventoryAppraisalRevision = MAX_uint64;
     uint32 InventoryEligibility = 0;

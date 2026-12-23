@@ -268,11 +268,24 @@ to travel there.
 Open **UCM Log** from the bar, Micro, the Log tab or `/acueucm log`. The latest
 1,000 local events include the active route and waypoint when relevant.
 **Problems only** filters warnings and errors, and **Copy log** copies the
-visible history. By default, UCM saves history in `Saved/ClientPlugins/ucm-log.json`.
-Turn on **Reduce logging** to pause automatic log saves and keep only new warnings
-and errors in memory. **Clear history** clears the current UCM history and its saved
-copy when writable. **Clean log files** removes archived client logs. It also removes
-UCM temporary log files older than 24 hours and reports the space recovered.
+visible history. Packaged builds default to keeping new UCM warnings and errors
+in memory for the session. Turn on **Save UCM log** to record activity and save
+history in `Saved/ClientPlugins/ucm-log.json`. Existing preferences are preserved.
+**Clear history** clears the current history and its saved copy when writable.
+
+### Log cleanup
+
+Packaged clients skip the usual Unreal log file by default. Add `-log` to the
+launch arguments when collecting diagnostics. Chat logging stays under your control.
+
+When AC:Unreal finds inactive client logs, VR launcher logs, installer logs or UCM history
+and temporary files at least 48 hours old, it asks before removing them. A
+recently updated file is kept. **Yes** cleans the reviewed files once. **No**
+postpones the question for 48 hours, including across restarts. Check
+**Don't show this again** to make **Yes** automatic or **No** permanent.
+In **UCM Log**, **Review old logs** runs a manual check with confirmation.
+**Reset cleanup choice** restores the prompt. Chat transcripts, plugin settings
+and profiles are excluded.
 
 ## Install a Lua plugin
 

@@ -828,8 +828,9 @@ bool UACECharacterAppearanceComponent::ApplyWorldObject(const FACEWorldObject& O
 	}
 
 	const double BuildStart = FPlatformTime::Seconds();
-	const auto SharedBuilt = Dat->GetOrBuildSetupAppearanceShared(static_cast<uint32>(SetupId), Appearance, WorldScale, PlacementId,
-		/*bDistanceLevels*/ bCreatureLike);
+	const auto SharedBuilt = bIsCorpse && !bCreatureLike
+		? Dat->GetOrBuildCorpseAppearance(SetupId, Appearance, WorldScale, PlacementId)
+		: Dat->GetOrBuildSetupAppearanceShared(SetupId, Appearance, WorldScale, PlacementId, bCreatureLike);
 	if (!SharedBuilt || SharedBuilt->Parts.Num() == 0)
 	{
 		UE_LOG(LogTemp, Warning, TEXT("ACEAppearance: failed Setup 0x%08X for '%s'"), SetupId, *Object.Name);
@@ -851,13 +852,13 @@ bool UACECharacterAppearanceComponent::ApplyWorldObject(const FACEWorldObject& O
 	for (int32 i = 0; i < Built.Parts.Num(); ++i)
 	{
 		Meshes.Add(PartMeshes[i]);
-		PartMeshes[i]->bShareRigidPartGeometry = bCreatureLike || bHeld;
+		PartMeshes[i]->bShareRigidPartGeometry = bCreatureLike || bHeld || bIsCorpse;
 		PartMeshes[i]->SetForceHighestDetail(Object.bIsSelf || bPreviewCapture);
 	}
 
 	uint32 DefaultMT = 0;
 	if (!Dat->ApplySetupParts(Meshes, SetupId, Appearance, WorldScale, BindTransforms, DefaultMT,
-		PlacementId, bEnablePartCollision, Object.Translucency, &Built))
+		PlacementId, bEnablePartCollision, Object.Translucency, &Built, bCreatureLike))
 	{
 		return false;
 	}

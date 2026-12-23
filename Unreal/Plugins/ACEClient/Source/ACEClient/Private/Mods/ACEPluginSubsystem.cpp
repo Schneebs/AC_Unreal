@@ -332,6 +332,7 @@ void UACEPluginSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 #endif
     Settings = Read(UserDirectory() / TEXT("settings.json"));
     if (!Settings) Settings = MakeShared<FJsonObject>();
+    bReduceUCMLogging = FPlatformProperties::RequiresCookedData();
     Settings->TryGetBoolField(TEXT("ucm.reduce_logging"), bReduceUCMLogging);
     UCMLog.Load(UserDirectory()/TEXT("ucm-log.json"));
     Discover();
@@ -344,6 +345,8 @@ void UACEPluginSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 }
 void UACEPluginSubsystem::Deinitialize()
 {
+    bCleaningLogFiles = false;
+    DismissLogPrompt();
 #if PLATFORM_WINDOWS
     FTSTicker::GetCoreTicker().RemoveTicker(DecalTicker);
     DecalTicker.Reset();
@@ -1862,7 +1865,7 @@ bool UACEPluginSubsystem::Tick(float)
 #endif
     if(LegacyRestore)LegacyRestore->Tick(*this);
     TickLocalServices();
-    if(UCMLog.Dirty && !bReduceUCMLogging && FPlatformTime::Seconds() >= NextUCMLogSave) FlushUCMLog();
+    TickUCMLogSave();
     UpdateWorldRendering();
     // VT cLogic.SchedulePoke wakes on cast completion instead of waiting for
     // the idle poll. Keep expensive presentation/background scans at their
@@ -1870,6 +1873,10 @@ bool UACEPluginSubsystem::Tick(float)
     if(FPlatformTime::Seconds()>=NextMaintenanceAt)
     {
         NextMaintenanceAt=FPlatformTime::Seconds()+.5;
+        if (FPlatformProperties::RequiresCookedData() && !bCleaningLogFiles && FPlatformTime::Seconds() >= NextLogReview
+            && !GIsAutomationTesting && !IsRunningCommandlet() && !IsRunningDedicatedServer() && !FApp::IsUnattended()
+            && GetGameInstance()->GetGameViewportClient())
+            ReviewLogs(false);
         UpdateLedgers();UpdateDesktopDock();RefreshAutomationData();DrawRoute();
         TickLootNotifications();
     }

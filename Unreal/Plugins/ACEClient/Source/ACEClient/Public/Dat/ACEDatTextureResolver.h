@@ -117,6 +117,8 @@ public:
 	void TouchSkyTexture(uint64 Key);
 	void TouchCompositeTexture(uint64 Key);
 	int64 EstimateResidentTextureBytes() const;
+	static int32 EstimateTextureGpuBytes(const UTexture2D* Tex);
+	int64 GetDecodedPixelBytes() const;
 	/**
 	 * Sky dome / cloud / star textures: single mip, bilinear, always Wrap.
 	 * Retail starfield (0x010015EF) UVs span ~0.4–4.6 — Clamp collapses that to a tiny patch.
@@ -141,7 +143,8 @@ public:
 	/**
 	 * LRU-evict world/UI UTextures and decoded SurfaceCache entries. Recently used
 	 * entries stay. SkyTextureObjects are never evicted (always on camera).
-	 * MaxBytes is a GPU-size estimate after CPU mips are released.
+	 * MaxBytes is a GPU-size estimate after CPU mips are released. Keep at
+	 * most one eighth of that budget in reusable CPU decode buffers.
 	 */
 	void TrimCaches(int32 MaxTextures, int32 MaxDecodedSurfaces, int64 MaxBytes = 384ll << 20);
 
@@ -200,7 +203,6 @@ private:
 	 */
 	static void ApplyClipMapKeying(TArray<FColor>& Pixels);
 	void BindRuntimeTexture(UTexture2D* Tex);
-	static int32 EstimateTextureGpuBytes(const UTexture2D* Tex);
 	static bool IsRuntimeDxtTexture(const UTexture2D* Tex);
 
 	FACEDatDatabase* Portal = nullptr;

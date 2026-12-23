@@ -38,7 +38,10 @@ class ACECLIENT_API FACETerrainBlendCache
 {
 public:
     using FBlendPtr = TSharedPtr<const FACETerrainBlend, ESPMode::ThreadSafe>;
-    explicit FACETerrainBlendCache(uint64 InBudgetBytes = 128ull << 20) : BudgetBytes(InBudgetBytes) {}
+    static constexpr uint64 DefaultBudget = 128ull << 20;
+    explicit FACETerrainBlendCache(uint64 InBudgetBytes = DefaultBudget) : BudgetBytes(InBudgetBytes) {}
+    // Called periodically. Skip a busy worker and try again on the next maintenance tick.
+    void TrySetRetentionBudget(uint64 Bytes);
     FBlendPtr GetOrBuild(uint32 PCode, uint64 Fingerprint, TFunctionRef<FBlendPtr()> Build);
     uint64 GetRetainedBytes() const;
 private:
@@ -59,7 +62,7 @@ private:
     mutable FCriticalSection Mutex;
     FCriticalSection BuildMutexes[16];
     TMap<FKey, FEntry> Entries;
-    const uint64 BudgetBytes;
+    uint64 BudgetBytes;
     uint64 RetainedBytes = 0;
     uint64 Clock = 0;
 };

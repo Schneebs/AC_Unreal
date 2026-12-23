@@ -223,7 +223,7 @@ bool FACEDungeonFixtureLightTest::RunTest(const FString&)
     Capture->ShowFlags.SetEyeAdaptation(false); Capture->ShowFlags.SetFog(false); Capture->ShowFlags.SetAntiAliasing(false);
     Capture->SetWorldLocationAndRotation(Eye,(Mount-FVector(0,0,160)-Eye).Rotation()); Capture->RegisterComponent();
     if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
-    const double ReadyDeadline=FPlatformTime::Seconds()+5.;
+    const double ReadyDeadline=FPlatformTime::Seconds()+30.;
     do
     {
         FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
@@ -984,7 +984,7 @@ bool FACECrowdLightSurfaceTest::RunTest(const FString&)
     // Packaged builds defer the mesh proxy while its PSOs compile. This test
     // captures inside one automation tick, so service completion tasks before
     // measuring light instead of accidentally comparing three empty frames.
-    const double ReadyDeadline=FPlatformTime::Seconds()+5.;
+    const double ReadyDeadline=FPlatformTime::Seconds()+30.;
     do
     {
         FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);

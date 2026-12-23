@@ -2363,7 +2363,7 @@ void FACESession::UpsertWorldObject(const FACEWorldObject& Object, bool bForceRe
 	// inventory receipt. Refresh cached rows on arrival/replacement as well as
 	// movement; an appraisal-only refresh cannot insert a previously absent row.
 	if (bWasInventory || HasPlayerInventoryState(Merged)
-		|| (PlayerGuid && Merged.ParentGuid == PlayerGuid)) ++InventoryDataRevision;
+		|| (PlayerGuid && Merged.ParentGuid == PlayerGuid)) MarkInventoryRowChanged(Merged.Guid, true);
 	QueueReadyGameEvents(Merged.Guid);
 	if (Merged.Guid == PlayerGuid) AdoptPlayerPhysicsTimestamps(Merged);
 	ReconcileOpenContainerOwnership();
@@ -7218,7 +7218,7 @@ void FACESession::HandleIdentifyObjectResponse(FACEBinaryReader& Reader)
 		const int32* Current = Info.IntProperties.Find(107), *Maximum = Info.IntProperties.Find(108);
 		Object->ItemCurrentMana = Current ? FMath::Max(0, *Current) : -2;
 		Object->ItemMaximumMana = Maximum ? FMath::Max(0, *Maximum) : -2;
-		if (HasPlayerInventoryState(*Object)) ++InventoryDataRevision;
+		if (HasPlayerInventoryState(*Object)) MarkInventoryRowChanged(Object->Guid);
 	}
 	OnAppraisal.Broadcast(Info);
 }
@@ -8138,7 +8138,7 @@ void FACESession::ApplyPropertyDataID(int32 ObjectGuid, uint32 PropertyId, uint3
 	// UI reads these fields directly; Lua/UCM caches inventory by this revision.
 	// Do not re-create actors or invalidate successful appraisals for icon changes.
 	if (bChanged && (Obj->ContainerId || (PlayerGuid &&
-		(Obj->WielderId == PlayerGuid || Obj->ParentGuid == PlayerGuid)))) ++InventoryDataRevision;
+		(Obj->WielderId == PlayerGuid || Obj->ParentGuid == PlayerGuid)))) MarkInventoryRowChanged(ObjectGuid);
 }
 
 void FACESession::HandleInventoryPutObjInContainer(FACEBinaryReader& Reader)
@@ -8167,7 +8167,7 @@ void FACESession::HandleInventoryPutObjInContainer(FACEBinaryReader& Reader)
 
 void FACESession::ApplyInventoryContainment(int32 ItemGuid, int32 ContainerGuid, int32 Placement, int32 ContainerType)
 {
-	++InventoryDataRevision;
+	MarkInventoryRowChanged(ItemGuid, true);
 	PendingInventoryTransfers.Remove(ItemGuid);
 	EquipmentRemovalEvidence.Remove(ItemGuid);
 
@@ -8547,7 +8547,7 @@ void FACESession::RemoveInventoryObject(int32 ItemGuid)
 	PendingInventoryTransfers.Remove(ItemGuid);
 	// Whole-item turn-ins have no SetStackSize. Invalidate cached inventories
 	// just as partial-stack transfers do, before notifying observers.
-	++InventoryDataRevision;
+	MarkInventoryRowChanged(ItemGuid, true);
 	int32 PrevContainer = 0;
 	int32 PrevPlacement = INDEX_NONE;
 	bool bPackSlots = false;
@@ -8605,9 +8605,31 @@ int32 FACESession::GetVendorCurrencyCount() const
 	return VendorPurseCount = int32(FMath::Min<int64>(Count, MAX_int32));
 }
 
-void FACESession::HandleSetStackSize(FACEBinaryReader& Reader)
+void FACESession::MarkInventoryRowChanged(int32 Guid, bool bRescanOwnership)
 {
 	++InventoryDataRevision;
+	InventoryRowChanges[InventoryDataRevision % UE_ARRAY_COUNT(InventoryRowChanges)] = {InventoryDataRevision, Guid, bRescanOwnership};
+}
+
+bool FACESession::CollectInventoryRowChanges(uint64 Since, TSet<int32>& Changed, bool& bRescanOwnership) const
+{
+	bRescanOwnership = false;
+	if (Since > InventoryDataRevision || InventoryDataRevision - Since > UE_ARRAY_COUNT(InventoryRowChanges))
+		return false;
+	while (Since < InventoryDataRevision)
+	{
+		++Since;
+		const auto& Entry = InventoryRowChanges[Since % UE_ARRAY_COUNT(InventoryRowChanges)];
+		// Untracked changes advance InventoryDataRevision without recording a row.
+		if (Entry.Revision != Since) return false;
+		bRescanOwnership |= Entry.bRescanOwnership;
+		Changed.Add(Entry.Guid);
+	}
+	return true;
+}
+
+void FACESession::HandleSetStackSize(FACEBinaryReader& Reader)
+{
 	// GameMessageSetStackSize 0x0197: u8 seq, u32 guid, u32 stackSize, u32 value
 	if (!Reader.CanRead(13))
 	{
@@ -8617,6 +8639,7 @@ void FACESession::HandleSetStackSize(FACEBinaryReader& Reader)
 	const int32 Guid = static_cast<int32>(Reader.ReadUInt32());
 	const int32 Stack = static_cast<int32>(Reader.ReadUInt32());
 	const int32 Value = static_cast<int32>(Reader.ReadUInt32());
+	MarkInventoryRowChanged(Guid);
 	const auto* GivingItem = WorldObjects.Find(Guid);
 	LogGiveUpdate(Guid, TEXT("SetStackSize"), Stack, GivingItem ? GivingItem->ContainerId : 0);
 	if (FACEWorldObject* Obj = WorldObjects.Find(Guid))
@@ -8733,7 +8756,13 @@ void FACESession::HandlePublicUpdatePropertyInt(FACEBinaryReader& Reader)
 	}
 	if (FACEWorldObject* Obj = WorldObjects.Find(Guid))
 	{
-		if(Obj->ContainerId || Obj->WielderId==PlayerGuid || (Obj->CurrentWieldedLocation && Obj->ParentGuid==PlayerGuid))++InventoryDataRevision;
+		if(Obj->ContainerId || Obj->WielderId==PlayerGuid || (Obj->CurrentWieldedLocation && Obj->ParentGuid==PlayerGuid))
+		{
+			// Wield location can affect inventory membership. Other public
+			// integer changes here update only this item's descriptor.
+			if (Prop == 10) ++InventoryDataRevision;
+			else MarkInventoryRowChanged(Guid);
+		}
 		if (Prop == 4) // PropertyInt.ClothingPriority
 		{
 			Obj->ClothingPriority = Value;
@@ -9062,6 +9091,22 @@ void FACESession::GetPackItemGuids(int32 ContainerGuid, TArray<int32>& Out) cons
 void FACESession::GetPlayerPackGuids(TArray<int32>& Out) const
 {
 	GetContainerPackGuids(PlayerGuid, Out);
+}
+
+bool FACESession::IsPlayerPack(int32 Guid) const
+{
+	// GetPlayerPacks omits pending entries without a world description.
+	const auto* Pack = WorldObjects.Find(Guid);
+	if (!PlayerGuid || !Pack) return false;
+	const bool bPackSlot = IsPackSlotItem(*Pack);
+	if (bPackSlot && Guid != PlayerGuid && (Pack->ContainerId == PlayerGuid
+		|| (Pack->ParentGuid == PlayerGuid && !Pack->CurrentWieldedLocation))) return true;
+	// The first receipt for an ID wins, including packs whose type is only
+	// known from the contents list. Match GetInventorySlotGuids exactly.
+	if (const auto* Contents = ContainerContents.Find(PlayerGuid))
+		for (const auto& Ref : *Contents)
+			if (Ref.ItemGuid == Guid) return Ref.ContainerType != 0 || bPackSlot;
+	return false;
 }
 
 void FACESession::GetContainerPackGuids(int32 ContainerGuid, TArray<int32>& Out) const

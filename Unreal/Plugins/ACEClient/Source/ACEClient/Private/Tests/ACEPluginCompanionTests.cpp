@@ -20,6 +20,7 @@
 #include "Widgets/Input/SButton.h"
 #include "Serialization/JsonSerializer.h"
 #include "HAL/FileManager.h"
+#include "HAL/PlatformFileManager.h"
 #include "ACERuntimeOptions.h"
 #include "ACEDatSubsystem.h"
 #include "ACETestDatDirectory.h"
@@ -178,6 +179,21 @@ bool FACEPluginCompanionTest::RunTest(const FString&)
     }
     TestTrue(TEXT("Companion output accepted"),H->ApplyCompanionOutput(*P,Output,Error));H->FlushPluginState(*P);
     TestTrue(TEXT("State saved"),IFileManager::Get().FileExists(*P->StatePath)&&!P->StateDirty);
+#if PLATFORM_WINDOWS
+    {
+        TUniquePtr<IFileHandle> Reader(FPlatformFileManager::Get().GetPlatformFile().OpenRead(*P->StatePath));
+        TestTrue(TEXT("Hold state open for reading"), Reader.IsValid());
+        P->StateDirty = true;
+        const double Before = FPlatformTime::Seconds();
+        H->FlushPluginState(*P);
+        AddInfo(FString::Printf(TEXT("Contended state save took %.3f ms"), (FPlatformTime::Seconds()-Before)*1000.));
+        TestTrue(TEXT("Locked state retained for retry"), P->StateDirty && !P->CompanionError.IsEmpty() &&
+            IFileManager::Get().FileExists(*P->StatePath));
+        Reader.Reset();
+        H->FlushPluginState(*P);
+        TestTrue(TEXT("Retry succeeds after release"), !P->StateDirty && P->CompanionError.IsEmpty());
+    }
+#endif
     H->Stop(P->Id);H->Start(P->Id);TestEqual(TEXT("Stop/start restores quest count"),P->SavedState->GetObjectField(TEXT("quest"))->GetNumberField(TEXT("count")),12.);
     const FString FirstPath=P->StatePath;H->Stop(P->Id);Session.ServerName=TEXT("Another server");H->Start(P->Id);
     TestTrue(TEXT("Server-scoped state isolated"),P->StatePath!=FirstPath&&!P->SavedState->HasField(TEXT("quest")));

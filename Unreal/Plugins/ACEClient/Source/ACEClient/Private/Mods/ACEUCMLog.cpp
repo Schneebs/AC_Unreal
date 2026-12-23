@@ -22,6 +22,7 @@ namespace
             ||!O->TryGetStringField(TEXT("message"),E->Message)||!O->TryGetNumberField(TEXT("level"),Level)
             ||Level<0||Level>2||FMath::FloorToDouble(Level)!=Level)return nullptr;
         O->TryGetStringField(TEXT("context"),E->Context);O->TryGetNumberField(TEXT("repeats"),Repeats);
+        E->bFromDisk=true;
         E->Message=Bounded(E->Message);E->Context=Bounded(E->Context);E->Level=EACEUCMLogLevel(int32(Level));
         E->Repeats=FMath::IsFinite(Repeats)?int32(FMath::Clamp(Repeats,1.,1000000.)):1;return E;
     }
@@ -39,7 +40,7 @@ void FACEUCMLog::Add(const FString& Message,const FString& Context,EACEUCMLogLev
     TSharedPtr<FACEUCMLogEntry> E;
     if(!Entries.IsEmpty()&&Entries.Last()->Message==M&&Entries.Last()->Context==C&&Entries.Last()->Level==Level)
     {
-        E=Entries.Last();E->Time=Time;E->Repeats=FMath::Min(1000000,E->Repeats+1);
+        E=Entries.Last();E->Time=Time;E->Repeats=FMath::Min(1000000,E->Repeats+1);E->bFromDisk=false;
     }
     else
     {
@@ -52,6 +53,24 @@ void FACEUCMLog::Add(const FString& Message,const FString& Context,EACEUCMLogLev
     ++Revision;Dirty=true;
 }
 void FACEUCMLog::Clear() { Entries.Reset();LastProblem.Reset();++Revision;Dirty=true; }
+void FACEUCMLog::ForgetLoadedHistory()
+{
+    // Do not resurrect a deleted log on the next save or erase session events
+    // that arrived while the user was deciding.
+    Entries.RemoveAll([](const auto& E){return E->bFromDisk;});
+    if (LastProblem && LastProblem->bFromDisk) LastProblem.Reset();
+    ++Revision;
+}
+FACEUCMLog FACEUCMLog::SnapshotForSave() const
+{
+    // Add only edits the newest row (coalesced repeats). Earlier rows and
+    // LastProblem are replaced, never edited, so a save can share those.
+    FACEUCMLog Snapshot = *this;
+    if (!Entries.IsEmpty())
+        Snapshot.Entries.Last() = MakeShared<FACEUCMLogEntry>(*Entries.Last());
+    return Snapshot;
+}
+
 bool FACEUCMLog::Save(const FString& Path)
 {
     if (IFileManager::Get().IsReadOnly(*Path)) return false;

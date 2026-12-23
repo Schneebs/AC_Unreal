@@ -11,6 +11,7 @@
 #include "Camera/PlayerCameraManager.h"
 #include "GameFramework/PlayerController.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/Material.h"
 #include "ACEDatSubsystem.h"
 #include "ACEEffectLightSubsystem.h"
 #include "ACEParticleBatchComponent.h"
@@ -159,6 +160,37 @@ bool FACESceneryParticleLightingTest::RunTest(const FString&)
         TestEqual(Case + TEXT(" remains light-free after reentry and restart"), CountLights(Owner), 0);
         TestEqual(Case + TEXT(" never allocates a world light on reentry and restart"), Lights->GetAllocatedLightCount(), 0);
         FX->StopAllEffects(); Owner->Destroy();
+    }
+
+    // The red skeleton aura and the volcanic vent in 0908 share an image.
+    // Only the tilted planes should get the depth-aware material.
+    for (int32 Batch : {0, 1})
+    {
+        Batches.Emplace(TEXT("ace.Particles.Batched"), Batch);
+        FACEWorldObject Object; Object.SetupId = 0x02001B96; Object.ItemType = ACEItemType::Creature;
+        auto* Actor = World->SpawnActor<AACEWorldEntityActor>();
+        Actor->InitializeFromObject(Object, 100, true);
+        auto* FX = Actor->ScriptComponent.Get();
+        for (uint32 Id : {0x32000402u,0x32000403u,0x32000404u,0x32000405u,0x32000406u,0x320003EFu})
+        {
+            FX->StopAllEffects();
+            FACEDatAnimationHook Hook; Hook.Type = EACEAnimationHookType::CreateParticle; Hook.Id = Id;
+            FX->CreateEmitter(Hook, false, 1.f);
+            for (int32 Frame = 0; Frame < 18; ++Frame) FX->TickParticleSimulation(1.f/60.f);
+            if (!TestTrue(TEXT("DAT glow spawns"), FX->ActiveEmitters.Num() == 1 &&
+                !FX->ActiveEmitters[0].Particles.IsEmpty())) return false;
+            const auto& E = FX->ActiveEmitters[0];
+            auto* Mesh = Batch ? static_cast<UProceduralMeshComponent*>(E.Batch.Get()) : E.Particles[0].Mesh.Get();
+            if (!TestTrue(TEXT("Glow has a visible surface"), Mesh && Mesh->GetMaterial(0) && Mesh->GetProcMeshSection(0)))
+                return false;
+            TestEqual(TEXT("Only sloping glow geometry fades at contact"),
+                Mesh->GetMaterial(0)->GetMaterial() == Dat->EnsureAceGroundGlowMaterialBase()->GetMaterial(), Id != 0x320003EF);
+            if (!Batch && Id != 0x320003EF)
+                for (const auto& V : Mesh->GetProcMeshSection(0)->ProcVertexBuffer)
+                    TestEqual(TEXT("Pooled glow only fades through OpacityMul"), V.Color.A, uint8(255));
+        }
+        FX->StopAllEffects();
+        Actor->Destroy();
     }
 
     // The same actor class also hosts placed torches. Only RegionDesc terrain gets the exclusion.

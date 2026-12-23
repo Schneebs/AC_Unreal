@@ -14,6 +14,19 @@ namespace
 {
 TSharedPtr<FJsonObject> RecoveryJson(const TCHAR* Text)
 {TSharedPtr<FJsonObject> O;FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text),O);return O;}
+
+void AddColdManaSupplies(TArray<TSharedPtr<FJsonValue>>& Inventory)
+{
+    // Both logins in the hunt had 24 charges and 20 stones awaiting appraisal.
+    for (int32 I=0; I<44; ++I)
+    {
+        auto Item=RecoveryJson(TEXT(R"({"type":524288,"usable":true,"identified":false,"mana_supply_available":true})"));
+        Item->SetStringField(TEXT("name"),I<24?TEXT("Titan Mana Charge"):TEXT("Major Mana Stone"));
+        Item->SetNumberField(TEXT("wcid"),I<24?9060:27328);
+        Item->SetNumberField(TEXT("id"),1000+I);
+        Inventory.Add(MakeShared<FJsonValueObject>(Item));
+    }
+}
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEUCMFullBookTest,"ACE.Plugins.FullSpellbookTransitions",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
@@ -56,6 +69,13 @@ bool FACEUCMFullBookTest::RunTest(const FString&)
         auto P=RecoveryJson(TEXT(R"({"recovery":true,"health_threshold":75,"buff_skill_margin":30,"skill_margin":30,"navigation":false,"looting":false,"debuffs":[],"use_vulnerability":false})"));
         S->SetArrayField(TEXT("spells"),Book);S->SetArrayField(TEXT("enchantments"),Active);
         P->SetBoolField(TEXT("buffing"),Buffing);P->SetStringField(TEXT("combat"),Combat);
+        if (Buffing)
+        {
+            auto Inventory=S->GetArrayField(TEXT("inventory"));
+            AddColdManaSupplies(Inventory);
+            S->SetArrayField(TEXT("inventory"),Inventory);
+            P->SetBoolField(TEXT("fill_mana_stones"),true);
+        }
         FACEPluginVM VM;if(!TestTrue(TEXT("Full-book policy loads"),VM.Load(Source,Error)))continue;
         for(int Tick=0;Tick<4;++Tick)
         {
@@ -578,6 +598,51 @@ bool FACEUCMRecoveryTest::RunTest(const FString&)
     }
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEUCMStartupTest,"ACE.Plugins.UCMStartup",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
+bool FACEUCMStartupTest::RunTest(const FString&)
+{
+    FString Source,Error;
+    FFileHelper::LoadFileToString(Source,*(IPluginManager::Get().FindPlugin(TEXT("ACEClient"))->GetBaseDir()/TEXT("ClientMods/ucm/main.lua")));
+    for (const FString& Expected : {FString(TEXT("cast")),FString(TEXT("move")),FString(TEXT("use_item"))})
+    {
+        FACEPluginVM VM;
+        if (!TestTrue(TEXT("Load UCM"),VM.Load(Source,Error))) return false;
+        auto S=RecoveryJson(TEXT(R"({"time":100,"player":1,"health":100,"max_health":100,"stamina":100,"max_stamina":100,"mana":100,"max_mana":100,"ready":true,"combat_mode":8,"enchantments":[],"targets":[],"position":{"cell":2103705613,"x":25,"y":97,"z":12},"spells":[{"id":2,"school":2,"category":1,"level":8,"duration":300,"power":300,"skill":600,"self_buff":true,"beneficial":true,"caster_target":true}]})"));
+        auto P=RecoveryJson(TEXT(R"({"navigation":true,"route":[{"cell":2103705613,"x":40,"y":97,"z":12}],"combat":"off","recovery":false,"fill_mana_stones":true,"item_mana":true})"));
+        P->SetBoolField(TEXT("buffing"),Expected==TEXT("cast"));
+        TArray<TSharedPtr<FJsonValue>> Inventory;
+        AddColdManaSupplies(Inventory);
+        if (Expected==TEXT("move"))
+        {
+            S->SetNumberField(TEXT("mana"),20);
+            P->SetBoolField(TEXT("recovery"),true);
+            P->SetArrayField(TEXT("consumables"),{MakeShared<FJsonValueNumber>(9060),MakeShared<FJsonValueNumber>(27328)});
+        }
+        Inventory.Add(MakeShared<FJsonValueObject>(RecoveryJson(TEXT(R"({"id":10,"type":32768,"equipped":true,"identified":true,"can_wield":true})"))));
+        if (Expected==TEXT("use_item"))
+        {
+            Inventory.Add(MakeShared<FJsonValueObject>(RecoveryJson(TEXT(R"({"id":11,"type":8,"equipped":true,"identified":true,"mana":5,"max_mana":100})"))));
+            Inventory.Add(MakeShared<FJsonValueObject>(RecoveryJson(TEXT(R"({"id":12,"name":"Charged supply","type":524288,"identified":true,"usable":true,"mana":5000})"))));
+        }
+        S->SetArrayField(TEXT("inventory"),Inventory);
+        TSharedPtr<FJsonObject> Intent;
+        FString Action;
+        int32 Inspections=0;
+        for (; Inspections<=44; ++Inspections)
+        {
+            S->SetNumberField(TEXT("time"),100.+Inspections*.25);
+            if (!VM.Step(S,P,Intent,Error)) { AddError(Error); return false; }
+            Action.Reset();
+            if (!Intent || !Intent->TryGetStringField(TEXT("action"),Action) || Action!=TEXT("identify")) break;
+        }
+        TestEqual(*FString::Printf(TEXT("Foreground inspections before %s"),*Expected),Inspections,0);
+        TestEqual(TEXT("First available action"),Action,Expected);
+        if (Action==TEXT("use_item")) TestEqual(TEXT("Recharge uses only the known supply"),Intent->GetNumberField(TEXT("item")),12.);
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEUCMResourcesTest,"ACE.Plugins.ResourceMaintenance",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
 bool FACEUCMResourcesTest::RunTest(const FString&)

@@ -1,39 +1,40 @@
-# AC:Unreal / AC:VR v187
+# AC:Unreal / AC:VR v188
 
-Windows, PC VR, Linux, Android and Quest share version **2026.12.21.187**.
+Windows, PC VR, Linux, Android and Quest share version **2026.12.23.188**.
 
-## UCM 0.7.4 and death recovery
+After updating the client, choose **Plugin Manager → Update all** at login for **UCM 0.7.5**. UCM is a separate download.
 
-Update the client, then choose **Plugin Manager → Update all** at login. UCM is a separate download.
+## UCM startup, combat and loot
 
-- **Stop on death** is in **Overview → Configuration** and UCM Micro. Leave it checked to stop the macro when you die. Clear it to keep the current run active through resurrection. The choice is saved with the active Character profile.
-- With recovery enabled, UCM shows **Waiting for resurrection** and can evaluate death rules, change meta state and prepare a route. It keeps variables and the meta call stack, clears interrupted movement, casts and loot attempts, and waits for health to return and portal space to clear before acting again. You still need a route or meta that can get you back from the lifestone.
-- Ordinary profiles stop by default. Existing imported metas without a saved preference retain their previous behavior. Imported vTank settings and commands support `StopMacroOnDeath`. Manual Stop, logout, a character change or a script error still ends the run. One-off jobs stay stopped.
-- Lua automation plugins using API 1 or 2 can declare `"stop_on_death": false` in `plugin.json`. A saved profile choice takes precedence. During recovery the same script receives `s.dead` and can update local state and status. The host discards gameplay actions while dead. No helper plugin or keyboard restart is needed.
+- UCM identifies mana stones and charges in the background. It can begin fighting, buffing or following a route without inspecting every stone first. The selected enemy gets priority for identification.
+- Vital recovery skips a second scan of mana charges on shared consumable lists. Equipment recharge uses known supplies and checks the donor. The background checks follow your item mana, fill stones and idle recharge settings.
+- Loot transfers and stack changes update the affected inventory rows. UCM reuses unchanged items when backpack slots shift. It checks parent packs, equipped items, trade status and corpse contents when deciding what is available.
+- Wield and activation checks track the character properties each item actually needs. Changes to unrelated counters such as experience no longer force a full inventory rebuild.
+- Lua reuses unchanged inventory data and loot rules across repeated appraisals. Matching notifications refresh when the selection, profile, rules, session or character changes.
+- UCM saves log snapshots in the background. Equipment and companion saves keep the last good file and retry on a later tick if another program has the file open.
 
-## Windows Decal and DCS
+## Long hunts and graphics
 
-- DCS 2.0.0.3 can load through the managed Decal host. Added support for the network message, EchoFilter2 and SpellFilter interfaces used to read armor palettes, item spells and character spell knowledge. Plugins can read message fields independently and unsubscribe from events.
-- In a comparison with retail, all eight color entries on five pieces matched. Four valid palette IDs appeared as **Unknown** on both clients because DCS has no names for them. The same cloak cleared the list on both clients.
-- The six items had identical wield fields and 35 matching spell IDs in the two inventory exports. The original DLL labels character level as **Wield Missile** in its text output. Retail DCS hit a null reference formatting the enchanted items, so the completed lines could not be compared directly. The bridge preserves the original item data.
-- Background identification requests from multiple plugins can finish without opening an unwanted examination panel. Explicit examinations still work. Pending requests clear when leaving the world.
+- Reduced duplicate texture data and repeated decoding work. Outfits, dyes, fades and different texture sampling modes share compatible resources. Visible actors keep their materials when older cache entries are released.
+- Texture and terrain caches shrink under memory pressure and wait for sustained recovery before expanding. Hidden-world mode also retains fewer terrain blends. This helps limit paging during long hunts or when running several clients.
+- Corpses can reuse creature geometry. The client skips building unnecessary distant mesh variants and avoids rebuilding shared parts for held gear.
+- Fixed the straight-edged red patch where ground glows intersected terrain. Five glow colors now fade at the surface where scene depth is available. This applies to individual and batched effects. Upright volcanic wisps, weather and other spell effects keep their original rendering.
+- Expanded optional hunt diagnostics for frame stalls, Lua and inventory work, memory pressure and texture use. Performance varies with the scene, other programs and available memory.
 
-## Player positions and loading
+## Logging and cleanup
 
-- Fixed a case where a stationary player could appear suspended while casting. The client now resolves the initial placement before applying queued movement and retries placement as the destination cell and collision become available.
-- Remote players follow retail contact, position and teleport ordering. Repeated airborne samples from the same teleport no longer lift a resident player or send them to an unrelated cell. Independent velocity updates still apply. Gravity continues from rest, and touching a ceiling no longer counts as landing.
-- Corrected DAT cache identity for short and long spellings of the same Windows path. Concurrent clients and streaming jobs can publish terrain, scenery and room tiles without exposing partially written files. Plugin saves also use safer replacement on long Windows paths.
+- Packaged clients start with routine disk logging off. UCM keeps new warnings and errors in memory by default and honors existing preferences. Enable **Save UCM log** in UCM Log or launch the client with `-log` for diagnostics. The Windows VR launcher checks headset startup without creating a log for every launch.
+- AC:Unreal asks before deleting inactive client, VR, UCM and installer logs that are at least 48 hours old. The prompt shows how many files qualify and the space they use. Recently modified files, chat transcripts, settings and profiles are excluded.
+- **Yes** cleans those files once. **No** postpones the prompt for two days, even across restarts. **Don't show this again** remembers either answer. Use **UCM Log → Review old logs** to check manually or **Reset cleanup choice** to restore the prompt.
 
-## Lighting, rendering and performance
+## Windows Decal
 
-- In Enhanced mode, supported torches, lamps and colored sconces use their scene light in place of a flat glow card when dynamic lighting is active. Flame animation, spell effects, Classic appearance, uniform dungeon lighting and light budgets are preserved.
-- Reduced repeated work on character poses, equipment, turns and keyframe conversion. Compatible rigid mesh sections share depth and shadow work. World objects skip unused depth calculations while rooms keep their depth priority.
-- Reduced repeated room visibility checks, portal clipping allocations and redundant doorway geometry. Reused particle materials and prepared them earlier in the editor game preview.
-- Reduced per-frame key binding lookups, pointer hit tests, Slate layout and clipping work. HUD and network updates reuse inventory lookups, avoid redundant preview and icon work, and refresh container contents without repeatedly raising the window. Fixed panel refresh on reveal and delayed login UI attachment when the viewport is unavailable.
-- Reduced garbage collection overhead in Windows Development builds by keeping extra diagnostic scans for full purges. Windows game previews also avoid an unused Python collection hook by default and adjust reference scanning. Normal collection and teardown remain in place.
-- Added optional diagnostics for individual Decal hosts, network callbacks, UI work, garbage collection and frame times during a hunt. Performance varies with the scene, plugin load and other programs running.
+- Added support for the Json.NET 13 dependency included with ThwargFilter 7.5. Older releases using Json.NET 7 remain supported. The host checks the matching library in the filter folder.
 
-## Checks
+## ACE server source
 
-- Added regression coverage for resurrection and meta transitions, repeated background appraisals, the reported floating caster, delayed collision, cache contention, animation lifetime, material depth, lighting and panel updates. Improved isolation of rendering, VR, plugin, storage and world-entry tests.
-- Checked the original Decal plugin views, vTank, MiniRemote, Mag-Tools filters and the supported SDK interfaces. Packaging and automated checks do not establish physical phone, headset or native Linux GPU performance.
+The fork also includes upstream ACEmulator changes through `e640ecd1e`. These cover packet handling and retransmission, movement and physics, landblock residency, object and treasure generation, DAT readers and writers, shared networking and physics projects, .NET 10, Serilog, dependency updates and build and test tooling. Server changes take effect when a server operator updates their server.
+
+## Verification
+
+Offscreen checks covered the ground-glow edge, UCM startup, cache limits and log cleanup choices. Windows Decal checks included 13 plugin views, 121 Mag-Tools filter cases and 182 message cases. This release has not been tested on a physical phone, Quest, PC VR headset or native Linux GPU.

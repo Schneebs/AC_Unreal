@@ -10,6 +10,7 @@ struct FACEUCMLogEntry
     EACEUCMLogLevel Level = EACEUCMLogLevel::Info;
     FString Message, Context;
     int32 Repeats = 1;
+    bool bFromDisk = false;
     FString ToText() const;
 };
 
@@ -27,6 +28,8 @@ public:
     void Add(const FString& Message, const FString& Context, EACEUCMLogLevel Level,
         FDateTime Time = FDateTime::Now());
     void Clear();
+    void ForgetLoadedHistory();
+    FACEUCMLog SnapshotForSave() const;
     bool Save(const FString& Path);
     bool Load(const FString& Path);
 private:

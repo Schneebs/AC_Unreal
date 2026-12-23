@@ -16,7 +16,11 @@ bool FACEPackagingMaterialsTest::RunTest(const FString& Parameters)
 	TStrongObjectPtr<UGameInstance> Instance(NewObject<UGameInstance>());
 	TStrongObjectPtr<UACEDatSubsystem> Dat(NewObject<UACEDatSubsystem>(Instance.Get()));
 	const auto Parents = Dat->GetRuntimeMaterialParents();
-	TestEqual(TEXT("Complete world/UI/filtered VR widget/pointer/particle/sky/comfort and vegetation shader set"), Parents.Num(), 49);
+	TestEqual(TEXT("Complete world/UI/filtered VR widget/pointer/particle/sky/comfort and vegetation shader set"), Parents.Num(), 50);
+	TestTrue(TEXT("Ground glows have a dedicated additive parent"), Parents.ContainsByPredicate([](const UMaterialInterface* Parent)
+	{
+		return Parent && Parent->GetName() == TEXT("M_ACEGroundGlow_v1") && Parent->GetBlendMode() == BLEND_Additive;
+	}));
 	const auto* WorldLighting = LoadObject<UMaterialParameterCollection>(nullptr,
 		TEXT("/Game/ACE/RuntimeMaterials/MPC_ACEWorldFog_v2.MPC_ACEWorldFog_v2"));
 	if (!TestNotNull(TEXT("Cookable world lighting collection"), WorldLighting)) return false;

@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Dat/ACEDatTextureResolver.h"
+#include "Dat/ACEWorldTextureMipProvider.h"
 #include "ACEDatSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Engine/Texture2D.h"
@@ -40,6 +41,49 @@ bool FACETextureBudgetTest::RunTest(const FString& Parameters)
 	Limit->Set(0, ECVF_SetByCode);
 	TStrongObjectPtr<UTexture2D> Desktop(FACEDatTextureResolver::CreateTransientRgbaWithMips(1024, 512, Pixels, true));
 	TestEqual(TEXT("Desktop preserves full world texture resolution"), Desktop->GetSizeX(), 1024);
+
+	// Most of this image is noisy, with a solid border. This catches retention
+	// of a full-sized compression buffer for a partially compressible mip.
+	TArray<FColor> Scratch;
+	Scratch.Init(FColor::Black, 512 * 512 + 17);
+	FRandomStream Noise(17);
+	for (int32 I = 0; I < 512 * 416; ++I)
+		Scratch[I] = FColor(Noise.GetUnsignedInt());
+	const TArray<FColor> Original = Scratch;
+	TStrongObjectPtr<UTexture2D> Mixed(FACEDatTextureResolver::CreateTransientRgbaWithMips(
+		512, 512, Scratch, false, TA_Wrap, TA_Wrap, false, false, 2));
+	auto* Provider = Mixed.IsValid() ? Mixed->GetAssetUserData<UACEWorldTextureMipProvider>() : nullptr;
+	if (!TestNotNull(TEXT("World mip provider exists"), Provider)) return false;
+	TestTrue(TEXT("Caller pixels and scratch tail stay unchanged"), Scratch == Original);
+	TArray<FColor> Downsampled;
+	FACEDatTextureResolver::BuildOpaqueMip(Scratch, 512, 512, Downsampled);
+	void* Data[2] = {};
+	int64 Sizes[2] = {};
+	if (!TestTrue(TEXT("Reload mixed mips"), Provider->GetInitialMipData(0, Data, Sizes, {}))) return false;
+	TestTrue(TEXT("Top mip excludes the scratch tail and is lossless"),
+		Sizes[0] == 512 * 512 * 4 && !FMemory::Memcmp(Data[0], Original.GetData(), Sizes[0]));
+	TestTrue(TEXT("Downsampled mip matches the reference filter"),
+		Sizes[1] == Downsampled.Num() * 4 && !FMemory::Memcmp(Data[1], Downsampled.GetData(), Sizes[1]));
+	FMemory::Free(Data[0]);
+	FMemory::Free(Data[1]);
+	AddInfo(FString::Printf(TEXT("Mixed texture retained %lld bytes for %lld bytes of mip data"),
+		Provider->GetRetainedAllocatedBytes(), Provider->GetRetainedBytes()));
+	// Reloading an existing binding still needs writable pixels for alpha
+	// filtering. Dilation keeps alpha zero and premultiplication zeros that RGB.
+	const TArray<FColor> Cutout{FColor(200,100,50,255), FColor(1,2,3,0), FColor::Blue};
+	auto* Reloaded = FACEDatTextureResolver::CreateTransientRgbaWithMips(2, 1, Cutout, true,
+		TA_Wrap, TA_Wrap, true, true, 1, TF_Default, true, Mixed.Get());
+	TestTrue(TEXT("Alpha reload preserves the binding and source"), Reloaded == Mixed.Get()
+		&& Cutout[1] == FColor(1,2,3,0) && Cutout[2] == FColor::Blue);
+	void* AlphaData[1] = {};
+	int64 AlphaSize[1] = {};
+	if (TestTrue(TEXT("Reloaded mip chain replaces old data"), Provider->GetInitialMipData(0, AlphaData, AlphaSize, {})))
+	{
+		const FColor* Result = static_cast<const FColor*>(AlphaData[0]);
+		TestTrue(TEXT("Filtered texels preserve coverage and exclude trailing pixels"),
+			AlphaSize[0] == 8 && Result[0] == Cutout[0] && Result[1] == FColor::Transparent);
+		FMemory::Free(AlphaData[0]);
+	}
 
 	TStrongObjectPtr<UGameInstance> Instance(NewObject<UGameInstance>());
 	TStrongObjectPtr<UACEDatSubsystem> Owner(NewObject<UACEDatSubsystem>(Instance.Get()));
@@ -96,6 +140,36 @@ bool FACETextureBudgetTest::RunTest(const FString& Parameters)
     Resolver.DiscardSurfacePixels(0);FACEDatSurfaceRenderFlags TrimmedFlags;
     TestTrue(TEXT("Discarded pixel buffers retain valid surface classification"),Resolver.ResolveSurfaceRenderFlags(0,TrimmedFlags));
     TestEqual(TEXT("Classification never reloads discarded pixels"),Resolver.GetSurfaceResolveCount(),Resolved);
+	// The count limit alone would keep all 16 images. Only the two most
+	// recent 4 MiB decodes fit the CPU share of a 64 MiB texture budget.
+	for (uint32 Id=0; Id<16; ++Id) Resolver.TextureLastUsed.Add(Id, double(Id));
+	const int64 BeforeTrim = Resolver.GetDecodedPixelBytes();
+	ACEStreamingBudget::FTexturePressure Pressure;
+	constexpr uint64 GiB = 1ull << 30;
+	Pressure.Sample(64*GiB, 12*GiB, 10*GiB, 0.);
+	Resolver.TrimCaches(Pressure.TextureCount(), 512, Pressure.TextureBytes());
+	TestEqual(TEXT("Healthy desktop preserves the normal warm cache"),Resolver.GetDecodedPixelBytes(),BeforeTrim);
+	Pressure.Sample(64*GiB, 20ull<<20, 10*GiB, 2.);
+	TestTrue(TEXT("Low available RAM reduces cache ownership"),Pressure.bConstrained);
+	Resolver.TrimCaches(Pressure.TextureCount(), 512, Pressure.TextureBytes());
+	TestTrue(TEXT("Pressure reduces retained pixels to 24 MiB"),Resolver.GetDecodedPixelBytes() <= (24ll<<20));
+	TestTrue(TEXT("Pressure preserves metadata and newest pixels"),Resolver.SurfaceCache.Contains(2) && Resolver.SurfaceCache.FindChecked(15).bHasPixels);
+	AddInfo(FString::Printf(TEXT("Memory pressure: %.2f MiB decoded before, %.2f MiB after"),BeforeTrim/1048576.,Resolver.GetDecodedPixelBytes()/1048576.));
+	Pressure.Sample(64*GiB, 12*GiB, 10*GiB, 4.);
+	Pressure.Sample(64*GiB, 5*GiB, 10*GiB, 12.);
+	Pressure.Sample(64*GiB, 12*GiB, 10*GiB, 16.);
+	TestTrue(TEXT("Brief recovery does not cause oscillation"),Pressure.bConstrained);
+	Pressure.Sample(64*GiB, 12*GiB, 10*GiB, 26.);
+	TestFalse(TEXT("Sustained relief restores normal limits"),Pressure.bConstrained);
+	Pressure.Sample(64*GiB, 12*GiB, 512ull<<20, 28.);
+	TestTrue(TEXT("Low commit headroom also constrains caches"),Pressure.bConstrained);
+	Resolver.TrimCaches(64, 64, 64ll << 20);
+	TestTrue(TEXT("Cold pixel memory is bounded independently of entry count"), Resolver.GetDecodedPixelBytes() <= (8ll << 20));
+	TestTrue(TEXT("Recent buffers stay resident"), Resolver.SurfaceCache.FindChecked(15).bHasPixels);
+	TestFalse(TEXT("A cold buffer is discarded"), Resolver.SurfaceCache.FindChecked(2).bHasPixels);
+	TestTrue(TEXT("Discarding cold buffers preserves flags"), Resolver.ResolveSurfaceRenderFlags(2,TrimmedFlags) && TrimmedFlags.bUsesAlpha);
+	TestEqual(TEXT("Budget trimming still permits metadata-only access"),Resolver.GetSurfaceResolveCount(),Resolved);
+	AddInfo(FString::Printf(TEXT("Decoded surface buffers %.2f MiB before trim, %.2f MiB after"),BeforeTrim/1048576.,Resolver.GetDecodedPixelBytes()/1048576.));
 
 	Resolver.InvalidateSurfaceCache();
 	FACEDatSurfaceRenderFlags MissingFlags;MissingFlags.bAdditive=true;

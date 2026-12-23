@@ -140,7 +140,11 @@ internal static class DecalHost
             bool mag=name=="MagTools" && module.GetType("MagTools.PluginCore")!=null;
             bool magFilter=name=="MagFilter" && module.GetType("MagFilter.FilterCore")?.BaseType?.FullName=="Decal.Adapter.FilterBase";
             bool thwarg=name=="ThwargFilter" && module.GetType("ThwargFilter.FilterCore")?.BaseType?.FullName=="Decal.Adapter.FilterBase";
-            if(thwarg && module.AssemblyReferences.Any(r=>r.FullName=="Newtonsoft.Json, Version=7.0.0.0, Culture=neutral, PublicKeyToken=30ad4fe6b2a6aeed"))
+            // ThwargFilter 7.5 ships Json.NET 13. Older builds still use 7.
+            // RunWithSkins also requires an exact identity match in the filter folder.
+            if(thwarg && module.AssemblyReferences.Any(r=>
+                r.FullName=="Newtonsoft.Json, Version=7.0.0.0, Culture=neutral, PublicKeyToken=30ad4fe6b2a6aeed" ||
+                r.FullName=="Newtonsoft.Json, Version=13.0.0.0, Culture=neutral, PublicKeyToken=30ad4fe6b2a6aeed"))
                 supported=supported.Concat(new[]{"Newtonsoft.Json"}).ToArray();
             // Prefer live service contracts for every consumer. Code using the
             // full loot SDK needs matching uTank2 and VTClassic type identities.
