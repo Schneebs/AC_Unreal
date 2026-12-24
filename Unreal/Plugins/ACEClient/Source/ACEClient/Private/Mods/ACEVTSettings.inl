@@ -175,7 +175,7 @@ J VTSettings(const J& D,TArray<FString>& Issues)
             else if(Name==TEXT("BuffedItems"))
             {
                 const double Id=N(Row,TEXT("Object")),Spell=N(Row,TEXT("Spell"));
-                if(Id<MIN_int32||Id>MAX_uint32||Id==0||FMath::FloorToDouble(Id)!=Id||Spell<-1||Spell==0||Spell>MAX_int32||FMath::FloorToDouble(Spell)!=Spell)
+                if(Id<MIN_int32||Id>MAX_uint32||Id==0||FMath::FloorToDouble(Id)!=Id||Spell<-1||(Spell==0&&Id==-1)||Spell>MAX_int32||FMath::FloorToDouble(Spell)!=Spell)
                 {Issues.Add(TEXT("Invalid item buff binding"));continue;}
                 const double Guid=Id<0?Id+4294967296.:Id;
                 if(Id!=-1)Equipment.Add(MakeShared<FJsonValueNumber>(Guid));
