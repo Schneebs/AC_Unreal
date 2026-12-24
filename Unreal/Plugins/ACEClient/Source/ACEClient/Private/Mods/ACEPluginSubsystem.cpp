@@ -1,4 +1,5 @@
 #include "Mods/ACEPluginSubsystem.h"
+#include "Async/Async.h"
 #include "Mods/ACEPluginDesktop.h"
 #include "Mods/ACEPluginCatalog.h"
 #include "Mods/ACEPluginFiles.h"
@@ -954,6 +955,7 @@ bool UACEPluginSubsystem::SelectUCMSection(const FString& Section, const FString
     auto Before=ACEUCMProfiles::Copy(O);
     if(Section==TEXT("Metas")&&!MaterializeUCMMetaProfiles(O,Name))return false;
     if(Section==TEXT("Metas")&&O->HasField(TEXT("vt_meta")))O->SetBoolField(TEXT("meta_enabled"),true);
+    if(bBulkImport)return true;
     // Selection replaces a reference, never overwrites the previously selected file.
     if (!ACEUCMProfiles::Save(UserDirectory(), ACEUCMProfiles::ActiveName(), O, Links, Before, Notice, ValidUCMProfile)) return false;
     Stop(P->Id, TEXT("Profile changed; press Start to resume"));
@@ -1019,10 +1021,10 @@ bool UACEPluginSubsystem::InitializeUCMSelection()
 bool UACEPluginSubsystem::ImportUCMSection(const FString& Filename)
 {
     auto P=ProfileOwner(TEXT("ucm"));const FString Ext=FPaths::GetExtension(Filename).ToLower();
-    if(!P||(Ext!=TEXT("nav")&&Ext!=TEXT("utl"))||Filename!=FPaths::GetCleanFilename(Filename)||!GetProfileFiles(Ext).Contains(Filename))
+    if(!P||(Ext!=TEXT("nav")&&Ext!=TEXT("utl"))||Filename!=FPaths::GetCleanFilename(Filename)||!IsProfileFolderFile(Filename))
     {Notice=TEXT("Choose a .nav or .utl file from the import folder.");return false;}
     if(!ImportedUCMProfiles(GetProfileFolder()/Filename)->Values.IsEmpty())return ReuseUCMImport(GetProfileFolder()/Filename);
-    TArray<FString> Issues;auto Converted=ACEVTProfile::ConvertFile(GetProfileFolder()/Filename,Issues);
+    TArray<FString> Issues;auto Converted=ConvertImportFile(GetProfileFolder()/Filename,Issues);
     if(!Converted||Issues.Num()){Notice=TEXT("Cannot import ")+Filename+TEXT(": ")+FString::Join(Issues,TEXT("\n"));return false;}
     const FString Section=Ext==TEXT("nav")?TEXT("Routes"):TEXT("Loot");
     auto O=Read(P->Directory/TEXT("default.json"));if(!O){Notice=TEXT("Cannot read bundled UCM defaults");return false;}
@@ -1120,6 +1122,7 @@ bool UACEPluginSubsystem::ReuseUCMImport(const FString& Source)
     for(const auto& Pair:Refs->Values)if(!ACEUCMProfiles::Select(UserDirectory(),FString(Pair.Key),Pair.Value->AsString(),O,Links,Notice))return false;
     if(Refs->HasField(TEXT("Metas"))&&O->HasField(TEXT("vt_meta")))O->SetBoolField(TEXT("meta_enabled"),true);
     if(!ValidUCMProfile(O)){Notice=TEXT("Previously imported profile contains invalid settings; current selection was kept.");return false;}
+    if(bBulkImport){Notice=TEXT("Already imported: ")+FPaths::GetCleanFilename(Source)+TEXT(". Your edits were kept.");return true;}
     if(!ACEUCMProfiles::SaveSelection(UserDirectory(),O,Links,Notice)||!LoadProfile(P->Id,ACEUCMProfiles::ActiveName()))return false;
     Notice=TEXT("Already imported: ")+FPaths::GetCleanFilename(Source)+TEXT(". Selected existing profiles; your edits were kept.");return true;
 }
@@ -1159,10 +1162,38 @@ TArray<FString> UACEPluginSubsystem::GetProfileFiles(const FString& Extension) c
     for(const auto& File:All)if(FPaths::GetExtension(File).Equals(Extension,ESearchCase::IgnoreCase))Files.Add(File);
     Files.Sort();return Files;
 }
+bool UACEPluginSubsystem::IsProfileFolderFile(const FString& Filename) const
+{
+    return ACEVTProfile::FindInFolder(GetProfileFolder(),Filename).Equals(Filename,ESearchCase::CaseSensitive);
+}
+void UACEPluginSubsystem::PrepareImportConversion(const FString& Path)
+{
+    if(PreparedImports.Contains(Path))return;
+    PreparedImports.Add(Path,Async(EAsyncExecution::ThreadPool,[Path]()
+    {
+        // Listings are per thread; list the folder once for this file's dependencies.
+        ACEVTProfile::FFolderListingScope Listing;FPreparedImport Result;
+        Result.Converted=ACEVTProfile::ConvertFile(Path,Result.Issues);return Result;
+    }));
+}
+bool UACEPluginSubsystem::IsImportConversionReady(const FString& Path) const
+{
+    const auto* Prepared=PreparedImports.Find(Path);return !Prepared||Prepared->IsReady();
+}
+TSharedPtr<FJsonObject> UACEPluginSubsystem::ConvertImportFile(const FString& Path,TArray<FString>& Issues)
+{
+    // A prepared result is used only by the batch that asked for it.
+    if(TFuture<FPreparedImport>* Found=PreparedImports.Find(Path))
+    {
+        TFuture<FPreparedImport> Prepared=MoveTemp(*Found);PreparedImports.Remove(Path);
+        if(bBulkImport){FPreparedImport Result=Prepared.Get();Issues=MoveTemp(Result.Issues);return Result.Converted;}
+    }
+    return ACEVTProfile::ConvertFile(Path,Issues);
+}
 bool UACEPluginSubsystem::SelectProfileFile(const FString& Filename)
 {
     const auto P=ProfileOwner(TEXT("ucm"));const FString Ext=FPaths::GetExtension(Filename).ToLower();
-    if(!P||Filename!=FPaths::GetCleanFilename(Filename)||!GetProfileFiles(Ext).Contains(Filename))return false;
+    if(!P||Filename!=FPaths::GetCleanFilename(Filename)||(Ext!=TEXT("nav")&&Ext!=TEXT("met")&&Ext!=TEXT("utl")&&Ext!=TEXT("usd"))||!IsProfileFolderFile(Filename))return false;
     if(Ext==TEXT("nav")||Ext==TEXT("utl"))
     {
         if(!ImportUCMSection(Filename))return false;
@@ -1170,7 +1201,7 @@ bool UACEPluginSubsystem::SelectProfileFile(const FString& Filename)
         // data and inactive meta dependencies do not own the activity switch.
         // Bulk imports restore the previous selection and switches per file.
         bool Navigation=false;P->Profile->TryGetBoolField(TEXT("navigation"),Navigation);
-        if(Ext==TEXT("nav")&&!Navigation)
+        if(Ext==TEXT("nav")&&!Navigation&&!bBulkImport)
         {
             const FString ImportNotice=Notice;
             auto Updated=MakeShared<FJsonObject>(*P->Profile);Updated->SetBoolField(TEXT("navigation"),true);
@@ -1180,7 +1211,7 @@ bool UACEPluginSubsystem::SelectProfileFile(const FString& Filename)
         return true;
     }
     if(!ImportedUCMProfiles(GetProfileFolder()/Filename)->Values.IsEmpty())return ReuseUCMImport(GetProfileFolder()/Filename);
-    TArray<FString> Issues;const auto Converted=ACEVTProfile::ConvertFile(GetProfileFolder()/Filename,Issues);
+    TArray<FString> Issues;const auto Converted=ConvertImportFile(GetProfileFolder()/Filename,Issues);
     if(!Converted||Issues.Num()){Notice=TEXT("Cannot load ")+Filename+TEXT(": ")+(Issues.Num()?FString::Join(Issues,TEXT("\n")):TEXT("Invalid profile"));return false;}
     auto Updated=MakeShared<FJsonObject>(*P->Profile);
     if(Ext==TEXT("usd")){const TArray<TSharedPtr<FJsonValue>>* Keys=nullptr;if(Updated->TryGetArrayField(TEXT("usd_keys"),Keys)){const auto Copy=*Keys;for(const auto& Key:Copy)Updated->RemoveField(Key->AsString());}}
@@ -1266,7 +1297,7 @@ bool UACEPluginSubsystem::SaveImportedProfile(const FString& Name,const TSharedP
         Links->SetStringField(Section, PartName);
         ImportedLinks->SetStringField(Section,PartName);
     }
-    if (!ACEUCMProfiles::SaveSelection(UserDirectory(), O, Links, Notice) || !LoadProfile(TEXT("ucm"), ACEUCMProfiles::ActiveName())) return false;
+    if (!bBulkImport && (!ACEUCMProfiles::SaveSelection(UserDirectory(), O, Links, Notice) || !LoadProfile(TEXT("ucm"), ACEUCMProfiles::ActiveName()))) return false;
     if(!RememberUCMImport(Source,ImportedLinks))return false;
     Notice = TEXT("Imported profiles: ") + Name + TEXT(". Original files are unchanged. Press Start to run."); return true;
 }

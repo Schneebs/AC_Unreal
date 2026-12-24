@@ -310,6 +310,15 @@ public:
     bool SetProfileFolder(const FString& Folder);
     TArray<FString> GetProfileFiles(const FString& Extension) const;
     bool SelectProfileFile(const FString& Filename);
+    /** Set while UCM "Import all" runs a file. Imports then only write their
+        profiles and import-index entries; the selection and the running
+        profile are left alone, and the panel restores nothing afterwards. */
+    bool bBulkImport = false;
+    /** Converts an import-folder file on a worker thread so a later bulk
+        SelectProfileFile does not parse it on the game thread. */
+    void PrepareImportConversion(const FString& Path);
+    bool IsImportConversionReady(const FString& Path) const;
+    void ClearPreparedImports() { PreparedImports.Empty(); }
     bool ClearProfileFile(const FString& Extension);
     bool SaveLootProfile(const FString& Name);
     bool LoadLootProfile(const FString& Name);
@@ -496,6 +505,12 @@ private:
     mutable FString ImportIndexCachePath;
     mutable FDateTime ImportIndexStamp;
     mutable int64 ImportIndexSize = -1;
+    struct FPreparedImport { TSharedPtr<FJsonObject> Converted; TArray<FString> Issues; };
+    TMap<FString, TFuture<FPreparedImport>> PreparedImports;
+    /** ACEVTProfile::ConvertFile, or the bulk import's prepared result. */
+    TSharedPtr<FJsonObject> ConvertImportFile(const FString& Path, TArray<FString>& Issues);
+    /** True when Filename, with this exact spelling, is in the import folder. */
+    bool IsProfileFolderFile(const FString& Filename) const;
     /** Shared parsed index (never null). Mutate it only together with WriteImportIndex. */
     TSharedPtr<FJsonObject> ReadImportIndex() const;
     bool WriteImportIndex(const TSharedPtr<FJsonObject>& Index);

@@ -121,7 +121,7 @@ namespace ACEUCMPanelPrivate
                     +SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Top).Padding(6,0)[SNew(SVerticalBox)
                         +SVerticalBox::Slot().AutoHeight()[Button(TEXT("Clear"),[this](){ImportLog.Empty();Host->Notice.Empty();})]
                         +SVerticalBox::Slot().AutoHeight()[SNew(SBox).Visibility_Lambda([this](){return ImportQueue.IsEmpty()?EVisibility::Collapsed:EVisibility::Visible;})
-                            [Button(TEXT("Cancel"),[this](){ImportQueue.Empty();ImportPreviousProfile.Reset();ImportPreviousLinks.Reset();LogImport(TEXT("Import cancelled. Completed imports are available."));Rebuild();})]]]]]]];
+                            [Button(TEXT("Cancel"),[this](){CancelImport();})]]]]]]];
             Rebuild();
         }
         virtual void Tick(const FGeometry& Geometry,const double Time,const float Delta) override
