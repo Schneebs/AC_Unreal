@@ -21,6 +21,22 @@ bool VTMonsterExpression(const J& E,TArray<FString>& Issues,bool HasCatalog)
     }
     return Valid;
 }
+// vTank settings that UCM accepts but does not act on. Each one is either
+// covered by UCM's own behaviour or only affects vTank's UI/debugging, so it
+// must not block the rest of the profile. Returns null for unknown settings.
+const TCHAR* VTInertSettingNote(const FString& Key)
+{
+    static const TMap<FString,const TCHAR*> Notes={
+        {TEXT("usespecialammo"),TEXT("UCM uses any compatible ammunition you carry and picks the best for the target; it does not craft Raider or currency ammunition")},
+        {TEXT("corpseopentimeoutseconds"),TEXT("UCM waits for each corpse to open on its own timer and retries through BlacklistCorpseOpenAttemptCount")},
+        {TEXT("corpseapproachrange-min"),TEXT("UCM only uses CorpseApproachRange-Max")},
+        {TEXT("buffcastrecast_seconds"),TEXT("UCM uses its own fixed buff recast backoff")},
+        {TEXT("buffcastrecastreset_seconds"),TEXT("UCM uses its own fixed buff recast backoff")},
+        {TEXT("usebreakableturnto"),TEXT("UCM uses its own turn-to handling")},
+        {TEXT("showcollisiondebug"),TEXT("vTank debug display only")},
+        {TEXT("whoyougonnacall"),TEXT("vTank-only ghost monster notice")}};
+    const TCHAR* const* Note=Notes.Find(Key.ToLower());return Note?*Note:nullptr;
+}
 TArray<J> VTSettingsRows(const J& Table,TArray<FString>& Issues)
 {
     TArray<J> Result;const A *Columns=nullptr,*Rows=nullptr;
@@ -58,7 +74,7 @@ J VTSettings(const J& D,TArray<FString>& Issues)
     Out->SetBoolField(TEXT("item_mana"),true);Out->SetNumberField(TEXT("item_mana_threshold"),20);
     Out->SetBoolField(TEXT("read_unknown_scrolls"),false);
     Out->SetNumberField(TEXT("kit_min_success"),95);Out->SetBoolField(TEXT("kits_in_magic"),true);Out->SetBoolField(TEXT("kit_peace"),false);
-    Out->SetNumberField(TEXT("helper_health_threshold"),20);Out->SetNumberField(TEXT("helper_stamina_threshold"),1);Out->SetNumberField(TEXT("helper_mana_threshold"),1);
+    Out->SetBoolField(TEXT("do_help"),true);Out->SetNumberField(TEXT("helper_health_threshold"),20);Out->SetNumberField(TEXT("helper_stamina_threshold"),1);Out->SetNumberField(TEXT("helper_mana_threshold"),1);
     Out->SetNumberField(TEXT("helper_health_range"),74.5);Out->SetNumberField(TEXT("helper_stamina_range"),74.5);Out->SetNumberField(TEXT("helper_mana_range"),40);
     Out->SetBoolField(TEXT("auto_attack_power"),true);Out->SetBoolField(TEXT("use_recklessness"),true);
     Out->SetBoolField(TEXT("ring"),false);Out->SetNumberField(TEXT("ring_range"),5);Out->SetNumberField(TEXT("ring_min_targets"),4);
@@ -135,6 +151,8 @@ J VTSettings(const J& D,TArray<FString>& Issues)
                 else if(Value&&Value->Type==EJson::String)Text=Value->AsString();
                 TArray<FString> Problems;const auto Command=VTCommand(TEXT("/vt opt set ")+Key+TEXT(" ")+Text,Problems);
                 if(Problems.IsEmpty())Out->SetField(S(Command,TEXT("key")),Command->TryGetField(TEXT("value")));
+                else if(const TCHAR* Note=VTInertSettingNote(Key))
+                {UE_LOG(LogACEClient,Log,TEXT("UCM import: vTank setting %s=%s accepted with no UCM effect: %s"),*Key,*Text,Note);}
                 else Issues.Add(TEXT("Character setting needs an adapter: ")+Key);
             }
             else if(Name==TEXT("ExtraBuffSpells")||Name==TEXT("AntiExtraBuffSpells"))

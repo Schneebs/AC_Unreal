@@ -25,6 +25,24 @@ bool FACEVTSettingsTest::RunTest(const FString&)
         if(!TestTrue(TEXT("Empty retail settings import"),Defaults&&Problems.IsEmpty()))return false;
         TestEqual(TEXT("Retail default hunt margin"),Defaults->GetNumberField(TEXT("skill_margin")),25.);
         TestEqual(TEXT("Retail default buff margin"),Defaults->GetNumberField(TEXT("buff_skill_margin")),5.);
+        TestTrue(TEXT("Retail default helps allies"),Defaults->GetBoolField(TEXT("do_help")));
+    }
+    {
+        // Settings seen in real retail profiles (T11 void, dailies, farm
+        // profiles). UseSpecialAmmo used to refuse the whole profile.
+        auto D=SettingsJSON(TEXT(R"({"format":"usd","tables":[{"name":"Settings","columns":["Setting","Value"],"rows":[["UseSpecialAmmo",3],["CorpseOpenTimeoutSeconds",30],["CorpseApproachRange-Min",0.014],["BuffCastRecast_Seconds",30],["BuffCastRecastReset_Seconds",300],["UseBreakableTurnTo",false],["ShowCollisionDebug",false],["WhoYouGonnaCall",false],["dohelp",false],["AttackDistance",0.1]]}]})"));
+        TArray<FString> Problems;auto Converted=ACEVTProfile::Convert(D,Problems);
+        TestEqual(TEXT("Accepted retail-only settings do not block import"),Problems.Num(),0);
+        for(const FString& Problem:Problems)AddInfo(Problem);
+        if(Converted)
+        {
+            TestFalse(TEXT("DoHelp=false turns off ally helping"),Converted->GetBoolField(TEXT("do_help")));
+            TestEqual(TEXT("Settings after accepted ones still apply"),Converted->GetNumberField(TEXT("radius")),24.);
+            TestFalse(TEXT("Accepted settings add no profile keys"),Converted->HasField(TEXT("usespecialammo"))||Converted->HasField(TEXT("use_special_ammo")));
+        }
+        auto Unknown=SettingsJSON(TEXT(R"({"format":"usd","tables":[{"name":"Settings","columns":["Setting","Value"],"rows":[["MadeUpVTankSetting",1]]}]})"));
+        ACEVTProfile::Convert(Unknown,Problems);
+        TestTrue(TEXT("Unknown settings still need an adapter"),Problems.Contains(TEXT("Character setting needs an adapter: MadeUpVTankSetting")));
     }
     FFileHelper::LoadFileToString(Script,*(IPluginManager::Get().FindPlugin(TEXT("ACEClient"))->GetBaseDir()/TEXT("ClientMods/ucm/main.lua")));
     auto Document=SettingsJSON(TEXT(R"({"format":"usd","tables":[
@@ -327,6 +345,9 @@ bool FACEVTSettingsTest::RunTest(const FString&)
         Ally->SetNumberField(TEXT("vitals_age"),10);TestFalse(TEXT("Ten-second-old fellowship data rejected"),Choose()->HasField(TEXT("action")));
         Ally->SetNumberField(TEXT("vitals_age"),1);Ally->SetBoolField(TEXT("line_of_sight"),false);TestFalse(TEXT("Helper does not cast through wall"),Choose()->HasField(TEXT("action")));
         Ally->SetBoolField(TEXT("line_of_sight"),true);Ally->SetNumberField(TEXT("health"),0);TestFalse(TEXT("Dead fellow is not a recovery target"),Choose()->HasField(TEXT("action")));
+        Ally->SetNumberField(TEXT("health"),20);Profile->SetBoolField(TEXT("do_help"),false);I=Choose();
+        TestFalse(TEXT("DoHelp=false does not heal allies"),I->HasField(TEXT("action")));TestFalse(TEXT("DoHelp=false releases update subscription"),I->GetBoolField(TEXT("helper_updates")));
+        Profile->SetBoolField(TEXT("do_help"),true);
         Ally->SetNumberField(TEXT("health"),100);F->SetBoolField(TEXT("valid"),false);TestFalse(TEXT("Disbanded fellowship stops helping"),Choose()->HasField(TEXT("action")));
         Profile->SetNumberField(TEXT("helper_health_threshold"),0);Profile->SetNumberField(TEXT("helper_stamina_threshold"),0);Profile->SetNumberField(TEXT("helper_mana_threshold"),0);TestFalse(TEXT("Disabled helper releases update subscription"),Choose()->GetBoolField(TEXT("helper_updates")));
     }
