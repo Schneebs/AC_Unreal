@@ -25,6 +25,7 @@
 #include "RenderingThread.h"
 #include "GameFramework/Pawn.h"
 #include "Interfaces/IPluginManager.h"
+#include "Misc/ScopeExit.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/SecureHash.h"
@@ -1088,6 +1089,7 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::ReadImportIndex() const
 {
     const FString Path=UserDirectory()/TEXT("import-index.json");
     const FFileStatData Stat=IFileManager::Get().GetStatData(*Path);
+    if(bImportIndexDirty&&ImportIndexCachePath==Path)return ImportIndexCache; // Unsaved batch changes.
     if(!ImportIndexCache||ImportIndexCachePath!=Path||!Stat.bIsValid||Stat.ModificationTime!=ImportIndexStamp||Stat.FileSize!=ImportIndexSize)
     {
         ImportIndexCache=Stat.bIsValid?Read(Path):nullptr;if(!ImportIndexCache)ImportIndexCache=MakeShared<FJsonObject>();
@@ -1098,6 +1100,9 @@ TSharedPtr<FJsonObject> UACEPluginSubsystem::ReadImportIndex() const
 bool UACEPluginSubsystem::WriteImportIndex(const TSharedPtr<FJsonObject>& Index)
 {
     const FString Path=UserDirectory()/TEXT("import-index.json");
+    // One imported meta records each of its dependencies; save them together.
+    if(ImportIndexBatchDepth>0){ImportIndexCache=Index;ImportIndexCachePath=Path;bImportIndexDirty=true;return true;}
+    bImportIndexDirty=false;
     if(!Write(Path,Index)){ImportIndexCache.Reset();return false;}
     const FFileStatData Stat=IFileManager::Get().GetStatData(*Path);
     ImportIndexCache=Index;ImportIndexCachePath=Path;ImportIndexStamp=Stat.ModificationTime;ImportIndexSize=Stat.bIsValid?Stat.FileSize:-1;
@@ -1278,6 +1283,12 @@ bool UACEPluginSubsystem::ImportLegacyProfile(const FString& Path,const FString&
 bool UACEPluginSubsystem::SaveImportedProfile(const FString& Name,const TSharedPtr<FJsonObject>& Profile,const FString& Source)
 {
     if(!ImportedUCMProfiles(Source)->Values.IsEmpty())return ReuseUCMImport(Source);
+    ++ImportIndexBatchDepth;
+    ON_SCOPE_EXIT
+    {
+        if(--ImportIndexBatchDepth==0&&bImportIndexDirty&&!WriteImportIndex(ImportIndexCache))
+        {Notice=TEXT("Could not save the import index.");UE_LOG(LogTemp,Warning,TEXT("UCM import: %s"),*Notice);}
+    };
     Profile->SetStringField(TEXT("import_source"),FPaths::ConvertRelativePathToFull(Source));
     Profile->SetNumberField(TEXT("ucm_format_version"),1);
     if(!ValidUCMProfile(Profile)||Encode(Profile).Len()>8*1024*1024){Notice=TEXT("Converted profile exceeds UCM limits.");return false;}
@@ -1338,7 +1349,7 @@ bool UACEPluginSubsystem::MaterializeUCMMetaProfiles(const TSharedPtr<FJsonObjec
             if(Node->TryGetObjectField(TEXT("route"),Route))
             {
                 ++Number;FString RouteName=String(Node,TEXT("route_profile"));
-                if(!ACEUCMProfiles::List(UserDirectory(),TEXT("Routes")).Contains(RouteName))
+                if(!ACEUCMProfiles::Exists(UserDirectory(),TEXT("Routes"),RouteName))
                 {
                     FString Label=String(Node,TEXT("route_name"));
                     if(Label.IsEmpty()||Label==TEXT("[None]"))Label=Current+FString::Printf(TEXT("_Route_%d"),Number);
@@ -1386,7 +1397,7 @@ bool UACEPluginSubsystem::MaterializeUCMMetaProfiles(const TSharedPtr<FJsonObjec
                 FString Part=String(FileRefs,*Section);
                 if(Part.IsEmpty())Part=String(ImportedUCMProfiles(FPaths::GetPath(FPaths::ConvertRelativePathToFull(String(Profile,TEXT("met_source"))))/File),*Section);
                 if(!Part.IsEmpty())FileRefs->SetStringField(Section,Part);
-                if(!ACEUCMProfiles::List(UserDirectory(),Section).Contains(Part))
+                if(!ACEUCMProfiles::Exists(UserDirectory(),Section,Part))
                 {
                     Part=Allocate(Section,Stem);auto Resolved=ACEUCMProfiles::Copy(Defaults);
                     for(const auto& Pair:Data->Values)Resolved->Values.Add(Pair.Key,Pair.Value);

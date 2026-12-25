@@ -19,6 +19,8 @@ namespace ACEUCMProfiles
     void NormalizeDamageTypes(const TSharedPtr<FJsonObject>& Profile,const FString& Section=FString());
     TSharedPtr<FJsonObject> Extract(const TSharedPtr<FJsonObject>& Profile, const FString& Section);
     TArray<FString> List(const FString& Root, const FString& Section);
+    /** Same answer as List(Root, Section).Contains(Name), without listing the folder. */
+    bool Exists(const FString& Root, const FString& Section, const FString& Name);
     FString UniqueName(const FString& Root, const FString& Section, const FString& Name);
     bool Load(const FString& Root, const FString& Name, TSharedPtr<FJsonObject>& Profile,
         TSharedPtr<FJsonObject>& Links, FString& Error);

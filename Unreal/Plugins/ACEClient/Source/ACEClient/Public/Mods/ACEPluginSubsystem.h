@@ -506,6 +506,8 @@ private:
     mutable FString ImportIndexCachePath;
     mutable FDateTime ImportIndexStamp;
     mutable int64 ImportIndexSize = -1;
+    int32 ImportIndexBatchDepth = 0;
+    bool bImportIndexDirty = false;
     struct FPreparedImport { TSharedPtr<FJsonObject> Converted; TArray<FString> Issues; };
     TMap<FString, TFuture<FPreparedImport>> PreparedImports;
     /** ACEVTProfile::ConvertFile, or the bulk import's prepared result. */

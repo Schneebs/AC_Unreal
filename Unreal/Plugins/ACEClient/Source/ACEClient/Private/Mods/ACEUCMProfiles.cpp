@@ -141,6 +141,11 @@ TArray<FString> List(const FString& Root, const FString& Section)
     Files.RemoveAll([](const FString& Name) { return !SafeName(Name); }); Files.Sort();
     return Files;
 }
+bool Exists(const FString& Root, const FString& Section, const FString& Name)
+{
+    return (Section == TEXT("ucm") || Sections().Contains(Section)) && SafeName(Name)
+        && IFileManager::Get().FileExists(*(Root / TEXT("Profiles") / Section / (Name + TEXT(".json"))));
+}
 FString UniqueName(const FString& Root, const FString& Section, const FString& Name)
 {
     FString Stem;
