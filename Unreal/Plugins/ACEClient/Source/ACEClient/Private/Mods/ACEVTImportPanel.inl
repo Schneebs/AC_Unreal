@@ -78,15 +78,20 @@ void ProcessImport()
     ACEVTProfile::FFolderListingScope Listing;
     TGuardValue<bool> Bulk(Host->bBulkImport,true);
     const double FrameStart=FPlatformTime::Seconds();const FString Folder=Host->GetProfileFolder();
-    for(int32 I=0;I<FMath::Min(ImportLookahead,ImportQueue.Num());++I)Host->PrepareImportConversion(Folder/ImportQueue[I]);
-    while(ImportQueue.Num()&&Host->IsImportConversionReady(Folder/ImportQueue[0])&&FPlatformTime::Seconds()-FrameStart<ImportFrameBudgetSeconds)
+    bool bImported=false;
+    while(ImportQueue.Num()&&FPlatformTime::Seconds()-FrameStart<ImportFrameBudgetSeconds)
     {
-        const FString File=ImportQueue[0];ImportQueue.RemoveAt(0);ImportCurrentFile=File;
+        // Keep the window full as the queue advances, so no file is ever
+        // converted on the game thread.
+        for(int32 I=0;I<FMath::Min(ImportLookahead,ImportQueue.Num());++I)Host->PrepareImportConversion(Folder/ImportQueue[I]);
+        if(!Host->IsImportConversionReady(Folder/ImportQueue[0]))break;
+        const FString File=ImportQueue[0];ImportQueue.RemoveAt(0);ImportCurrentFile=File;bImported=true;
         // Every file starts from the selection the batch began with, as if
         // imported on its own, without reloading the profile from disk.
         Plugin->Profile=ACEUCMProfiles::Copy(ImportPreviousProfile);Plugin->ProfileLinks=ACEUCMProfiles::Copy(ImportPreviousLinks);
         const double FileStart=FPlatformTime::Seconds();
         const bool Success=Host->SelectProfileFile(File);if(Success)++ImportSucceeded;
+        Host->DiscardPreparedImport(Folder/File); // Reused or rejected files never take their result.
         const double Ms=(FPlatformTime::Seconds()-FileStart)*1000.0;
         if(Ms>ImportSlowestMs){ImportSlowestMs=Ms;ImportSlowestFile=File;}
         const int32 Done=ImportTotal-ImportQueue.Num();
@@ -94,6 +99,10 @@ void ProcessImport()
         UE_LOG(LogTemp,Display,TEXT("UCM import %d/%d %s: %s in %.0f ms"),Done,ImportTotal,*File,Success?TEXT("ok"):TEXT("failed"),Ms);
         if(!Success)UE_LOG(LogTemp,Warning,TEXT("UCM import %s: %s"),*File,*Host->Notice.Left(500));
     }
+    // Bulk imports edit the running profile in place. Between frames it must be
+    // the selection again, so a hidden window or a Start mid-batch runs that.
+    if(bImported&&ImportQueue.Num())
+    {Plugin->Profile=ACEUCMProfiles::Copy(ImportPreviousProfile);Plugin->ProfileLinks=ACEUCMProfiles::Copy(ImportPreviousLinks);RenderedProfile=P();}
     if(ImportQueue.IsEmpty())
     {
         RestoreImportSelection();ResetProfileEditors();

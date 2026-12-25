@@ -319,6 +319,7 @@ public:
     void PrepareImportConversion(const FString& Path);
     bool IsImportConversionReady(const FString& Path) const;
     void ClearPreparedImports() { PreparedImports.Empty(); }
+    void DiscardPreparedImport(const FString& Path) { PreparedImports.Remove(Path); }
     bool ClearProfileFile(const FString& Extension);
     bool SaveLootProfile(const FString& Name);
     bool LoadLootProfile(const FString& Name);

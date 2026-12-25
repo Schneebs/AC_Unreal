@@ -1332,12 +1332,17 @@ bool FACEUCMImportBenchmark::RunTest(const FString&)
     TArray<double> Steps;const double Start=FPlatformTime::Seconds();
     while(Panel->ImportQueue.Num())
     {
-        const double T=FPlatformTime::Seconds();Panel->ProcessImport();Steps.Add((FPlatformTime::Seconds()-T)*1000.0);
+        // Count only frames that imported something; polls while workers
+        // convert would swamp the timings.
+        const int32 Before=Panel->ImportQueue.Num();const double T=FPlatformTime::Seconds();Panel->ProcessImport();
+        if(Panel->ImportQueue.Num()==Before){FPlatformProcess::Sleep(0.001f);continue;}
+        Steps.Add((FPlatformTime::Seconds()-T)*1000.0);
         if(Steps.Num()%100==0)AddInfo(Panel->ImportProgressText().Replace(TEXT("\n"),TEXT(" | ")));
     }
+    if(!TestTrue(TEXT("Import frames recorded"),Steps.Num()>0))return false;
     Steps.Sort();const double Elapsed=FPlatformTime::Seconds()-Start;
     AddInfo(FString::Printf(TEXT("UCM import bench: %d files, %d ok, %.1f s, %d frames; frame ms median %.1f p95 %.1f max %.1f; slowest file %s %.0f ms"),
-        Total,Panel->ImportSucceeded,Elapsed,Steps.Num(),Steps[Steps.Num()/2],Steps[FMath::Min(Steps.Num()-1,Steps.Num()*95/100)],Steps.Last(),*Panel->ImportSlowestFile,Panel->ImportSlowestMs));
+        Total,Panel->ImportSucceeded,Elapsed,Steps.Num(),Steps[Steps.Num()/2],Steps[FMath::Min(Steps.Num()-1,int32(int64(Steps.Num())*95/100))],Steps.Last(),*Panel->ImportSlowestFile,Panel->ImportSlowestMs));
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEUCMImportUITest,"ACE.Plugins.ImportAndSettingsUI",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)

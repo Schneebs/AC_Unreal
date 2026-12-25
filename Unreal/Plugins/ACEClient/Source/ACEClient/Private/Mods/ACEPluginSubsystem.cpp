@@ -1164,7 +1164,8 @@ TArray<FString> UACEPluginSubsystem::GetProfileFiles(const FString& Extension) c
 }
 bool UACEPluginSubsystem::IsProfileFolderFile(const FString& Filename) const
 {
-    return ACEVTProfile::FindInFolder(GetProfileFolder(),Filename).Equals(Filename,ESearchCase::CaseSensitive);
+    // Exact spelling: a case-sensitive folder may hold names that differ only by case.
+    return ACEVTProfile::ListFolder(GetProfileFolder()).ContainsByPredicate([&](const FString& File){return File.Equals(Filename,ESearchCase::CaseSensitive);});
 }
 void UACEPluginSubsystem::PrepareImportConversion(const FString& Path)
 {
