@@ -111,7 +111,7 @@ namespace ACEUCMPanelPrivate
                         +SVerticalBox::Slot().AutoHeight()[SNew(SACEPluginText).Font(FACEPluginStyle::NativeFont("Regular",15)).ColorAndOpacity(Accent).AutoWrapText(true)
                             .Text_Lambda([this](){return FText::FromString(ImportConfirmText());})]
                         +SVerticalBox::Slot().AutoHeight().Padding(0,4,0,0)[SNew(SHorizontalBox)
-                            +SHorizontalBox::Slot().AutoWidth()[Button(TEXT("Start import"),[this](){BeginImport(ConfirmImportExtension,true);})]
+                            +SHorizontalBox::Slot().AutoWidth()[Button(TEXT("Start import"),[this](){ConfirmImport();})]
                             +SHorizontalBox::Slot().AutoWidth().Padding(8,0,0,0)[Button(TEXT("Not now"),[this](){ConfirmImportCount=0;})]]]]
                 +SVerticalBox::Slot().AutoHeight().Padding(0,8)[SNew(SBox).MaxDesiredHeight(100)
                     .Visibility_Lambda([this](){return !ImportLog.IsEmpty()||(Host.IsValid()&&!Host->Notice.IsEmpty())?EVisibility::Visible:EVisibility::Collapsed;})
@@ -1326,7 +1326,7 @@ bool FACEUCMImportBenchmark::RunTest(const FString&)
     Host->StorageRoot=Root;Host->Settings=MakeShared<FJsonObject>();
     if(!TestTrue(TEXT("Isolated selection initialized"),Host->InitializeUCMSelection()))return false;
     auto Panel=SNew(SUCMPanel).Host(Host).InitialPage(TEXT("Import"));Panel->LegacyFolder=Folder;
-    Panel->BeginImport(FString(),true);
+    Panel->BeginImport(FString(),MAX_int32);
     if(Limit>0&&Panel->ImportQueue.Num()>Limit){Panel->ImportQueue.SetNum(Limit);Panel->ImportTotal=Limit;}
     const int32 Total=Panel->ImportQueue.Num();if(!TestTrue(TEXT("Files queued"),Total>0))return false;
     TArray<double> Steps;const double Start=FPlatformTime::Seconds();
@@ -1381,7 +1381,10 @@ bool FACEUCMImportUITest::RunTest(const FString&)
         Panel->BeginImport();
         TestTrue(TEXT("Large batch asks before importing"),Panel->ImportQueue.IsEmpty()&&Panel->ConfirmImportCount==Extra.Num()+3);
         TestTrue(TEXT("Confirmation names the file count"),Panel->ImportConfirmText().Contains(FText::AsNumber(Extra.Num()+3).ToString()));
-        Panel->BeginImport(Panel->ConfirmImportExtension,true);
+        const FString Confirmed=Panel->LegacyFolder;Panel->LegacyFolder=Inbox/TEXT("Elsewhere");IFileManager::Get().MakeDirectory(*Panel->LegacyFolder,true);
+        Panel->ConfirmImport();
+        TestTrue(TEXT("Changed folder does not start the confirmed batch"),Panel->ImportQueue.IsEmpty());
+        Panel->LegacyFolder=Confirmed;Panel->BeginImport();Panel->ConfirmImport();
         TestEqual(TEXT("Confirmed batch queues every file"),Panel->ImportQueue.Num(),Extra.Num()+3);
         TestEqual(TEXT("Confirmation is cleared once started"),Panel->ConfirmImportCount,0);
         Panel->ImportQueue.Empty();Panel->ImportPreviousProfile.Reset();Panel->ImportPreviousLinks.Reset();

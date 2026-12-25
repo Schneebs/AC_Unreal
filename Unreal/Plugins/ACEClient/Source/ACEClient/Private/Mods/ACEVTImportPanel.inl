@@ -30,14 +30,15 @@ FString ImportProgressText()const
 // Large batches ask first. Measured on a 3,985-file folder: about 0.25 s per file.
 static constexpr int32 ImportConfirmAbove=200;
 static constexpr double ImportSecondsPerFile=0.25;
-FString ConfirmImportExtension;int32 ConfirmImportCount=0;
+FString ConfirmImportExtension,ConfirmImportFolder;int32 ConfirmImportCount=0;
 FString ImportConfirmText()const
 {
     const int32 Minutes=FMath::Max(1,FMath::CeilToInt(ConfirmImportCount*ImportSecondsPerFile/60.0));
     return FString::Printf(TEXT("Import %s files from %s?\nThis takes about %d minutes. UCM stays stopped until it finishes. You can keep playing, but expect short pauses on large metas. Keep this window open; you can cancel at any time."),
-        *FText::AsNumber(ConfirmImportCount).ToString(),*Host->GetProfileFolder(),Minutes);
+        *FText::AsNumber(ConfirmImportCount).ToString(),*ConfirmImportFolder,Minutes);
 }
-void BeginImport(const FString& Extension=FString(),bool bConfirmed=false)
+// ConfirmedCount: how many files the user agreed to import from this folder.
+void BeginImport(const FString& Extension=FString(),int32 ConfirmedCount=0)
 {
     ConfirmImportCount=0;
     if(ImportQueue.Num()||!CanLeaveLootRule())return;
@@ -47,13 +48,20 @@ void BeginImport(const FString& Extension=FString(),bool bConfirmed=false)
         if(Extension.IsEmpty()||Extension==Ext)ImportQueue.Append(LibraryFiles.FindRef(Ext));
     ImportTotal=ImportQueue.Num();ImportSucceeded=0;
     if(!ImportTotal){LogImport(TEXT("No supported files found in the import folder."));return;}
-    if(!bConfirmed&&ImportTotal>ImportConfirmAbove)
-    {ConfirmImportExtension=Extension;ConfirmImportCount=ImportTotal;ImportQueue.Empty();ImportTotal=0;return;}
+    if(ImportTotal>ImportConfirmAbove&&ImportTotal>ConfirmedCount)
+    {ConfirmImportExtension=Extension;ConfirmImportFolder=LegacyFolder;ConfirmImportCount=ImportTotal;ImportQueue.Empty();ImportTotal=0;return;}
     Host->ClearPreparedImports();
     ImportPreviousProfile=ACEUCMProfiles::Copy(P());ImportPreviousLinks=ACEUCMProfiles::Copy(Plugin->ProfileLinks);
     ImportStartSeconds=FPlatformTime::Seconds();ImportSlowestMs=0;ImportCurrentFile.Empty();ImportSlowestFile.Empty();
     Host->Stop(Plugin->Id);LogImport(FString::Printf(TEXT("Importing %d files from %s..."),ImportTotal,*Host->GetProfileFolder()));
     UE_LOG(LogTemp,Display,TEXT("UCM import: started %d files from %s"),ImportTotal,*Host->GetProfileFolder());
+}
+// Starts the batch the prompt described. A changed folder, or more files
+// than shown, asks again.
+void ConfirmImport()
+{
+    const bool bSameFolder=LegacyFolder==ConfirmImportFolder;const int32 Count=ConfirmImportCount;
+    BeginImport(ConfirmImportExtension,bSameFolder?Count:0);
 }
 // Upcoming files are converted on worker threads; this many are kept ready.
 static constexpr int32 ImportLookahead=8;
