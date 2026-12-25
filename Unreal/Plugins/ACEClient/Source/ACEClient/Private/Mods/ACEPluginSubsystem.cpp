@@ -1283,12 +1283,14 @@ bool UACEPluginSubsystem::ImportLegacyProfile(const FString& Path,const FString&
 bool UACEPluginSubsystem::SaveImportedProfile(const FString& Name,const TSharedPtr<FJsonObject>& Profile,const FString& Source)
 {
     if(!ImportedUCMProfiles(Source)->Values.IsEmpty())return ReuseUCMImport(Source);
-    ++ImportIndexBatchDepth;
-    ON_SCOPE_EXIT
+    // Dependencies record themselves in the index as they are saved; write it once.
+    auto SaveIndex=[this]
     {
-        if(--ImportIndexBatchDepth==0&&bImportIndexDirty&&!WriteImportIndex(ImportIndexCache))
-        {Notice=TEXT("Could not save the import index.");UE_LOG(LogTemp,Warning,TEXT("UCM import: %s"),*Notice);}
+        if(!bImportIndexDirty)return true;
+        TGuardValue<int32> Unbatched(ImportIndexBatchDepth,0);return WriteImportIndex(ImportIndexCache);
     };
+    ++ImportIndexBatchDepth;
+    ON_SCOPE_EXIT{if(--ImportIndexBatchDepth==0&&!SaveIndex())UE_LOG(LogTemp,Warning,TEXT("UCM import: could not save the import index."));};
     Profile->SetStringField(TEXT("import_source"),FPaths::ConvertRelativePathToFull(Source));
     Profile->SetNumberField(TEXT("ucm_format_version"),1);
     if(!ValidUCMProfile(Profile)||Encode(Profile).Len()>8*1024*1024){Notice=TEXT("Converted profile exceeds UCM limits.");return false;}
@@ -1311,6 +1313,7 @@ bool UACEPluginSubsystem::SaveImportedProfile(const FString& Name,const TSharedP
     }
     if (!bBulkImport && (!ACEUCMProfiles::SaveSelection(UserDirectory(), O, Links, Notice) || !LoadProfile(TEXT("ucm"), ACEUCMProfiles::ActiveName()))) return false;
     if(!RememberUCMImport(Source,ImportedLinks))return false;
+    if(ImportIndexBatchDepth==1&&!SaveIndex()){Notice=TEXT("Could not save the import index.");return false;}
     Notice = TEXT("Imported profiles: ") + Name + TEXT(". Original files are unchanged. Press Start to run."); return true;
 }
 bool UACEPluginSubsystem::MaterializeUCMMetaProfiles(const TSharedPtr<FJsonObject>& Profile,const FString& Name)
